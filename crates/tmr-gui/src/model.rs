@@ -1215,12 +1215,16 @@ impl Model {
     /// The window's own calibration ended: how it did
     pub fn calibration_ended(&mut self, result: Result<RunStatus, String>) {
         self.calibrating = false;
+        let failed = !matches!(result, Ok(RunStatus::Passed | RunStatus::Interrupted));
         self.position = match result {
             Ok(RunStatus::Passed) => "Calibration complete. See Log for the values saved or kept.".to_string(),
             Ok(RunStatus::Interrupted) => "Calibration stopped. See Log for any completed saves.".to_string(),
             Ok(_) => "The calibration failed: the Log tab says why".to_string(),
             Err(e) => format!("The calibration failed: {e}"),
         };
+        if failed {
+            self.errors.push(self.position.clone());
+        }
     }
 
     /// The session's thread has ended, so another run can start: Run again's (TODO 109)
@@ -1740,8 +1744,12 @@ mod tests {
         assert_eq!((m.calibrating(), m.position.as_str()), (false, "Calibration complete. See Log for the values saved or kept."));
         m.calibration_ended(Ok(RunStatus::Interrupted));
         assert_eq!(m.position, "Calibration stopped. See Log for any completed saves.");
+        assert!(m.errors.is_empty());
         m.calibration_ended(Ok(RunStatus::NotRun));
         assert_eq!(m.position, "The calibration failed: the Log tab says why");
+        m.calibration_ended(Err("couldn't save the seal measurement".into()));
+        assert_eq!(m.errors.total(), 2);
+        assert_eq!(m.errors.newest(1).next().unwrap().1, "The calibration failed: couldn't save the seal measurement");
 
         // The box's calibrate=, its last as the run reads it: off takes none, always measures whatever is stored
         m.args = "calibrate=off".to_string();
