@@ -157,6 +157,8 @@ The Memory report's 4 KB column says which kind a run took.
   now, with the seal's fastest width. The menu saves a first calibration automatically. For an existing
   cache or seal calibration, choose **Keep existing** or **Replace** for that measurement. **Stop**
   ends calibration at its next checkpoint. The Log tab shows which completed measurements were saved.
+- **Copy build details for a bug report.** Open **Menu → About TMR → Copy version/build info**. To copy a few lines,
+  drag across the text and choose **Copy** from the right-click menu or press **Ctrl+C**.
 - **Choose workers in Run setup.** Pick **cores** for one worker per physical core or **threads**
   to include SMT siblings. **Skip cores** reserves whole physical cores, starting with the
   lowest-ranked ones. A built-in run reserves one by default. A TM5 import reserves zero.

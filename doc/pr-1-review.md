@@ -70,8 +70,9 @@ sensor refresh and setup instructions are tracked in [TODO 122](todo/122-timings
 
 The owner chose B's hamburger with a single-level menu and short labels, and the error count above the CPU and Free gauges.
 About keeps the 128-pixel logo, the revised description and the accessible project link. Both builds show the same selectable
-build fields: version, build profile, commit with a local-changes indicator, and Rust compiler. The owner approved Fluent for
-the shared GUI and CLI translations.
+build fields: version, build profile, commit with a local-changes indicator, and Rust compiler. In B, one selection can span
+the entire block. Right-click **Copy** takes the selection. **Copy version/build info** takes the whole report.
+The owner approved Fluent for the shared GUI and CLI translations.
 
 Try both at minimum width, with the demo showing a failed step. B places the runtime beside the badge and shortens the window's
 heading to “TMR” on narrow windows. In Settings, tab to a switch with Narrator on to hear its visible label.

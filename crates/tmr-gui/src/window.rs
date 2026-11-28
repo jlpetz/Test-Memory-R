@@ -3,6 +3,7 @@
 //! and errors. Log, Plan, System, Threads and Memory show the console's sections. Compare opens two saved results files.
 //! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
+mod about;
 mod configuration;
 mod cpus;
 mod heatmap;
@@ -117,6 +118,7 @@ pub(crate) enum Message {
     /// (`tmr::sanitize::sanitize`, `sanitize_single`)
     Sanitized(Result<String, String>),
     SanitizedClosed,
+    CopyBuildInfo(String),
     AboutClosed,
     Language(Option<usize>),
     KeepLanguage,
@@ -187,6 +189,7 @@ pub(crate) struct Window {
     tab: Tab,
     /// The About dialog is open
     about: bool,
+    about_copy_feedback: Option<P>,
     /// The Settings dialog is open
     settings_open: bool,
     launch_allows_admin: bool,
@@ -659,6 +662,7 @@ impl Component for Window {
             log: None,
             tab: Tab::Run,
             about: false,
+            about_copy_feedback: None,
             settings_open: false,
             launch_allows_admin,
             admin_answer: None,
@@ -924,7 +928,19 @@ impl Component for Window {
             Message::SanitizeChosen(_, Err(e)) => self.model.errors.push(format!("Sanitize: the Open dialog failed: {e}")),
             Message::Sanitized(outcome) => self.sanitized = Some(outcome),
             Message::SanitizedClosed => self.sanitized = None,
-            Message::AboutClosed => self.about = false,
+            Message::CopyBuildInfo(text) => {
+                self.about_copy_feedback = Some(match about::copy(&text) {
+                    Ok(()) => P::BuildInfoCopied,
+                    Err(error) => {
+                        log::warn!("Copy version/build info: {error}");
+                        P::BuildInfoCopyFailed
+                    }
+                });
+            }
+            Message::AboutClosed => {
+                self.about = false;
+                self.about_copy_feedback = None;
+            }
             Message::SettingsClosed => self.settings_open = false,
             Message::AdminAnswer(result) => {
                 if let Some(reply) = self.admin_answer.take() {
@@ -1719,7 +1735,7 @@ impl Window {
             .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SanitizedClosed))
-            .content(sanitized_content(&text))
+            .content(selectable_dialog_text(&text))
     }
 
     /// About (TODO 109): the logo, what TMR is, its version and build, its licence and its GitHub page. Its content is built only while it
@@ -1735,36 +1751,7 @@ impl Window {
         if !open {
             return dialog.content(TextBlock::new());
         }
-        let build = tmr::BUILD;
-        let commit = build.commit.get(..12).unwrap_or(build.commit);
-        let changes = if build.dirty { ", with changes" } else { "" };
-        let line = |text: String| View::from(TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true));
-        let mut parts: Vec<(u64, View)> = Vec::new();
-        if let Some(png) = crate::ICON.get().and_then(|ico| largest_png(ico)) {
-            let logo = Image::new().source_data(EncodedImage::new(png)).width(128.0).height(128.0);
-            parts.push((0, logo.horizontal_alignment(HorizontalAlignment::Center).into()));
-        }
-        parts.push((
-            1,
-            TextBlock::new()
-                .text("Test Memory R (TMR)")
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .font_size(20.0)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .into(),
-        ));
-        parts.push((2, line(self.tr(P::Description).to_owned())));
-        parts.push((3, line(format!("Version {} ({} build) · commit {commit}{changes}", build.version, build.profile))));
-        parts.push((4, line(build.rustc.to_string())));
-        parts.push((5, line(format!("Licence: {}, at your choice", env!("CARGO_PKG_LICENSE").replace(" OR ", " or ")))));
-        let repository = env!("CARGO_PKG_REPOSITORY");
-        if let Ok(link) = HyperlinkButton::new().navigate_uri(repository) {
-            parts.push((
-                6,
-                link.horizontal_alignment(HorizontalAlignment::Center).automation_name(self.tr(P::Project)).content(self.tr(P::Project)),
-            ));
-        }
-        dialog.content(StackPanel::new().spacing(6.0).keyed_children(parts))
+        dialog.content(about::content(self.language, self.about_copy_feedback, context.callback(Message::CopyBuildInfo)))
     }
 
     /// The Compare tab (TODO 109): the baseline and the run to compare with it, each chosen in the Open dialog or the run's own results
@@ -2182,8 +2169,8 @@ fn settings_content(
     }
 }
 
-/// The Sanitize dialog's content: what `tmr::sanitize::sanitize` (or `sanitize_single`) said, selectable
-fn sanitized_content(text: &str) -> View {
+/// A single selection can span all lines. WinUI supplies the selection's right-click Copy and Ctrl+C.
+fn selectable_dialog_text(text: &str) -> View {
     TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).into()
 }
 
@@ -2357,12 +2344,12 @@ mod tests {
         let mut pump = Pump::new(RecordingRuntime::default());
         pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();
         let done = "🧹 Sanitized copies written, the originals as they were:\n   C:\\tmr\\results\\x.sanitized.json\n";
-        pump.update_view(dialog(true, super::sanitized_content(done))).unwrap();
+        pump.update_view(dialog(true, super::selectable_dialog_text(done))).unwrap();
         let alone =
             "🧹 Sanitized copy written, the original as it was:\n   C:\\tmr\\logs\\x.sanitized.log\n   Without its results file: …\n";
-        pump.update_view(dialog(true, super::sanitized_content(alone))).unwrap();
-        pump.update_view(dialog(true, super::sanitized_content("Nothing was written: x.json's log isn't there"))).unwrap();
-        pump.update_view(dialog(false, super::sanitized_content(""))).unwrap();
+        pump.update_view(dialog(true, super::selectable_dialog_text(alone))).unwrap();
+        pump.update_view(dialog(true, super::selectable_dialog_text("Nothing was written: x.json's log isn't there"))).unwrap();
+        pump.update_view(dialog(false, super::selectable_dialog_text(""))).unwrap();
     }
 
     /// Reactor 0.100.0 can't plan a tooltip inside a dialog's content, so the dialogs have none. When this fails, a reactor upgrade

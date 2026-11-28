@@ -31,6 +31,7 @@ chrono = "0.4"
 # log, the results and their folders (TODO 109); and the window's place on the screen, found, moved
 # and followed (`placement.rs`): Reactor has none of them
 windows = { version = "0.62", features = [
+    "ApplicationModel_DataTransfer",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
