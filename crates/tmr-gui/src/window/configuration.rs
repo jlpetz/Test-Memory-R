@@ -1,0 +1,198 @@
+use super::*;
+use crate::model::{args_of, args_text};
+
+const INHERIT: &str = "Use run default";
+const RESERVE: &str = "Reserve % of available";
+const TARGET: &str = "Target % of total";
+
+fn setting<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+    args.iter().rev().filter_map(|a| a.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+/// Editing one preset preserves filters, quoted paths, absolute sizes and other advanced parameters.
+fn edit(text: &str, key: &str, value: Option<&str>) -> String {
+    let mut args = args_of(text);
+    args.retain(|a| {
+        let name = a.split_once('=').map(|(k, _)| k);
+        name != Some(key) && !(key == "plan" && (a == "--quick-test" || (value.is_some() && name == Some("config"))))
+    });
+    if let Some(value) = value {
+        args.push(format!("{key}={value}"));
+    }
+    args_text(&args)
+}
+
+/// The slider edits only whole percentages it can represent exactly. All other CLI settings remain editable in the text box.
+fn percentage(args: &[String]) -> Option<(&'static str, u8)> {
+    let Some(value) = setting(args, "memory") else {
+        if setting(args, "config").is_some() {
+            return None;
+        }
+        return Some((RESERVE, if args.iter().any(|a| a == "--quick-test") { 60 } else { 10 }));
+    };
+    let value = value.to_ascii_lowercase();
+    let (n, mode) = value.split_once('%')?;
+    let kind = match mode {
+        "" | "-from-available" => RESERVE,
+        "-target" => TARGET,
+        _ => return None,
+    };
+    n.parse::<u8>().ok().filter(|n| *n <= 100).map(|n| (kind, n))
+}
+
+fn summary(text: &str) -> String {
+    let args = args_of(text);
+    let config = setting(&args, "config");
+    let mut parts = Vec::new();
+    if let Some(file) = config {
+        parts.push(std::path::Path::new(file).file_name().map_or_else(|| file.to_owned(), |s| s.to_string_lossy().into_owned()));
+    }
+    if let Some(plan) = setting(&args, "plan") {
+        parts.push(format!("Plan {plan}"));
+    } else if args.iter().any(|a| a == "--quick-test") {
+        parts.push("Quick test".into());
+    } else if let Some(mode) = args.iter().find(|a| matches!(a.as_str(), "--ram-latency" | "--cache-latency")) {
+        parts.push(mode.trim_start_matches('-').into());
+    } else if config.is_none() && setting(&args, "test").is_none() {
+        parts.push("Plan stability".into());
+    }
+    for key in ["test", "memory", "cpus", "cycles", "duration", "errors"] {
+        if let Some(value) = setting(&args, key) {
+            let part = if key == "memory" {
+                percentage(&args).map(|(mode, n)| if mode == RESERVE { format!("reserve {n}% free") } else { format!("target {n}% total") })
+            } else {
+                None
+            };
+            parts.push(part.unwrap_or_else(|| format!("{key}={value}")));
+        }
+    }
+    parts.join(" · ")
+}
+
+impl Window {
+    pub(super) fn apply_preset(&mut self, key: &'static str, value: &str) {
+        if key == "memory" && matches!(value, RESERVE | TARGET) {
+            let args = args_of(&self.model.args);
+            let percent = percentage(&args).map_or(if value == TARGET { 50 } else { 10 }, |(_, n)| n);
+            self.set_memory(value, percent);
+        } else {
+            self.model.args = edit(&self.model.args, key, (value != INHERIT).then_some(value));
+        }
+    }
+
+    fn set_memory(&mut self, mode: &str, n: u8) {
+        let suffix = if mode == TARGET { "target" } else { "from-available" };
+        self.model.args = edit(&self.model.args, "memory", Some(&format!("{n}%-{suffix}")));
+    }
+
+    pub(super) fn memory_percent(&mut self, n: u8) {
+        if let Some((mode, old)) = percentage(&args_of(&self.model.args))
+            && old != n
+        {
+            self.set_memory(mode, n);
+        }
+    }
+
+    pub(super) fn config_button(&self, context: &ViewContext<Self>) -> View {
+        if self.demo.is_some() {
+            return self.demo_controls(context);
+        }
+        Button::new().on_click(context.callback(|()| Message::ToggleConfig)).content(if self.config_open && self.tab == Tab::Run {
+            "▾ Run setup"
+        } else {
+            "▸ Run setup"
+        })
+    }
+
+    pub(super) fn config_caption(&self) -> View {
+        let text = if self.demo.is_some() {
+            "Simulated run · 3 steps · 1 cycle".into()
+        } else {
+            let caption = summary(self.model.started_args.as_deref().unwrap_or(&self.model.args));
+            if self.model.session_over() { format!("Last run · {caption}") } else { caption }
+        };
+        TextBlock::new()
+            .text(&text)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center)
+            .grid_column(1)
+            .tooltip(text)
+    }
+
+    pub(super) fn config_panel(&self, context: &ViewContext<Self>) -> View {
+        if !self.config_open || self.demo.is_some() {
+            return Border::new().into();
+        }
+        let args = args_of(&self.model.args);
+        let takes = self.can_edit();
+        let menu = |key: &'static str, label: String, choices: &[&str]| -> View {
+            let entries = std::iter::once(&INHERIT).chain(choices).enumerate().map(|(i, v)| MenuItem::item(i, *v));
+            Button::new()
+                .is_enabled(takes)
+                .content(format!("{label} ▾"))
+                .menu(Menu::new(entries, context.callback(move |v| Message::Preset(key, v))))
+        };
+        let plan_name = setting(&args, "plan").unwrap_or_else(|| {
+            if setting(&args, "config").is_some() {
+                "from file"
+            } else if args.iter().any(|a| a == "--quick-test") {
+                "quick"
+            } else {
+                "default"
+            }
+        });
+        let preset = |key, label, values: &[&str]| menu(key, format!("{label}: {}", setting(&args, key).unwrap_or("default")), values);
+        let primary = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
+            menu("plan", format!("Plan: {plan_name}"), &tmr::frontend::plan_names().collect::<Vec<_>>()),
+            Button::new().is_enabled(takes).on_click(context.callback(|()| Message::LoadConfig)).content("Load config…"),
+            preset("cycles", "Cycles", &["1", "3", "5", "10"]),
+            preset("errors", "Errors", &["log", "halt", "halt:10", "halt:100"]),
+        ));
+        let pct = percentage(&args);
+        let memory = pct
+            .map_or_else(|| format!("Memory: {}", setting(&args, "memory").unwrap_or("run default")), |(mode, n)| format!("{mode}: {n}%"));
+        let label = menu("memory", memory, &[RESERVE, TARGET]);
+        let mut items = vec![(0u64, label)];
+        if let Some((mode, n)) = pct {
+            items.push((
+                1,
+                Slider::new()
+                    .minimum(0.)
+                    .maximum(100.)
+                    .step_frequency(1.)
+                    .value(f64::from(n))
+                    .is_enabled(takes)
+                    .automation_name(mode)
+                    .on_value_changed(context.callback(|n: f64| Message::MemoryPercent(n.round() as u8)))
+                    .grid_column(1)
+                    .into(),
+            ));
+        }
+        let memory = Grid::new().column_spacing(12.).columns([GridLength::Auto, GridLength::STAR]).keyed_children(items);
+        let parameters = TextBox::new()
+            .text(self.model.args.clone())
+            .is_enabled(takes)
+            .automation_name("Command-line parameters")
+            .placeholder_text("Command-line parameters, e.g. memory=50% cycles=3")
+            .on_text_changed(context.callback(Message::Args));
+        let title = if self.model.session_over() { "Next run · command-line parameters" } else { "Command-line parameters" };
+        StackPanel::new().spacing(5.).children((primary, memory, TextBlock::new().text(title), parameters))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn presets_keep_advanced_options_and_display_the_actual_memory_meaning() {
+        let text = r#""config=C:\My plans\overnight.cfg" memory=50% test=Mem-* cycles=3 seed=9"#;
+        assert_eq!(summary(text), "overnight.cfg · test=Mem-* · reserve 50% free · cycles=3");
+        assert_eq!(edit(text, "cycles", Some("10")), r#""config=C:\My plans\overnight.cfg" memory=50% test=Mem-* seed=9 cycles=10"#);
+        let plan = edit(text, "plan", Some("quick"));
+        assert_eq!(summary(&plan), "Plan quick · test=Mem-* · reserve 50% free · cycles=3");
+        assert_eq!(summary(&edit(&plan, "memory", Some("50%-target"))), "Plan quick · test=Mem-* · target 50% total · cycles=3");
+        for spec in ["8GiB-target", "12.5%-target", "20%-from-total"] {
+            assert_eq!(percentage(&[format!("memory={spec}")]), None);
+        }
+    }
+}

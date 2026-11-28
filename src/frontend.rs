@@ -34,6 +34,9 @@ pub use crate::calibration::{CalibrationResults, Recheck, RecheckProbe};
 pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
 pub mod demo;
+pub fn plan_names() -> impl Iterator<Item = &'static str> {
+    crate::plans::PLANS.iter().map(|p| p.name)
+}
 // A loaded latency test's latencies, a step's (`TestSummary::loaded`, TODO 117)
 pub use crate::loaded::LoadedSummary;
 pub use crate::memory::allocator::PageSizeLevel;

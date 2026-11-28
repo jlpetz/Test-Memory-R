@@ -135,8 +135,12 @@ or another `minpage=`:
 
 The Memory report's 4 KB column says which kind a run took.
 
-- **Double-click TMR** (or its Start menu entry) for its window. Type any settings in its box, or
-  pick a config with Load config, and press Start; once the run is over, Run again starts another.
+- **Double-click TMR** (or its Start menu entry) for its window. Open **Run setup** for the plan,
+  cycles, error action, memory slider, **Load config…** and the command-line box. The memory slider
+  can reserve a percentage of currently available RAM or target a percentage of total RAM. Loading
+  a config inherits its settings until you choose an override. Press **Start** to test. Setup
+  collapses and becomes read-only during the run. The caption keeps the plan or config filename
+  and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
   A finished step's row opens its report, and the final summary opens itself as the run ends. The
   Log tab has what the console would show; Plan, System, Threads and Memory what it prints as it
   starts; Compare compares two runs' results files. The window keeps its settings in
@@ -145,13 +149,26 @@ The Memory report's 4 KB column says which kind a run took.
   whether a run starts as it opens (`tmr --gui --start` does that once), whether serial numbers are kept, the last run's
   parameters, its colours, and its size and place on the screen as it closed, maximized or not
   (it opens there again only if that is still on a screen). Settings, in its `•••` menu, sets the
-  theme, starting on open and the serial numbers, and, run as administrator, whether it asks
+  theme, header gauges, starting on open and the serial numbers, and, run as administrator, whether it asks
   before testing. The line above the box, the header's last, says
   before a run what cache calibration it finds; the first run on a machine measures one before its
   tests (about 2 minutes), or Calibrate the caches and the seal, in the same menu, measures it
   now, with the seal's fastest width. The menu saves a first calibration automatically. For an existing
   cache or seal calibration, choose **Keep existing** or **Replace** for that measurement. **Stop**
   ends calibration at its next checkpoint. The Log tab shows which completed measurements were saved.
+- **Try the window with sample data** from **••• → Demo**, or launch `tmr --gui --demo`. Three steps
+  replay in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds. The chart, step
+  reports, errors, log and final summary use simulated observations. **Exit demo** restores your
+  previous run or setup. A demo allocates no test memory and creates no run log or results file.
+- **Read the header** to see this PC's CPU busy percentage and currently available physical RAM,
+  as a percentage of total physical RAM and in GiB. They refresh about every three seconds, including
+  before Start and during a demo. Click the gauges to cycle between gauges and text, text only,
+  and gauges only. Settings offers the same choice. Display changes during a test are saved when
+  the run finishes. The console's live ticker shows these figures before Runtime.
+- **Read the error tiles** in the Run tab's Errors panel. Positions 0–63 are bits in the 64-bit
+  word TMR checked. A stronger colour means more failed checks reported that bit. Hover for the
+  exact count and how many rescanned words flipped each way. Tiles update as steps and final seal
+  checks finish. WHEA events have their own count.
 - **From a console**, type `tmr plan=stability` for the stability plan, 3 cycles of it: any
   setting starts a run, and `tmr` alone lists every setting and starts nothing. Press Ctrl+C to
   stop a run sooner, and it stops at its next checkpoint and writes its report. In the classic

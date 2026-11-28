@@ -3,6 +3,7 @@
 //! and errors. Log, Plan, System, Threads and Memory show the console's sections. Compare opens two saved results files.
 //! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
+mod configuration;
 mod heatmap;
 mod replay;
 mod resources;
@@ -54,6 +55,9 @@ pub(crate) enum Message {
     DemoTick(u64),
     DemoSpeed(String),
     ExitDemo,
+    ToggleConfig,
+    Preset(&'static str, String),
+    MemoryPercent(u8),
     LoadSample(tmr::system_load::SystemSampler, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
     Start,
@@ -154,6 +158,7 @@ pub(crate) struct Window {
     demo_generation: u64,
     load: tmr::system_load::SystemLoad,
     settings_pending: bool,
+    config_open: bool,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
     tab: Tab,
@@ -210,10 +215,6 @@ const HEIGHT: f64 = 960.0;
 
 /// The run button's width: it says Start, Stop, Stopping…, Finishing… or Run again, and keeps its place
 const RUN_BUTTON: f64 = 112.0;
-/// The command bar's buttons beside the parameters box, Load config and the run button, with their spacing, and the menu's at the right
-const COMMANDS_WIDTH: f64 = 128.0 + RUN_BUTTON + 48.0 + 3.0 * 8.0;
-/// The parameters box's widest: the parameters a run takes fit, and the buttons stay beside it
-const PARAMETERS_MAX: f64 = 640.0;
 
 /// `--start`, which the window takes out of its parameters: it starts the run as it opens (TODO 109), as Run again asks
 pub(crate) const START: &str = "--start";
@@ -255,6 +256,7 @@ impl Window {
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>) {
+        self.config_open = false;
         // A run as a new process's first (TODO 109): the last run's settings, stamp and stop cleared, then a log file of its own
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
@@ -571,6 +573,7 @@ impl Component for Window {
             demo_generation: 0,
             load: Default::default(),
             settings_pending: false,
+            config_open: false,
             log: None,
             tab: Tab::Run,
             about: false,
@@ -597,6 +600,13 @@ impl Component for Window {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
+            Message::ToggleConfig if self.demo.is_none() => {
+                self.config_open = self.tab != Tab::Run || !self.config_open;
+                self.tab = Tab::Run;
+            }
+            Message::Preset(key, value) if self.can_edit() => self.apply_preset(key, &value),
+            Message::MemoryPercent(n) if self.can_edit() => self.memory_percent(n),
+            Message::ToggleConfig | Message::Preset(..) | Message::MemoryPercent(_) => {}
             Message::LoadSample(sampler, sample) => {
                 self.load = sample;
                 resources::sample(sampler, Duration::from_secs(3), context);
@@ -1073,24 +1083,9 @@ impl Window {
         StackPanel::new().grid_row(row).spacing(6.0).keyed_children(lines)
     }
 
-    /// The parameters for a real run, or the speed of a demo replay.
+    /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
     fn command_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
         let takes = self.can_edit();
-        let box_width = (self.width - 2.0 * PAGE_MARGIN_X - COMMANDS_WIDTH).clamp(200.0, PARAMETERS_MAX);
-        let parameters = TextBox::new()
-            .text(self.model.args.clone())
-            .placeholder_text("Parameters, as on the command line: memory=50% cycles=3 (none: the defaults)")
-            .is_enabled(takes)
-            .width(box_width)
-            .on_text_changed(context.callback(Message::Args))
-            .grid_column(0)
-            .tooltip(
-                "What Start runs, in tmr.exe's key=value syntax (tmr.exe --help lists them). \
-                 Quote one with a space in it: \"config=C:\\My configs\\x.cfg\"",
-            );
-        // A config's path into the box, as `config=`, from the home's configs\ (TODO 109)
-        let load =
-            Button::new().is_enabled(takes).grid_column(1).on_click(context.callback(|()| Message::LoadConfig)).content("Load config…");
         let item = |on: bool, key: usize, label: &str| if on { MenuItem::item(key, label) } else { MenuItem::disabled(key, label) };
         let menu = [
             item(self.model.log_path.is_some(), 0, MENU_LOG),
@@ -1109,17 +1104,16 @@ impl Window {
             MenuItem::item(7usize, MENU_ABOUT),
         ];
         let more = Button::new()
-            .grid_column(4)
+            .grid_column(3)
             .style(ButtonStyle::Subtle)
             .vertical_alignment(VerticalAlignment::Center)
             .content("•••")
             .menu(Menu::new(menu, context.callback(Message::Menu)));
-        let parameters = if self.demo.is_some() { self.demo_controls(context) } else { parameters };
         Grid::new()
             .grid_row(row)
             .column_spacing(8.0)
-            .columns([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
-            .children((parameters, load, self.run_button(2, context), more))
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more))
     }
 
     /// The run button (TODO 109): Start, then Stop in the error colour, Stopping… while the step ends, Finishing… while the session saves
@@ -1170,12 +1164,19 @@ impl Window {
                 .grid_row(row)
                 .row_spacing(12.0)
                 .rows([
+                    GridLength::Auto,      // expanded run configuration
                     GridLength::Auto,      // position + progress
                     GridLength::Auto,      // chart
                     GridLength::Star(3.0), // results
                     GridLength::Star(1.4), // errors
                 ])
-                .children((self.position(0), self.chart_card(1, context), self.results(2, context), self.error_list(3))),
+                .children((
+                    self.config_panel(context),
+                    self.position(1),
+                    self.chart_card(2, context),
+                    self.results(3, context),
+                    self.error_list(4),
+                )),
             Tab::Log => self.log_card(row),
             Tab::Plan => section_card(
                 row,

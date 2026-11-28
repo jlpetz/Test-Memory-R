@@ -529,6 +529,7 @@ pub struct Model {
     stage: Option<(u32, u64, String)>,
     /// The parameters Start runs, as the parameters box has them: the CLI's `key=value` syntax (`args_of`)
     pub args: String,
+    pub started_args: Option<String>,
     /// The exe's name, which Start puts before them
     program: String,
     /// The run's log file, from Start on (`tmr::logfile::path`, whose name is fixed as Start asks for it)
@@ -595,6 +596,7 @@ impl Model {
             series: Series::default(),
             stage: None,
             args: args_text(args.get(1..).unwrap_or_default()),
+            started_args: None,
             program: args.first().cloned().unwrap_or_else(|| "tmr".to_string()),
             log_path: None,
             facts: Facts::default(),
@@ -641,7 +643,10 @@ impl Model {
 
     /// A config chosen in the Open dialog (TODO 109): `config=<path>` in the parameters box, in place of the one there
     pub fn set_config(&mut self, path: &Path) {
-        let mut args: Vec<String> = args_of(&self.args).into_iter().filter(|arg| !arg.starts_with("config=")).collect();
+        let mut args: Vec<String> = args_of(&self.args)
+            .into_iter()
+            .filter(|arg| !arg.starts_with("config=") && !arg.starts_with("plan=") && arg != "--quick-test")
+            .collect();
         args.push(format!("config={}", path.display()));
         self.args = args_text(&args);
     }
@@ -660,6 +665,7 @@ impl Model {
 
     /// The session was started
     pub fn start(&mut self) {
+        self.started_args = Some(self.args.clone());
         self.status = Status::Running;
         self.position = "Setting up".to_string();
     }
