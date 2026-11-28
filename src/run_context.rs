@@ -1111,7 +1111,12 @@ pub fn compare_config(b: &RunConfigSnapshot, c: &RunConfigSnapshot) -> Vec<RunDi
         diffs.push(RunDifference::new("Page-size mix", b.memory.page_mix.describe(), c.memory.page_mix.describe(), false));
     }
 
-    if b.memory.spec != c.memory.spec {
+    // Older results spelled the TM5 shortcut "2048MB" and whole GiB as "2.000GiB". Compare the size each spelling can reproduce.
+    let same_memory_spec = |left: &str, right: &str| {
+        use crate::memory::allocation_strategy::AllocationMode;
+        matches!((AllocationMode::parse(left), AllocationMode::parse(right)), (Ok(a), Ok(b)) if a.describe_spec() == b.describe_spec())
+    };
+    if b.memory.spec != c.memory.spec && !same_memory_spec(&b.memory.spec, &c.memory.spec) {
         diffs.push(RunDifference::new("Memory spec", &b.memory.spec, &c.memory.spec, false));
     }
 
@@ -1637,6 +1642,19 @@ mod tests {
         let b = config_with(3.0, 8);
         assert!(compare_config(&a, &b).is_empty());
         assert!(render_differences(&[]).is_empty());
+    }
+
+    #[test]
+    fn memory_spec_comparison_accepts_equivalent_historical_spellings() {
+        let mut a = config_with(3.0, 8);
+        let mut b = config_with(3.0, 8);
+        b.memory.spec = "2GiB-from-available".into();
+        for (old, differs) in
+            [("2048MB", false), ("2.000GiB-from-available", false), ("2048MB-from-available", true), ("2GiB-target", true)]
+        {
+            a.memory.spec = old.into();
+            assert_eq!(compare_config(&a, &b).iter().any(|d| d.field == "Memory spec"), differs, "{old}");
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@
 /// ```text
 /// memory=20%-from-available    # Reserve 20% from currently available (DEFAULT behavior)
 /// memory=4GiB-from-available   # Reserve 4 GiB from currently available
-/// memory=2048MB                # TM5 format: Reserve 2048MB from available
+/// memory=2048MB                # TM5 shorthand: reserve 2048 MiB from available
 /// memory=15%                   # Shorthand: Reserve 15% from available
 /// ```
 ///
@@ -211,16 +211,24 @@ impl ReserveAmount {
     /// request is reconstructable (TODO #67).
     pub fn describe_spec(&self) -> String {
         match self {
-            // GiB with 3 decimals: a byte count from `parse` is always a clean GiB/MiB value, and 3 decimals round-trips MiB-granular specs
-            // (e.g. 2048MB -> "1.953GiB") without printing 10 digits of noise.
-            ReserveAmount::Bytes(bytes) => format!("{:.3}GiB", bytes_to_gib_f64(*bytes)),
+            ReserveAmount::Bytes(bytes) => {
+                // A suffixed input goes through f64. Raw integer bytes also replay exactly above f64's consecutive-integer range.
+                if (1..=1 << 53).contains(bytes) {
+                    for (unit, suffix) in [(BYTES_PER_GIB, "GiB"), (BYTES_PER_MIB, "MiB"), (1_000_000_000, "GB"), (1_000_000, "MB")] {
+                        if bytes.is_multiple_of(unit) {
+                            return format!("{}{suffix}", bytes / unit);
+                        }
+                    }
+                }
+                bytes.to_string()
+            }
             ReserveAmount::Percentage(pct) => format!("{}%", pct),
         }
     }
 }
 
 impl AllocationMode {
-    /// Canonical spec text for the `memory=` value (`"20%-from-available"`, `"8.000GiB-target"`).
+    /// Canonical spec text for the `memory=` value (`"20%-from-available"`, `"8GiB-target"`).
     pub fn describe_spec(&self) -> String {
         match self {
             AllocationMode::ReserveFromAvailable { reserve } => {
@@ -232,7 +240,9 @@ impl AllocationMode {
             AllocationMode::AllocateTarget { target } => {
                 format!("{}-target", target.describe_spec())
             }
-            AllocationMode::LegacyTM5 { reserve_mb } => format!("{}MB", reserve_mb),
+            AllocationMode::LegacyTM5 { reserve_mb } => {
+                format!("{}-from-available", ReserveAmount::Bytes(u64::from(*reserve_mb) * BYTES_PER_MIB).describe_spec())
+            }
         }
     }
 
@@ -617,6 +627,25 @@ mod tests {
             AllocationMode::parse("20%"),
             Ok(AllocationMode::ReserveFromAvailable { reserve: ReserveAmount::Percentage(20.0) })
         ));
+    }
+
+    #[test]
+    fn saved_memory_requests_replay_in_exact_bytes() {
+        for (input, saved) in [
+            ("2048MB", "2GiB-from-available"),
+            ("2048MIB", "2GiB-from-available"),
+            ("2048mib", "2GiB-from-available"),
+            ("2048MiB", "2GiB-from-available"),
+            ("2048MB-from-available", "2048MB-from-available"),
+            ("1000mb-TARGET", "1GB-target"),
+            ("1.5MiB-from-total", "1572864-from-total"),
+            ("0-target", "0-target"),
+            ("18446744073709551615-target", "18446744073709551615-target"),
+        ] {
+            let spec = AllocationMode::parse(input).unwrap().describe_spec();
+            assert_eq!(spec, saved, "{input}");
+            assert_eq!(AllocationMode::parse(&spec).unwrap().describe_spec(), spec);
+        }
     }
 
     fn mem_info_55_25_gib_available() -> SystemMemoryInfo {

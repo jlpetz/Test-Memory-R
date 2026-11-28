@@ -174,6 +174,12 @@ The Memory report's 4 KB column says which kind a run took.
 
   `tmr --help` explains every setting.
 
+  Memory units are case-insensitive. `MiB` is 1,048,576 bytes and `MB` is 1,000,000 bytes.
+  The historical bare `memory=2048MB` reserves 2 GiB, as does `memory=2048MiB`. With an explicit
+  suffix, `memory=2048MB-from-available` reserves 2,048,000,000 bytes. A TM5 file’s `Reserved
+  Memory for Windows (Mb)` and native JSON’s `max_available` field `reserve_mb` both count MiB.
+  Results record the interpreted request exactly, before the per-thread allocation is rounded.
+
 ## Reading a result
 
 The console and window report the same three error sources:
@@ -270,8 +276,8 @@ settings. There are deliberate differences:
 - **Memory coverage.** Every imported test covers the full allocation. TM5's Testing Window
   sizes chunks; it does not limit the amount of memory the test covers in TMR.
 - **Rounding.** Each thread's share rounds down to the config's Lock Memory Granularity (at
-  least 16 MB, in steps of 16 MB), as TM5 does, so the config's Reserved Memory for Windows is
-  kept. TMR's own plans round up to whole GB, which can take part of the reserve. `blkround=` and
+  least 16 MiB, in steps of 16 MiB), as TM5 does, so the config's Reserved Memory for Windows is
+  kept. TMR's own plans round up to whole GiB, which can take part of the reserve. `blkround=` and
   `blkroundtarget=` override either.
 - **2 MB pages** are asked for 64 MB at a time (TMR's own plans: 128 MB), so when they run short
   the threads end closer together. TM5 has no such setting; `largechunk=` overrides it.
