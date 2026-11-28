@@ -56,8 +56,7 @@ The setting matters for the window, which has no wrapper, and gives both one way
   heartbeat catches a freeze or a reboot.
 - **How it runs.** Started directly (CreateProcess) with its arguments, not through a shell unless the user names one; with a
   timeout (say 60 s) so a stuck command can't hold TMR open; with TMR's own token, nothing more.
-- **Privacy.** The README says TMR makes no network connections. TMR still makes none; a command the user sets can. The Privacy
-  section would say so in a line.
+- **Privacy.** A user-selected command could send run information. Describe that separately from the window’s optional GitHub release check in the README.
 
 ## Next
 

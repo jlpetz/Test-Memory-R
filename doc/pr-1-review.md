@@ -20,7 +20,7 @@ and the GUI adaptations are on the local `feat/native-gui-demo` branch at `923f2
 
 | Commit | Remaining scope |
 |---|---|
-| 6 · `bc320fc` | Eight decisions below. |
+| 6 · `bc320fc` | Items 1–4 await the owner’s A/B on `feat/gui-language-and-updates`. Items 5–8 have an implementation for that comparison. |
 
 ## Commit 1 checklist
 
@@ -65,3 +65,14 @@ the CPU and Free gauges, and the Demo menu. [Original diff](https://github.com/j
 
 The fork's translated Compare labels and preset labels, themed icons and guide edits belong with their respective items. Its external
 sensor refresh and setup instructions are tracked in [TODO 122](todo/122-timings-and-temperatures.md).
+
+### Owner’s A/B build
+
+Compare the existing native Demo with `feat/gui-language-and-updates`. In B, Files / Tools / App stay inside the flyout,
+active time sits beside the badge, Settings switches have accessible names, and the smaller About retains selectable build details.
+Try both at minimum width, with the demo showing a failed step. App → Settings selects one of six languages for the window.
+Both frontends use the same catalogue. The language expansion is [TODO 138](todo/138-languages.md).
+
+Startup and manual release checks use GitHub’s redirect headers with a bounded wait. Settings also opens the release page.
+Unfinished-session evidence comes from the existing transcript and any matching saved result. A clean close suppresses the notice,
+`record=off` keeps no trace of the run, and the previous observation leaves an explicit `--start` free to proceed.

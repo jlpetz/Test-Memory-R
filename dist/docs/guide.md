@@ -149,11 +149,11 @@ The Memory report's 4 KB column says which kind a run took.
   run as administrator, one for each Windows account): the chart shown or hidden, the theme,
   whether a run starts as it opens (`tmr --gui --start` does that once), whether serial numbers are kept, the last run's
   parameters, its colours, and its size and place on the screen as it closed, maximized or not
-  (it opens there again only if that is still on a screen). Settings, in its `•••` menu, sets the
+  (it opens there again only if that is still on a screen). **Menu → App → Settings** sets the
   theme, header gauges, starting on open and the serial numbers, and, run as administrator, whether it asks
   before testing. The line above the box, the header's last, says
   before a run what cache calibration it finds; the first run on a machine measures one before its
-  tests (about 2 minutes), or Calibrate the caches and the seal, in the same menu, measures it
+  tests (about 2 minutes), or **Menu → Tools → Calibrate** measures it
   now, with the seal's fastest width. The menu saves a first calibration automatically. For an existing
   cache or seal calibration, choose **Keep existing** or **Replace** for that measurement. **Stop**
   ends calibration at its next checkpoint. The Log tab shows which completed measurements were saved.
@@ -166,7 +166,7 @@ The Memory report's 4 KB column says which kind a run took.
   The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
-- **Try the window with sample data** from **••• → Demo**, or launch `tmr --gui --demo`. Three steps
+- **Try the window with sample data** from **Menu → Tools → Demo**, or launch `tmr --gui --demo`. Three steps
   replay in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds. The chart, step
   reports, errors, log and final summary use simulated observations. **Exit demo** restores your
   previous run or setup. A demo allocates no test memory and creates no run log or results file.
@@ -207,6 +207,44 @@ The Memory report's 4 KB column says which kind a run took.
   suffix, `memory=2048MB-from-available` reserves 2,048,000,000 bytes. A TM5 file’s `Reserved
   Memory for Windows (Mb)` and native JSON’s `max_available` field `reserve_mb` both count MiB.
   Results record the interpreted request exactly, before the per-thread allocation is rounded.
+
+### Display language
+
+Choose **Menu → App → Settings → Language** to change the window immediately. For a single
+window or console invocation, use `--language=es`, `--language=Spanish` or `--language=6`.
+The window remembers a choice made in Settings. The console defaults to English.
+
+| ID | Code | Display language |
+|---|---|---|
+| 1 | `en` | English |
+| 2 | `it` | Italiano |
+| 3 | `ru` | Русский |
+| 4 | `zh` | 中文 (Simplified Chinese) |
+| 5 | `ja` | 日本語 |
+| 6 | `es` | Español |
+
+The selector covers window navigation, the main controls and settings, and the console's quick
+help, live progress and final verdict. Detailed engine reports, diagnostic messages and the
+full command reference currently use English. Config keys, test names, result files and exit
+codes have the same meaning in every language. Try `tmr --language=es --help`.
+
+### Release checks and interrupted runs
+
+The window checks once at startup by default. Its title shows **Checking version…**, then
+**Up to date**, **Update available** with the release number, or **Offline** if it could not
+establish the latest version. A development build ahead of the published version is up to date.
+In **Menu → App → Settings** you can disable the startup check, check manually, or open the
+latest release in your browser. `tmr --gui --no-update-check` skips the automatic check for one
+launch. The background request has a four-second network timeout and a five-second process
+deadline. A check downloads and installs no updates.
+
+If a recorded window session ends abruptly, the next window can show the last available log entry
+and buttons for its log and matching results. The log includes completed-step progress and
+diagnostics. The live ticker is screen-only, so the observation may predate the reset. Recovery
+checks up to 32 recent TMR log names in this home and recognizes logs written with this feature.
+A normal window close or completed session does not raise the notice. **Dismiss** acknowledges
+the entry. The notice holds a saved **Start on open** preference so you can inspect the evidence.
+Press **Start** when ready. An explicit `--start` takes effect immediately. Demo and `record=off` create no recovery file.
 
 ## Reading a result
 
@@ -481,7 +519,7 @@ or earlier have them: it kept them by default. A file that left them out has
 `(left out: --serials keeps it)` for its `machine_id` and `memory_id`.
 
 To share a run's files, `tmr --sanitize <results file or log>` (in the window, Sanitize a results
-file and its log, in the `•••` menu) writes copies of both beside them, `<name>.sanitized.json` and
+file and its log, in **Menu → Tools**) writes copies of both beside them, `<name>.sanitized.json` and
 `<name>.sanitized.log`, without the serials, the UUID and the fingerprints, nor your user folder and
 OneDrive organisation in paths, the PC in a share's path (`\\PC\share`), the Windows account and PC
 names, or SIDs: each is `<removed>`. Either file names the pair, by its path or its name in
