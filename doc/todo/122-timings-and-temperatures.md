@@ -45,6 +45,19 @@ decisions). Tools that ship a signed driver read it already; TMR takes it from t
 - Read from its app's web server (its options; port 8085 by default): `/data.json` (the sensor tree), `/metrics` (Prometheus),
   `/Sensor?action=Get&id=...`. It has an optional login; set it to listen on this PC only.
 
+## Contributor code to review first
+
+Before implementing the reader or results changes, review PrimeBuild-pc's code in TMR PR 1 in this order. Item 14 of the first
+commit was deferred here. The aim is to reuse or adapt what fits the plan below.
+
+1. Read `crates/tmr-gui/src/readings.rs` for the original window display from an existing ZenTimings snapshot and LibreHardwareMonitor's
+   local endpoint. [First commit, `daa18c2`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295)
+2. Follow the reader into `src/external.rs` and `src/results.rs` for the optional saved reading and the comparison of primary timings.
+   [Second commit, `4b89f94`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/4b89f9495c4ab7fd5934bf856b42466051e66998)
+3. Review the later `src/external.rs` changes and tests for snapshot freshness, DIMM selection, and limits on response size and time.
+   The companion download and launch proposal has its own PR review decision.
+   [Fifth commit, `35f6816`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/35f6816f1fcc782a2d4b0b6e7701da45f8522c38)
+
 ## The plan
 
 1. **Timings into the results.** At the run's start, TMR reads ZenTimings' live snapshot: a setting naming the file, else ZenTimings'

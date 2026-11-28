@@ -61,6 +61,10 @@ The setting matters for the window, which has no wrapper, and gives both one way
 
 ## Next
 
-The owner's calls on the open questions, then the build: the settings (the command, the sounds) and the command's variables,
-the first-error event from the monitor, the log line, the window's fields, and the docs (the guide's "Reading a result", the
-README's Privacy).
+Before implementing notifications, review PrimeBuild-pc's sound code, deferred here as item 13 of TMR PR 1's first commit. In
+`crates/tmr-gui/src/window.rs`, the first transition to an error and the end of a run play Windows system sounds. `settings.rs`
+holds the opt-in `notify` setting. Check which event and playback code can serve both frontends, and how the end sound handles
+pass, failure and interruption. [Original sound patch, `daa18c2`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295)
+
+Then settle the owner's open questions and build the settings, the command's variables, the monitor's first-error event, the log
+line, the window's fields, and the docs (the guide's "Reading a result" and the README's Privacy section).
