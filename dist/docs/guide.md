@@ -390,6 +390,10 @@ In its home:
 | `logs\` | one `TMR_<date>_<time>.log` a run, the same name as its results file |
 | `settings\` | `tmr-cfg.json`, what TMR's calibrations (`tmr --calibrate-all`) measured, and of which system (`tmr --show-calibration` shows it, and whether it is this machine's); `window.json`, the window's settings |
 
+Calibration saves preserve custom and newer-version fields in `tmr-cfg.json`, including nested
+fields. A tag on an individual DIMM or SIMD width follows that entry across a reorder. Replacing
+or removing the entry also removes its tags.
+
 TMR writes each file in `settings\` whole: a crash or a power cut while it saves leaves the last
 save as it was. After each save it writes a copy of that save beside it, `tmr-cfg.json.bak` and
 `window.json.bak`. If a file is damaged all the same (edited by hand and broken, say), TMR uses its

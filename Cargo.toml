@@ -71,7 +71,7 @@ windows = { version = "0.62", features = [
 num_cpus = "1.17"
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["arbitrary_precision"] } # Preserve numbers in unknown settings fields across a save.
 chrono = { version = "0.4", features = ["serde"] }  # For timestamp handling
 raw-cpuid = "11.6"
 globset = "0.4"

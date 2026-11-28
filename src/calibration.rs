@@ -212,6 +212,7 @@ pub struct CalibrationResults {
     /// CPU signature for validation
     pub cpu_signature: CpuSignature,
     /// Results for each tier
+    #[serde(deserialize_with = "read_tiers")]
     pub tiers: HashMap<CacheTier, TierCalibrationResult>,
     /// Total calibration time in milliseconds (runtime only, not persisted to config)
     #[serde(skip)]
@@ -222,6 +223,29 @@ pub struct CalibrationResults {
     /// The tiers with other threads running (TODO 22, anchors B and C); none in a calibration measured before them
     #[serde(default)]
     pub shared: Option<SharedReach>,
+}
+
+// Tier names are JSON property names here. A future tier can have its own measurement format. The settings writer carries its raw JSON.
+fn read_tiers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<HashMap<CacheTier, TierCalibrationResult>, D::Error> {
+    struct Tiers;
+    impl<'de> serde::de::Visitor<'de> for Tiers {
+        type Value = HashMap<CacheTier, TierCalibrationResult>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object of cache tiers")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut tiers = HashMap::new();
+            while let Some(name) = entries.next_key::<String>()? {
+                if let Ok(tier) = CacheTier::deserialize(serde::de::value::StrDeserializer::<A::Error>::new(&name)) {
+                    tiers.insert(tier, entries.next_value()?);
+                } else {
+                    entries.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(tiers)
+        }
+    }
+    deserializer.deserialize_map(Tiers)
 }
 
 fn default_page_size() -> String {

@@ -2,8 +2,8 @@
 //!
 //! Persistent configuration file (`tmr-cfg.json`) stored in the `settings\` folder of TMR's home (`settings_file.rs`, `home.rs`).
 //! Holds machine identity and calibration results; the window's settings are window.json's (tmr-gui's `settings.rs`).
-//! All fields are optional: missing fields use defaults. Unknown fields are read past and not kept: `AppConfig` has no catch-all, so the
-//! next save drops them.
+//! Missing fields use defaults. A settings save keeps unknown properties on objects that still exist, including individual DIMMs and
+//! seal widths. They stay in this file, separate from the typed identity and calibration data used elsewhere.
 //!
 //! Written whole (`atomic_file`), as a crash while it was written left half of one (forum feedback, 2026-11-23), and each save then
 //! as its last good copy, `tmr-cfg.json.bak` (`settings_file::save`). One that is there but isn't a config, or can't be read, is the
@@ -15,6 +15,9 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+mod extra_fields;
 
 use crate::cache::SystemInfo;
 use crate::calibration::{CalibrationResults, SealCalibration};
@@ -206,6 +209,9 @@ pub struct AppConfig {
     /// of (`valid_seal_calibration`); the identity above is the cache calibrations'
     #[serde(default)]
     pub seal_calibration: Option<SealCalibration>,
+    /// The file actually read (possibly its backup) and the fields this version understood before the update.
+    #[serde(skip)]
+    pub(crate) original: Option<Box<(Value, Value)>>,
     // What the window keeps between sessions (its last parameters, the chart shown or not, starting on open, its size) is window.json's
     // (tmr-gui's settings.rs, TODO 109), not this file's: this one is the engine's record of the machine (TODO 7, the owner, 2026-11-04)
 }
@@ -351,10 +357,27 @@ impl AppConfig {
     /// config, rather than unread.
     fn parse(path: &Path) -> Result<Option<Self>, ReadError> {
         match crate::home::read_settings(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| ReadError::NotAConfig(e.to_string())),
+            Ok(bytes) => Self::from_settings(&bytes).map(Some).map_err(|e| ReadError::NotAConfig(e.to_string())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(ReadError::Unread(e.to_string())),
         }
+    }
+
+    fn from_settings(bytes: &[u8]) -> serde_json::Result<Self> {
+        // Parse as the typed config first so a bad value or duplicate known property receives the usual error.
+        let mut config: Self = serde_json::from_slice(bytes)?;
+        config.original = Some(Box::new((serde_json::from_slice(bytes)?, serde_json::to_value(&config)?)));
+        Ok(config)
+    }
+
+    fn settings_json(&self) -> serde_json::Result<String> {
+        if let Some(original) = self.original.as_deref() {
+            let mut updated = serde_json::to_value(self)?;
+            if extra_fields::restore(&original.0, &original.1, &mut updated, "") {
+                return serde_json::to_string_pretty(&updated);
+            }
+        }
+        serde_json::to_string_pretty(self)
     }
 
     /// Saves the config, pretty-printed, whole, then as its last good copy (`settings_file::save`, which makes `settings\` first). The
@@ -368,7 +391,7 @@ impl AppConfig {
             Ok(_) => {}
         }
 
-        let json = serde_json::to_string_pretty(self).map_err(|e| format!("Failed to serialize config: {}", e))?;
+        let json = self.settings_json().map_err(|e| format!("Failed to serialize config: {}", e))?;
         settings_file::save(path, json.as_bytes())?;
 
         log::info!("Saved app config to {}", path.display());
@@ -506,13 +529,58 @@ mod tests {
         assert_eq!(loaded.machine_id.as_deref(), Some("abc123"));
     }
 
-    /// An unknown field is read past, and not kept: the next save drops it (the module's doc)
+    /// A calibration's locked read/modify/save keeps extensions with the surviving measurements, including after recovery from the backup.
     #[test]
-    fn unknown_fields_are_read_past_and_dropped() {
-        let json = r#"{"machine_id": "test", "some_future_field": 42}"#;
-        let config: AppConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(config.machine_id.as_deref(), Some("test"));
-        assert!(!serde_json::to_string(&config).unwrap().contains("some_future_field"));
+    fn settings_updates_preserve_unknown_fields_at_their_own_objects() {
+        use serde_json::json;
+        let dir = crate::results::TempDir::new("settings-extensions");
+        let path = PathBuf::from(dir.file("tmr-cfg.json"));
+        let dimm = |slot: &str| MemoryModule { slot: slot.into(), ..MemoryModule::default() };
+        let mut source = serde_json::to_value(AppConfig {
+            machine_identity: Some(MachineIdentity::default()),
+            memory_modules: Some(vec![dimm("A"), dimm("B")]),
+            seal_calibration: Some(test_seal_calibration(256)),
+            ..Default::default()
+        })
+        .unwrap();
+        source["custom"] = json!({"owner.tags": [null, "baseline"]});
+        let large_counter = "1844674407370955161701";
+        source["custom"]["counter"] = serde_json::from_str(large_counter).unwrap();
+        source["calibration"] = json!({
+            "timestamp": "2026-01-01T00:00:00Z", "cpu_signature": {"vendor":"test","brand":"test","l1d_size":1,"l2_size":2,"l3_size":3},
+            "tiers": {"FutureTier": {"probe": [1,2]}}
+        });
+        source["machine_identity"]["future"] = json!(17);
+        source["memory_modules"][0]["tag"] = json!("A");
+        source["memory_modules"][1]["tag"] = json!("B");
+        source["seal_calibration"]["fingerprint"]["extra"] = json!(true);
+        source["seal_calibration"]["widths"][0]["probe"] = json!("128");
+        source["seal_calibration"]["widths"][1]["probe"] = json!("256");
+        let backup = settings_file::backup_of(&path);
+        std::fs::write(&backup, serde_json::to_vec(&source).unwrap()).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        AppConfig::update(&path, |c| {
+            c.machine_id = Some("new".into());
+            c.machine_identity = None;
+            c.memory_modules = Some(vec![dimm("B"), dimm("C")]);
+            let widths = &mut c.seal_calibration.as_mut().unwrap().widths;
+            widths.reverse();
+            widths[0].ms += 2.0;
+        })
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["custom"], source["custom"]);
+        assert_eq!(saved["custom"]["counter"].to_string(), large_counter);
+        assert_eq!(saved["calibration"]["tiers"], source["calibration"]["tiers"]);
+        assert_eq!(saved["machine_id"], "new");
+        assert!(saved["machine_identity"].is_null());
+        assert_eq!(saved["memory_modules"][0]["tag"], "B");
+        assert!(saved["memory_modules"][1].get("tag").is_none());
+        assert_eq!(saved["seal_calibration"]["fingerprint"]["extra"], true);
+        assert_eq!(saved["seal_calibration"]["widths"][0]["probe"], "256");
+        assert_eq!(saved["seal_calibration"]["widths"][1]["probe"], "128");
+        assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&path).unwrap());
+        assert!(AppConfig::from_settings(br#"{"machine_id":42,"custom":true}"#).is_err());
     }
 
     #[test]
