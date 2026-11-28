@@ -68,9 +68,10 @@ sensor refresh and setup instructions are tracked in [TODO 122](todo/122-timings
 
 ### Owner’s A/B build
 
-Compare the existing native Demo with `feat/gui-language-and-updates`. After the owner's first comparison, B keeps the hamburger
-and opens the original single-level menu. The error count sits below the gauges in both builds. About keeps the 128-pixel logo,
-the revised description and selectable build details. The package author's name has been removed from the description.
+The owner chose B's hamburger with a single-level menu and short labels, and the error count above the CPU and Free gauges.
+About keeps the 128-pixel logo, the revised description and the accessible project link. Both builds show the same selectable
+build fields: version, build profile, commit with a local-changes indicator, and Rust compiler. The owner approved Fluent for
+the shared GUI and CLI translations.
 
 Try both at minimum width, with the demo showing a failed step. B places the runtime beside the badge and shortens the window's
 heading to “TMR” on narrow windows. In Settings, tab to a switch with Narrator on to hear its visible label.

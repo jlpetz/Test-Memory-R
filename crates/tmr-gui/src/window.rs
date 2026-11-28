@@ -1080,7 +1080,7 @@ impl Window {
         }
     }
 
-    /// The title, status and runtime sit above the gauges, error count and info line. System details occupy the right column.
+    /// The error count sits between the status row and the gauges on every tab. System details occupy the right column.
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let info = self.model.info_line();
@@ -1153,8 +1153,8 @@ impl Window {
         let left = Grid::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).row_spacing(2.0).rows([GridLength::Auto; 4]);
         let left = left.children((
             top,
-            self.resource_meters(1, context),
-            Grid::new().grid_row(2).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
+            Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
+            self.resource_meters(2, context),
             TextBlock::new()
                 .text(info.clone())
                 .foreground(brush(p.text_secondary))
