@@ -47,16 +47,22 @@ decisions). Tools that ship a signed driver read it already; TMR takes it from t
 
 ## Contributor code to review first
 
-Before implementing the reader or results changes, review PrimeBuild-pc's code in TMR PR 1 in this order. Item 14 of the first
-commit was deferred here. The aim is to reuse or adapt what fits the plan below.
+Before implementing monitoring, review PrimeBuild-pc's code in TMR PR 1. TODO 122 owns both reading existing sources and deciding
+whether TMR should offer to download and launch companion applications. The reader can ship independently of that decision.
 
 1. Read `crates/tmr-gui/src/readings.rs` for the original window display from an existing ZenTimings snapshot and LibreHardwareMonitor's
    local endpoint. [First commit, `daa18c2`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295)
 2. Follow the reader into `src/external.rs` and `src/results.rs` for the optional saved reading and the comparison of primary timings.
    [Second commit, `4b89f94`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/4b89f9495c4ab7fd5934bf856b42466051e66998)
-3. Review the later `src/external.rs` changes and tests for snapshot freshness, DIMM selection, and limits on response size and time.
-   The companion download and launch proposal has its own PR review decision.
+3. Review `--get-readings`, the window menu, and optional `--launch` in `src/companions.rs`. Consider download and launch alongside
+   the later installation checks before deciding whether to offer either.
+   [Third commit, `97a556e`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/97a556ebdc2fc163c2f755143662acb559953a2b)
+4. Review `src/external.rs` and its tests for freshness, DIMM selection, and limits on response size and time. Review the changes to
+   `src/companions.rs` with the preceding item.
    [Fifth commit, `35f6816`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/35f6816f1fcc782a2d4b0b6e7701da45f8522c38)
+5. Review `sample_if_due` in `crates/tmr-gui/src/window.rs`. It refreshes readings in the background during a run or calibration,
+   every two seconds with data and every fifteen seconds when a source has returned no readings. The guide describes the setup.
+   [Sixth commit, `bc320fc`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/bc320fc1a3dcabfc3dc41812d9942c66e886edf1)
 
 ## The plan
 
