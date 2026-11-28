@@ -5,6 +5,7 @@
 //! | key             | what it is                                                                     | default   |
 //! |-----------------|--------------------------------------------------------------------------------|-----------|
 //! | `chart`         | the throughput chart shows; its ▾ hides it, leaving its title line             | `true`    |
+//! | `meters`        | CPU and available RAM shown as `"both"`, `"text"` or `"gauges"`                 | `both`    |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
 //! | `start_on_open` | the run starts as the window opens, as `--start` does                          | `false`   |
 //! | `keep_serials`  | the DIMMs' serials, the system's UUID and fingerprints in the run's output, log | `false`   |
@@ -17,7 +18,7 @@
 //!
 //! `position` and `maximized` are put back only onto the screens there now: mostly off them, the window opens where Windows puts it
 //! (`placement.rs`). The window writes `chart` as it changes, `parameters` at Start, `size`, `position` and `maximized` as it closes (and
-//! with any other save), and its Settings dialog's (`start_on_open`, `keep_serials`, `theme`) as they change, keeping the rest of the file
+//! with any other save), and its Settings dialog's as they change or once active testing finishes, keeping the rest of the file
 //! (the colours, any notes) as it was, but for `serials`, which windows before `keep_serials` wrote (on, their default), dropped unread.
 //! Keys starting with `_` are notes. A missing file is the defaults; a bad key or value goes in the errors list and keeps its default. A
 //! save is written whole, then as the file's last good copy, `window.json.bak` (`tmr::settings_file::save`), so a PC that goes down
@@ -31,6 +32,22 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::palette::Palettes;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MeterDisplay {
+    #[default]
+    Both,
+    Text,
+    Gauges,
+}
+
+impl MeterDisplay {
+    pub const OPTIONS: [(Self, &str, &str); 3] =
+        [(Self::Both, "both", "Gauges and text"), (Self::Text, "text", "Text only"), (Self::Gauges, "gauges", "Gauges only")];
+    pub fn index(self) -> usize {
+        Self::OPTIONS.iter().position(|&(value, _, _)| value == self).expect("each display mode has a label")
+    }
+}
 
 /// The window's theme: Windows', or always light or dark
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +81,7 @@ impl Theme {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub chart: bool,
+    pub meters: MeterDisplay,
     pub theme: Theme,
     pub start_on_open: bool,
     /// Display state of the protected per-account switch. Only its own toggle writes the switch.
@@ -86,6 +104,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             chart: true,
+            meters: MeterDisplay::Both,
             theme: Theme::System,
             start_on_open: false,
             allow_admin: false,
@@ -195,6 +214,10 @@ impl Settings {
                     Some(chart) => settings.chart = chart,
                     None => problems.push(wrong("true or false")),
                 },
+                "meters" => match MeterDisplay::OPTIONS.iter().find(|(_, name, _)| value.as_str() == Some(name)) {
+                    Some((mode, _, _)) => settings.meters = *mode,
+                    None => problems.push(wrong("both, text or gauges")),
+                },
                 "start_on_open" => match value.as_bool() {
                     Some(start) => settings.start_on_open = start,
                     None => problems.push(wrong("true or false")),
@@ -236,6 +259,7 @@ impl Settings {
     fn text(&self) -> String {
         let mut file = self.file.clone();
         file.insert("chart".to_string(), Value::Bool(self.chart));
+        file.insert("meters".into(), Value::from(MeterDisplay::OPTIONS[self.meters.index()].1));
         file.insert("theme".to_string(), Value::String(self.theme.name().to_string()));
         file.insert("start_on_open".to_string(), Value::Bool(self.start_on_open));
         file.insert("keep_serials".to_string(), Value::Bool(self.keep_serials));
@@ -287,7 +311,7 @@ mod tests {
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
-             \"chart\": true,\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
         )

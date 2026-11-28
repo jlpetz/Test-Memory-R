@@ -11,6 +11,7 @@
 //! button, the dialog's answer, a keystroke in the box, a theme change or a resize. Nothing animates.
 
 mod heatmap;
+mod resources;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -56,6 +57,8 @@ fn icon_path() -> Option<&'static str> {
 
 pub(crate) enum Message {
     Feed(Box<Batch>),
+    LoadSample(tmr::system_load::SystemSampler, tmr::system_load::SystemLoad),
+    Meters(Option<usize>),
     Start,
     Stop,
     /// The parameters box's text, as typed
@@ -150,6 +153,8 @@ impl Feed {
 
 pub(crate) struct Window {
     model: Model,
+    load: tmr::system_load::SystemLoad,
+    settings_pending: bool,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
     tab: Tab,
@@ -390,6 +395,9 @@ impl Window {
             // The run's log file is done with, and the logger's side waits for the next run (TODO 109)
             tmr::logfile::close();
             self.log = Some(feeds.log);
+            if self.settings_pending {
+                self.save_settings();
+            }
         } else {
             listen(feeds, self.model.progress().cloned(), self.priority, context);
         }
@@ -426,10 +434,19 @@ impl Window {
 
     /// Writes `window.json`, or says in the errors list why it couldn't
     fn save_settings(&mut self) {
+        if !self.settings_writable() {
+            self.settings_pending = true;
+            return;
+        }
+        self.settings_pending = false;
         self.keep_placement();
         if let Err(e) = self.settings.save() {
             self.model.errors.push(format!("window.json: {e}"));
         }
+    }
+
+    fn settings_writable(&self) -> bool {
+        self.model.takes_parameters() && !self.model.calibrating()
     }
 
     /// Where the window is now, as `placement.rs` followed it, into the settings, for a save; not followed, they keep what they had
@@ -513,7 +530,9 @@ impl Drop for Window {
             tmr::request_stop();
         }
         self.keep_placement();
-        let _ = self.settings.save();
+        if self.settings_writable() {
+            let _ = self.settings.save();
+        }
     }
 }
 
@@ -543,6 +562,8 @@ impl Component for Window {
         let priority = ThreadPriority::Normal;
         let mut window = Self {
             model,
+            load: Default::default(),
+            settings_pending: false,
             log: None,
             tab: Tab::Run,
             about: false,
@@ -558,6 +579,7 @@ impl Component for Window {
             palettes,
             priority,
         };
+        resources::sample(Default::default(), Duration::ZERO, context);
         if start {
             window.start(context);
         }
@@ -566,6 +588,18 @@ impl Component for Window {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
+            Message::LoadSample(sampler, sample) => {
+                self.load = sample;
+                resources::sample(sampler, Duration::from_secs(3), context);
+            }
+            Message::Meters(index) => {
+                if let Some(&(mode, _, _)) = index.and_then(|i| crate::settings::MeterDisplay::OPTIONS.get(i))
+                    && self.settings.meters != mode
+                {
+                    self.settings.meters = mode;
+                    self.save_settings();
+                }
+            }
             Message::Feed(batch) => self.take(*batch, context),
             // One session a process: the engine's run settings are set once (TODO 29), so another run is another process (Run again)
             Message::Start if self.model.status == Status::Ready && !self.model.calibrating() => {
@@ -883,15 +917,16 @@ impl Window {
             let about = format!("{time_left}\nThe suite's time limit: the cycle running when it is reached finishes");
             counts.push((1, text.grid_column(1).tooltip(about)));
         }
-        let left = Grid::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).row_spacing(2.0).rows([GridLength::Auto; 3]);
+        let left = Grid::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).row_spacing(2.0).rows([GridLength::Auto; 4]);
         let left = left.children((
             top,
-            Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
+            self.resource_meters(1, context),
+            Grid::new().grid_row(2).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
             TextBlock::new()
                 .text(info.clone())
                 .foreground(brush(p.text_secondary))
                 .text_trimming(TextTrimming::CharacterEllipsis)
-                .grid_row(2)
+                .grid_row(3)
                 .tooltip(info),
         ));
         Grid::new()
@@ -1410,6 +1445,7 @@ impl Window {
             tmr::home::elevated(),
             context.callback(Message::AllowAdmin),
             context.callback(Message::Theme),
+            context.callback(Message::Meters),
         ))
     }
 
@@ -1817,6 +1853,7 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
 fn settings_content(
     settings: &crate::settings::Settings, on_start: impl IntoPayloadCallback<bool>, on_serials: impl IntoPayloadCallback<bool>,
     elevated: bool, on_admin: impl IntoPayloadCallback<bool>, on_theme: impl IntoPayloadCallback<Option<usize>>,
+    on_meters: impl IntoPayloadCallback<Option<usize>>,
 ) -> View {
     let row = |words: &str, switch: ToggleSwitch| -> View {
         Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(12.0).children((
@@ -1841,16 +1878,25 @@ fn settings_content(
             .selected_index(settings.theme.index())
             .on_selection_changed(on_theme),
     ));
-    let kept = TextBlock::new().text("Saved in TMR's settings folder as each setting changes").text_wrapping(TextWrapping::Wrap);
+    let meters = StackPanel::new().spacing(4.0).children((
+        TextBlock::new().text("CPU and available memory"),
+        RadioButtons::new()
+            .items_source(crate::settings::MeterDisplay::OPTIONS.map(|(_, _, label)| label))
+            .max_columns(3)
+            .selected_index(settings.meters.index())
+            .on_selection_changed(on_meters),
+    ));
+    let kept =
+        TextBlock::new().text("Window preferences changed during testing are saved when the run ends.").text_wrapping(TextWrapping::Wrap);
     let panel = StackPanel::new().spacing(14.0);
     if elevated {
         let admin = row(
             "Allow administrator runs without asking in this home for my account",
             ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin),
         );
-        panel.children((start, serials, admin, theme, kept))
+        panel.children((start, serials, admin, theme, meters, kept))
     } else {
-        panel.children((start, serials, theme, kept))
+        panel.children((start, serials, theme, meters, kept))
     }
 }
 
@@ -1970,7 +2016,7 @@ mod tests {
     fn the_settings_dialog_opens_and_closes() {
         let mut settings = crate::settings::Settings::default();
         let content = |settings: &crate::settings::Settings| {
-            super::settings_content(settings, |_: bool| {}, |_: bool| {}, true, |_: bool| {}, |_: Option<usize>| {})
+            super::settings_content(settings, |_: bool| {}, |_: bool| {}, true, |_: bool| {}, |_: Option<usize>| {}, |_: Option<usize>| {})
         };
         let mut pump = Pump::new(RecordingRuntime::default());
         pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();

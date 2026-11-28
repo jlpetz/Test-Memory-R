@@ -12,6 +12,7 @@
     "colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default."
   ],
   "chart": true,
+  "meters": "both",
   "theme": "system",
   "start_on_open": false,
   "keep_serials": false,
