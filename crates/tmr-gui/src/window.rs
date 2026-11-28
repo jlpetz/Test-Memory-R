@@ -60,6 +60,7 @@ pub(crate) enum Message {
     MemoryPercent(u8),
     LoadSample(tmr::system_load::SystemSampler, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
+    WordBits(bool),
     Start,
     Stop,
     /// The parameters box's text, as typed
@@ -159,6 +160,7 @@ pub(crate) struct Window {
     load: tmr::system_load::SystemLoad,
     settings_pending: bool,
     config_open: bool,
+    word_bits_open: bool,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
     tab: Tab,
@@ -574,6 +576,7 @@ impl Component for Window {
             load: Default::default(),
             settings_pending: false,
             config_open: false,
+            word_bits_open: false,
             log: None,
             tab: Tab::Run,
             about: false,
@@ -611,6 +614,7 @@ impl Component for Window {
                 self.load = sample;
                 resources::sample(sampler, Duration::from_secs(3), context);
             }
+            Message::WordBits(open) => self.word_bits_open = open,
             Message::Meters(index) => {
                 if let Some(&(mode, _, _)) = index.and_then(|i| crate::settings::MeterDisplay::OPTIONS.get(i))
                     && self.settings.meters != mode
@@ -858,6 +862,7 @@ impl Component for Window {
                 self.about_dialog(context),
                 self.settings_dialog(context),
                 self.sanitized_dialog(context),
+                self.word_bits_dialog(context),
             ))
     }
 }
@@ -1175,7 +1180,7 @@ impl Window {
                     self.position(1),
                     self.chart_card(2, context),
                     self.results(3, context),
-                    self.error_list(4),
+                    self.error_list(4, context),
                 )),
             Tab::Log => self.log_card(row),
             Tab::Plan => section_card(
@@ -1353,7 +1358,7 @@ impl Window {
         card(row, p, header, chart::shapes_chart(series, width, p))
     }
 
-    fn error_list(&self, row: i32) -> View {
+    fn error_list(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let body: View = if self.model.errors.is_empty() {
             TextBlock::new().text("No errors so far").foreground(brush(p.text_secondary)).into()
@@ -1374,15 +1379,18 @@ impl Window {
                     ),
                 )
             });
-            let list = StackPanel::new().keyed_children(entries);
-            let body =
-                if self.model.failing_bits.is_empty() { list } else { StackPanel::new().spacing(6.0).children((self.bit_map(), list)) };
-            ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(body)
+            ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().keyed_children(entries))
         };
         let total = self.model.errors.total();
         let shown = if total > SHOWN as u64 { format!(" · the newest {SHOWN} shown") } else { String::new() };
         let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
-        card(row, p, card_title(format!("Errors · {total}{shown}{dropped}"), p), body)
+        let title = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
+            card_title(format!("Errors · {total}{shown}{dropped}"), p)
+                .vertical_alignment(VerticalAlignment::Center)
+                .text_trimming(TextTrimming::CharacterEllipsis),
+            self.word_bits_button(context),
+        ));
+        card(row, p, title, body)
     }
 
     /// The large-page question, the console's as a dialog, open while the session's thread waits for its answer, in the words of the last
@@ -2018,6 +2026,16 @@ mod tests {
     /// A dialog in a window, open or not, as the window draws its large-page dialog
     fn dialog(open: bool, content: View) -> View {
         Grid::new().children((TextBlock::new().text("the window"), ContentDialog::new().title("t").is_open(open).content(content)))
+    }
+
+    #[test]
+    fn word_bits_dialog_can_receive_its_first_report_while_open() {
+        let bits = serde_json::from_value(serde_json::json!([{"bit": 31, "checks": 4, "words_0to1": 4, "words_1to0": 0}])).unwrap();
+        let mut pump = Pump::new(RecordingRuntime::default());
+        pump.mount_view(dialog(false, TextBlock::new().into())).unwrap();
+        pump.update_view(dialog(true, super::heatmap::bit_details(&Default::default()))).unwrap();
+        pump.update_view(dialog(true, super::heatmap::bit_details(&bits))).unwrap();
+        pump.update_view(dialog(false, TextBlock::new().into())).unwrap();
     }
 
     /// The grant's dialog as a real question gives it, a long name among its candidates

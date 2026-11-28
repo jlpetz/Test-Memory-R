@@ -94,7 +94,13 @@ mod tests {
             demo_event(&mut model, event);
         }
         let mut replay = Replay::default();
-        assert_eq!(std::iter::from_fn(|| advance_frame(&mut replay, &mut model).then_some(())).count(), 120);
+        for _ in 0..79 {
+            assert!(advance_frame(&mut replay, &mut model));
+        }
+        assert!(model.errors.total() >= 4 && model.failing_bits.is_empty());
+        assert!(advance_frame(&mut replay, &mut model)); // The second step publishes the first bit report.
+        assert_eq!(model.failing_bits.brief(), " (bits 31, 47)");
+        assert_eq!(std::iter::from_fn(|| advance_frame(&mut replay, &mut model).then_some(())).count(), 40);
         assert_eq!(model.status, Status::Failed);
         assert_eq!(model.runtime.as_secs(), 60);
         assert_eq!(model.rows.len(), 3);

@@ -165,10 +165,11 @@ The Memory report's 4 KB column says which kind a run took.
   before Start and during a demo. Click the gauges to cycle between gauges and text, text only,
   and gauges only. Settings offers the same choice. Display changes during a test are saved when
   the run finishes. The console's live ticker shows these figures before Runtime.
-- **Read the error tiles** in the Run tab's Errors panel. Positions 0–63 are bits in the 64-bit
-  word TMR checked. A stronger colour means more failed checks reported that bit. Hover for the
-  exact count and how many rescanned words flipped each way. Tiles update as steps and final seal
-  checks finish. WHEA events have their own count.
+- **Read the Word bits strip** beside the Run tab's Errors heading. Each group of eight marks is
+  one byte of the checked 64-bit word, with bit 0 at the left and bit 63 at the right. A brighter
+  mark means more failed checks reported that bit. Click the strip for exact counts and the number
+  of rescanned words that flipped each way. Error messages can arrive during a step. The strip
+  updates when a step or final seal check finishes. WHEA events have their own count.
 - **From a console**, type `tmr plan=stability` for the stability plan, 3 cycles of it: any
   setting starts a run, and `tmr` alone lists every setting and starts nothing. Press Ctrl+C to
   stop a run sooner, and it stops at its next checkpoint and writes its report. In the classic

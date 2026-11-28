@@ -1,51 +1,87 @@
+use tmr::frontend::FailingBits;
+
 use super::*;
 
 impl Window {
-    pub(super) fn bit_map(&self) -> View {
+    /// The Errors heading has room for all 64 marks in a single row even at the window's minimum width.
+    pub(super) fn word_bits_button(&self, context: &ViewContext<Self>) -> View {
         let p = self.palette();
-        let bits = self.model.failing_bits.entries();
-        let peak = bits.iter().map(|b| b.checks).max().unwrap_or(0);
-        let columns: usize = if self.width >= 1080. { 32 } else { 16 };
-        let tiles = (0..64u8).map(|bit| {
-            let entry = bits.iter().find(|b| b.bit == bit);
-            let (checks, up, down) = entry.map_or((0, 0, 0), |b| (b.checks, b.words_0to1, b.words_1to0));
-            // A rescan can reveal a bit absent from the initial check. Give it a visible mark and keep its check count at zero.
-            let fill = if entry.is_none() {
-                p.chart_grid
-            } else {
-                let scale = if peak > 0 { (checks as f64).ln_1p() / (peak as f64).ln_1p() } else { 0.0 };
-                Color::argb((70.0 + 185.0 * scale).round() as u8, p.critical.r, p.critical.g, p.critical.b)
+        let bits = &self.model.failing_bits;
+        let peak = bits.entries().iter().map(|b| b.checks).max().unwrap_or(0);
+        let mut reports = bits.entries().iter().peekable();
+        let marks = (0..64u8).map(|bit| {
+            let colour = match reports.next_if(|b| b.bit == bit) {
+                Some(b) => {
+                    // A rescan-only bit keeps a visible mark even when it has zero failed checks.
+                    let scale = if peak > 0 { (b.checks as f64).ln_1p() / (peak as f64).ln_1p() } else { 0.0 };
+                    Color::argb((70.0 + 185.0 * scale).round() as u8, p.critical.r, p.critical.g, p.critical.b)
+                }
+                None => p.chart_grid,
             };
-            let detail = format!("Word bit {bit}: {checks} failed checks; rescanned words 0→1: {up}, 1→0: {down}.");
-            let tile = StackPanel::new().spacing(1.0).children((
-                TextBlock::new()
-                    .text(bit.to_string())
-                    .font_size(11.0)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .foreground(brush(p.text_primary)),
-                Border::new().height(5.0).corner_radius(2.0).background(brush(fill)),
-            ));
-            (
-                u64::from(bit),
-                Border::new()
-                    .grid_row(i32::from(bit) / columns as i32)
-                    .grid_column(i32::from(bit) % columns as i32)
-                    .automation_name(&detail)
-                    .content(tile)
-                    .tooltip(detail),
-            )
+            let gap = if bit > 0 && bit % 8 == 0 { 3.0 } else { 0.0 };
+            let mark = Border::new().width(4.0).height(10.0).margin(Thickness::new(gap, 0.0, 0.0, 0.0)).background(brush(colour));
+            (u64::from(bit), mark)
         });
-        let grid = Grid::new()
-            .column_spacing(2.0)
-            .row_spacing(2.0)
-            .columns(vec![GridLength::STAR; columns])
-            .rows(vec![GridLength::Auto; 64 / columns])
-            .keyed_children(tiles);
-        StackPanel::new().spacing(2.0).children((
-            TextBlock::new()
-                .text(format!("Failing word bits · brighter = more failed checks · peak {peak}"))
-                .foreground(brush(p.text_secondary)),
-            grid,
-        ))
+        let strip = StackPanel::new().vertical_alignment(VerticalAlignment::Center).orientation(Orientation::Horizontal).spacing(1.0);
+        Button::new()
+            .grid_column(1)
+            .style(ButtonStyle::Subtle)
+            .margin(Thickness::xy(0.0, -4.0))
+            .automation_name(format!("Word bits · {} reported", bits.entries().len()))
+            .on_click(context.callback(|()| Message::WordBits(true)))
+            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
+                legend_text("Word bits", p),
+                strip.keyed_children(marks),
+                legend_text("›", p),
+            )))
+            .tooltip("Bits 0–63, low bit on the left, grouped in eights. Brighter marks mean more failed checks. Click for exact counts.")
     }
+
+    pub(super) fn word_bits_dialog(&self, context: &ViewContext<Self>) -> View {
+        let open = self.word_bits_open
+            && !self.model.large_pages_pending()
+            && self.admin_answer.is_none()
+            && self.calibration_question.is_none()
+            && self.sanitized.is_none()
+            && !self.about
+            && !self.settings_open;
+        let dialog = ContentDialog::new()
+            .title("Failing word bits")
+            .close_button_text("Close")
+            .is_open(open)
+            .on_closed(context.callback(|_: ContentDialogResult| Message::WordBits(false)));
+        if open { dialog.content(bit_details(&self.model.failing_bits)) } else { dialog.content(TextBlock::new()) }
+    }
+}
+
+pub(super) fn bit_details(bits: &FailingBits) -> View {
+    if bits.is_empty() {
+        return TextBlock::new()
+            .text("No word bits reported. Counts update at the end of each test step and after the final seal check.")
+            .text_wrapping(TextWrapping::Wrap)
+            .into();
+    }
+    let row = |cells: [String; 4], weight| {
+        Grid::new()
+            .columns([GridLength::Pixel(40.0), GridLength::Star(1.2), GridLength::STAR, GridLength::STAR])
+            .column_spacing(8.0)
+            .keyed_children(cells.into_iter().enumerate().map(|(index, cell)| {
+                (index as u64, TextBlock::new().grid_column(index as i32).text(cell).font_weight(weight).text_wrapping(TextWrapping::Wrap))
+            }))
+    };
+    let headings = row(["Bit", "Failed checks", "Words 0→1", "Words 1→0"].map(str::to_owned), FontWeight::SEMI_BOLD);
+    let rows = bits.entries().iter().map(|b| {
+        (
+            u64::from(b.bit),
+            row([b.bit.to_string(), b.checks.to_string(), b.words_0to1.to_string(), b.words_1to0.to_string()], FontWeight::NORMAL),
+        )
+    });
+    StackPanel::new().spacing(6.0).children((
+        TextBlock::new().text("Word counts show the direction of each mismatch found on a rescan.").text_wrapping(TextWrapping::Wrap),
+        headings,
+        ScrollViewer::new()
+            .max_height(320.0)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
+    ))
 }
