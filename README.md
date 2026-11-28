@@ -247,9 +247,13 @@ release or earlier, which kept them by default, as anonymous; a file that left t
 `--compare-results` tells two runs' machines apart by the CPU and its cache sizes, the BIOS, and each
 memory module's part number and speed.
 
-**No results, no log.** `record=off` keeps a run from writing a results file or a log file at all; the
-console still shows the run. It doesn't reach the local calibration cache (below); add `calibrate=off`
-too if you want a run to touch no files whatsoever.
+**Live history.** Full and compact runs keep recent progress, error counts, CPU use and available
+memory in two small local files. `live=off` disables those files and keeps the ordinary log and
+results. [Recovery settings and file sizes](dist/docs/guide.md#release-checks-and-interrupted-runs)
+
+**No results, no log.** `record=off` disables the results file, run log and live history. An explicit
+`record=off live=on` keeps just the history. The console still shows the run. `calibrate=off` also
+disables the separate calibration cache update.
 
 **The calibration cache.** TMR keeps a small local file, `settings\tmr-cfg.json` (beside the exe, or
 under `TMR_HOME`; run as administrator, in its own home, `%ProgramFiles%\TMR Admin` by default), with the real system UUID and the real per-DIMM serial and part numbers, so it can

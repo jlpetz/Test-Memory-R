@@ -38,6 +38,8 @@ LogHint = Le righe del log: da Avvia
 Parameters = Parametri, come sulla riga di comando: memory=50% cycles=3 (vuoto: i predefiniti)
 Theme = Tema
 LanguageLabel = Lingua
+LiveSize = Cronologia in tempo reale per file
+LiveHistory = Registra la cronologia in tempo reale
 StartOnOpen = Avvia il run all'apertura, con i parametri dati o quelli dell'ultimo run
 Serials = Conserva numeri di serie dei DIMM, UUID del sistema e impronte della macchina in output, log e risultati (--serials).
 CheckUpdates = Cerca aggiornamenti
@@ -95,7 +97,7 @@ ConfigHelp = Esegui un piano JSON o TM5 .cfg
 MemoryHelp = Usa il 50% della memoria totale
 ResultsHelp = Leggi un risultato salvato
 Reference = Riferimento completo dei comandi (inglese)
-Previous = Esecuzione precedente: ultima riga del log
+Previous = Esecuzione precedente
 NoEnd = La fine non è stata registrata.
 Dismiss = Chiudi
 Yes = Sì

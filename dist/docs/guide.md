@@ -251,13 +251,45 @@ latest release in your browser. `tmr --gui --no-update-check` skips the automati
 launch. The background request has a four-second network timeout and a five-second process
 deadline. A check downloads and installs no updates.
 
-If a recorded window session ends abruptly, the next window can show the last available log entry
-and buttons for its log and matching results. The log includes completed-step progress and
-diagnostics. The live ticker is screen-only, so the observation may predate the reset. Recovery
+If a recorded window session ends abruptly, the next window shows the last available log entry,
+the latest complete live sample if available, and buttons for its log and matching results. Recovery
 checks up to 32 recent TMR log names in this home and recognizes logs written with this feature.
 A normal window close or completed session does not raise the notice. **Dismiss** acknowledges
 the entry. The notice holds a saved **Start on open** preference so you can inspect the evidence.
-Press **Start** when ready. An explicit `--start` takes effect immediately. Demo and `record=off` create no recovery file.
+Press **Start** when ready. An explicit `--start` takes effect immediately. Demo runs in memory.
+
+**Live history.** During a recorded CLI or GUI test suite, TMR samples progress every two seconds.
+Beside the run log are `<run>.live-a.jsonl` and `<run>.live-b.jsonl`. Each line is one JSON object
+with the run ID, sequence number (`seq`), UTC timestamp in Unix milliseconds, cycle, step, work
+and error counts. CPU use and available memory carry the time those counters were actually read.
+Temperature recording is planned. Setup and standalone calibration use the ordinary log.
+
+| Run settings | Run log | Results | Live history |
+|---|---|---|---|
+| `record=full` or `record=compact` | Yes | Yes | On by default |
+| `record=compact live=off` or `record=full live=off` | Yes | Yes | Off |
+| `record=off` | No | No | Off |
+| `record=off live=on` | No | No | On |
+
+**Menu → Settings → Record live history** sets the preference for full and compact runs in both
+frontends. A native plan can set `"live": true` or `false` under `"system"`. A `live=on` or
+`live=off` argument overrides the plan and saved preference. With `record=off`, only an explicit
+`live=on` or `"live": true` enables history. These files include the run ID and `gui` or `cli` in
+their names. After an interrupted history-only GUI run, the window offers the last sample and
+opens the logs folder.
+
+**Menu → Settings → Live history per file** sets the default for both frontends. Its range is
+100–1024 KiB per file, with 128 KiB selected initially (256 KiB total per run). Override it
+for one run with `tmr plan=quick --live-size=256` or enter `--live-size=256` in the window’s
+Run setup. The slider saves when you close Settings and is locked during a real run.
+
+TMR appends to one file at a time. When it fills, the writer switches to the other file and
+requests a background disk sync for the completed file. Sampling and the ticker continue
+independently of the sync. A hard reset can lose recent cached writes. To inspect the lead-up,
+combine complete lines from both files for that run ID and sort by `seq`. Either file can be the
+newer one. Both files stay in the logs folder after a run. Each full file holds at least 50 samples.
+The JSONL files contain the test names from your plan. The **Sanitize** commands process the log
+and results. Review the JSONL files yourself if you choose to share them.
 
 ## Reading a result
 
@@ -487,7 +519,7 @@ In its home:
 |---|---|
 | `configs\` | your configs and any editable demos you generate |
 | `results\` | one `TMR_<date>_<time>.json` a run, saved at the end of setup and as the run goes, so a crash keeps the cycles saved so far |
-| `logs\` | one `TMR_<date>_<time>.log` a run, the same name as its results file |
+| `logs\` | the run’s `TMR_<date>_<time>.log` and its two rotating `.live-a.jsonl` / `.live-b.jsonl` progress files |
 | `settings\` | `tmr-cfg.json`, what TMR's calibrations (`tmr --calibrate-all`) measured, and of which system (`tmr --show-calibration` shows it, and whether it is this machine's); `window.json`, the window's settings |
 
 Calibration saves preserve custom and newer-version fields in `tmr-cfg.json`, including nested

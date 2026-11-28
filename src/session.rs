@@ -127,6 +127,7 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
     // The command line as typed, for the results file (`RunConfigSnapshot::command_line`): `args` gains the defaults the modes below add
     let mut args = command_line.clone();
     let allow_admin = take_admin_flag(&mut args);
+    let live_size = crate::live_history::Size::take(&mut args)?;
 
     // core-priority= first: it decides how the topology is typed, which `--show-topology` and
     // `--debug-topology` print before any other parameter is read (TODO 96)
@@ -718,6 +719,8 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
                 seal_override: seal_override.as_deref(),
                 seal_width_override: seal_width_override.as_deref(),
                 record_override: record_override.as_deref(),
+                live_override: params::has_param(&validated_params, "live").then(|| params::get_bool(&validated_params, "live", true)),
+                live_size,
                 mirror_override,
                 load_levels_override: load_levels_override.as_deref(),
                 load_pairs_override,

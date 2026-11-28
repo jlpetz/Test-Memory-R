@@ -44,7 +44,14 @@ pub fn main(mut args: Vec<String>) -> i32 {
             return RunStatus::NotRun.exit_code();
         }
     };
-    let args = bare_is_help(args);
+    let live_size = match tmr::live_history::Size::take(&mut args) {
+        Ok(size) => size,
+        Err(e) => {
+            crate::console::eprint(&format!("{e}\n"));
+            return RunStatus::NotRun.exit_code();
+        }
+    };
+    let mut args = bare_is_help(args);
     let flags: Vec<_> = args
         .iter()
         .filter(|a| !matches!(a.as_str(), "--allow-admin" | "--quick-test" | "--cache-latency" | "--ram-latency"))
@@ -71,6 +78,9 @@ pub fn main(mut args: Vec<String>) -> i32 {
     let run = tmr::commands::Command::parse(&args).is_none();
     if run {
         warn_if_classic();
+        if let Some(size) = live_size {
+            args.push(format!("--live-size={}", size.kib()));
+        }
     }
 
     let program = args.first().cloned().unwrap_or_default();

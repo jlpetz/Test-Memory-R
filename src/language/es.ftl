@@ -38,6 +38,8 @@ LogHint = Líneas del registro: desde Iniciar
 Parameters = Parámetros, como en la línea de comandos: memory=50% cycles=3 (vacío: los predeterminados)
 Theme = Tema
 LanguageLabel = Idioma
+LiveSize = Historial en vivo por archivo
+LiveHistory = Guardar el historial en vivo
 StartOnOpen = Iniciar la ejecución al abrir la ventana, con los parámetros dados o los de la última
 Serials = Conservar números de serie DIMM, UUID del sistema y huellas del equipo en la salida, el registro y los resultados (--serials).
 CheckUpdates = Buscar actualizaciones
@@ -95,7 +97,7 @@ ConfigHelp = Ejecutar un plan JSON o TM5 .cfg
 MemoryHelp = Usar el 50% de la memoria total
 ResultsHelp = Leer un resultado guardado
 Reference = Referencia completa de comandos (inglés)
-Previous = Ejecución anterior: última entrada del registro
+Previous = Ejecución anterior
 NoEnd = No se registró el final.
 Dismiss = Descartar
 Yes = Sí

@@ -208,6 +208,15 @@ impl ParamRegistry {
             can_override_config: true,
             parser: |v| crate::results::Record::parse(v).map(|_| ParamValue::String(v.to_string())),
         });
+        params.insert("live", ParamDef {
+            key: "live",
+            can_override_config: true,
+            parser: |v| match v.to_ascii_lowercase().as_str() {
+                "on" => Ok(ParamValue::Bool(true)),
+                "off" => Ok(ParamValue::Bool(false)),
+                _ => Err(format!("live '{v}': use on or off")),
+            },
+        });
 
         params.insert("channels", ParamDef {
             key: "channels",

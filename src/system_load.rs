@@ -1,5 +1,6 @@
 //! System-wide CPU busy time and available physical memory for frontend timers.
 use std::cell::OnceCell;
+use std::sync::Mutex;
 
 use windows::Win32::System::Performance::*;
 use windows::core::{PCWSTR, w};
@@ -10,6 +11,9 @@ pub struct SystemLoad {
     /// Available and total physical bytes from the same OS sample.
     pub memory: Option<(u64, u64)>,
 }
+
+// Both frontends already poll these counters. The run recorder takes a copy with the observation's own time.
+static LAST_READING: Mutex<Option<(i64, SystemLoad)>> = Mutex::new(None);
 
 impl SystemLoad {
     pub fn available_percent(self) -> Option<u8> {
@@ -80,12 +84,25 @@ pub struct SystemSampler {
 }
 
 impl SystemSampler {
-    pub fn sample(&mut self) -> SystemLoad {
+    fn read(&mut self) -> SystemLoad {
         self.cpu.get_or_init(CpuQuery::open);
         SystemLoad {
             cpu_percent: self.cpu.get_mut().and_then(Option::as_mut).and_then(CpuQuery::sample),
             memory: crate::runner::memory_status().map(|m| (m.avail_phys, m.total_phys)),
         }
+    }
+
+    pub fn sample(&mut self) -> SystemLoad {
+        let load = self.read();
+        *LAST_READING.lock().unwrap_or_else(|e| e.into_inner()) = Some((chrono::Utc::now().timestamp_millis(), load));
+        load
+    }
+
+    /// GUI samples every three seconds. A redirected CLI may never draw, so the recorder can sample on its own timer.
+    pub(crate) fn history_reading(&mut self) -> (i64, SystemLoad) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let last = *LAST_READING.lock().unwrap_or_else(|e| e.into_inner());
+        last.filter(|(at, _)| (0..=4000).contains(&(now - at))).unwrap_or_else(|| (now, self.read()))
     }
 }
 

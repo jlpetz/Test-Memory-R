@@ -75,6 +75,10 @@ struct GuiFrontend {
 const ANSWER_WAIT: Duration = Duration::from_millis(500);
 
 impl Frontend for GuiFrontend {
+    fn window_close_signal(&self) -> Option<&'static AtomicBool> {
+        Some(&WINDOW_CLOSED_NORMALLY)
+    }
+
     fn event(&self, event: Event) {
         // What the console would show for it, the log file's and the Log tab's (TODO 109): here, on the engine's thread, as the console
         // shows it, so its lines come in the console's order with the log records
@@ -131,6 +135,7 @@ static EXIT_CODE: Mutex<Option<i32>> = Mutex::new(None);
 /// Set when the window has opened, for the wording of its error, and when it has closed, for the large-page question
 static WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
 static WINDOW_CLOSED: AtomicBool = AtomicBool::new(false);
+static WINDOW_CLOSED_NORMALLY: AtomicBool = AtomicBool::new(false);
 
 /// The exe's icon, an .ico file's bytes, from `main`: the title bar's (`window::icon_path`)
 static ICON: OnceLock<&'static [u8]> = OnceLock::new();
@@ -200,7 +205,12 @@ pub fn main(mut args: Vec<String>, icon: &'static [u8]) -> Closed {
         Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
     };
     let _ = ICON.set(icon);
-    let shown = windows_reactor::App::run_component::<window::Window>((args, language));
+    let live_size = match tmr::live_history::Size::take(&mut args) {
+        Ok(value) => value,
+        Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
+    };
+    let shown = windows_reactor::App::run_component::<window::Window>((args, language, live_size));
+    WINDOW_CLOSED_NORMALLY.store(shown.is_ok(), Ordering::Relaxed);
     WINDOW_CLOSED.store(true, Ordering::Relaxed);
     if let Some(worker) = CALIBRATION.lock().unwrap_or_else(PoisonError::into_inner).take() {
         end_session(worker);

@@ -149,6 +149,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "--gui --start", "  ...and start the run as it opens")?;
     cmd(out, "--gui --demo", "Open the interactive demo with simulated test, seal and WHEA errors")?;
     cmd(out, "--language=system", &format!("Windows display language, or choose {}", crate::language::supported_list()))?;
+    cmd(out, "--live-size=128", "Live history per file in KiB (100-1024). Two rotating files per recorded run.")?;
     cmd(out, "--gui --no-update-check", "Skip the automatic release check on this launch")?;
     cmd(out, "--cli", "The console, not the window, as any setting gives; alone, this help")?;
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;
@@ -237,6 +238,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     more(out, "  lines); default: the config's, else 2")?;
     entry(out, "record=compact", "What the run keeps: full (every thread's rows, indented; the default), compact (the erring")?;
     more(out, "  threads' rows only, unindented: long runs), off (no results file, no log file)")?;
+    entry(out, "live=off", "Rolling history only: on or off. Defaults on with full or compact. Use record=off live=on for history alone.")?;
     entry(out, "errors=halt", "Error handling (log/halt/panic)")?;
     entry(out, "errors=halt:100", "  ...or stop the run once it has found 100 errors, about: counted twice a second")?;
     entry(out, "seal=tmr", "Seal: check and reseal around every chunk (tmr, the default; tm5; off)")?;
@@ -1250,7 +1252,7 @@ mod tests {
             // The flag, without what follows it in a sentence (`--calibrate-seal's`)
             let flag = word.split(|c: char| !(c.is_ascii_lowercase() || c == '-')).next().unwrap_or_default();
             assert!(
-                flags.contains(&flag) || (flag == "--language" && word.starts_with("--language=")),
+                flags.contains(&flag) || matches!(word.split_once('='), Some(("--language" | "--live-size", _))),
                 "--help names {flag}, which no session takes"
             );
         }

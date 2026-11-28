@@ -107,6 +107,8 @@ pub struct TestRunOverrides<'a> {
     pub seal_override: Option<&'a str>,
     /// What the run records (`record=full|compact|off`, TODO 105)
     pub record_override: Option<&'a str>,
+    pub live_override: Option<bool>,
+    pub live_size: Option<crate::live_history::Size>,
     pub seal_width_override: Option<&'a str>,
     /// Override every mirror test's mode (`mirror=`).
     pub mirror_override: Option<crate::config::MirrorMode>,
@@ -882,6 +884,8 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
         seal_override: _,
         seal_width_override: _,
         record_override,
+        live_override,
+        live_size,
         mirror_override,
         load_levels_override,
         load_pairs_override,
@@ -1389,6 +1393,13 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     let time_limit = suite_timing.global_duration_secs.map(|secs| Duration::from_secs(secs.into()));
     let suite_start = Instant::now();
     progress.begin_suite(suite_start, cycle_limit, time_limit, tests_per_cycle, seal_settings.on, thread_pool.live_progress());
+    let history = crate::live_history::Recorder::start(
+        record,
+        live_override.or(config.and_then(|c| c.system.live)),
+        live_size,
+        &progress,
+        fe.window_close_signal(),
+    );
 
     // The native patterns' seed and transfer width, once: with the seed (and the same layout) a run writes the same bytes again
     let (seed, beat, beat_source) = (crate::pattern::run_seed(), crate::pattern::transfer_beat(), crate::pattern::transfer_source());
@@ -1446,6 +1457,9 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
 
     // Signal completion to the monitor thread
     progress.finish();
+    if let Some(history) = history {
+        history.finish();
+    }
 
     // Wait for the monitor thread to finish
     if let Err(e) = monitor_handle.join() {

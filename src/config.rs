@@ -108,6 +108,9 @@ pub struct SystemConfig {
     /// What the run records (`record=`, TODO 105): `"full"` (the default), `"compact"` or `"off"`
     #[serde(default)]
     pub record: Option<String>,
+    /// Enable rolling history for a recorded suite. When absent, use the saved application preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
     /// The seal kernels' SIMD width: `"auto"` (this machine's `--calibrate-seal` width, else the seal's rule, 256 with AVX2), `"128"`,
     /// `"256"`, `"512"`; unset, `width`'s when that is set, else `"auto"`.
     #[serde(default)]
@@ -1598,6 +1601,7 @@ impl ModernConfig {
                 channels: 2,
                 seal: None,
                 record: None,
+                live: None,
                 seal_width: None,
                 width: None,
                 thread_priority: None,
@@ -1746,6 +1750,7 @@ impl ModernConfig {
                 channels: 2,
                 seal: None,
                 record: None,
+                live: None,
                 seal_width: None,
                 width: None,
                 thread_priority: None,
@@ -2608,6 +2613,7 @@ impl LegacyConfig {
                 channels: self.memory_setup.channels,
                 seal: Some(if sealed { "tmr" } else { "off" }.to_string()),
                 record: None,
+                live: None,
                 seal_width: None,
                 width: None,
                 thread_priority: None,

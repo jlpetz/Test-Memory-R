@@ -82,6 +82,8 @@ phrases! {
     Parameters,
     Theme,
     LanguageLabel,
+    LiveSize,
+    LiveHistory,
     StartOnOpen,
     Serials,
     CheckUpdates,

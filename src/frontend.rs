@@ -70,6 +70,10 @@ pub trait Frontend: Send + Sync {
     fn tick(&self, _progress: &ProgressTracker) {}
     /// The suite is over: the monitor thread's last call.
     fn ticks_done(&self, _progress: &ProgressTracker) {}
+    /// A window can close before its engine finishes stopping. Its live history can record an orderly close during that interval.
+    fn window_close_signal(&self) -> Option<&'static std::sync::atomic::AtomicBool> {
+        None
+    }
     /// This sign-in lacks the right large pages need, the run's maxpage= allows them, and the user decides (`Setup::LargePageCheck` came
     /// first). `question` says why: the security policy gives it already and a new sign-in brings it (`SignIn`); TMR, run as
     /// administrator, can grant it, and asks to whom (`Grant`, a broad pick asked again, No the default); or it can't
