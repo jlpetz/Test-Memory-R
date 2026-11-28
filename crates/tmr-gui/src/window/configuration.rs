@@ -125,12 +125,11 @@ impl Window {
         }
         let args = args_of(&self.model.args);
         let takes = self.can_edit();
-        let menu = |key: &'static str, label: String, choices: &[&str]| -> View {
+        // Reactor keeps an open flyout across a redraw when its callback identity is stable.
+        // A captureless mapper at each call site keeps that identity while the resource meters refresh.
+        let menu = |label: String, choices: &[&str], callback: Callback<String>| -> View {
             let entries = std::iter::once(&INHERIT).chain(choices).enumerate().map(|(i, v)| MenuItem::item(i, *v));
-            Button::new()
-                .is_enabled(takes)
-                .content(format!("{label} ▾"))
-                .menu(Menu::new(entries, context.callback(move |v| Message::Preset(key, v))))
+            Button::new().is_enabled(takes).content(format!("{label} ▾")).menu(Menu::new(entries, callback))
         };
         let plan_name = setting(&args, "plan").unwrap_or_else(|| {
             if setting(&args, "config").is_some() {
@@ -141,17 +140,21 @@ impl Window {
                 "default"
             }
         });
-        let preset = |key, label, values: &[&str]| menu(key, format!("{label}: {}", setting(&args, key).unwrap_or("default")), values);
+        let preset = |key, label| format!("{label}: {}", setting(&args, key).unwrap_or("default"));
         let primary = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
-            menu("plan", format!("Plan: {plan_name}"), &tmr::frontend::plan_names().collect::<Vec<_>>()),
+            menu(
+                format!("Plan: {plan_name}"),
+                &tmr::frontend::plan_names().collect::<Vec<_>>(),
+                context.callback(|v| Message::Preset("plan", v)),
+            ),
             Button::new().is_enabled(takes).on_click(context.callback(|()| Message::LoadConfig)).content("Load config…"),
-            preset("cycles", "Cycles", &["1", "3", "5", "10"]),
-            preset("errors", "Errors", &["log", "halt", "halt:10", "halt:100"]),
+            menu(preset("cycles", "Cycles"), &["1", "3", "5", "10"], context.callback(|v| Message::Preset("cycles", v))),
+            menu(preset("errors", "Errors"), &["log", "halt", "halt:10", "halt:100"], context.callback(|v| Message::Preset("errors", v))),
         ));
         let pct = percentage(&args);
         let memory = pct
             .map_or_else(|| format!("Memory: {}", setting(&args, "memory").unwrap_or("run default")), |(mode, n)| format!("{mode}: {n}%"));
-        let label = menu("memory", memory, &[RESERVE, TARGET]);
+        let label = menu(memory, &[RESERVE, TARGET], context.callback(|v| Message::Preset("memory", v)));
         let mut items = vec![(0u64, label)];
         if let Some((mode, n)) = pct {
             items.push((
