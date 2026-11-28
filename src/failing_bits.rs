@@ -30,6 +30,9 @@ const NAMED_BITS: usize = 4;
 pub struct FailingBits(Vec<BitFailures>);
 
 impl FailingBits {
+    pub fn entries(&self) -> &[BitFailures] {
+        &self.0
+    }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -72,7 +75,7 @@ impl FailingBits {
         }
     }
 
-    pub(crate) fn add(&mut self, other: &FailingBits) {
+    pub fn add(&mut self, other: &FailingBits) {
         for b in &other.0 {
             let to = self.at(u32::from(b.bit));
             to.checks += b.checks;

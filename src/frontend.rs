@@ -32,7 +32,7 @@ pub use crate::ErrorMode;
 // `Selection`'s skip, and the words for its cores, which both frontends' skip lines use
 pub use crate::calibration::{CalibrationResults, Recheck, RecheckProbe};
 pub use crate::cpu_selection::{SkipSpec, core_list};
-use crate::failing_bits::FailingBits;
+pub use crate::failing_bits::FailingBits;
 // A loaded latency test's latencies, a step's (`TestSummary::loaded`, TODO 117)
 pub use crate::loaded::LoadedSummary;
 pub use crate::memory::allocator::PageSizeLevel;

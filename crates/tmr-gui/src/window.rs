@@ -10,6 +10,7 @@
 //! It draws `Model`, and re-renders only when a message arrives: a batch from the feed (at least every 500 ms while the session runs), a
 //! button, the dialog's answer, a keystroke in the box, a theme change or a resize. Nothing animates.
 
+mod heatmap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -1310,7 +1311,10 @@ impl Window {
                     ),
                 )
             });
-            ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().keyed_children(entries))
+            let list = StackPanel::new().keyed_children(entries);
+            let body =
+                if self.model.failing_bits.is_empty() { list } else { StackPanel::new().spacing(6.0).children((self.bit_map(), list)) };
+            ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(body)
         };
         let total = self.model.errors.total();
         let shown = if total > SHOWN as u64 { format!(" · the newest {SHOWN} shown") } else { String::new() };

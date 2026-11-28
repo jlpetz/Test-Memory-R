@@ -518,6 +518,8 @@ pub struct Model {
     /// Steps with errors, final seal checks that found some, WHEA reports, the warnings and errors logged, and why a run stopped, oldest
     /// first, the newest `ERRORS_KEPT`
     pub errors: Lines,
+    /// Completed checks, counted once from step reports and once from each cycle's final seal check.
+    pub failing_bits: tmr::frontend::FailingBits,
     /// The lines logged, the Log tab's, the newest `LOG_KEPT` (TODO 109)
     pub log: Lines,
     /// The System, Threads and Memory tabs' (TODO 109)
@@ -587,6 +589,7 @@ impl Model {
             work: Vec::new(),
             compare: CompareTab::default(),
             errors: Lines::new(ERRORS_KEPT),
+            failing_bits: Default::default(),
             log: Lines::new(LOG_KEPT),
             sections: Sections::default(),
             series: Series::default(),
@@ -1122,10 +1125,13 @@ impl Model {
             Run::CycleFinished { cycle, partial } => (self.cycles_finished, self.last_partial) = (cycle, partial),
             Run::SealStage { op, errors, bits, .. } => {
                 if op == SealOp::FinalCheck && errors > 0 {
+                    self.failing_bits.add(&bits);
                     self.errors.push(format!("Cycle {} · final seal check: {errors} errors{}", self.cycle, bits.brief()));
                 }
             }
             Run::StepFinished(report) => {
+                self.failing_bits.add(&report.summary.failing_bits);
+                self.failing_bits.add(&report.summary.seal_failing_bits);
                 if let Some(error) = step_errors(&report) {
                     self.errors.push(error);
                 }
