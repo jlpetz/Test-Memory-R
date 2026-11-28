@@ -26,10 +26,12 @@ mod logger;
 mod model;
 mod palette;
 mod placement;
+mod recovery;
 mod report;
 mod sections;
 mod settings;
 mod sysinfo;
+mod update;
 mod window;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -189,12 +191,16 @@ pub struct Closed {
 /// Opens the window, to run `args` (the command line, its exe's name first, less `--gui`), and returns when it closes and the session has
 /// ended (`end_session`), with the exit status and the window's error, if it had one (`closed`). `icon` is the exe's icon, an .ico file's
 /// bytes, for the title bar. The window needs the Windows App Runtime 2.4 or later, which Reactor offers to download when it is missing.
-pub fn main(args: Vec<String>, icon: &'static [u8]) -> Closed {
+pub fn main(mut args: Vec<String>, icon: &'static [u8]) -> Closed {
     if let Err(e) = tmr::home::initialize() {
         return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) };
     }
+    let language = match tmr::language::Language::take(&mut args) {
+        Ok(value) => value,
+        Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
+    };
     let _ = ICON.set(icon);
-    let shown = windows_reactor::App::run_component::<window::Window>(args);
+    let shown = windows_reactor::App::run_component::<window::Window>((args, language));
     WINDOW_CLOSED.store(true, Ordering::Relaxed);
     if let Some(worker) = CALIBRATION.lock().unwrap_or_else(PoisonError::into_inner).take() {
         end_session(worker);
@@ -203,6 +209,9 @@ pub fn main(args: Vec<String>, icon: &'static [u8]) -> Closed {
     let started = session.is_some();
     if let Some(session) = session {
         end_session(session);
+    }
+    if shown.is_ok() {
+        tmr::logfile::write_text(recovery::CLOSED);
     }
     let opened = WINDOW_OPENED.load(Ordering::Relaxed);
     let exit_code = *EXIT_CODE.lock().unwrap_or_else(PoisonError::into_inner);

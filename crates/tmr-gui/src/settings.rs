@@ -30,6 +30,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use tmr::language::Language;
 
 use crate::palette::Palettes;
 
@@ -60,10 +61,7 @@ pub enum Theme {
 impl Theme {
     const NAMES: [(&str, Theme); 3] = [("system", Theme::System), ("light", Theme::Light), ("dark", Theme::Dark)];
 
-    /// The Settings dialog's choices, in the order of `NAMES`
-    pub const LABELS: [&str; 3] = ["As Windows", "Light", "Dark"];
-
-    /// Its place in `NAMES` and `LABELS`
+    /// Its place in the theme selector
     pub fn index(self) -> usize {
         Self::NAMES.iter().position(|(_, theme)| *theme == self).unwrap_or(0)
     }
@@ -81,6 +79,9 @@ impl Theme {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub chart: bool,
+    pub language: Language,
+    pub auto_update: bool,
+    pub dismissed_run: Option<String>,
     pub meters: MeterDisplay,
     pub theme: Theme,
     pub start_on_open: bool,
@@ -104,6 +105,9 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             chart: true,
+            language: Language::English,
+            auto_update: true,
+            dismissed_run: None,
             meters: MeterDisplay::Both,
             theme: Theme::System,
             start_on_open: false,
@@ -210,6 +214,19 @@ impl Settings {
             let wrong = |what: &str| format!("{key} = {value} is not {what}");
             match key.as_str() {
                 key if key.starts_with('_') => {}
+                "language" => match value.as_str().and_then(Language::parse) {
+                    Some(language) => settings.language = language,
+                    None => problems.push(wrong("a supported language")),
+                },
+                "check_updates_on_open" => match value.as_bool() {
+                    Some(on) => settings.auto_update = on,
+                    None => problems.push(wrong("true or false")),
+                },
+                "dismissed_run" => {
+                    if let Some(id) = value.as_str() {
+                        settings.dismissed_run = Some(id.to_owned());
+                    }
+                }
                 "chart" => match value.as_bool() {
                     Some(chart) => settings.chart = chart,
                     None => problems.push(wrong("true or false")),
@@ -258,6 +275,11 @@ impl Settings {
     /// The file as the window writes it: what it read, its settings as they are now
     fn text(&self) -> String {
         let mut file = self.file.clone();
+        file.insert("language".into(), Value::from(self.language.code()));
+        file.insert("check_updates_on_open".into(), Value::Bool(self.auto_update));
+        if let Some(id) = &self.dismissed_run {
+            file.insert("dismissed_run".into(), Value::from(id.clone()));
+        }
         file.insert("chart".to_string(), Value::Bool(self.chart));
         file.insert("meters".into(), Value::from(MeterDisplay::OPTIONS[self.meters.index()].1));
         file.insert("theme".to_string(), Value::String(self.theme.name().to_string()));
@@ -311,7 +333,7 @@ mod tests {
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
-             \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"language\": \"en\",\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
         )
@@ -338,6 +360,16 @@ mod tests {
         assert_eq!((settings.chart, settings.theme, settings.start_on_open, settings.parameters), (true, Theme::System, false, None));
         assert_eq!((settings.position, settings.maximized), (None, false));
         assert_eq!((palettes.dark, palettes.light, problems.len()), (Palettes::DEFAULT.dark, Palettes::DEFAULT.light, 0), "{problems:?}");
+    }
+
+    #[test]
+    fn a_saved_language_and_opt_out_survive_a_round_trip() {
+        let mut problems = Vec::new();
+        let (settings, _) = Settings::parse(r#"{"language":"ja","check_updates_on_open":false}"#, &mut problems).unwrap();
+        assert_eq!((settings.language, settings.auto_update), (Language::Japanese, false));
+        let (reloaded, _) = Settings::parse(&settings.text(), &mut problems).unwrap();
+        assert_eq!((reloaded.language, reloaded.auto_update), (Language::Japanese, false));
+        assert!(problems.is_empty());
     }
 
     /// The file's settings over the defaults, a bad one keeping its default and saying so; a save keeps what it doesn't own, the colours

@@ -132,15 +132,16 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn label(self) -> &'static str {
+    pub fn phrase(self) -> tmr::language::Phrase {
+        use tmr::language::Phrase as P;
         match self {
-            Status::Ready => "Ready",
-            Status::Running => "Running",
-            Status::Stopping => "Stopping",
-            Status::Passed => "Passed",
-            Status::Failed => "Failed",
-            Status::Interrupted => "Interrupted",
-            Status::NotRun => "Not run",
+            Self::Ready => P::Ready,
+            Self::Running => P::Running,
+            Self::Stopping => P::StoppingBadge,
+            Self::Passed => P::Passed,
+            Self::Failed => P::Failed,
+            Self::Interrupted => P::Interrupted,
+            Self::NotRun => P::NotRun,
         }
     }
 

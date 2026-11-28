@@ -99,19 +99,16 @@ impl Window {
         if self.demo.is_some() {
             return self.demo_controls(context);
         }
-        Button::new().on_click(context.callback(|()| Message::ToggleConfig)).content(if self.config_open && self.tab == Tab::Run {
-            "▾ Run setup"
-        } else {
-            "▸ Run setup"
-        })
+        let arrow = if self.config_open && self.tab == Tab::Run { "▾" } else { "▸" };
+        Button::new().on_click(context.callback(|()| Message::ToggleConfig)).content(format!("{arrow} {}", self.tr(P::RunSetup)))
     }
 
     pub(super) fn config_caption(&self) -> View {
         let text = if self.demo.is_some() {
-            "Simulated run · 3 steps · 1 cycle".into()
+            format!("{} · {}: 3 · {}: 1", self.tr(P::Simulated), self.tr(P::Steps), self.tr(P::Cycles))
         } else {
             let caption = summary(self.model.started_args.as_deref().unwrap_or(&self.model.args));
-            if self.model.session_over() { format!("Last run · {caption}") } else { caption }
+            if self.model.session_over() { format!("{} · {caption}", self.tr(P::LastRun)) } else { caption }
         };
         TextBlock::new()
             .text(&text)
@@ -145,13 +142,17 @@ impl Window {
         let preset = |key, label| format!("{label}: {}", setting(&args, key).unwrap_or("default"));
         let primary = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
             menu(
-                format!("Plan: {plan_name}"),
+                format!("{}: {plan_name}", self.tr(P::Plan)),
                 &tmr::frontend::plan_names().collect::<Vec<_>>(),
                 context.callback(|v| Message::Preset("plan", v)),
             ),
-            Button::new().is_enabled(takes).on_click(context.callback(|()| Message::LoadConfig)).content("Load config…"),
-            menu(preset("cycles", "Cycles"), &["1", "3", "5", "10"], context.callback(|v| Message::Preset("cycles", v))),
-            menu(preset("errors", "Errors"), &["log", "halt", "halt:10", "halt:100"], context.callback(|v| Message::Preset("errors", v))),
+            Button::new().is_enabled(takes).on_click(context.callback(|()| Message::LoadConfig)).content(self.tr(P::LoadConfig)),
+            menu(preset("cycles", self.tr(P::Cycles)), &["1", "3", "5", "10"], context.callback(|v| Message::Preset("cycles", v))),
+            menu(
+                preset("errors", self.tr(P::Errors)),
+                &["log", "halt", "halt:10", "halt:100"],
+                context.callback(|v| Message::Preset("errors", v)),
+            ),
         ));
         let pct = percentage(&args);
         let memory = pct
@@ -177,10 +178,10 @@ impl Window {
         let parameters = TextBox::new()
             .text(self.model.args.clone())
             .is_enabled(takes)
-            .automation_name("Command-line parameters")
-            .placeholder_text("Command-line parameters, e.g. memory=50% cycles=3")
+            .automation_name(self.tr(P::CliArgs))
+            .placeholder_text(self.tr(P::Parameters))
             .on_text_changed(context.callback(Message::Args));
-        let title = if self.model.session_over() { "Next run · command-line parameters" } else { "Command-line parameters" };
+        let title = if self.model.session_over() { self.tr(P::NextRun) } else { self.tr(P::CliArgs) };
         StackPanel::new().spacing(5.).children((
             primary,
             memory,

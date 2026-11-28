@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use tmr::commands::ResultsComparison;
 use tmr::frontend::{ColumnAlignment, Event, ProgressSnapshot, ProgressTracker, Run, TableData, ThreadPriority};
+use tmr::language::{LANGUAGES, Language, Phrase as P};
 use windows_reactor::*;
 
 use crate::dialogs::{self, Open};
@@ -24,7 +25,7 @@ use crate::palette::{Palette, Palettes, brush};
 use crate::placement::{self, Placement};
 use crate::report::{Block, Report};
 use crate::settings::{Settings, Theme};
-use crate::{Feed, GuiFrontend, chart};
+use crate::{Feed, GuiFrontend, chart, recovery, update};
 
 const PAGE_MARGIN_X: f64 = 20.0;
 const CARD_PADDING_X: f64 = 16.0;
@@ -117,6 +118,13 @@ pub(crate) enum Message {
     Sanitized(Result<String, String>),
     SanitizedClosed,
     AboutClosed,
+    Language(Option<usize>),
+    AutoUpdate(bool),
+    CheckVersion,
+    Version(update::Status),
+    Previous(Option<recovery::Observation>),
+    PreviousFile(bool),
+    DismissPrevious,
     /// The Settings dialog (TODO 105): closed; its switches and the theme, each saved to window.json as it changes
     SettingsClosed,
     StartOnOpen(bool),
@@ -164,6 +172,10 @@ pub(crate) struct Window {
     demo_generation: u64,
     load: tmr::system_load::SystemLoad,
     settings_pending: bool,
+    language: Language,
+    version: update::Status,
+    previous: Option<recovery::Observation>,
+    start_after_recovery_check: bool,
     config_open: bool,
     cpu_setup: cpus::Setup,
     word_bits_open: bool,
@@ -204,16 +216,16 @@ enum Tab {
 impl Tab {
     const ALL: [Tab; 7] = [Tab::Run, Tab::Log, Tab::Plan, Tab::System, Tab::Threads, Tab::Memory, Tab::Compare];
 
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Run => "Run",
-            Tab::Log => "Log",
-            Tab::Plan => "Plan",
-            Tab::System => "System",
-            Tab::Threads => "Threads",
-            Tab::Memory => "Memory",
-            Tab::Compare => "Compare",
-        }
+    fn label(self, language: Language) -> &'static str {
+        language.text(match self {
+            Tab::Run => P::TabRun,
+            Tab::Log => P::TabLog,
+            Tab::Plan => P::TabPlan,
+            Tab::System => P::TabSystem,
+            Tab::Threads => P::TabThreads,
+            Tab::Memory => P::TabMemory,
+            Tab::Compare => P::TabCompare,
+        })
     }
 }
 
@@ -257,6 +269,17 @@ fn listen(feeds: Feeds, progress: Option<Arc<ProgressTracker>>, priority: Thread
 }
 
 impl Window {
+    fn tr(&self, phrase: P) -> &'static str {
+        self.language.text(phrase)
+    }
+
+    fn check_version(&mut self, context: &ComponentContext<Self>) {
+        if !matches!(self.version, update::Status::Checking) {
+            self.version = update::Status::Checking;
+            context.spawn_background(|_| Message::Version(update::check()));
+        }
+    }
+
     fn palette(&self) -> &Palette {
         self.palettes.get(self.dark)
     }
@@ -264,6 +287,7 @@ impl Window {
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>) {
+        self.start_after_recovery_check = false;
         self.config_open = false;
         // A run as a new process's first (TODO 109): the last run's settings, stamp and stop cleared, then a log file of its own
         tmr::session::reset_run();
@@ -291,6 +315,7 @@ impl Window {
                 log::error!(target: tmr::logfile::FILE_ONLY_TARGET, "{e}");
                 e.to_string()
             });
+            tmr::logfile::write_text(recovery::ENDED);
             crate::session_ended(&result);
             // The window closed: the run is over all the same
             let _ = tx.send(Feed::Ended(result));
@@ -304,6 +329,7 @@ impl Window {
             // As calibrate()'s: the logger's side waits for the next run, and the log file is done with
             Err(e) => {
                 self.log = Some(log);
+                tmr::logfile::write_text(recovery::ENDED);
                 tmr::logfile::close();
                 self.model.ended(Err(format!("the engine's thread didn't start: {e}")));
             }
@@ -315,6 +341,7 @@ impl Window {
     /// asks before replacing either stored measurement, and the position line says how it did. Before a run the info line says
     /// the new one once it ends; after one it keeps that run's facts, and Run again reads the new one. Start waits for it.
     fn calibrate(&mut self, context: &ComponentContext<Self>) {
+        self.start_after_recovery_check = false;
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
         logger::open_log_file();
@@ -331,6 +358,7 @@ impl Window {
         let frontend = GuiFrontend { feed: tx.clone(), transcript: None };
         let calibration = std::thread::Builder::new().name("tmr-calibrate".to_string()).spawn(move || {
             if let Err(e) = tmr::session::authorize_run(allow_admin, &frontend) {
+                tmr::logfile::write_text(recovery::ENDED);
                 let _ = tx.send(Feed::Calibrated(Err(e.to_string())));
                 return;
             }
@@ -339,6 +367,7 @@ impl Window {
             let result = tmr::commands::run(&command, &mut out, &mut |q| frontend.confirm_calibration(q), &|_| String::new())
                 .map_err(|e| e.to_string());
             out.finish();
+            tmr::logfile::write_text(recovery::ENDED);
             let _ = tx.send(Feed::Calibrated(result));
         });
         match calibration {
@@ -350,6 +379,7 @@ impl Window {
             }
             Err(e) => {
                 self.log = Some(log);
+                tmr::logfile::write_text(recovery::ENDED);
                 tmr::logfile::close();
                 self.model.calibration_ended(Err(format!("its thread didn't start: {e}")));
             }
@@ -477,21 +507,22 @@ impl Window {
 
     /// An item of the `…` menu: a file or a folder to open, on a thread of its own, or About
     fn menu(&mut self, label: &str, context: &ComponentContext<Self>) {
-        let path = match label {
-            MENU_DEMO if self.demo.is_some() || self.can_edit() => {
+        let Some(action) = MENU_ACTIONS.into_iter().find(|&key| self.tr(key) == label) else { return };
+        let path = match action {
+            P::Demo if self.demo.is_some() || self.can_edit() => {
                 self.start_demo(context);
                 None
             }
-            MENU_LOG => self.model.log_path.clone(),
-            MENU_LOGS => Some(tmr::home::logs()),
-            MENU_RESULTS => self.model.results_path().map(PathBuf::from),
-            MENU_RESULTS_FOLDER => Some(tmr::home::results()),
-            MENU_CALIBRATE if self.can_edit() => {
+            P::OpenLog => self.model.log_path.clone(),
+            P::OpenLogs => Some(tmr::home::logs()),
+            P::OpenResults => self.model.results_path().map(PathBuf::from),
+            P::OpenResultsFolder => Some(tmr::home::results()),
+            P::Calibrate if self.can_edit() => {
                 self.calibrate(context);
                 None
             }
-            MENU_SANITIZE | MENU_SANITIZE_SINGLE => {
-                let single = label == MENU_SANITIZE_SINGLE;
+            P::Sanitize | P::SanitizeSingle => {
+                let single = action == P::SanitizeSingle;
                 let ask = Open {
                     title: if single {
                         "Sanitize one file: a results file or a log, alone, its pair not looked for"
@@ -506,11 +537,11 @@ impl Window {
                 context.spawn_background(move |_| Message::SanitizeChosen(single, dialogs::open(owner, ask)));
                 None
             }
-            MENU_SETTINGS => {
+            P::Settings => {
                 self.settings_open = true;
                 None
             }
-            MENU_ABOUT => {
+            P::About => {
                 self.about = true;
                 None
             }
@@ -525,17 +556,18 @@ impl Window {
 /// The Open dialog's filter for results files
 const RESULTS_FILES: (&str, &str) = ("TMR results", "*.json");
 
-/// The `…` menu's items, by their labels, which the menu gives back
-const MENU_LOG: &str = "Open the log";
-const MENU_LOGS: &str = "Open the logs folder";
-const MENU_RESULTS: &str = "Open the results file";
-const MENU_RESULTS_FOLDER: &str = "Open the results folder";
-const MENU_CALIBRATE: &str = "Calibrate the caches and the seal";
-const MENU_DEMO: &str = "Demo";
-const MENU_SANITIZE: &str = "Sanitize a results file and its log…";
-const MENU_SANITIZE_SINGLE: &str = "Sanitize one file…";
-const MENU_SETTINGS: &str = "Settings";
-const MENU_ABOUT: &str = "About TMR";
+const MENU_ACTIONS: [P; 10] = [
+    P::Demo,
+    P::OpenLog,
+    P::OpenLogs,
+    P::OpenResults,
+    P::OpenResultsFolder,
+    P::Calibrate,
+    P::Sanitize,
+    P::SanitizeSingle,
+    P::Settings,
+    P::About,
+];
 
 /// The window's size and place, as it closes, into `window.json` (TODO 109): the next window opens as this one was
 impl Drop for Window {
@@ -551,16 +583,18 @@ impl Drop for Window {
 }
 
 impl Component for Window {
-    type Input = Vec<String>;
+    type Input = (Vec<String>, Option<Language>);
     type Message = Message;
 
-    fn create(args: &Vec<String>, context: &ComponentContext<Self>) -> Self {
+    fn create((args, requested): &Self::Input, context: &ComponentContext<Self>) -> Self {
         crate::window_opened();
         let (mut settings, palettes, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
         let demo = args.iter().any(|arg| arg == "--demo");
-        let start = args.iter().any(|arg| arg == START) || settings.start_on_open;
-        let mut args: Vec<String> = args.iter().filter(|arg| *arg != START && *arg != "--demo").cloned().collect();
+        let start = args.iter().any(|arg| arg == START);
+        let check = settings.auto_update && !args.iter().any(|arg| arg == "--no-update-check");
+        let mut args: Vec<String> =
+            args.iter().filter(|arg| *arg != START && *arg != "--demo" && *arg != "--no-update-check").cloned().collect();
         let launch_allows_admin = tmr::session::take_admin_flag(&mut args);
         // Given no parameters, the last run's (TODO 109)
         if args.len() <= 1
@@ -581,6 +615,10 @@ impl Component for Window {
             demo_generation: 0,
             load: Default::default(),
             settings_pending: false,
+            language: requested.unwrap_or(settings.language),
+            version: Default::default(),
+            previous: None,
+            start_after_recovery_check: settings.start_on_open && !start && !demo,
             config_open: false,
             cpu_setup: Default::default(),
             word_bits_open: false,
@@ -601,6 +639,10 @@ impl Component for Window {
         };
         resources::sample(Default::default(), Duration::ZERO, context);
         context.spawn_background(|_| Message::Host(Box::new(tmr::frontend::preflight::Host::detect())));
+        if check {
+            window.check_version(context);
+        }
+        context.spawn_background(|_| Message::Previous(recovery::previous(&tmr::home::logs(), &tmr::home::results())));
         if demo {
             window.start_demo(context);
         } else if start {
@@ -611,6 +653,50 @@ impl Component for Window {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
+            Message::Previous(note) => {
+                self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
+                if std::mem::take(&mut self.start_after_recovery_check) && self.previous.is_none() && self.can_edit() {
+                    self.start(context);
+                }
+            }
+            Message::DismissPrevious => {
+                if let Some(note) = self.previous.take() {
+                    self.settings.dismissed_run = Some(note.id);
+                    self.save_settings();
+                }
+            }
+            Message::PreviousFile(results) => {
+                if let Some(note) = &self.previous {
+                    let path = if results { note.results.clone() } else { Some(note.log.clone()) };
+                    if let Some(path) = path {
+                        let id = note.id.clone();
+                        context.spawn_background(move |_| {
+                            Message::Opened(if results && !tmr::commands::has_run_id(&path, &id) {
+                                Err("The results file could not be matched to this log.".into())
+                            } else {
+                                dialogs::shell_open(path)
+                            })
+                        });
+                    }
+                }
+            }
+            Message::Language(index) => {
+                if let Some(&(language, ..)) = index.and_then(|i| LANGUAGES.get(i))
+                    && self.language != language
+                {
+                    self.language = language;
+                    self.settings.language = language;
+                    self.save_settings();
+                }
+            }
+            Message::AutoUpdate(on) => {
+                if self.settings.auto_update != on {
+                    self.settings.auto_update = on;
+                    self.save_settings();
+                }
+            }
+            Message::CheckVersion => self.check_version(context),
+            Message::Version(version) => self.version = version,
             Message::ToggleConfig if self.demo.is_none() => {
                 self.config_open = self.tab != Tab::Run || !self.config_open;
                 self.tab = Tab::Run;
@@ -720,7 +806,7 @@ impl Component for Window {
             // Only while the parameters box takes one
             Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
-                    title: "Load a config: TMR's (.json) or TM5's (.cfg)",
+                    title: self.tr(P::LoadConfigTitle),
                     filter: ("TMR and TM5 configs", "*.cfg;*.json"),
                     folder: tmr::home::configs(),
                     multiple: false,
@@ -740,8 +826,8 @@ impl Component for Window {
             Message::ConfigChosen(Err(e)) => self.model.errors.push(format!("Load config: the Open dialog failed: {e}")),
             Message::Choose(slot) => {
                 let title = match slot {
-                    Slot::Baseline => "Compare: the baseline's results file",
-                    Slot::Compared => "Compare: the results file to compare with the baseline",
+                    Slot::Baseline => self.tr(P::CompareBaseline),
+                    Slot::Compared => self.tr(P::CompareOther),
                 };
                 let ask = Open { title, filter: RESULTS_FILES, folder: tmr::home::results(), multiple: false };
                 let owner = dialogs::owner();
@@ -754,12 +840,7 @@ impl Component for Window {
                 }
             }
             Message::ChooseBoth => {
-                let ask = Open {
-                    title: "Compare two results files: choose both, the second with Ctrl",
-                    filter: RESULTS_FILES,
-                    folder: tmr::home::results(),
-                    multiple: true,
-                };
+                let ask = Open { title: self.tr(P::CompareBothTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
                 let owner = dialogs::owner();
                 context.spawn_background(move |_| Message::ChosenBoth(dialogs::open(owner, ask)));
             }
@@ -835,7 +916,7 @@ impl Component for Window {
             }
             Message::Theme(None) => {}
             Message::Tab(label) => {
-                if let Some(tab) = Tab::ALL.into_iter().find(|tab| label.as_deref() == Some(tab.label())) {
+                if let Some(tab) = Tab::ALL.into_iter().find(|tab| label.as_deref() == Some(tab.label(self.language))) {
                     self.tab = tab;
                 }
             }
@@ -859,8 +940,17 @@ impl Component for Window {
         }
     }
 
-    fn view(&self, _args: &Vec<String>, context: &mut ViewContext<Self>) -> View {
-        context.window_title(format!("Test Memory R (TMR) v{}", env!("CARGO_PKG_VERSION")));
+    fn view(&self, _args: &Self::Input, context: &mut ViewContext<Self>) -> View {
+        let mut title = format!("Test Memory R (TMR) v{}", env!("CARGO_PKG_VERSION"));
+        if let Some(label) = self.version.label() {
+            title.push_str(" — ");
+            title.push_str(self.tr(label));
+            if let update::Status::Available(v) = &self.version {
+                title.push(' ');
+                title.push_str(v);
+            }
+        }
+        context.window_title(title);
         let (width, height) = self.settings.size.unwrap_or((WIDTH, HEIGHT));
         let theme = match self.settings.theme {
             Theme::System => WindowTheme::System,
@@ -879,35 +969,48 @@ impl Component for Window {
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Size));
 
-        Grid::new()
-            .margin(Thickness::new(PAGE_MARGIN_X, 14.0, PAGE_MARGIN_X, 16.0))
-            .row_spacing(12.0)
-            .rows([
-                GridLength::Auto, // header: title, badge, timer, system info; info line
-                GridLength::Auto, // the command bar: parameters, Load config, the run button, the menu
-                GridLength::Auto, // tabs
-                GridLength::STAR, // the tab chosen
-            ])
-            .children((
-                self.header(0, context),
-                self.command_bar(1, context),
-                self.tab_bar(2, context),
-                self.tab_view(3, context),
-                self.large_page_dialog(context),
-                self.broad_dialog(context),
-                self.admin_dialog(context),
-                self.calibration_dialog(context),
-                self.about_dialog(context),
-                self.settings_dialog(context),
-                self.sanitized_dialog(context),
-                self.word_bits_dialog(context),
-            ))
+        let tabs = if self.previous.is_some() { 3 } else { 2 };
+        let mut rows = vec![GridLength::Auto; tabs as usize + 1];
+        rows.push(GridLength::STAR);
+        Grid::new().margin(Thickness::new(PAGE_MARGIN_X, 14.0, PAGE_MARGIN_X, 16.0)).row_spacing(12.0).rows(rows).children((
+            self.header(0, context),
+            self.command_bar(1, context),
+            self.recovery_note(2, context),
+            self.tab_bar(tabs, context),
+            self.tab_view(tabs + 1, context),
+            self.large_page_dialog(context),
+            self.broad_dialog(context),
+            self.admin_dialog(context),
+            self.calibration_dialog(context),
+            self.about_dialog(context),
+            self.settings_dialog(context),
+            self.sanitized_dialog(context),
+            self.word_bits_dialog(context),
+        ))
     }
 }
 
 // ---- view pieces -------------------------------------------------------------------------
 
 impl Window {
+    fn recovery_note(&self, row: i32, context: &ViewContext<Self>) -> View {
+        let Some(note) = &self.previous else { return Border::new().grid_row(row).into() };
+        let name = note.log.file_name().unwrap_or_default().to_string_lossy();
+        let line = format!("{} · {name} · {} {}", self.tr(P::Previous), self.tr(P::NoEnd), note.last_line);
+        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((
+            Button::new().on_click(context.callback(|()| Message::PreviousFile(false))).content(self.tr(P::OpenLog)),
+            Button::new()
+                .is_enabled(note.results.is_some())
+                .on_click(context.callback(|()| Message::PreviousFile(true)))
+                .content(self.tr(P::OpenTheResults)),
+            Button::new().on_click(context.callback(|()| Message::DismissPrevious)).content(self.tr(P::Dismiss)),
+        ));
+        StackPanel::new()
+            .grid_row(row)
+            .spacing(3.)
+            .children((TextBlock::new().text(&line).text_trimming(TextTrimming::CharacterEllipsis).tooltip(line), buttons))
+    }
+
     /// Green is a completed pass. A running test changes from the accent to the error colour as soon as a count arrives.
     fn status_fill(&self) -> Color {
         let p = self.palette();
@@ -934,12 +1037,12 @@ impl Window {
             .columns([
                 GridLength::Auto, // title
                 GridLength::Auto, // badge
-                GridLength::STAR,
                 GridLength::Auto, // runtime
+                GridLength::STAR,
             ])
             .children((
                 TextBlock::new()
-                    .text("Test Memory R")
+                    .text(if self.width < 850. { "TMR" } else { "Test Memory R" })
                     .font_size(28.0)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .foreground(brush(p.text_primary))
@@ -954,11 +1057,11 @@ impl Window {
                     .content(
                         TextBlock::new()
                             .text(if self.demo.is_some() {
-                                format!("Demo · {}", self.model.status.label())
+                                format!("{} · {}", self.tr(P::Demo), self.tr(self.model.status.phrase()))
                             } else if self.model.calibrating() {
-                                "Calibrating".into()
+                                self.tr(P::Calibrating).into()
                             } else {
-                                self.model.status.label().into()
+                                self.tr(self.model.status.phrase()).into()
                             })
                             .font_size(12.0)
                             .font_weight(FontWeight::SEMI_BOLD)
@@ -972,9 +1075,9 @@ impl Window {
                     .font_weight(FontWeight::SEMI_LIGHT)
                     .foreground(brush(p.text_primary))
                     .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(3)
+                    .grid_column(2)
                     // A tooltip wraps its target: the target's grid placement goes first
-                    .tooltip("The suite's runtime, from its first cycle, as the console's ticker counts it"),
+                    .tooltip(self.tr(P::RuntimeTip)),
             ));
         // Put errors first, under the title, so their count stays visible on every tab. The tooltip keeps the full split on narrow windows.
         let mut counts: Vec<(u64, View)> = Vec::new();
@@ -997,8 +1100,8 @@ impl Window {
         let left = Grid::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).row_spacing(2.0).rows([GridLength::Auto; 4]);
         let left = left.children((
             top,
-            self.resource_meters(1, context),
-            Grid::new().grid_row(2).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
+            self.resource_meters(2, context),
+            Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
             TextBlock::new()
                 .text(info.clone())
                 .foreground(brush(p.text_secondary))
@@ -1110,7 +1213,7 @@ impl Window {
             let text = text.text_trimming(TextTrimming::CharacterEllipsis).horizontal_alignment(HorizontalAlignment::Right);
             text.vertical_alignment(VerticalAlignment::Center).grid_column(1).tooltip(about)
         };
-        let position = &self.model.position;
+        let position = if self.model.position == "Ready" { self.tr(P::Ready).to_owned() } else { self.model.position.clone() };
         let cycle =
             TextBlock::new().text(position.clone()).font_size(16.0).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.text_primary));
         let mut lines: Vec<(u64, View)> = vec![(0, line(cycle, position.clone(), None))];
@@ -1129,28 +1232,30 @@ impl Window {
     /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
     fn command_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
         let takes = self.can_edit();
-        let item = |on: bool, key: usize, label: &str| if on { MenuItem::item(key, label) } else { MenuItem::disabled(key, label) };
+        let item = |on: bool, key: usize, phrase: P| {
+            if on { MenuItem::item(key, self.tr(phrase)) } else { MenuItem::disabled(key, self.tr(phrase)) }
+        };
         let menu = [
-            item(self.model.log_path.is_some(), 0, MENU_LOG),
-            MenuItem::item(1usize, MENU_LOGS),
-            MenuItem::separator(2usize),
-            item(self.model.results_path().is_some(), 3, MENU_RESULTS),
-            MenuItem::item(4usize, MENU_RESULTS_FOLDER),
-            // Copies of a run's pair to post, beside it, or of one file alone (the owner, 2026-11-23)
-            MenuItem::item(9usize, MENU_SANITIZE),
-            MenuItem::item(10usize, MENU_SANITIZE_SINGLE),
-            MenuItem::separator(5usize),
-            // A calibration of its own, before a run or after one, never during (TODO 110): they'd measure each other
-            item(takes, 8, MENU_CALIBRATE),
-            item(takes || self.demo.is_some(), 11, MENU_DEMO),
-            MenuItem::item(6usize, MENU_SETTINGS),
-            MenuItem::item(7usize, MENU_ABOUT),
+            MenuItem::submenu(20usize, self.tr(P::MenuFiles), [
+                item(self.model.log_path.is_some(), 0, P::OpenLog),
+                item(true, 1, P::OpenLogs),
+                item(self.model.results_path().is_some(), 3, P::OpenResults),
+                item(true, 4, P::OpenResultsFolder),
+            ]),
+            MenuItem::submenu(21usize, self.tr(P::MenuTools), [
+                item(true, 9, P::Sanitize),
+                item(true, 10, P::SanitizeSingle),
+                item(takes, 8, P::Calibrate),
+                item(takes || self.demo.is_some(), 11, P::Demo),
+            ]),
+            MenuItem::submenu(22usize, self.tr(P::MenuApp), [item(true, 6, P::Settings), item(true, 7, P::About)]),
         ];
         let more = Button::new()
             .grid_column(3)
             .style(ButtonStyle::Subtle)
             .vertical_alignment(VerticalAlignment::Center)
-            .content("•••")
+            .automation_name(self.tr(P::MenuButton))
+            .content("☰")
             .menu(Menu::new(menu, context.callback(Message::Menu)));
         Grid::new()
             .grid_row(row)
@@ -1165,24 +1270,26 @@ impl Window {
         let p = self.palette();
         let button = Button::new().width(RUN_BUTTON).grid_column(column);
         if self.demo.is_some() {
-            return button.on_click(context.callback(|()| Message::ExitDemo)).content("Exit demo");
+            return button.on_click(context.callback(|()| Message::ExitDemo)).content(self.tr(P::ExitDemo));
         }
         match self.model.status {
             // A calibration of the window's own first (TODO 110)
             _ if self.model.calibrating() && self.model.takes_parameters() => {
                 if self.calibration_stopping {
-                    button.is_enabled(false).content("Stopping…")
+                    button.is_enabled(false).content(self.tr(P::Stopping))
                 } else {
-                    button.resource_overrides(stop_colours(p)).on_click(context.callback(|()| Message::Stop)).content("Stop")
+                    button.resource_overrides(stop_colours(p)).on_click(context.callback(|()| Message::Stop)).content(self.tr(P::Stop))
                 }
             }
-            Status::Ready => button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::Start)).content("Start"),
-            Status::Running => button.resource_overrides(stop_colours(p)).on_click(context.callback(|()| Message::Stop)).content("Stop"),
-            Status::Stopping => button.is_enabled(false).content("Stopping…"),
-            _ if self.model.session_over() => {
-                button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain)).content("Run again")
+            Status::Ready => button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::Start)).content(self.tr(P::Start)),
+            Status::Running => {
+                button.resource_overrides(stop_colours(p)).on_click(context.callback(|()| Message::Stop)).content(self.tr(P::Stop))
             }
-            _ => button.is_enabled(false).content("Finishing…"),
+            Status::Stopping => button.is_enabled(false).content(self.tr(P::Stopping)),
+            _ if self.model.session_over() => {
+                button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain)).content(self.tr(P::RunAgain))
+            }
+            _ => button.is_enabled(false).content(self.tr(P::Finishing)),
         }
     }
 
@@ -1192,7 +1299,7 @@ impl Window {
         let items = Tab::ALL
             .iter()
             .enumerate()
-            .map(|(i, &tab)| (i as u64, View::from(SelectorBarItem::new().text(tab.label()).is_selected(tab == self.tab))));
+            .map(|(i, &tab)| (i as u64, View::from(SelectorBarItem::new().text(tab.label(self.language)).is_selected(tab == self.tab))));
         SelectorBar::new()
             .grid_row(row)
             .on_selected_text_changed(context.callback(Message::Tab))
@@ -1266,7 +1373,7 @@ impl Window {
         let p = self.palette();
         let log = &self.model.log;
         let body: View = if log.is_empty() {
-            TextBlock::new().text("The log's lines: from Start").foreground(brush(p.text_secondary)).into()
+            TextBlock::new().text(self.tr(P::LogHint)).foreground(brush(p.text_secondary)).into()
         } else {
             let lines = log.last(LOG_SHOWN).map(|(number, text)| {
                 // `[12:00:00 WARN tmr::tests] ...`: the level follows the 10-character stamp
@@ -1316,7 +1423,7 @@ impl Window {
             rows.push((i as u64, if self.model.opens(i) { clickable(line, Opened::Step(i)) } else { line }));
         }
         let body: View = if rows.is_empty() {
-            TextBlock::new().text("No steps finished yet").foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
+            TextBlock::new().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
         } else {
             ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().keyed_children(rows))
         };
@@ -1327,7 +1434,7 @@ impl Window {
         let steps = self.model.rows.len();
         let shown = if steps > SHOWN { format!(", the newest {SHOWN} shown") } else { String::new() };
         let hint = if steps > 0 && !compact { " · a row opens its report" } else { "" };
-        let title = card_title(format!("Results · {steps} step{}, newest first{shown}{hint}", if steps == 1 { "" } else { "s" }), p);
+        let title = card_title(format!("{} · {}: {steps}{shown}{hint}", self.tr(P::Results), self.tr(P::Steps)), p);
         let content: View = match report {
             Some(report) => {
                 Grid::new().columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Star(1.8)]).column_spacing(12.0).children((
@@ -1351,7 +1458,7 @@ impl Window {
             _ => "–".to_owned(),
         };
         let marks = series.marks().count();
-        let title = format!("Throughput (MiB/s, over 3 s) · last 60 s · now {latest}");
+        let title = format!("{} (MiB/s · 3 s) · 60 s · {latest}", self.tr(P::Throughput));
         // Its ▾ hides it, and its ▸ shows it (TODO 109): hidden, its title line stays, with the speed now, and its shapes aren't built
         let chevron = Button::new()
             .style(ButtonStyle::Subtle)
@@ -1407,7 +1514,7 @@ impl Window {
     fn error_list(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let body: View = if self.model.errors.is_empty() {
-            TextBlock::new().text("No errors so far").foreground(brush(p.text_secondary)).into()
+            TextBlock::new().text(self.tr(P::NoErrors)).foreground(brush(p.text_secondary)).into()
         } else {
             let entries = self.model.errors.newest(SHOWN).map(|(number, text)| {
                 (
@@ -1431,7 +1538,7 @@ impl Window {
         let shown = if total > SHOWN as u64 { format!(" · the newest {SHOWN} shown") } else { String::new() };
         let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
         let title = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
-            card_title(format!("Errors · {total}{shown}{dropped}"), p)
+            card_title(format!("{} · {total}{shown}{dropped}", self.tr(P::Errors)), p)
                 .vertical_alignment(VerticalAlignment::Center)
                 .text_trimming(TextTrimming::CharacterEllipsis),
             self.word_bits_button(context),
@@ -1463,15 +1570,15 @@ impl Window {
 
     fn admin_dialog(&self, context: &ViewContext<Self>) -> View {
         ContentDialog::new()
-            .title("Run as Administrator?")
-            .primary_button_text("No")
-            .secondary_button_text("Yes")
+            .title(self.tr(P::AdminTitle))
+            .primary_button_text(self.tr(P::No))
+            .secondary_button_text(self.tr(P::Yes))
             .is_open(self.admin_answer.is_some())
             .on_closed(context.callback(Message::AdminAnswer))
             .content(
                 TextBlock::new()
                     .text(if self.admin_answer.is_some() {
-                        format!("Run memory tests as Administrator using {}?", tmr::home::dir().display())
+                        format!("{} {}?", self.tr(P::AdminQuestion), tmr::home::dir().display())
                     } else {
                         String::new()
                     })
@@ -1483,8 +1590,8 @@ impl Window {
         let question = self.calibration_question.as_ref().map_or("", |(text, _)| text.as_str());
         ContentDialog::new()
             .title(question)
-            .primary_button_text("Keep existing")
-            .secondary_button_text("Replace")
+            .primary_button_text(self.tr(P::Keep))
+            .secondary_button_text(self.tr(P::Replace))
             .is_open(self.calibration_question.is_some())
             .on_closed(context.callback(Message::SaveCalibration))
             .content(TextBlock::new().text("The Log tab shows the existing and newly measured values.").text_wrapping(TextWrapping::Wrap))
@@ -1513,21 +1620,30 @@ impl Window {
         let open =
             self.settings_open && !self.model.large_pages_pending() && self.admin_answer.is_none() && self.calibration_question.is_none();
         let dialog = ContentDialog::new()
-            .title("Settings")
-            .close_button_text("Close")
+            .title(self.tr(P::Settings))
+            .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SettingsClosed));
         if !open {
             return dialog.content(TextBlock::new());
         }
-        dialog.content(settings_content(
-            &self.settings,
+        let general = settings_content(
+            (&self.settings, self.language),
             context.callback(Message::StartOnOpen),
             context.callback(Message::KeepSerials),
             tmr::home::elevated(),
             context.callback(Message::AllowAdmin),
             context.callback(Message::Theme),
             context.callback(Message::Meters),
+        );
+        dialog.content(preference_panel(
+            self.language,
+            self.settings.auto_update,
+            matches!(self.version, update::Status::Checking),
+            general,
+            context.callback(Message::Language),
+            context.callback(Message::AutoUpdate),
+            context.callback(|()| Message::CheckVersion),
         ))
     }
 
@@ -1548,7 +1664,7 @@ impl Window {
         };
         ContentDialog::new()
             .title(title)
-            .close_button_text("Close")
+            .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SanitizedClosed))
             .content(sanitized_content(&text))
@@ -1560,8 +1676,8 @@ impl Window {
     fn about_dialog(&self, context: &ViewContext<Self>) -> View {
         let open = self.about && !self.model.large_pages_pending() && self.admin_answer.is_none() && self.calibration_question.is_none();
         let dialog = ContentDialog::new()
-            .title("About TMR")
-            .close_button_text("Close")
+            .title(self.tr(P::About))
+            .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::AboutClosed));
         if !open {
@@ -1573,17 +1689,28 @@ impl Window {
         let line = |text: String| View::from(TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true));
         let mut parts: Vec<(u64, View)> = Vec::new();
         if let Some(png) = crate::ICON.get().and_then(|ico| largest_png(ico)) {
-            let logo = Image::new().source_data(EncodedImage::new(png)).width(128.0).height(128.0);
+            let logo = Image::new().source_data(EncodedImage::new(png)).width(64.0).height(64.0);
             parts.push((0, logo.horizontal_alignment(HorizontalAlignment::Center).into()));
         }
-        parts.push((1, TextBlock::new().text("Test Memory R (TMR)").font_size(20.0).font_weight(FontWeight::SEMI_BOLD).into()));
-        parts.push((2, line("A memory tester for Windows: is this overclock stable?".to_string())));
+        parts.push((
+            1,
+            TextBlock::new()
+                .text("Test Memory R (TMR)")
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .font_size(20.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .into(),
+        ));
+        parts.push((2, line(format!("{} · {}", self.tr(P::Description), env!("CARGO_PKG_AUTHORS")))));
         parts.push((3, line(format!("Version {} ({} build) · commit {commit}{changes}", build.version, build.profile))));
         parts.push((4, line(build.rustc.to_string())));
         parts.push((5, line(format!("Licence: {}, at your choice", env!("CARGO_PKG_LICENSE").replace(" OR ", " or ")))));
         let repository = env!("CARGO_PKG_REPOSITORY");
         if let Ok(link) = HyperlinkButton::new().navigate_uri(repository) {
-            parts.push((6, link.content(repository.trim_start_matches("https://"))));
+            parts.push((
+                6,
+                link.horizontal_alignment(HorizontalAlignment::Center).automation_name(self.tr(P::Project)).content(self.tr(P::Project)),
+            ));
         }
         dialog.content(StackPanel::new().spacing(6.0).keyed_children(parts))
     }
@@ -1596,7 +1723,7 @@ impl Window {
         let tab = &self.model.compare;
         let this_run = self.model.results_path().is_some();
         let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [(u64, View); 4] {
-            let name = path.map_or("none chosen".to_string(), |path| path.display().to_string());
+            let name = path.map_or(self.tr(P::NoSelection).to_string(), |path| path.display().to_string());
             let colour = if path.is_some() { p.text_primary } else { p.text_secondary };
             let key = |column: u64| (r as u64) * 10 + column;
             [
@@ -1617,7 +1744,11 @@ impl Window {
                 ),
                 (
                     key(2),
-                    Button::new().grid_row(r).grid_column(2).on_click(context.callback(move |()| Message::Choose(slot))).content("Choose…"),
+                    Button::new()
+                        .grid_row(r)
+                        .grid_column(2)
+                        .on_click(context.callback(move |()| Message::Choose(slot)))
+                        .content(self.tr(P::Choose)),
                 ),
                 (
                     key(3),
@@ -1626,20 +1757,20 @@ impl Window {
                         .grid_row(r)
                         .grid_column(3)
                         .on_click(context.callback(move |()| Message::ThisRun(slot)))
-                        .content("This run"),
+                        .content(self.tr(P::ThisRun)),
                 ),
             ]
         };
         let mut cells: Vec<(u64, View)> = Vec::new();
-        cells.extend(slot(0, "Baseline", Slot::Baseline, tab.baseline.as_ref()));
-        cells.extend(slot(1, "Compared", Slot::Compared, tab.compared.as_ref()));
+        cells.extend(slot(0, self.tr(P::Baseline), Slot::Baseline, tab.baseline.as_ref()));
+        cells.extend(slot(1, self.tr(P::Compared), Slot::Compared, tab.compared.as_ref()));
         let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).grid_row(2).grid_column(1).grid_column_span(3);
         let actions = actions.children((
-            Button::new().on_click(context.callback(|()| Message::ChooseBoth)).content("Choose both…"),
+            Button::new().on_click(context.callback(|()| Message::ChooseBoth)).content(self.tr(P::ChooseBoth)),
             Button::new()
                 .is_enabled(tab.baseline.is_some() && tab.compared.is_some())
                 .on_click(context.callback(|()| Message::Swap))
-                .content("Swap"),
+                .content(self.tr(P::Swap)),
         ));
         cells.push((20, actions));
         let files = Grid::new()
@@ -1932,50 +2063,63 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
 
 /// The Settings dialog's content: a row a switch, its words on the left; the theme's choices; and where they're kept. No tooltip: one
 /// inside a dialog fails reactor 0.100.0 (`a_tooltip_in_a_dialog_still_fails`).
-fn settings_content(
-    settings: &crate::settings::Settings, on_start: impl IntoPayloadCallback<bool>, on_serials: impl IntoPayloadCallback<bool>,
-    elevated: bool, on_admin: impl IntoPayloadCallback<bool>, on_theme: impl IntoPayloadCallback<Option<usize>>,
-    on_meters: impl IntoPayloadCallback<Option<usize>>,
+fn preference_panel(
+    language: Language, auto_update: bool, checking: bool, general: View, on_language: impl IntoPayloadCallback<Option<usize>>,
+    on_auto: impl IntoPayloadCallback<bool>, on_check: impl IntoUnitCallback,
 ) -> View {
-    let row = |words: &str, switch: ToggleSwitch| -> View {
-        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(12.0).children((
-            TextBlock::new().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-            Border::new().grid_column(1).content(switch),
-        ))
-    };
-    let start = row(
-        "Start the run as the window opens, with the parameters given or the last run's",
-        ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start),
-    );
-    let serials = row(
-        "Keep the DIMMs' serial numbers, the system's UUID and the machine's fingerprints in the run's output, log and results file, \
-         as --serials does (off: left out)",
-        ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials),
-    );
+    let selector = ComboBox::new()
+        .automation_name(language.text(P::LanguageLabel))
+        .items_source(LANGUAGES.map(|(_, _, _, native)| native))
+        .selected_index(language.index())
+        .on_selection_changed(on_language);
+    let auto = switch_row(language.text(P::AutoUpdate), ToggleSwitch::new().is_on(auto_update).on_toggled(on_auto));
+    let check = Button::new().is_enabled(!checking).on_click(on_check).content(language.text(P::CheckUpdates));
+    let release =
+        HyperlinkButton::new().navigate_uri(update::RELEASES).expect("fixed HTTPS release page").content(language.text(P::OpenRelease));
+    let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((check, release));
+    ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().spacing(8.).children((
+        TextBlock::new().text(language.text(P::LanguageLabel)),
+        selector,
+        general,
+        auto,
+        actions,
+    )))
+}
+
+fn switch_row(words: &str, switch: ToggleSwitch) -> View {
+    Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(12.).children((
+        TextBlock::new().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+        Border::new().grid_column(1).content(switch.automation_name(words)),
+    ))
+}
+
+fn settings_content(
+    (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
+    on_serials: impl IntoPayloadCallback<bool>, elevated: bool, on_admin: impl IntoPayloadCallback<bool>,
+    on_theme: impl IntoPayloadCallback<Option<usize>>, on_meters: impl IntoPayloadCallback<Option<usize>>,
+) -> View {
+    let start = switch_row(lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
+    let serials = switch_row(lang.text(P::Serials), ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials));
     let theme = StackPanel::new().spacing(4.0).children((
-        TextBlock::new().text("Theme"),
+        TextBlock::new().text(lang.text(P::Theme)),
         RadioButtons::new()
-            .items_source(crate::settings::Theme::LABELS)
+            .items_source([P::AsWindows, P::Light, P::Dark].map(|p| lang.text(p)))
             .max_columns(3)
             .selected_index(settings.theme.index())
             .on_selection_changed(on_theme),
     ));
     let meters = StackPanel::new().spacing(4.0).children((
-        TextBlock::new().text("CPU and available memory"),
+        TextBlock::new().text(lang.text(P::Meters)),
         RadioButtons::new()
-            .items_source(crate::settings::MeterDisplay::OPTIONS.map(|(_, _, label)| label))
+            .items_source([P::Both, P::TextOnly, P::Gauges].map(|p| lang.text(p)))
             .max_columns(3)
             .selected_index(settings.meters.index())
             .on_selection_changed(on_meters),
     ));
-    let kept =
-        TextBlock::new().text("Window preferences changed during testing are saved when the run ends.").text_wrapping(TextWrapping::Wrap);
+    let kept = TextBlock::new().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
     let panel = StackPanel::new().spacing(14.0);
     if elevated {
-        let admin = row(
-            "Allow administrator runs without asking in this home for my account",
-            ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin),
-        );
+        let admin = switch_row(lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
         panel.children((start, serials, admin, theme, meters, kept))
     } else {
         panel.children((start, serials, theme, meters, kept))
@@ -2079,8 +2223,8 @@ mod tests {
         let bits = serde_json::from_value(serde_json::json!([{"bit": 31, "checks": 4, "words_0to1": 4, "words_1to0": 0}])).unwrap();
         let mut pump = Pump::new(RecordingRuntime::default());
         pump.mount_view(dialog(false, TextBlock::new().into())).unwrap();
-        pump.update_view(dialog(true, super::heatmap::bit_details(&Default::default()))).unwrap();
-        pump.update_view(dialog(true, super::heatmap::bit_details(&bits))).unwrap();
+        pump.update_view(dialog(true, super::heatmap::bit_details(&Default::default(), tmr::language::Language::English))).unwrap();
+        pump.update_view(dialog(true, super::heatmap::bit_details(&bits, tmr::language::Language::Spanish))).unwrap();
         pump.update_view(dialog(false, TextBlock::new().into())).unwrap();
     }
 
@@ -2108,12 +2252,22 @@ mod tests {
     fn the_settings_dialog_opens_and_closes() {
         let mut settings = crate::settings::Settings::default();
         let content = |settings: &crate::settings::Settings| {
-            super::settings_content(settings, |_: bool| {}, |_: bool| {}, true, |_: bool| {}, |_: Option<usize>| {}, |_: Option<usize>| {})
+            let general = super::settings_content(
+                (settings, settings.language),
+                |_: bool| {},
+                |_: bool| {},
+                true,
+                |_: bool| {},
+                |_: Option<usize>| {},
+                |_: Option<usize>| {},
+            );
+            super::preference_panel(settings.language, settings.auto_update, false, general, |_: Option<usize>| {}, |_: bool| {}, || {})
         };
         let mut pump = Pump::new(RecordingRuntime::default());
         pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();
         pump.update_view(dialog(true, content(&settings))).unwrap();
         (settings.keep_serials, settings.start_on_open) = (true, true);
+        settings.language = tmr::language::Language::Russian;
         pump.update_view(dialog(true, content(&settings))).unwrap();
         pump.update_view(dialog(false, content(&settings))).unwrap();
     }

@@ -30,7 +30,7 @@ impl Window {
             .automation_name(format!("Word bits · {} reported", bits.entries().len()))
             .on_click(context.callback(|()| Message::WordBits(true)))
             .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
-                legend_text("Word bits", p),
+                legend_text(self.tr(P::WordBits), p),
                 strip.keyed_children(marks),
                 legend_text("›", p),
             )))
@@ -46,15 +46,15 @@ impl Window {
             && !self.about
             && !self.settings_open;
         let dialog = ContentDialog::new()
-            .title("Failing word bits")
-            .close_button_text("Close")
+            .title(self.tr(P::FailedBits))
+            .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::WordBits(false)));
-        if open { dialog.content(bit_details(&self.model.failing_bits)) } else { dialog.content(TextBlock::new()) }
+        if open { dialog.content(bit_details(&self.model.failing_bits, self.language)) } else { dialog.content(TextBlock::new()) }
     }
 }
 
-pub(super) fn bit_details(bits: &FailingBits) -> View {
+pub(super) fn bit_details(bits: &FailingBits, language: Language) -> View {
     if bits.is_empty() {
         return TextBlock::new()
             .text("No word bits reported. Counts update at the end of each test step and after the final seal check.")
@@ -69,7 +69,15 @@ pub(super) fn bit_details(bits: &FailingBits) -> View {
                 (index as u64, TextBlock::new().grid_column(index as i32).text(cell).font_weight(weight).text_wrapping(TextWrapping::Wrap))
             }))
     };
-    let headings = row(["Bit", "Failed checks", "Words 0→1", "Words 1→0"].map(str::to_owned), FontWeight::SEMI_BOLD);
+    let headings = row(
+        [
+            "Bit".into(),
+            language.text(P::FailedChecks).into(),
+            format!("{} 0→1", language.text(P::Words)),
+            format!("{} 1→0", language.text(P::Words)),
+        ],
+        FontWeight::SEMI_BOLD,
+    );
     let rows = bits.entries().iter().map(|b| {
         (
             u64::from(b.bit),

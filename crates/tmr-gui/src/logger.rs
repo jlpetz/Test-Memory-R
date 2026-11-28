@@ -181,6 +181,9 @@ pub(crate) fn open_log_file() {
     let levels = tmr::logfile::levels();
     let path = tmr::logfile::path();
     let opened = tmr::logfile::open(&path);
+    if opened.is_ok() {
+        tmr::logfile::write_text(crate::recovery::STARTED);
+    }
     log::info!(target: tmr::logfile::FILE_ONLY_TARGET, "TMR v{} started, in its window", tmr::BUILD.version);
     // In the errors list, where the CLI prints them on the console
     match (made, opened) {

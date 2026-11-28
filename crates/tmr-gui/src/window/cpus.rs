@@ -257,17 +257,22 @@ impl Window {
         } else {
             slider(SliderKind::Workers, "Worker count", cpus.parse().ok(), 1, setup.max_workers)
         };
-        let workers =
-            pair(menu(format!("Workers: {cpus}"), &[SHARE, COUNT], context.callback(|v| Message::Preset("cpus", v))), worker_slider);
+        let workers = pair(
+            menu(format!("{}: {cpus}", self.tr(P::Workers)), &[SHARE, COUNT], context.callback(|v| Message::Preset("cpus", v))),
+            worker_slider,
+        );
         let host = setup.inventory();
         let last = host.and_then(|i| i.cores().checked_sub(1));
         let reserve_menu: &[&str] = if last.is_some_and(|n| n > 0) { &["0", SKIP_COUNT, SKIP_ID] } else { &["0", SKIP_COUNT] };
         let (label, control) = match tmr::frontend::SkipSpec::parse(&skip) {
             Ok(tmr::frontend::SkipSpec::Range(lo, hi)) if lo == hi => (
-                format!("Skip core ID: {lo}"),
+                format!("{}: {lo}", self.tr(P::SkipId)),
                 slider(SliderKind::CoreId, "Physical core ID to reserve", host.and_then(|i| i.core_ids().position(|id| id == lo)), 0, last),
             ),
-            _ => (format!("Skip cores: {skip}"), slider(SliderKind::Skip, "Physical cores to reserve", skip.parse().ok(), 0, last)),
+            _ => (
+                format!("{}: {skip}", self.tr(P::SkipCores)),
+                slider(SliderKind::Skip, "Physical cores to reserve", skip.parse().ok(), 0, last),
+            ),
         };
         let reserve = pair(menu(label, reserve_menu, context.callback(|v| Message::Preset("skip-cores", v))), control);
         StackPanel::new().spacing(4.).children((heading, workers, reserve))

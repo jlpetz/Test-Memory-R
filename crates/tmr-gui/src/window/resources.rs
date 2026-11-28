@@ -18,7 +18,7 @@ impl Window {
         let amount = self.load.available_gib().map(|n| format!(" ({n:.1} GiB)")).unwrap_or_default();
         let pct = |v: Option<u8>| v.map_or_else(|| "—".into(), |n| format!("{n}%"));
         let cpu = format!("CPU {}", pct(self.load.cpu_percent));
-        let mem = format!("Free {}{amount}", pct(self.load.available_percent()));
+        let mem = format!("{} {}{amount}", self.tr(P::Available), pct(self.load.available_percent()));
         let about = format!("This PC · {cpu} · {mem}. Click to switch to {}.", MeterDisplay::OPTIONS[next].2);
         let meter = |key: &str, value, full: String, width: f64| {
             let label = if mode == MeterDisplay::Gauges { key.to_string() } else { full };
@@ -38,12 +38,10 @@ impl Window {
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name(&about)
             .on_click(context.callback(move |()| Message::Meters(Some(next))))
-            .content(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(12.0)
-                    .children((meter("CPU", self.load.cpu_percent, cpu, 58.0), meter("Free", self.load.available_percent(), mem, 144.0))),
-            )
+            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(12.0).children((
+                meter("CPU", self.load.cpu_percent, cpu, 58.0),
+                meter(self.tr(P::Available), self.load.available_percent(), mem, 144.0),
+            )))
             .tooltip(about)
     }
 }

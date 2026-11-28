@@ -11,6 +11,8 @@
     "maximized: it closed maximized, and opens so; size and position are what it restores to.",
     "colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default."
   ],
+  "language": "en",
+  "check_updates_on_open": true,
   "chart": true,
   "meters": "both",
   "theme": "system",

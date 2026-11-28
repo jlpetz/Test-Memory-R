@@ -24,6 +24,7 @@ impl Window {
     }
 
     pub(super) fn start_demo(&mut self, context: &ComponentContext<Self>) {
+        self.start_after_recovery_check = false;
         self.exit_demo();
         let saved = std::mem::replace(&mut self.model, Model::new(&[]));
         self.model.start();
@@ -61,7 +62,9 @@ impl Window {
     pub(super) fn demo_controls(&self, context: &ViewContext<Self>) -> View {
         let speed = self.demo.as_ref().map_or(2, |demo| demo.speed);
         let items = SPEEDS.iter().enumerate().map(|(i, (label, _))| MenuItem::item(i, *label));
-        Button::new().content(format!("Demo speed · {speed}× ▾")).menu(Menu::new(items, context.callback(Message::DemoSpeed)))
+        Button::new()
+            .content(format!("{} · {speed}× ▾", self.tr(P::DemoSpeed)))
+            .menu(Menu::new(items, context.callback(Message::DemoSpeed)))
     }
 }
 
