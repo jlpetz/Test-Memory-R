@@ -70,8 +70,9 @@ sensor refresh and setup instructions are tracked in [TODO 122](todo/122-timings
 
 Compare the existing native Demo with `feat/gui-language-and-updates`. In B, Files / Tools / App stay inside the flyout,
 active time sits beside the badge, Settings switches have accessible names, and the smaller About retains selectable build details.
-Try both at minimum width, with the demo showing a failed step. App → Settings selects one of six languages for the window.
-Both frontends use the same catalogue. The language expansion is [TODO 138](todo/138-languages.md).
+Try both at minimum width, with the demo showing a failed step. In B, App → Settings can follow the Windows display
+language or pin one of six translations for both frontends. Test a single-launch override with `--language=es`.
+The language expansion is [TODO 138](todo/138-languages.md).
 
 Startup and manual release checks use GitHub’s redirect headers with a bounded wait. Settings also opens the release page.
 Unfinished-session evidence comes from the existing transcript and any matching saved result. A clean close suppresses the notice,

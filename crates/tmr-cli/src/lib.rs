@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use env_logger::Builder;
 use tmr::frontend::RunStatus;
-use tmr::language::{Language, Phrase};
+use tmr::language::{Language, LanguagePreference, Phrase, system_language};
 use tmr::session::SessionEnd;
 
 /// What the engine's reports and the CLI's renders return: the engine's `Result`
@@ -34,8 +34,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// testing, so it exits 2 like every other "stopped before testing" case (`RunStatus::NotRun`);
 /// the console gets it once, the log file too. `tmr` alone is its help (`bare_is_help`).
 pub fn main(mut args: Vec<String>) -> i32 {
-    let language = match Language::take(&mut args) {
-        Ok(language) => language.unwrap_or_default(),
+    let language = match LanguagePreference::take(&mut args) {
+        Ok(requested) => match requested.unwrap_or_else(LanguagePreference::saved) {
+            LanguagePreference::Fixed(language) => language,
+            LanguagePreference::System => system_language().unwrap_or_default(),
+        },
         Err(e) => {
             crate::console::eprint(&format!("{e}\n"));
             return RunStatus::NotRun.exit_code();
@@ -180,12 +183,7 @@ fn finish(end: &SessionEnd, program: &str, language: Language) -> i32 {
             RunStatus::Interrupted => Phrase::Interrupted,
             RunStatus::NotRun => Phrase::NotRun,
         };
-        crate::console::print(&format!(
-            "\n{} · {} {:.1} s\n",
-            language.text(verdict),
-            language.text(Phrase::Runtime),
-            elapsed.as_secs_f64()
-        ));
+        crate::console::print(&format!("\n{}\n", language.verdict(verdict, &format!("{:.1}", elapsed.as_secs_f64()))));
         if *status == RunStatus::Interrupted {
             crate::console::print(&format!("{}\n", language.text(Phrase::StopHint)));
         }

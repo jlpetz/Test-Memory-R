@@ -148,7 +148,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "--gui", "Open the window, any parameters given in its box; where it can't open, it says why")?;
     cmd(out, "--gui --start", "  ...and start the run as it opens")?;
     cmd(out, "--gui --demo", "Open the interactive demo with simulated test, seal and WHEA errors")?;
-    cmd(out, "--language=en", &format!("Display language: {}", crate::language::supported_list()))?;
+    cmd(out, "--language=system", &format!("Windows display language, or choose {}", crate::language::supported_list()))?;
     cmd(out, "--gui --no-update-check", "Skip the automatic release check on this launch")?;
     cmd(out, "--cli", "The console, not the window, as any setting gives; alone, this help")?;
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;

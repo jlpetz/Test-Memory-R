@@ -82,11 +82,43 @@ pub fn elevated() -> bool {
 
 /// Elevated window preferences are per home and Windows account.
 pub fn window_settings_name() -> String {
-    selected()
-        .expect("TMR home must be available before use")
-        .admin_sid
-        .as_ref()
-        .map_or_else(|| "window.json".into(), |sid| format!("window-{sid}.json"))
+    selected().expect("TMR home must be available before use").window_settings_name()
+}
+
+impl Home {
+    fn window_settings_name(&self) -> String {
+        self.admin_sid.as_ref().map_or_else(|| "window.json".into(), |sid| format!("window-{sid}.json"))
+    }
+
+    fn window_preferences(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let path = self.path.join(crate::settings_file::FOLDER).join(self.window_settings_name());
+        let read = |p: &Path| if self.admin_sid.is_some() { admin::read_setting(p) } else { std::fs::read(p) };
+        let bytes = match read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            other => other,
+        };
+        bytes
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .or_else(|| serde_json::from_slice(&read(&crate::settings_file::backup_of(&path)).ok()?).ok())
+    }
+}
+
+/// A presentation preference may be read before `initialize`, including by a bare help invocation.
+/// Reuse an initialized home or check existing directories. Never create, migrate or repair a file just to display help.
+pub(crate) fn existing_window_settings() -> Option<serde_json::Map<String, serde_json::Value>> {
+    if let Some(home) = HOME.get() {
+        return home.as_ref().ok()?.window_preferences();
+    }
+    let home = if elevation().ok()? {
+        Home {
+            path: admin::existing(from_var().as_deref()).ok()?,
+            admin_sid: Some(crate::memory::lsa::Token::read().ok()?.user.to_string()),
+        }
+    } else {
+        Home { path: ordinary_home(), admin_sid: None }
+    };
+    home.window_preferences()
 }
 
 fn consent_path() -> Option<PathBuf> {

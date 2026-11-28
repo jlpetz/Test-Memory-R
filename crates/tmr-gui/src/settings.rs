@@ -30,7 +30,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use tmr::language::Language;
+use tmr::language::{Language, LanguagePreference};
 
 use crate::palette::Palettes;
 
@@ -79,7 +79,8 @@ impl Theme {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub chart: bool,
-    pub language: Language,
+    pub language: LanguagePreference,
+    pub language_windows: Option<Language>,
     pub auto_update: bool,
     pub dismissed_run: Option<String>,
     pub meters: MeterDisplay,
@@ -105,7 +106,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             chart: true,
-            language: Language::English,
+            language: LanguagePreference::System,
+            language_windows: None,
             auto_update: true,
             dismissed_run: None,
             meters: MeterDisplay::Both,
@@ -214,10 +216,11 @@ impl Settings {
             let wrong = |what: &str| format!("{key} = {value} is not {what}");
             match key.as_str() {
                 key if key.starts_with('_') => {}
-                "language" => match value.as_str().and_then(Language::parse) {
+                "language" => match value.as_str().and_then(LanguagePreference::parse) {
                     Some(language) => settings.language = language,
                     None => problems.push(wrong("a supported language")),
                 },
+                "language_windows" => settings.language_windows = value.as_str().and_then(Language::parse),
                 "check_updates_on_open" => match value.as_bool() {
                     Some(on) => settings.auto_update = on,
                     None => problems.push(wrong("true or false")),
@@ -276,6 +279,11 @@ impl Settings {
     fn text(&self) -> String {
         let mut file = self.file.clone();
         file.insert("language".into(), Value::from(self.language.code()));
+        if let Some(seen) = self.language_windows {
+            file.insert("language_windows".into(), Value::from(seen.code()));
+        } else {
+            file.remove("language_windows");
+        }
         file.insert("check_updates_on_open".into(), Value::Bool(self.auto_update));
         if let Some(id) = &self.dismissed_run {
             file.insert("dismissed_run".into(), Value::from(id.clone()));
@@ -333,7 +341,7 @@ mod tests {
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
-             \"language\": \"en\",\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"language\": \"system\",\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
         )
@@ -366,10 +374,32 @@ mod tests {
     fn a_saved_language_and_opt_out_survive_a_round_trip() {
         let mut problems = Vec::new();
         let (settings, _) = Settings::parse(r#"{"language":"ja","check_updates_on_open":false}"#, &mut problems).unwrap();
-        assert_eq!((settings.language, settings.auto_update), (Language::Japanese, false));
+        assert_eq!((settings.language, settings.auto_update), (LanguagePreference::Fixed(Language::Japanese), false));
         let (reloaded, _) = Settings::parse(&settings.text(), &mut problems).unwrap();
-        assert_eq!((reloaded.language, reloaded.auto_update), (Language::Japanese, false));
+        assert_eq!((reloaded.language, reloaded.auto_update), (LanguagePreference::Fixed(Language::Japanese), false));
         assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn console_reads_the_window_choice_and_its_backup_without_writing() {
+        use Language::{Japanese, Spanish};
+        tmr::test_support::test_home();
+        let file = path();
+        assert_eq!(LanguagePreference::saved(), LanguagePreference::System);
+        assert!(!file.exists());
+        let mut settings =
+            Settings { language: LanguagePreference::Fixed(Japanese), language_windows: Some(Spanish), ..Settings::default() };
+        settings.save().unwrap();
+        assert_eq!(LanguagePreference::saved(), LanguagePreference::Fixed(Japanese));
+        assert_eq!(Settings::load().0.language_windows, Some(Spanish));
+        tmr::atomic_file::write(&file, b"{broken").unwrap();
+        assert_eq!(LanguagePreference::saved(), LanguagePreference::Fixed(Japanese));
+        assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
+        settings.language = LanguagePreference::System;
+        settings.language_windows = None;
+        settings.save().unwrap();
+        assert_eq!(LanguagePreference::saved(), LanguagePreference::System);
+        assert_eq!(Settings::load().0.language_windows, None);
     }
 
     /// The file's settings over the defaults, a bad one keeping its default and saying so; a save keeps what it doesn't own, the colours

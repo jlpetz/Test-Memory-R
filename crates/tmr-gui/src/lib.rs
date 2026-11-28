@@ -195,7 +195,7 @@ pub fn main(mut args: Vec<String>, icon: &'static [u8]) -> Closed {
     if let Err(e) = tmr::home::initialize() {
         return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) };
     }
-    let language = match tmr::language::Language::take(&mut args) {
+    let language = match tmr::language::LanguagePreference::take(&mut args) {
         Ok(value) => value,
         Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
     };

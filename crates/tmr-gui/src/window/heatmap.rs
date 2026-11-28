@@ -27,7 +27,7 @@ impl Window {
             .grid_column(1)
             .style(ButtonStyle::Subtle)
             .margin(Thickness::xy(0.0, -4.0))
-            .automation_name(format!("Word bits · {} reported", bits.entries().len()))
+            .automation_name(self.language.reported_bits(bits.entries().len()))
             .on_click(context.callback(|()| Message::WordBits(true)))
             .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
                 legend_text(self.tr(P::WordBits), p),

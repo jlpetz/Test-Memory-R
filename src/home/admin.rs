@@ -48,13 +48,26 @@ fn known_folder(id: &GUID) -> Result<PathBuf, String> {
     }
 }
 
-pub(super) fn open(requested: Option<&Path>) -> Result<PathBuf, String> {
+fn location(requested: Option<&Path>) -> Result<(PathBuf, Access), String> {
     let path = match requested {
         Some(path) => path.to_owned(),
         None => known_folder(&FOLDERID_ProgramFiles)?.join("TMR Admin"),
     };
     validate_location(&path)?;
     let root_access = if requested.is_some() { Access::CustomHome } else { Access::Private };
+    Ok((path, root_access))
+}
+
+/// Help and version queries can read an existing preference, including when they cannot create any files.
+pub(super) fn existing(requested: Option<&Path>) -> Result<PathBuf, String> {
+    let (path, access) = location(requested)?;
+    check(&path, access)?;
+    check(&path.join("settings"), Access::Private)?;
+    Ok(path)
+}
+
+pub(super) fn open(requested: Option<&Path>) -> Result<PathBuf, String> {
+    let (path, root_access) = location(requested)?;
     directory(&path, root_access, false).and_then(|()| create_children(&path)).map_err(|e| {
         if requested.is_some() {
             format!("{e}. Set TMR_HOME to a fresh administrator-controlled folder or unset it for the default.")

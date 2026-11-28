@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tmr::commands::ResultsComparison;
 use tmr::frontend::{ColumnAlignment, Event, ProgressSnapshot, ProgressTracker, Run, TableData, ThreadPriority};
-use tmr::language::{LANGUAGES, Language, Phrase as P};
+use tmr::language::{LANGUAGES, Language, LanguagePreference, Phrase as P, system_language};
 use windows_reactor::*;
 
 use crate::dialogs::{self, Open};
@@ -119,6 +119,7 @@ pub(crate) enum Message {
     SanitizedClosed,
     AboutClosed,
     Language(Option<usize>),
+    KeepLanguage,
     AutoUpdate(bool),
     CheckVersion,
     Version(update::Status),
@@ -173,6 +174,8 @@ pub(crate) struct Window {
     load: tmr::system_load::SystemLoad,
     settings_pending: bool,
     language: Language,
+    launch_language: Option<LanguagePreference>,
+    windows_language: Option<Language>,
     version: update::Status,
     previous: Option<recovery::Observation>,
     start_after_recovery_check: bool,
@@ -271,6 +274,24 @@ fn listen(feeds: Feeds, progress: Option<Arc<ProgressTracker>>, priority: Thread
 impl Window {
     fn tr(&self, phrase: P) -> &'static str {
         self.language.text(phrase)
+    }
+
+    fn language_offer(&self) -> Option<Language> {
+        if self.launch_language.is_some() {
+            return None;
+        }
+        self.settings.language.offer_windows(self.settings.language_windows, self.windows_language)
+    }
+
+    fn select_language(&mut self, preference: LanguagePreference) {
+        self.launch_language = None;
+        self.settings.language = preference;
+        self.settings.language_windows = match preference {
+            LanguagePreference::Fixed(_) => self.windows_language,
+            LanguagePreference::System => None,
+        };
+        self.language = preference.resolve(self.windows_language);
+        self.save_settings();
     }
 
     fn check_version(&mut self, context: &ComponentContext<Self>) {
@@ -538,6 +559,13 @@ impl Window {
                 None
             }
             P::Settings => {
+                if let Some(current) = system_language() {
+                    self.windows_language = Some(current);
+                    self.language = self.launch_language.unwrap_or(self.settings.language).resolve(Some(current));
+                    if self.launch_language.is_none() && matches!(self.settings.language, LanguagePreference::Fixed(_)) {
+                        self.settings.language_windows.get_or_insert(current);
+                    }
+                }
                 self.settings_open = true;
                 None
             }
@@ -583,13 +611,17 @@ impl Drop for Window {
 }
 
 impl Component for Window {
-    type Input = (Vec<String>, Option<Language>);
+    type Input = (Vec<String>, Option<LanguagePreference>);
     type Message = Message;
 
     fn create((args, requested): &Self::Input, context: &ComponentContext<Self>) -> Self {
         crate::window_opened();
         let (mut settings, palettes, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
+        let windows_language = system_language();
+        if requested.is_none() && matches!(settings.language, LanguagePreference::Fixed(_)) && settings.language_windows.is_none() {
+            settings.language_windows = windows_language;
+        }
         let demo = args.iter().any(|arg| arg == "--demo");
         let start = args.iter().any(|arg| arg == START);
         let check = settings.auto_update && !args.iter().any(|arg| arg == "--no-update-check");
@@ -615,7 +647,9 @@ impl Component for Window {
             demo_generation: 0,
             load: Default::default(),
             settings_pending: false,
-            language: requested.unwrap_or(settings.language),
+            language: requested.unwrap_or(settings.language).resolve(windows_language),
+            windows_language,
+            launch_language: *requested,
             version: Default::default(),
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
@@ -681,11 +715,20 @@ impl Component for Window {
                 }
             }
             Message::Language(index) => {
-                if let Some(&(language, ..)) = index.and_then(|i| LANGUAGES.get(i))
-                    && self.language != language
+                let selected = match index {
+                    Some(0) => Some(LanguagePreference::System),
+                    Some(i) => LANGUAGES.get(i - 1).map(|&(l, ..)| LanguagePreference::Fixed(l)),
+                    None => None,
+                };
+                if let Some(selected) = selected
+                    && self.settings.language != selected
                 {
-                    self.language = language;
-                    self.settings.language = language;
+                    self.select_language(selected);
+                }
+            }
+            Message::KeepLanguage => {
+                if let Some(current) = self.language_offer() {
+                    self.settings.language_windows = Some(current);
                     self.save_settings();
                 }
             }
@@ -969,13 +1012,15 @@ impl Component for Window {
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Size));
 
-        let tabs = if self.previous.is_some() { 3 } else { 2 };
+        let offer_row = 2 + i32::from(self.previous.is_some());
+        let tabs = offer_row + i32::from(self.language_offer().is_some());
         let mut rows = vec![GridLength::Auto; tabs as usize + 1];
         rows.push(GridLength::STAR);
         Grid::new().margin(Thickness::new(PAGE_MARGIN_X, 14.0, PAGE_MARGIN_X, 16.0)).row_spacing(12.0).rows(rows).children((
             self.header(0, context),
             self.command_bar(1, context),
             self.recovery_note(2, context),
+            self.language_note(offer_row, context),
             self.tab_bar(tabs, context),
             self.tab_view(tabs + 1, context),
             self.large_page_dialog(context),
@@ -993,6 +1038,15 @@ impl Component for Window {
 // ---- view pieces -------------------------------------------------------------------------
 
 impl Window {
+    fn language_note(&self, row: i32, context: &ViewContext<Self>) -> View {
+        let Some(current) = self.language_offer() else { return Border::new().grid_row(row).into() };
+        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((
+            Button::new().on_click(context.callback(|()| Message::Language(Some(0)))).content(self.language.follow_windows(current)),
+            Button::new().on_click(context.callback(|()| Message::KeepLanguage)).content(self.language.keep_language(self.language)),
+        ));
+        StackPanel::new().grid_row(row).spacing(3.).children((TextBlock::new().text(self.language.windows_changed(current)), buttons))
+    }
+
     fn recovery_note(&self, row: i32, context: &ViewContext<Self>) -> View {
         let Some(note) = &self.previous else { return Border::new().grid_row(row).into() };
         let name = note.log.file_name().unwrap_or_default().to_string_lossy();
@@ -1578,7 +1632,7 @@ impl Window {
             .content(
                 TextBlock::new()
                     .text(if self.admin_answer.is_some() {
-                        format!("{} {}?", self.tr(P::AdminQuestion), tmr::home::dir().display())
+                        self.language.admin_question(&tmr::home::dir().to_string_lossy())
                     } else {
                         String::new()
                     })
@@ -1637,7 +1691,7 @@ impl Window {
             context.callback(Message::Meters),
         );
         dialog.content(preference_panel(
-            self.language,
+            (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
             self.settings.auto_update,
             matches!(self.version, update::Status::Checking),
             general,
@@ -2064,13 +2118,17 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
 /// The Settings dialog's content: a row a switch, its words on the left; the theme's choices; and where they're kept. No tooltip: one
 /// inside a dialog fails reactor 0.100.0 (`a_tooltip_in_a_dialog_still_fails`).
 fn preference_panel(
-    language: Language, auto_update: bool, checking: bool, general: View, on_language: impl IntoPayloadCallback<Option<usize>>,
-    on_auto: impl IntoPayloadCallback<bool>, on_check: impl IntoUnitCallback,
+    languages: (Language, LanguagePreference, Language), auto_update: bool, checking: bool, general: View,
+    on_language: impl IntoPayloadCallback<Option<usize>>, on_auto: impl IntoPayloadCallback<bool>, on_check: impl IntoUnitCallback,
 ) -> View {
+    let (language, saved, system) = languages;
     let selector = ComboBox::new()
         .automation_name(language.text(P::LanguageLabel))
-        .items_source(LANGUAGES.map(|(_, _, _, native)| native))
-        .selected_index(language.index())
+        .items_source(std::iter::once(language.follow_windows(system)).chain(LANGUAGES.iter().map(|&(l, ..)| l.native_name().to_owned())))
+        .selected_index(match saved {
+            LanguagePreference::System => 0,
+            LanguagePreference::Fixed(l) => l.index() + 1,
+        })
         .on_selection_changed(on_language);
     let auto = switch_row(language.text(P::AutoUpdate), ToggleSwitch::new().is_on(auto_update).on_toggled(on_auto));
     let check = Button::new().is_enabled(!checking).on_click(on_check).content(language.text(P::CheckUpdates));
@@ -2213,6 +2271,18 @@ mod tests {
 
     use super::largest_png;
 
+    #[test]
+    fn translated_commands_and_tabs_remain_distinguishable() {
+        use std::collections::HashSet;
+        // Reactor delivers the visible label to these callbacks.
+        for &(lang, ..) in super::LANGUAGES {
+            let commands: HashSet<_> = super::MENU_ACTIONS.iter().map(|&key| lang.text(key)).collect();
+            let tabs: HashSet<_> = super::Tab::ALL.iter().map(|tab| tab.label(lang)).collect();
+            assert_eq!(commands.len(), super::MENU_ACTIONS.len(), "{lang:?} menu");
+            assert_eq!(tabs.len(), super::Tab::ALL.len(), "{lang:?} tabs");
+        }
+    }
+
     /// A dialog in a window, open or not, as the window draws its large-page dialog
     fn dialog(open: bool, content: View) -> View {
         Grid::new().children((TextBlock::new().text("the window"), ContentDialog::new().title("t").is_open(open).content(content)))
@@ -2252,8 +2322,10 @@ mod tests {
     fn the_settings_dialog_opens_and_closes() {
         let mut settings = crate::settings::Settings::default();
         let content = |settings: &crate::settings::Settings| {
+            let system = tmr::language::Language::Spanish;
+            let language = settings.language.resolve(Some(system));
             let general = super::settings_content(
-                (settings, settings.language),
+                (settings, language),
                 |_: bool| {},
                 |_: bool| {},
                 true,
@@ -2261,13 +2333,21 @@ mod tests {
                 |_: Option<usize>| {},
                 |_: Option<usize>| {},
             );
-            super::preference_panel(settings.language, settings.auto_update, false, general, |_: Option<usize>| {}, |_: bool| {}, || {})
+            super::preference_panel(
+                (language, settings.language, system),
+                settings.auto_update,
+                false,
+                general,
+                |_: Option<usize>| {},
+                |_: bool| {},
+                || {},
+            )
         };
         let mut pump = Pump::new(RecordingRuntime::default());
         pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();
         pump.update_view(dialog(true, content(&settings))).unwrap();
         (settings.keep_serials, settings.start_on_open) = (true, true);
-        settings.language = tmr::language::Language::Russian;
+        settings.language = tmr::language::LanguagePreference::Fixed(tmr::language::Language::Russian);
         pump.update_view(dialog(true, content(&settings))).unwrap();
         pump.update_view(dialog(false, content(&settings))).unwrap();
     }

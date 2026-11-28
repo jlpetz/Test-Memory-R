@@ -1,34 +1,47 @@
-//! Presentation strings shared by the window and console. Machine-readable names and the diagnostic transcript stay stable.
+//! Shared, offline GUI and CLI presentation. Test identifiers, machine-readable output and diagnostic transcripts are stable.
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Language {
-    #[default]
-    English,
-    Italian,
-    Russian,
-    Chinese,
-    Japanese,
-    Spanish,
-}
+use fluent_bundle::concurrent::FluentBundle;
+use fluent_bundle::{FluentArgs, FluentResource};
+use unic_langid::LanguageIdentifier;
 
-/// Stable settings/CLI identifiers. Numeric aliases are one-based and append-only.
-pub const LANGUAGES: [(Language, &str, &str, &str); 6] = [
-    (Language::English, "en", "English", "English"),
-    (Language::Italian, "it", "Italian", "Italiano"),
-    (Language::Russian, "ru", "Russian", "Русский"),
-    (Language::Chinese, "zh", "Chinese", "中文"),
-    (Language::Japanese, "ja", "Japanese", "日本語"),
-    (Language::Spanish, "es", "Spanish", "Español"),
-];
+mod preference;
+pub use preference::{LanguagePreference, system_language};
+
+// One row per catalogue. Order is the public, one-based CLI ID and is append-only.
+macro_rules! languages {
+    ($($(#[$attr:meta])* $name:ident, $code:literal, $english:literal, $native:literal, $locale:literal;)+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum Language { $($(#[$attr])* $name,)+ }
+        pub const LANGUAGES: &[(Language, &str, &str, &str)] = &[$((Language::$name, $code, $english, $native),)+];
+        impl Language {
+            fn locale(self) -> &'static str { match self { $(Self::$name => $locale,)+ } }
+            fn source(self) -> &'static str { match self { $(Self::$name => include_str!(concat!("language/", $code, ".ftl")),)+ } }
+        }
+    }
+}
+languages! {
+    #[default] English, "en", "English", "English", "en";
+    Italian, "it", "Italian", "Italiano", "it";
+    Russian, "ru", "Russian", "Русский", "ru";
+    Chinese, "zh", "Chinese", "简体中文", "zh-Hans";
+    Japanese, "ja", "Japanese", "日本語", "ja";
+    Spanish, "es", "Spanish", "Español", "es";
+}
 
 pub(crate) fn supported_list() -> String {
     LANGUAGES.iter().enumerate().map(|(i, (_, code, _, native))| format!("{} {code} {native}", i + 1)).collect::<Vec<_>>().join(", ")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
-pub enum Phrase {
+macro_rules! phrases {
+    ($($key:ident,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Phrase { $($key,)+ }
+        impl Phrase { const ALL: &[(Self, &str)] = &[$((Self::$key, stringify!($key)),)+]; }
+    }
+}
+phrases! {
     Start,
     Stop,
     Stopping,
@@ -131,7 +144,6 @@ pub enum Phrase {
     Dismiss,
     Yes,
     No,
-    AdminQuestion,
     Available,
     Workers,
     SkipCores,
@@ -153,16 +165,11 @@ pub enum Phrase {
     StopHint,
 }
 
-type Catalogue = HashMap<Phrase, String>;
+struct Catalogue {
+    bundle: FluentBundle<FluentResource>,
+    labels: HashMap<Phrase, String>,
+}
 static CATALOGUES: [OnceLock<Catalogue>; LANGUAGES.len()] = [const { OnceLock::new() }; LANGUAGES.len()];
-const SOURCES: [&str; LANGUAGES.len()] = [
-    include_str!("language/en.json"),
-    include_str!("language/it.json"),
-    include_str!("language/ru.json"),
-    include_str!("language/zh.json"),
-    include_str!("language/ja.json"),
-    include_str!("language/es.json"),
-];
 
 impl Language {
     pub fn index(self) -> usize {
@@ -170,6 +177,9 @@ impl Language {
     }
     pub fn code(self) -> &'static str {
         LANGUAGES[self.index()].1
+    }
+    pub fn native_name(self) -> &'static str {
+        LANGUAGES[self.index()].3
     }
     pub fn parse(input: &str) -> Option<Self> {
         LANGUAGES
@@ -180,50 +190,77 @@ impl Language {
                     || code.eq_ignore_ascii_case(input)
                     || name.eq_ignore_ascii_case(input)
                     || native.to_lowercase() == input.to_lowercase()
+                    || (*code == "zh" && input == "中文")
             })
             .map(|(_, entry)| entry.0)
+            .or_else(|| Self::from_tag(input))
     }
     fn catalogue(self) -> &'static Catalogue {
-        let i = self.index();
-        CATALOGUES[i].get_or_init(|| serde_json::from_str(SOURCES[i]).expect("embedded translation catalogue"))
+        CATALOGUES[self.index()].get_or_init(|| {
+            let mut bundle = FluentBundle::new_concurrent(vec![self.locale().parse().expect("registered language tag")]);
+            bundle
+                .add_resource(FluentResource::try_new(self.source().to_owned()).expect("embedded Fluent catalogue"))
+                .expect("unique messages");
+            let mut labels = HashMap::new();
+            for &(key, id) in Phrase::ALL {
+                if let Some(pattern) = bundle.get_message(id).and_then(|m| m.value()) {
+                    let mut errors = Vec::new();
+                    let value = bundle.format_pattern(pattern, None, &mut errors);
+                    if errors.is_empty() {
+                        labels.insert(key, value.into_owned());
+                    }
+                }
+            }
+            Catalogue { bundle, labels }
+        })
     }
     pub fn text(self, key: Phrase) -> &'static str {
-        self.catalogue().get(&key).or_else(|| Self::English.catalogue().get(&key)).expect("English translation").as_str()
+        self.catalogue().labels.get(&key).or_else(|| Self::English.catalogue().labels.get(&key)).expect("English translation")
     }
-    /// Remove presentation options before command recognition, including for a bare help invocation.
-    pub fn take(args: &mut Vec<String>) -> Result<Option<Self>, String> {
-        let mut selected = None;
-        for arg in args.iter().skip(1) {
-            if let Some(value) = arg.strip_prefix("--language=") {
-                selected =
-                    Some(Self::parse(value).ok_or_else(|| format!("Unknown language '{value}'. Choose from {}.", supported_list()))?);
-            } else if arg == "--language" {
-                return Err("Choose a language, for example --language=english or --language=1.".into());
+    fn message(self, id: &str, args: FluentArgs<'_>) -> String {
+        for lang in [self, Self::English] {
+            let bundle = &lang.catalogue().bundle;
+            if let Some(pattern) = bundle.get_message(id).and_then(|m| m.value()) {
+                let mut errors = Vec::new();
+                let value = bundle.format_pattern(pattern, Some(&args), &mut errors);
+                if errors.is_empty() {
+                    return value.into_owned();
+                }
             }
         }
-        args.retain(|a| !a.starts_with("--language="));
-        Ok(selected)
+        unreachable!("tested English message {id}")
+    }
+    fn language_label(self, id: &str, named: Self) -> String {
+        let mut args = FluentArgs::new();
+        args.set("name", named.native_name());
+        self.message(id, args)
+    }
+    pub fn follow_windows(self, detected: Self) -> String {
+        self.language_label("FollowWindows", detected)
+    }
+    pub fn windows_changed(self, detected: Self) -> String {
+        self.language_label("WindowsChanged", detected)
+    }
+    pub fn keep_language(self, fixed: Self) -> String {
+        self.language_label("KeepLanguage", fixed)
+    }
+    pub fn admin_question(self, folder: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("folder", folder);
+        self.message("AdminQuestion", args)
+    }
+    pub fn verdict(self, status: Phrase, seconds: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("status", self.text(status));
+        args.set("seconds", seconds);
+        self.message("RunVerdict", args)
+    }
+    pub fn reported_bits(self, count: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", count);
+        self.message("ReportedBits", args)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn every_language_has_the_english_keys_and_stable_aliases() {
-        let reference = Language::English.catalogue();
-        for (i, (language, code, name, native)) in LANGUAGES.iter().enumerate() {
-            let entries = language.catalogue();
-            assert_eq!(entries.len(), reference.len());
-            assert!(reference.keys().all(|k| entries.get(k).is_some_and(|s| !s.trim().is_empty())));
-            for alias in [code.to_uppercase(), name.to_string(), native.to_string(), (i + 1).to_string()] {
-                assert_eq!(Language::parse(&alias), Some(*language));
-            }
-            assert_eq!(language.index(), i);
-        }
-        let mut args = vec!["tmr".into(), "--language=6".into(), "--help".into()];
-        assert_eq!(Language::take(&mut args), Ok(Some(Language::Spanish)));
-        assert_eq!(args, ["tmr", "--help"]);
-        assert!(Language::take(&mut vec!["tmr".into(), "--language=0".into()]).is_err());
-    }
-}
+mod tests;

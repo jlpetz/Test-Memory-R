@@ -210,16 +210,27 @@ The Memory report's 4 KB column says which kind a run took.
 
 ### Display language
 
-Choose **Menu → App → Settings → Language** to change the window immediately. For a single
-window or console invocation, use `--language=es`, `--language=Spanish` or `--language=6`.
-The window remembers a choice made in Settings. The console defaults to English.
+On first launch the window and console use the first supported language in your Windows
+display-language list. For example, `es-MX` selects Español. The Chinese translation uses
+Simplified characters. For `zh-TW`, TMR tries the next preferred language. If none match,
+TMR uses English. Detection works offline.
+
+Choose **Menu → App → Settings → Language** to set a lasting preference for both the window
+and the console in this TMR home. Choose **Follow Windows** to return to automatic selection.
+If Windows starts matching a different translation while you have a language pinned, the
+window offers to follow Windows or keep your choice. It checks at launch and when you open
+Settings. Choosing **Keep** acknowledges that change. Console commands never ask.
+
+For one invocation, `--language=es`, `--language=Spanish` and `--language=6` all select
+Spanish. `--language=system` follows Windows for that invocation. These switches leave the
+saved preference alone. A language already stored by an older preview stays selected.
 
 | ID | Code | Display language |
 |---|---|---|
 | 1 | `en` | English |
 | 2 | `it` | Italiano |
 | 3 | `ru` | Русский |
-| 4 | `zh` | 中文 (Simplified Chinese) |
+| 4 | `zh` | 简体中文 (Simplified Chinese) |
 | 5 | `ja` | 日本語 |
 | 6 | `es` | Español |
 
