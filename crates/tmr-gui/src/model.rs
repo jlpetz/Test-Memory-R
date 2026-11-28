@@ -723,7 +723,7 @@ impl Model {
         self.opened = if self.opened == Some(which) { None } else { Some(which) };
     }
 
-    /// The info line: the session's facts, or until there are any, the command Start runs (ran)
+    /// The info line shows calibration before Start and the facts as setup reports them. Run setup holds the full command.
     pub fn info_line(&self) -> String {
         let f = &self.facts;
         let facts: Vec<&str> = [
@@ -737,21 +737,15 @@ impl Model {
         .into_iter()
         .flatten()
         .collect();
-        // Before a run, after the command: what calibration the run finds (TODO 110), as the last calibrate= in the box has it, which is
-        // the one session.rs reads
-        let calibrate = args_of(&self.args).iter().rev().find_map(|a| a.strip_prefix("calibrate=").map(str::to_ascii_lowercase));
-        let stored = match (calibrate.as_deref(), self.stored_calibration.as_deref()) {
-            (_, None) => String::new(),
-            (Some("off"), _) => " · cache calibration off: the tests size from CPUID".to_string(),
-            (Some("always"), _) => " · the run measures a cache calibration first, about 2 minutes".to_string(),
-            (_, Some(stored)) => format!(" · {stored}"),
-        };
         if !facts.is_empty() {
-            facts.join(" · ")
-        } else if self.args.trim().is_empty() {
-            format!("tmr{stored}")
-        } else {
-            format!("tmr {}{stored}", self.args.trim())
+            return facts.join(" · ");
+        }
+        let calibrate = args_of(&self.args).iter().rev().find_map(|a| a.strip_prefix("calibrate=").map(str::to_ascii_lowercase));
+        match (calibrate.as_deref(), self.stored_calibration.as_deref()) {
+            (_, None) => String::new(),
+            (Some("off"), _) => "cache calibration off: the tests size from CPUID".to_string(),
+            (Some("always"), _) => "the run measures a cache calibration first, about 2 minutes".to_string(),
+            (_, Some(stored)) => stored.to_string(),
         }
     }
 
@@ -1743,7 +1737,7 @@ mod tests {
         let at = chrono::Utc::now();
         let mut m = model();
         m.stored_calibration = Some(stored_calibration_text(None));
-        assert_eq!(m.info_line(), "tmr memory=50% cycles=2 · no cache calibration: the first run measures one, about 2 minutes");
+        assert_eq!(m.info_line(), "no cache calibration: the first run measures one, about 2 minutes");
         let stored = tmr::session::StoredCalibration { at, cpu: "Intel(R) Xeon(R) 6975P-C".to_string(), shared: false };
         let local = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M");
         assert_eq!(
@@ -1765,14 +1759,11 @@ mod tests {
 
         // The box's calibrate=, its last as the run reads it: off takes none, always measures whatever is stored
         m.args = "calibrate=off".to_string();
-        assert_eq!(m.info_line(), "tmr calibrate=off · cache calibration off: the tests size from CPUID");
+        assert_eq!(m.info_line(), "cache calibration off: the tests size from CPUID");
         m.args = "calibrate=auto calibrate=Always".to_string();
-        assert_eq!(m.info_line(), "tmr calibrate=auto calibrate=Always · the run measures a cache calibration first, about 2 minutes");
+        assert_eq!(m.info_line(), "the run measures a cache calibration first, about 2 minutes");
         m.args = "calibrate=off calibrate=recheck".to_string();
-        assert_eq!(
-            m.info_line(),
-            "tmr calibrate=off calibrate=recheck · no cache calibration: the first run measures one, about 2 minutes"
-        );
+        assert_eq!(m.info_line(), "no cache calibration: the first run measures one, about 2 minutes");
     }
 
     /// A calibration the session announced, which it stopped before running (a config error, no test matching, allocation failing):
@@ -1917,7 +1908,7 @@ mod tests {
     #[test]
     fn a_run_fills_the_rows_errors_and_verdict() {
         let mut m = model();
-        assert_eq!((m.status, m.info_line().as_str()), (Status::Ready, "tmr memory=50% cycles=2"));
+        assert_eq!((m.status, m.info_line().as_str()), (Status::Ready, ""));
         m.start();
         assert_eq!(m.status, Status::Running);
 
@@ -2456,12 +2447,12 @@ mod tests {
         let mut m = Model::new(&strings(&["C:\\TMR\\tmr.exe", "memory=50%", "config=C:\\My configs\\x.cfg"]));
         assert_eq!(m.args, r#"memory=50% "config=C:\My configs\x.cfg""#);
         assert_eq!(m.command(), strings(&["C:\\TMR\\tmr.exe", "memory=50%", "config=C:\\My configs\\x.cfg"]));
-        assert_eq!(m.info_line(), r#"tmr memory=50% "config=C:\My configs\x.cfg""#);
+        assert!(m.info_line().is_empty(), "the header leaves the full command and config path in Run setup");
 
         m.args = "  cycles=2   test=\"Mem-Refresh*\" config=\"C:\\a b\\c.cfg\"\t".to_string();
         assert_eq!(m.command(), strings(&["C:\\TMR\\tmr.exe", "cycles=2", "test=Mem-Refresh*", "config=C:\\a b\\c.cfg"]));
         m.args = " ".to_string();
-        assert_eq!((m.command(), m.info_line()), (strings(&["C:\\TMR\\tmr.exe"]), "tmr".to_string()), "no parameters: the defaults");
+        assert_eq!((m.command(), m.info_line()), (strings(&["C:\\TMR\\tmr.exe"]), String::new()), "no parameters: the defaults");
 
         assert_eq!(args_of(r#"a "" b"#), strings(&["a", "", "b"]), "an empty argument quoted");
         for args in [&["memory=50%", "cputype=cores"][..], &["config=C:\\a b\\c.cfg", ""], &[]] {
