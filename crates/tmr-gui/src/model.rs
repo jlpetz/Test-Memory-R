@@ -1194,7 +1194,7 @@ impl Model {
                 self.stage = Some(stage);
             }
         }
-        let errors = s.errors().total() + s.whea.total;
+        let errors = s.errors().total();
         if errors > self.errors_seen {
             self.errors_seen = errors;
             self.series.mark_newest();
@@ -1625,8 +1625,8 @@ pub fn args_of(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use tmr::frontend::{
-        AllocationThread, CacheInfo, CpuInfo, ErrorMode, LiveFigures, MemoryModule, MemoryStatus, Selection, SkipSpec, Stage,
-        StepConfigLine, SystemInfoReport, TestSnapshot, TestSummary, ThreadTimingReport, TscCalibrationInfo, WheaCounts,
+        AllocationThread, ErrorMode, LiveFigures, MemoryModule, MemoryStatus, Selection, SkipSpec, Stage, StepConfigLine, SystemInfoReport,
+        TestSnapshot, TestSummary, ThreadTimingReport, WheaCounts,
     };
 
     use super::*;
@@ -1886,6 +1886,8 @@ mod tests {
         LargePageQuestion::Grant { candidates, uac, domain: false }
     }
 
+    use tmr::frontend::demo::system_info;
+
     fn selection() -> Selection {
         Selection {
             error_mode: ErrorMode::Log,
@@ -1901,45 +1903,6 @@ mod tests {
             duration_secs: None,
             simd: "SSE, AVX2".to_string(),
             window_priority: ThreadPriority::High,
-        }
-    }
-
-    /// A Ryzen 5 8600G's, as setup reports it
-    fn system_info() -> SystemInfoReport {
-        SystemInfoReport {
-            cpu_info: CpuInfo {
-                brand: "AMD Ryzen 5 8600G w/ Radeon 760M Graphics".to_string(),
-                vendor: "AuthenticAMD".to_string(),
-                family: 25,
-                model: 117,
-                stepping: 2,
-                physical_cores: 6,
-                logical_cores: 12,
-                has_hyperthreading: true,
-                simd_capabilities: vec!["AVX2".to_string()],
-            },
-            cache_info: CacheInfo {
-                l1_data_total: 6 * (32 << 10),
-                l1_instruction_total: 6 * (32 << 10),
-                l2_total: 6 << 20,
-                l3_total: 16 << 20,
-                per_core_l1d: 32 << 10,
-                per_core_l1i: 32 << 10,
-                per_core_l2: 1 << 20,
-                cache_line_size: 64,
-                detection_method: "raw_cpuid leaf 4".to_string(),
-            },
-            tsc_info: TscCalibrationInfo {
-                frequency_ghz: 4.3,
-                detection_method: "cpuid".to_string(),
-                is_invariant: true,
-                confidence_percent: 99.0,
-                samples: 5,
-                calibration_time_ms: 50,
-                std_dev_ghz: 0.001,
-                converged: true,
-            },
-            calibration: None,
         }
     }
 

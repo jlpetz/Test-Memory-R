@@ -1,16 +1,10 @@
-//! The window (TODO 7), the owner's layout from the demos, top to bottom: the header (the title, the status badge and the runtime, the
-//! run's errors and the time left under them, the info line, and the system panel on the right), the command bar (the parameters box, Load
-//! config, the run button, which is Start, Stop and Run again, and the `…` menu), the tabs, and the tab chosen (TODO 109). The Run tab, the
-//! one it opens on, has the position with the test's figures beside it and the progress bar, the throughput chart with its error marks,
-//! the results, a row opening its report beside them, and the errors; the chart is never between the results and the errors. The Log tab
-//! has the log's lines; Plan, System, Threads and Memory the console's startup sections; Compare two runs' results files. The large-page
-//! question is a dialog over it (TODO 29 S6, TODO 113), a broad pick asked again in a second. The figures are the console's ticker's,
-//! word for word (`model.rs`).
-//!
-//! It draws `Model`, and re-renders only when a message arrives: a batch from the feed (at least every 500 ms while the session runs), a
-//! button, the dialog's answer, a keystroke in the box, a theme change or a resize. Nothing animates.
+//! The native window draws the same run events as the CLI. Its header shows status, runtime, system load and machine information.
+//! The command bar opens Run setup, starts or stops a test, and offers the `…` menu. The Run tab shows progress, throughput, results
+//! and errors. Log, Plan, System, Threads and Memory show the console's sections. Compare opens two saved results files.
+//! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
 mod heatmap;
+mod replay;
 mod resources;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -57,6 +51,9 @@ fn icon_path() -> Option<&'static str> {
 
 pub(crate) enum Message {
     Feed(Box<Batch>),
+    DemoTick(u64),
+    DemoSpeed(String),
+    ExitDemo,
     LoadSample(tmr::system_load::SystemSampler, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
     Start,
@@ -153,6 +150,8 @@ impl Feed {
 
 pub(crate) struct Window {
     model: Model,
+    demo: Option<replay::Demo>,
+    demo_generation: u64,
     load: tmr::system_load::SystemLoad,
     settings_pending: bool,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
@@ -446,7 +445,7 @@ impl Window {
     }
 
     fn settings_writable(&self) -> bool {
-        self.model.takes_parameters() && !self.model.calibrating()
+        self.demo.is_some() || (self.model.takes_parameters() && !self.model.calibrating())
     }
 
     /// Where the window is now, as `placement.rs` followed it, into the settings, for a save; not followed, they keep what they had
@@ -469,11 +468,15 @@ impl Window {
     /// An item of the `…` menu: a file or a folder to open, on a thread of its own, or About
     fn menu(&mut self, label: &str, context: &ComponentContext<Self>) {
         let path = match label {
+            MENU_DEMO if self.demo.is_some() || self.can_edit() => {
+                self.start_demo(context);
+                None
+            }
             MENU_LOG => self.model.log_path.clone(),
             MENU_LOGS => Some(tmr::home::logs()),
             MENU_RESULTS => self.model.results_path().map(PathBuf::from),
             MENU_RESULTS_FOLDER => Some(tmr::home::results()),
-            MENU_CALIBRATE if self.model.takes_parameters() && !self.model.calibrating() => {
+            MENU_CALIBRATE if self.can_edit() => {
                 self.calibrate(context);
                 None
             }
@@ -518,6 +521,7 @@ const MENU_LOGS: &str = "Open the logs folder";
 const MENU_RESULTS: &str = "Open the results file";
 const MENU_RESULTS_FOLDER: &str = "Open the results folder";
 const MENU_CALIBRATE: &str = "Calibrate the caches and the seal";
+const MENU_DEMO: &str = "Demo";
 const MENU_SANITIZE: &str = "Sanitize a results file and its log…";
 const MENU_SANITIZE_SINGLE: &str = "Sanitize one file…";
 const MENU_SETTINGS: &str = "Settings";
@@ -544,8 +548,9 @@ impl Component for Window {
         crate::window_opened();
         let (mut settings, palettes, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
+        let demo = args.iter().any(|arg| arg == "--demo");
         let start = args.iter().any(|arg| arg == START) || settings.start_on_open;
-        let mut args: Vec<String> = args.iter().filter(|arg| *arg != START).cloned().collect();
+        let mut args: Vec<String> = args.iter().filter(|arg| *arg != START && *arg != "--demo").cloned().collect();
         let launch_allows_admin = tmr::session::take_admin_flag(&mut args);
         // Given no parameters, the last run's (TODO 109)
         if args.len() <= 1
@@ -562,6 +567,8 @@ impl Component for Window {
         let priority = ThreadPriority::Normal;
         let mut window = Self {
             model,
+            demo: None,
+            demo_generation: 0,
             load: Default::default(),
             settings_pending: false,
             log: None,
@@ -580,7 +587,9 @@ impl Component for Window {
             priority,
         };
         resources::sample(Default::default(), Duration::ZERO, context);
-        if start {
+        if demo {
+            window.start_demo(context);
+        } else if start {
             window.start(context);
         }
         window
@@ -600,9 +609,16 @@ impl Component for Window {
                     self.save_settings();
                 }
             }
+            Message::DemoTick(generation) => self.advance_demo(generation, context),
+            Message::DemoSpeed(speed) => {
+                if let Some(demo) = &mut self.demo {
+                    demo.change_speed(&speed);
+                }
+            }
+            Message::ExitDemo => self.exit_demo(),
             Message::Feed(batch) => self.take(*batch, context),
             // One session a process: the engine's run settings are set once (TODO 29), so another run is another process (Run again)
-            Message::Start if self.model.status == Status::Ready && !self.model.calibrating() => {
+            Message::Start if self.model.status == Status::Ready && self.can_edit() => {
                 // The parameters the window opens with next time, when given none
                 self.settings.parameters = Some(self.model.saved_parameters());
                 self.save_settings();
@@ -610,7 +626,7 @@ impl Component for Window {
             }
             Message::Start => {}
             // In this window (TODO 109): a new run's model, the Compare tab's files kept, and the engine readied as a new process's
-            Message::RunAgain if self.model.session_over() && !self.model.calibrating() => {
+            Message::RunAgain if self.model.session_over() && self.can_edit() => {
                 self.model = self.model.again();
                 // Read again, not carried over: the run, or the window's Calibrate after it, may have saved a new one
                 self.model.stored_calibration = Some(crate::model::stored_calibration_text(tmr::session::stored_calibration().as_ref()));
@@ -619,6 +635,7 @@ impl Component for Window {
                 self.start(context);
             }
             Message::RunAgain => {}
+            Message::Stop if self.demo.is_some() => self.exit_demo(),
             Message::Stop => {
                 if self.model.calibrating() && self.model.takes_parameters() {
                     tmr::request_stop();
@@ -637,7 +654,8 @@ impl Component for Window {
                     let _ = reply.send(answer == ContentDialogResult::Secondary);
                 }
             }
-            Message::Args(text) => self.model.args = text,
+            Message::Args(text) if self.can_edit() => self.model.args = text,
+            Message::Args(_) => {}
             Message::LargePages(result) => self.model.answer_large_pages(match result {
                 ContentDialogResult::Primary => DialogButton::Primary,
                 ContentDialogResult::Secondary => DialogButton::Secondary,
@@ -649,7 +667,7 @@ impl Component for Window {
             Message::Open(which) => self.model.open(which),
             Message::Close => self.model.opened = None,
             // Only while the parameters box takes one
-            Message::LoadConfig if self.model.takes_parameters() => {
+            Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
                     title: "Load a config: TMR's (.json) or TM5's (.cfg)",
                     filter: ("TMR and TM5 configs", "*.cfg;*.json"),
@@ -662,7 +680,7 @@ impl Component for Window {
             Message::LoadConfig => {}
             Message::ConfigChosen(Ok(paths)) => {
                 if let Some(path) = paths.first()
-                    && self.model.takes_parameters()
+                    && self.can_edit()
                 {
                     self.model.set_config(path);
                 }
@@ -882,7 +900,13 @@ impl Window {
                     .background(brush(self.status_fill()))
                     .content(
                         TextBlock::new()
-                            .text(if self.model.calibrating() { "Calibrating" } else { self.model.status.label() })
+                            .text(if self.demo.is_some() {
+                                format!("Demo · {}", self.model.status.label())
+                            } else if self.model.calibrating() {
+                                "Calibrating".into()
+                            } else {
+                                self.model.status.label().into()
+                            })
                             .font_size(12.0)
                             .font_weight(FontWeight::SEMI_BOLD)
                             .foreground(brush(p.on_status)),
@@ -1049,11 +1073,9 @@ impl Window {
         StackPanel::new().grid_row(row).spacing(6.0).keyed_children(lines)
     }
 
-    /// The command bar (TODO 109), every control in one place, at the top: the parameters box, as wide as a run's parameters want and no
-    /// wider, Load config and the run button beside it, and at the right the `…` menu (the log, the results, their folders, About). The
-    /// box and Load config take parameters before Start, and once the session is over, for Run again.
+    /// The parameters for a real run, or the speed of a demo replay.
     fn command_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let takes = self.model.takes_parameters();
+        let takes = self.can_edit();
         let box_width = (self.width - 2.0 * PAGE_MARGIN_X - COMMANDS_WIDTH).clamp(200.0, PARAMETERS_MAX);
         let parameters = TextBox::new()
             .text(self.model.args.clone())
@@ -1081,7 +1103,8 @@ impl Window {
             MenuItem::item(10usize, MENU_SANITIZE_SINGLE),
             MenuItem::separator(5usize),
             // A calibration of its own, before a run or after one, never during (TODO 110): they'd measure each other
-            item(self.model.takes_parameters() && !self.model.calibrating(), 8, MENU_CALIBRATE),
+            item(takes, 8, MENU_CALIBRATE),
+            item(takes || self.demo.is_some(), 11, MENU_DEMO),
             MenuItem::item(6usize, MENU_SETTINGS),
             MenuItem::item(7usize, MENU_ABOUT),
         ];
@@ -1091,6 +1114,7 @@ impl Window {
             .vertical_alignment(VerticalAlignment::Center)
             .content("•••")
             .menu(Menu::new(menu, context.callback(Message::Menu)));
+        let parameters = if self.demo.is_some() { self.demo_controls(context) } else { parameters };
         Grid::new()
             .grid_row(row)
             .column_spacing(8.0)
@@ -1103,6 +1127,9 @@ impl Window {
     fn run_button(&self, column: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let button = Button::new().width(RUN_BUTTON).grid_column(column);
+        if self.demo.is_some() {
+            return button.on_click(context.callback(|()| Message::ExitDemo)).content("Exit demo");
+        }
         match self.model.status {
             // A calibration of the window's own first (TODO 110)
             _ if self.model.calibrating() && self.model.takes_parameters() => {

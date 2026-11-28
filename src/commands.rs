@@ -146,6 +146,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "plan=stability", "Run the defaults: any setting starts a run")?;
     cmd(out, "--gui", "Open the window, any parameters given in its box; where it can't open, it says why")?;
     cmd(out, "--gui --start", "  ...and start the run as it opens")?;
+    cmd(out, "--gui --demo", "Open the interactive demo with simulated test, seal and WHEA errors")?;
     cmd(out, "--cli", "The console, not the window, as any setting gives; alone, this help")?;
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;
     cmd(out, "config=legacy.cfg", "Load legacy TestMem5 config (v1.0)")?;
@@ -1236,7 +1237,7 @@ mod tests {
         // And every flag a session takes, and the frontends' (`--gui` and `--cli`, tmr-app's launch.rs; `--start`, the window's), each named
         // on a line, but --help itself and the short forms of it and of --version
         let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || ",;:()".contains(c)).collect();
-        let flags: Vec<&str> = crate::session::KNOWN_FLAGS.into_iter().chain(["--gui", "--cli", "--start"]).collect();
+        let flags: Vec<&str> = crate::session::KNOWN_FLAGS.into_iter().chain(["--gui", "--cli", "--start", "--demo"]).collect();
         for flag in flags.iter().filter(|flag| !["--help", "-h", "-?", "-v"].contains(flag)) {
             assert!(words.contains(flag), "--help names no {flag}");
         }

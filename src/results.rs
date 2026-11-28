@@ -64,7 +64,7 @@ impl Record {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TestRunMetadata {
     pub tmr_version: String,
     /// The rest of the build that wrote it (TODO 72); absent from results written before it
@@ -319,7 +319,7 @@ pub fn op_records(ops: &crate::ops::OpTally) -> OpRecords {
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OverallStats {
     /// Saved with the run still going (TODO 72): at the end of setup, with no cycle, then after the first cycle, then at most once a minute
     /// (`runner::SaveSchedule`), and the figures are the cycles that had finished. A run killed, lost or crashed leaves its last such

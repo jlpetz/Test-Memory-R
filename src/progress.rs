@@ -140,7 +140,7 @@ impl ProgressSnapshot {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TestSummary {
     /// The step's 1-based position in the cycle (TODO 74)
     pub step: usize,
