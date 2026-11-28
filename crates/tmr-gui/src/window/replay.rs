@@ -5,7 +5,7 @@ use super::*;
 const SPEEDS: [(&str, u8); 3] = [("1× · 60 seconds", 1), ("2× · 30 seconds", 2), ("4× · 15 seconds", 4)];
 
 pub(super) struct Demo {
-    saved: Box<Model>,
+    pub(super) saved: Box<Model>,
     replay: Replay,
     speed: u8,
 }

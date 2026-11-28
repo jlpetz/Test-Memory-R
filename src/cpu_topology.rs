@@ -288,9 +288,14 @@ pub fn is_hybrid_cpu(topology: &[CpuTopologyInfo]) -> bool {
 /// The cores from `detect_cpu_topology`, typed by `method`: Auto's cascade, or one detector alone, every core the same type when its signal
 /// doesn't tell them apart.
 pub fn detect_cpu_topology_with(method: TopologyDetectionMethod) -> Vec<CpuTopologyInfo> {
+    let priority = lock(&CORE_PRIORITY).unwrap_or_default();
+    detect_for(method, priority)
+}
+
+pub(crate) fn detect_for(method: TopologyDetectionMethod, priority: CorePriority) -> Vec<CpuTopologyInfo> {
     use TopologyDetectionMethod::*;
     if method == Auto {
-        return detect_cpu_topology_auto();
+        return detect_cpu_topology_auto(priority);
     }
     let mut topology = detect_cpu_topology();
     let (signal, types) = match method {
@@ -316,12 +321,12 @@ pub fn detect_cpu_topology_with(method: TopologyDetectionMethod) -> Vec<CpuTopol
 /// `topology=auto`, the default: the detectors as a cascade, stopping at the first that tells the
 /// cores apart (`classify_core_types`): the efficiency class, then AMD's core type, then, only with `core-priority=hybrid`, Windows' core
 /// priority; else every core the same type, with an info line when the priority alone tells them apart.
-pub fn detect_cpu_topology_auto() -> Vec<CpuTopologyInfo> {
+fn detect_cpu_topology_auto(core_priority: CorePriority) -> Vec<CpuTopologyInfo> {
     let mut topology = detect_cpu_topology();
     let efficiency = efficiency_classes(&topology);
     let amd = if classes_vary(&efficiency) { None } else { amd_cpuid_core_types(&topology) };
     let priority = core_priorities(&topology);
-    let hybrid = lock(&CORE_PRIORITY).unwrap_or_default() == CorePriority::Hybrid;
+    let hybrid = core_priority == CorePriority::Hybrid;
     let types = classify_core_types(&efficiency, amd.as_ref(), hybrid.then_some(&priority));
     let ranked_only = ranked_only(&efficiency, amd.as_ref(), &priority);
     let source = if classes_vary(&efficiency) {

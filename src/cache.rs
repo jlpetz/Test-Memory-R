@@ -64,66 +64,29 @@ impl Default for CacheInfo {
 
 impl CacheInfo {
     pub fn detect() -> Self {
-        // Every processor group (num_cpus sees only one)
-        let physical_cores = crate::cpu_topology::physical_core_count();
-
-        // Detect TSC frequency using the new multi-method detection
         let tsc_info = TscInfo::detect();
-        let tsc_frequency_ghz = tsc_info.frequency_ghz;
-
-        // Detect if running in a VM
         let (vm_signs, hypervisor_name) = detect_hypervisor();
-        let is_vm = !vm_signs.is_empty();
-
-        // Try multiple detection methods in order of preference
-
-        // 1. Try comprehensive raw_cpuid detection (best for modern CPUs)
-        log::debug!("Attempting comprehensive raw_cpuid cache detection...");
-        if let Some(mut cache_info) = detect_via_raw_cpuid_comprehensive(physical_cores) {
-            cache_info.tsc_frequency_ghz = tsc_frequency_ghz;
-            cache_info.tsc_info = tsc_info;
-            cache_info.is_virtual_machine = is_vm;
-            cache_info.hypervisor_name = hypervisor_name;
-            cache_info.vm_signs = vm_signs;
-            return cache_info;
-        }
-
-        // 2. Try Windows WMI (Windows only) - placeholder for future
-        #[cfg(target_os = "windows")]
-        {
-            log::debug!("Attempting Windows WMI cache detection...");
-            if let Some(mut cache_info) = detect_via_windows_wmi(physical_cores) {
-                cache_info.tsc_frequency_ghz = tsc_frequency_ghz;
-                cache_info.tsc_info = tsc_info;
-                cache_info.is_virtual_machine = is_vm;
-                cache_info.hypervisor_name = hypervisor_name;
-                cache_info.vm_signs = vm_signs;
-                return cache_info;
-            }
-        }
-
-        // 3. Last resort: hardcoded detection for known CPUs
-        log::debug!("Attempting hardcoded CPU detection...");
-        if let Some(mut cache_info) = detect_via_hardcoded_database(physical_cores) {
-            cache_info.tsc_frequency_ghz = tsc_frequency_ghz;
-            cache_info.tsc_info = tsc_info;
-            cache_info.is_virtual_machine = is_vm;
-            cache_info.hypervisor_name = hypervisor_name;
-            cache_info.vm_signs = vm_signs;
-            return cache_info;
-        }
-
-        // Use defaults as last resort
-        log::warn!("All cache detection methods failed, using defaults");
-        let mut default = Self {
-            core_count: physical_cores,
-            tsc_frequency_ghz,
+        Self {
+            tsc_frequency_ghz: tsc_info.frequency_ghz,
             tsc_info,
-            is_virtual_machine: is_vm,
+            is_virtual_machine: !vm_signs.is_empty(),
             hypervisor_name,
             vm_signs,
-            ..Default::default()
-        };
+            ..Self::sizes(crate::cpu_topology::physical_core_count())
+        }
+    }
+
+    /// Cache geometry alone can be shown in an idle window without timing the TSC.
+    pub(crate) fn sizes(physical_cores: usize) -> Self {
+        log::debug!("Attempting comprehensive raw_cpuid cache detection...");
+        if let Some(cache) = detect_via_raw_cpuid_comprehensive(physical_cores)
+            .or_else(|| detect_via_windows_wmi(physical_cores))
+            .or_else(|| detect_via_hardcoded_database(physical_cores))
+        {
+            return cache;
+        }
+        log::warn!("All cache detection methods failed, using defaults");
+        let mut default = Self { core_count: physical_cores, ..Default::default() };
         default.recalculate_totals();
         default
     }
@@ -173,6 +136,10 @@ impl CacheInfo {
 
 impl SystemInfo {
     pub fn detect() -> Self {
+        Self::with_caches(crate::cpu_topology::physical_core_count(), crate::cpu_topology::logical_cpu_ids().len(), CacheInfo::detect())
+    }
+
+    pub(crate) fn with_caches(physical_cores: usize, logical_cores: usize, cache_info: CacheInfo) -> Self {
         let cpuid = CpuId::new();
 
         let (cpu_vendor, cpu_brand) = if let Some(vendor_info) = cpuid.get_vendor_info() {
@@ -193,12 +160,7 @@ impl SystemInfo {
             (0, 0, 0)
         };
 
-        // Every processor group (num_cpus sees only one)
-        let physical_cores = crate::cpu_topology::physical_core_count();
-        let logical_cores = crate::cpu_topology::logical_cpu_ids().len();
         let has_hyperthreading = logical_cores > physical_cores;
-
-        let cache_info = CacheInfo::detect();
 
         Self { cpu_vendor, cpu_brand, cpu_family, cpu_model, cpu_stepping, physical_cores, logical_cores, has_hyperthreading, cache_info }
     }

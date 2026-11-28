@@ -158,8 +158,12 @@ pub struct SmbiosData {
 impl SmbiosData {
     /// Read and parse SMBIOS tables from firmware, plus CPU registry data. Returns Default on failure.
     pub fn detect() -> Self {
+        Self::read(serials_hidden())
+    }
+
+    fn read(hide_serials: bool) -> Self {
         let mut data = match read_smbios_raw() {
-            Some(raw) => parse_smbios(&raw),
+            Some(raw) => parse_smbios(&raw, hide_serials),
             None => {
                 log::warn!("Failed to read SMBIOS tables — using defaults");
                 Self::default()
@@ -208,6 +212,11 @@ static SMBIOS: OnceLock<SmbiosData> = OnceLock::new();
 /// check and the result file's identity need them, so they are read once rather than once per caller.
 pub fn get_smbios() -> &'static SmbiosData {
     SMBIOS.get_or_init(SmbiosData::detect)
+}
+
+/// The idle window needs DIMM sizes and slots before the session has chosen its serial policy.
+pub(crate) fn preview_modules() -> Vec<MemoryModule> {
+    modules_shown(&SMBIOS.get_or_init(|| SmbiosData::read(true)).memory_modules, true)
 }
 
 /// Format capacity in bytes to human-readable string (e.g. "64.0 GB")
@@ -336,7 +345,7 @@ fn read_cpu_registry_info() -> (String, u32) {
 const SMBIOS_HEADER_SIZE: usize = 8;
 
 /// Parse raw SMBIOS firmware table data
-fn parse_smbios(raw: &[u8]) -> SmbiosData {
+fn parse_smbios(raw: &[u8], hide_serials: bool) -> SmbiosData {
     let mut data = SmbiosData::default();
     let mut found_type0 = false;
     let mut found_type1 = false;
@@ -387,7 +396,7 @@ fn parse_smbios(raw: &[u8]) -> SmbiosData {
             struct_type,
             offset,
             struct_len,
-            strings_shown(&strings, serials_hidden()),
+            strings_shown(&strings, hide_serials),
             next_offset,
             &table[next_offset..end_preview]
         );
@@ -482,7 +491,7 @@ fn parse_smbios(raw: &[u8]) -> SmbiosData {
     } else {
         format!("{} {}", data.system.manufacturer, data.system.product_name).trim().to_string()
     };
-    let uuid_str = match (serials_hidden(), data.system.uuid.is_empty()) {
+    let uuid_str = match (hide_serials, data.system.uuid.is_empty()) {
         (true, _) => LEFT_OUT,
         (false, true) => "(none)",
         (false, false) => &data.system.uuid,
@@ -1100,7 +1109,7 @@ mod tests {
     fn a_firmware_table_reads_to_modules() {
         let empty = structure17(0x28, &[(0x10, &[1]), (0x11, &[2])], &["DIMM 1", "P0 CHANNEL A"]);
         let modules = [ddr4_module("DIMM 0", "P0 CHANNEL A", 2133, 1067), empty, ddr4_module("DIMM 0", "P0 CHANNEL B", 2133, 1067)];
-        let data = parse_smbios(&firmware_table((2, 8), &modules));
+        let data = parse_smbios(&firmware_table((2, 8), &modules), true);
         assert_eq!(data.memory_modules.len(), 2, "the empty socket is no module");
         let m = &data.memory_modules[0];
         assert_eq!((m.locator.as_str(), m.bank_locator.as_str(), m.slot.as_str()), ("DIMM 0", "P0 CHANNEL A", "A-1"));
@@ -1108,20 +1117,20 @@ mod tests {
         assert_eq!((m.memory_type, m.capacity_bytes, m.serial_number.as_str()), (0x1A, 8 << 30, "1234ABCD"));
         assert_eq!(data.memory_modules[1].slot, "B-1");
         // The same structure under 3.1: MT/s as it reads
-        let v31 = parse_smbios(&firmware_table((3, 1), &modules));
+        let v31 = parse_smbios(&firmware_table((3, 1), &modules), true);
         assert_eq!((v31.memory_modules[0].configured_mts, v31.memory_modules[0].max_mts), (1067, 2133));
 
         // A board printing its slots from 0, its slot 0 empty: the empty socket's name counts the filled one from 1
         let empty = structure17(0x28, &[(0x10, &[1]), (0x11, &[2])], &["DIMM_A0", "NODE 1"]);
-        let from_zero = parse_smbios(&firmware_table((3, 1), &[empty, ddr4_module("DIMM_A1", "NODE 1", 3200, 3200)]));
+        let from_zero = parse_smbios(&firmware_table((3, 1), &[empty, ddr4_module("DIMM_A1", "NODE 1", 3200, 3200)]), true);
         assert_eq!(from_zero.memory_modules[0].slot, "A-2");
 
         // The fingerprint: a configured speed that is the maximum (or unknown) hashes as earlier builds did, so an unchanged machine
         // keeps its `memory_id`; one apart from it is in the hash, so an XMP/EXPO change moves it
         assert_eq!(data.memory_fingerprint(), fingerprint_before_5c4bdfa(&data));
-        let unknown = parse_smbios(&firmware_table((3, 1), &[ddr4_module("DIMM 0", "P0 CHANNEL A", 2133, 0)]));
+        let unknown = parse_smbios(&firmware_table((3, 1), &[ddr4_module("DIMM 0", "P0 CHANNEL A", 2133, 0)]), true);
         assert_eq!(unknown.memory_fingerprint(), fingerprint_before_5c4bdfa(&unknown));
-        let xmp = |configured| parse_smbios(&firmware_table((3, 1), &[ddr4_module("DIMM 0", "P0 CHANNEL A", 2133, configured)]));
+        let xmp = |configured| parse_smbios(&firmware_table((3, 1), &[ddr4_module("DIMM 0", "P0 CHANNEL A", 2133, configured)]), true);
         assert_ne!(xmp(3200).memory_fingerprint(), fingerprint_before_5c4bdfa(&xmp(3200)));
         assert_ne!(xmp(3200).memory_fingerprint(), xmp(3600).memory_fingerprint());
         assert_eq!(xmp(3200).memory_fingerprint(), xmp(3200).memory_fingerprint());

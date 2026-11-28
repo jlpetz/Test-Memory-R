@@ -4,6 +4,7 @@
 //! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
 mod configuration;
+mod cpus;
 mod heatmap;
 mod replay;
 mod resources;
@@ -58,6 +59,10 @@ pub(crate) enum Message {
     ToggleConfig,
     Preset(&'static str, String),
     MemoryPercent(u8),
+    Host(Box<tmr::frontend::preflight::Host>),
+    ReadCpuSource(u64),
+    CpuSource(u64, Box<Result<cpus::Source, String>>),
+    CpuSlider(cpus::SliderKind, usize),
     LoadSample(tmr::system_load::SystemSampler, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
     WordBits(bool),
@@ -160,6 +165,7 @@ pub(crate) struct Window {
     load: tmr::system_load::SystemLoad,
     settings_pending: bool,
     config_open: bool,
+    cpu_setup: cpus::Setup,
     word_bits_open: bool,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
@@ -576,6 +582,7 @@ impl Component for Window {
             load: Default::default(),
             settings_pending: false,
             config_open: false,
+            cpu_setup: Default::default(),
             word_bits_open: false,
             log: None,
             tab: Tab::Run,
@@ -593,6 +600,7 @@ impl Component for Window {
             priority,
         };
         resources::sample(Default::default(), Duration::ZERO, context);
+        context.spawn_background(|_| Message::Host(Box::new(tmr::frontend::preflight::Host::detect())));
         if demo {
             window.start_demo(context);
         } else if start {
@@ -606,10 +614,33 @@ impl Component for Window {
             Message::ToggleConfig if self.demo.is_none() => {
                 self.config_open = self.tab != Tab::Run || !self.config_open;
                 self.tab = Tab::Run;
+                self.refresh_cpus(context, true);
             }
-            Message::Preset(key, value) if self.can_edit() => self.apply_preset(key, &value),
+            Message::Preset(key, value) if self.can_edit() => {
+                self.apply_preset(key, &value);
+                self.refresh_cpus(context, false);
+            }
+            Message::Host(host) => {
+                let real = self.demo.as_mut().map_or(&mut self.model, |d| &mut *d.saved);
+                let tmr::frontend::preflight::Host { cpu, cache, modules, ram_bytes, inventory } = *host;
+                real.system
+                    .get_or_insert_with(|| crate::sysinfo::SystemPanel::of(&crate::sysinfo::Machine::from_hardware(&cpu, &cache, modules)));
+                real.ram_bytes = real.ram_bytes.or(ram_bytes);
+                self.cpu_setup.host = Some(inventory);
+                self.refresh_cpus(context, false);
+            }
+            Message::ReadCpuSource(id) => self.read_cpu_source(id, context),
+            Message::CpuSource(id, result) if id == self.cpu_setup.generation => {
+                self.cpu_setup.source = Some(*result);
+                self.refresh_cpus(context, false);
+            }
+            Message::CpuSource(..) => {}
+            Message::CpuSlider(kind, n) if self.can_edit() => {
+                self.cpu_setup.move_slider(&mut self.model.args, kind, n);
+                self.refresh_cpus(context, false);
+            }
             Message::MemoryPercent(n) if self.can_edit() => self.memory_percent(n),
-            Message::ToggleConfig | Message::Preset(..) | Message::MemoryPercent(_) => {}
+            Message::ToggleConfig | Message::Preset(..) | Message::MemoryPercent(_) | Message::CpuSlider(..) => {}
             Message::LoadSample(sampler, sample) => {
                 self.load = sample;
                 resources::sample(sampler, Duration::from_secs(3), context);
@@ -629,7 +660,11 @@ impl Component for Window {
                     demo.change_speed(&speed);
                 }
             }
-            Message::ExitDemo => self.exit_demo(),
+            Message::ExitDemo | Message::Stop if self.demo.is_some() => {
+                self.exit_demo();
+                self.refresh_cpus(context, true);
+            }
+            Message::ExitDemo => {}
             Message::Feed(batch) => self.take(*batch, context),
             // One session a process: the engine's run settings are set once (TODO 29), so another run is another process (Run again)
             Message::Start if self.model.status == Status::Ready && self.can_edit() => {
@@ -649,7 +684,6 @@ impl Component for Window {
                 self.start(context);
             }
             Message::RunAgain => {}
-            Message::Stop if self.demo.is_some() => self.exit_demo(),
             Message::Stop => {
                 if self.model.calibrating() && self.model.takes_parameters() {
                     tmr::request_stop();
@@ -668,7 +702,10 @@ impl Component for Window {
                     let _ = reply.send(answer == ContentDialogResult::Secondary);
                 }
             }
-            Message::Args(text) if self.can_edit() => self.model.args = text,
+            Message::Args(text) if self.can_edit() && self.model.args != text => {
+                self.model.args = text;
+                self.refresh_cpus(context, false);
+            }
             Message::Args(_) => {}
             Message::LargePages(result) => self.model.answer_large_pages(match result {
                 ContentDialogResult::Primary => DialogButton::Primary,
@@ -697,6 +734,7 @@ impl Component for Window {
                     && self.can_edit()
                 {
                     self.model.set_config(path);
+                    self.refresh_cpus(context, true);
                 }
             }
             Message::ConfigChosen(Err(e)) => self.model.errors.push(format!("Load config: the Open dialog failed: {e}")),
@@ -984,12 +1022,12 @@ impl Window {
     }
 
     /// Four lines, every one right-justified: the CPU, the caches, the memory's total and its DIMMs, and the DIMM selector with the chosen
-    /// DIMM's details. Empty until the session's setup has detected them.
+    /// DIMM's details. Detection starts when the window opens; a session or demo supplies its own report.
     fn system_info(&self, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let (Some(s), Some(memory)) = (&self.model.system, self.model.memory_line()) else {
             return TextBlock::new()
-                .text("System info: at Start")
+                .text("Detecting hardware…")
                 .foreground(brush(p.text_secondary))
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .into();
@@ -1190,12 +1228,20 @@ impl Window {
                 p,
             ),
             Tab::Compare => self.compare_card(row, context),
-            Tab::System => section_card(
-                row,
-                "System · the CPU, its caches and calibration, the TSC, the memory modules",
-                &self.model.sections.system,
-                p,
-            ),
+            Tab::System => {
+                if self.model.sections.system.is_empty()
+                    && let Some(panel) = &self.model.system
+                {
+                    section_card(row, "System", &panel.idle_report(self.model.ram_bytes), p)
+                } else {
+                    section_card(
+                        row,
+                        "System · the CPU, its caches and calibration, the TSC, the memory modules",
+                        &self.model.sections.system,
+                        p,
+                    )
+                }
+            }
             Tab::Threads => section_card(
                 row,
                 "Threads · the CPUs chosen, the cores and each thread's CPU, then the run's work",

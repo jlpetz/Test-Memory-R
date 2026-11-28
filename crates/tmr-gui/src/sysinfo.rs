@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use tmr::frontend::{MemoryModule, SystemInfoReport};
+use tmr::frontend::{CacheInfo, CpuInfo, MemoryModule, SystemInfoReport};
 
 /// The machine under test, as the system panel takes it.
 pub struct Machine {
@@ -25,7 +25,10 @@ pub struct Machine {
 impl Machine {
     /// From setup's report of the system, and its memory modules
     pub fn of(report: &SystemInfoReport, memory_modules: Vec<MemoryModule>) -> Self {
-        let (cpu, cache) = (&report.cpu_info, &report.cache_info);
+        Self::from_hardware(&report.cpu_info, &report.cache_info, memory_modules)
+    }
+
+    pub fn from_hardware(cpu: &CpuInfo, cache: &CacheInfo, memory_modules: Vec<MemoryModule>) -> Self {
         Machine {
             cpu: cpu.brand.clone(),
             physical_cores: cpu.physical_cores,
@@ -85,6 +88,20 @@ pub struct SystemPanel {
 }
 
 impl SystemPanel {
+    pub fn idle_report(&self, ram_bytes: Option<u64>) -> Vec<crate::report::Block> {
+        use crate::report::Block;
+        let memory = self.memory_line(ram_bytes);
+        let mut blocks = vec![
+            Block::Heading(self.cpu.clone()),
+            Block::Text(self.cpu_detail.lines().last().unwrap_or("").into()),
+            Block::Text(self.cache_line.clone()),
+            Block::Heading(memory.total.unwrap_or_else(|| "Memory".into())),
+            Block::Text(memory.dimms),
+        ];
+        blocks.extend(self.dimms.iter().map(|d| Block::Text(d.choice())));
+        blocks
+    }
+
     pub fn of(machine: &Machine) -> Self {
         let modules = &machine.memory_modules;
         let total: u64 = modules.iter().map(|m| m.capacity_bytes).sum();

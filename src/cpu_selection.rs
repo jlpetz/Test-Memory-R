@@ -26,7 +26,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::config::CpuPinningConfig;
 use crate::cpu_topology::{CoreType, CpuTopologyInfo, L3Group};
+use crate::params::{self, ParamValue};
 use crate::reporting::models::{CpuTopologyEntry, CpuTopologyReport, TopologySummary};
 
 /// One physical core, as the selection ranks it: from the detected topology ([`cores`]), or made up in a test.
@@ -181,6 +183,50 @@ pub struct Request<'a> {
     pub count_cores: bool,
     /// At most one CPU a core: `cputype=cores`, or a config's `avoid_smt_doubling`
     pub one_per_core: bool,
+}
+
+/// The same defaults and file/CLI precedence for setup in the window and the live session.
+#[derive(Clone, Debug)]
+pub struct CpuSettings {
+    pub cpu_type: String,
+    pub cpus: String,
+    pub(crate) pinning: CpuPinningConfig,
+}
+
+impl Default for CpuSettings {
+    fn default() -> Self {
+        Self { cpu_type: "threads".into(), cpus: "100%".into(), pinning: CpuPinningConfig::default() }
+    }
+}
+
+impl CpuSettings {
+    pub(crate) fn overridden(mut self, validated: &HashMap<String, ParamValue>) -> Self {
+        self.cpu_type = params::get_string(validated, "cputype", &self.cpu_type);
+        self.cpus = params::get_string(validated, "cpus", &self.cpus);
+        self.pinning.skip_spec = params::get_string(validated, "skip-cores", &self.pinning.skip_spec);
+        if let Some(ParamValue::String(stride)) = validated.get("cpu-stride") {
+            self.pinning.stride_spec = Some(stride.clone());
+        }
+        if params::get_bool(validated, "--disable-pinning", false) {
+            self.pinning.enable_pinning = false;
+        }
+        self
+    }
+
+    pub fn skip(&self) -> &str {
+        &self.pinning.skip_spec
+    }
+
+    pub(crate) fn request(&self) -> Result<Request<'_>, String> {
+        let count_cores = self.cpu_type == "cores";
+        Ok(Request {
+            skip: SkipSpec::parse(self.skip())?,
+            cpus: &self.cpus,
+            stride: self.pinning.stride_spec.as_deref(),
+            count_cores,
+            one_per_core: count_cores || self.pinning.avoid_smt_doubling,
+        })
+    }
 }
 
 /// The selection: the order, what `skip-cores=` left out, and each thread's CPU. The count, the choice and the start-up table all come

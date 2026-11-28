@@ -659,6 +659,8 @@ impl Model {
     /// The next run's, Run again's (TODO 109): a new run's state, for the command the parameters box has, the Compare tab's files kept
     pub fn again(&mut self) -> Model {
         let mut next = Model::new(&self.command());
+        next.system = self.system.take();
+        next.ram_bytes = self.ram_bytes;
         next.compare = std::mem::take(&mut self.compare);
         next
     }
@@ -795,7 +797,11 @@ impl Model {
                 }
             }
             Setup::SystemInfo { report, memory_modules, .. } => {
-                self.system = Some(SystemPanel::of(&Machine::of(&report, memory_modules)));
+                let mut panel = SystemPanel::of(&Machine::of(&report, memory_modules));
+                if let Some(dimm) = self.system.as_ref().and_then(SystemPanel::chosen) {
+                    panel.choose(&dimm.choice());
+                }
+                self.system = Some(panel);
             }
             Setup::Starting => self.position = "Starting".to_string(),
             Setup::RealtimeOnEveryCpu => self

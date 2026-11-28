@@ -1,0 +1,299 @@
+use tmr::frontend::preflight::{CpuInventory, CpuPreview, CpuSettings};
+
+use super::configuration::{INHERIT, edit, setting};
+use super::*;
+use crate::model::args_of;
+
+const SHARE: &str = "Percentage";
+const COUNT: &str = "Exact count";
+const SKIP_COUNT: &str = "Core count";
+const SKIP_ID: &str = "By core ID";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SliderKind {
+    Share,
+    Workers,
+    Skip,
+    CoreId,
+}
+
+/// Only changing one of these needs a background read. Typing or dragging cpus= reuses the same topology and config.
+#[derive(Default, Clone, PartialEq, Eq)]
+struct Input {
+    file: Option<String>,
+    method: Option<String>,
+    priority: Option<String>,
+}
+
+impl Input {
+    fn of(args: &[String]) -> Self {
+        let arg = |key| setting(args, key).map(str::to_owned);
+        Self {
+            file: arg("config"),
+            method: arg("topology").filter(|s| s != "auto"),
+            priority: arg("core-priority").filter(|s| s != "equal"),
+        }
+    }
+
+    fn read(self) -> Result<Source, String> {
+        let cpu = match self.file {
+            Some(path) => CpuSettings::from_file(&path).map_err(|e| format!("CPU settings from {path}: {e}"))?,
+            None => CpuSettings::default(),
+        };
+        let topology = if self.method.is_some() || self.priority.is_some() {
+            Some(CpuInventory::detect(self.method.as_deref().unwrap_or("auto"), self.priority.as_deref().unwrap_or("equal"))?)
+        } else {
+            None
+        };
+        Ok(Source { cpu, topology })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Source {
+    cpu: CpuSettings,
+    topology: Option<CpuInventory>,
+}
+
+#[derive(Default)]
+pub(super) struct Setup {
+    pub(super) host: Option<CpuInventory>,
+    input: Input,
+    pub(super) generation: u64,
+    pub(super) source: Option<Result<Source, String>>,
+    settings: Option<CpuSettings>,
+    selected: Option<CpuPreview>,
+    max_workers: Option<usize>,
+    problem: Option<String>,
+}
+
+impl Setup {
+    fn inventory(&self) -> Option<&CpuInventory> {
+        self.source.as_ref().and_then(|r| r.as_ref().ok()).and_then(|s| s.topology.as_ref()).or(self.host.as_ref())
+    }
+
+    fn update(&mut self, args: &[String]) {
+        self.settings = None;
+        self.selected = None;
+        self.max_workers = None;
+        self.problem = None;
+        let Some(source) = &self.source else { return };
+        let settings = match source.as_ref().map_err(Clone::clone).and_then(|s| s.cpu.with_args(args)) {
+            Ok(settings) => settings,
+            Err(e) => {
+                self.problem = Some(e);
+                return;
+            }
+        };
+        if let Some(inventory) = self.inventory() {
+            let max = inventory.max_workers(&settings);
+            let choice = inventory.select(&settings);
+            self.max_workers = max.ok();
+            match choice {
+                Ok(choice) => self.selected = Some(choice),
+                Err(e) => self.problem = Some(e),
+            }
+        }
+        self.settings = Some(settings);
+    }
+}
+
+impl Window {
+    pub(super) fn refresh_cpus(&mut self, context: &ComponentContext<Self>, reopen: bool) {
+        if !self.config_open || self.demo.is_some() {
+            return;
+        }
+        let args = args_of(&self.model.args);
+        let input = Input::of(&args);
+        let setup = &mut self.cpu_setup;
+        if input != setup.input || (reopen && (input.file.is_some() || setup.source.is_none())) {
+            setup.input = input;
+            setup.generation += 1;
+            setup.source = None;
+            if setup.input != Input::default() {
+                let id = setup.generation;
+                context.spawn_background(move |_| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    Message::ReadCpuSource(id)
+                });
+            }
+        }
+        if setup.input == Input::default() && setup.source.is_none() {
+            setup.source = Some(Ok(Source::default()));
+        }
+        setup.update(&args);
+    }
+
+    pub(super) fn read_cpu_source(&self, id: u64, context: &ComponentContext<Self>) {
+        if self.cpu_setup.generation == id && self.config_open && self.can_edit() {
+            let input = self.cpu_setup.input.clone();
+            context.spawn_background(move |_| Message::CpuSource(id, Box::new(input.read())));
+        }
+    }
+}
+
+impl Setup {
+    pub(super) fn preset_value(&self, key: &str, value: &str) -> Option<String> {
+        let choice = self.selected.as_ref();
+        match (key, value) {
+            ("cpus", SHARE) => {
+                if let Some(pct) = self.settings.as_ref().and_then(|s| s.cpus.strip_suffix('%')?.parse::<usize>().ok())
+                    && (1..=100).contains(&pct)
+                {
+                    return Some(format!("{pct}%"));
+                }
+                let percent = choice.map_or(100, |c| (100 * c.workers + c.available / 2) / c.available);
+                Some(format!("{}%", percent.clamp(1, 100)))
+            }
+            ("cpus", COUNT) => Some(choice.map_or(1, |c| c.workers).to_string()),
+            ("skip-cores", SKIP_COUNT) => Some(choice.map_or(0, |c| c.skipped.len()).to_string()),
+            ("skip-cores", SKIP_ID) => {
+                let id = choice.and_then(|c| c.skipped.first().copied()).or_else(|| self.inventory()?.core_ids().last());
+                Some(id.map_or_else(|| "0".into(), |id| format!("{id}-{id}")))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn move_slider(&self, text: &mut String, kind: SliderKind, n: usize) {
+        let Some(settings) = &self.settings else { return };
+        let (key, old, max) = match kind {
+            SliderKind::Share => ("cpus", settings.cpus.strip_suffix('%'), Some(100)),
+            SliderKind::Workers => ("cpus", Some(settings.cpus.as_str()), self.max_workers),
+            SliderKind::Skip => ("skip-cores", Some(settings.skip()), self.inventory().and_then(|i| i.cores().checked_sub(1))),
+            SliderKind::CoreId => {
+                if let Ok(tmr::frontend::SkipSpec::Range(lo, hi)) = tmr::frontend::SkipSpec::parse(settings.skip())
+                    && lo == hi
+                    && let Some(id) = self.inventory().and_then(|i| i.core_ids().nth(n))
+                    && lo != id
+                {
+                    *text = edit(text, "skip-cores", Some(&format!("{id}-{id}")));
+                }
+                return;
+            }
+        };
+        let min = usize::from(kind != SliderKind::Skip);
+        if let Some(old) = old.and_then(|n| n.parse::<usize>().ok())
+            && let Some(max) = max
+            && (min..=max).contains(&n)
+            && old != n
+        {
+            let value = if kind == SliderKind::Share { format!("{n}%") } else { n.to_string() };
+            *text = edit(text, key, Some(&value));
+        }
+    }
+}
+
+impl Window {
+    pub(super) fn cpu_controls(&self, args: &[String], context: &ViewContext<Self>) -> View {
+        let setup = &self.cpu_setup;
+        let settings = setup.settings.as_ref();
+        let display = |key, resolved| setting(args, key).or(resolved).unwrap_or("…").to_owned();
+        let cpu_type = display("cputype", settings.map(|s| s.cpu_type.as_str()));
+        let cpus = display("cpus", settings.map(|s| s.cpus.as_str()));
+        let skip = display("skip-cores", settings.map(CpuSettings::skip));
+        let menu = |label: String, choices: &[&str], callback: Callback<String>| {
+            let items = std::iter::once(&INHERIT).chain(choices).enumerate().map(|(i, v)| MenuItem::item(i, *v));
+            Button::new().is_enabled(self.can_edit()).content(format!("{label} ▾")).menu(Menu::new(items, callback))
+        };
+        let pair = |left: View, right: View| {
+            Grid::new()
+                .columns([GridLength::Pixel(145.), GridLength::STAR])
+                .column_spacing(10.)
+                .children((left, Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(right)))
+        };
+        let (caption, tip) = match (&setup.problem, &setup.selected) {
+            (Some(problem), _) => (problem.clone(), problem.clone()),
+            (_, Some(selection)) => {
+                let host = setup.inventory().expect("a selection has a topology");
+                let workers = selection.workers;
+                let caption = format!(
+                    "{workers} worker{} · {} eligible · {} cores / {} threads",
+                    if workers == 1 { "" } else { "s" },
+                    selection.available,
+                    host.cores(),
+                    host.logical()
+                );
+                let mut tip = format!("Selected logical CPU IDs: {:?}", selection.logical_ids);
+                if !selection.skipped.is_empty() {
+                    tip.push_str(&format!("\nReserved {}", tmr::frontend::core_list(&selection.skipped)));
+                }
+                (caption, tip)
+            }
+            _ => ("Reading CPU settings…".into(), String::new()),
+        };
+        let heading = pair(
+            menu(format!("CPU: {cpu_type}"), &["cores", "threads"], context.callback(|v| Message::Preset("cputype", v))),
+            TextBlock::new()
+                .text(caption)
+                .foreground(brush(if setup.problem.is_some() { self.palette().error } else { self.palette().text_secondary }))
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip(tip),
+        );
+        let slider = |kind: SliderKind, name: &str, value: Option<usize>, min: usize, max: Option<usize>| -> View {
+            match (value, max) {
+                (Some(value), Some(max)) if min < max && (min..=max).contains(&value) => {
+                    let callback = match kind {
+                        SliderKind::Share => context.callback(|n: f64| Message::CpuSlider(SliderKind::Share, n.round() as usize)),
+                        SliderKind::Workers => context.callback(|n: f64| Message::CpuSlider(SliderKind::Workers, n.round() as usize)),
+                        SliderKind::Skip => context.callback(|n: f64| Message::CpuSlider(SliderKind::Skip, n.round() as usize)),
+                        SliderKind::CoreId => context.callback(|n: f64| Message::CpuSlider(SliderKind::CoreId, n.round() as usize)),
+                    };
+                    Slider::new()
+                        .minimum(min as f64)
+                        .maximum(max as f64)
+                        .step_frequency(1.)
+                        .value(value as f64)
+                        .is_enabled(self.can_edit() && settings.is_some())
+                        .automation_name(name)
+                        .on_value_changed(callback)
+                        .into()
+                }
+                _ => Border::new().into(),
+            }
+        };
+        let worker_slider = if let Some(n) = cpus.strip_suffix('%') {
+            slider(SliderKind::Share, "Share of eligible CPUs", n.parse().ok(), 1, Some(100))
+        } else {
+            slider(SliderKind::Workers, "Worker count", cpus.parse().ok(), 1, setup.max_workers)
+        };
+        let workers =
+            pair(menu(format!("Workers: {cpus}"), &[SHARE, COUNT], context.callback(|v| Message::Preset("cpus", v))), worker_slider);
+        let host = setup.inventory();
+        let last = host.and_then(|i| i.cores().checked_sub(1));
+        let reserve_menu: &[&str] = if last.is_some_and(|n| n > 0) { &["0", SKIP_COUNT, SKIP_ID] } else { &["0", SKIP_COUNT] };
+        let (label, control) = match tmr::frontend::SkipSpec::parse(&skip) {
+            Ok(tmr::frontend::SkipSpec::Range(lo, hi)) if lo == hi => (
+                format!("Skip core ID: {lo}"),
+                slider(SliderKind::CoreId, "Physical core ID to reserve", host.and_then(|i| i.core_ids().position(|id| id == lo)), 0, last),
+            ),
+            _ => (format!("Skip cores: {skip}"), slider(SliderKind::Skip, "Physical cores to reserve", skip.parse().ok(), 0, last)),
+        };
+        let reserve = pair(menu(label, reserve_menu, context.callback(|v| Message::Preset("skip-cores", v))), control);
+        StackPanel::new().spacing(4.).children((heading, workers, reserve))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn showing_an_inherited_share_preserves_it_and_dragging_overrides_only_cpus() {
+        let mut setup = Setup {
+            source: Some(Ok(Source { cpu: CpuSettings::default().with_args(&["cpus=51%".into()]).unwrap(), ..Default::default() })),
+            ..Default::default()
+        };
+        let typed = r#""config=C:\My plans\TM5.cfg" skip-cores=2-4 cycles=5"#;
+        let mut text = typed.to_owned();
+        setup.update(&args_of(&text));
+        assert_eq!(setup.preset_value("cpus", SHARE).as_deref(), Some("51%"));
+        setup.move_slider(&mut text, SliderKind::Share, 51);
+        assert_eq!(text, typed);
+        setup.move_slider(&mut text, SliderKind::Share, 75);
+        assert_eq!(text, format!("{typed} cpus=75%"));
+        assert_eq!(edit(&text, "cpus", None), typed);
+        setup.move_slider(&mut text, SliderKind::Skip, 0);
+        assert!(text.contains("skip-cores=2-4"));
+    }
+}

@@ -609,6 +609,16 @@ pub struct CpuConfig {
     pub count: Option<u32>,
 }
 
+impl SystemConfig {
+    pub(crate) fn cpu_settings(&self) -> crate::cpu_selection::CpuSettings {
+        crate::cpu_selection::CpuSettings {
+            cpu_type: self.cpu_config.cpu_type.clone(),
+            cpus: self.cpu_config.cpus(),
+            pinning: self.cpu_pinning.clone(),
+        }
+    }
+}
+
 impl CpuConfig {
     /// The config's CPU request, before a command-line `cpus=` override.
     pub(crate) fn cpus(&self) -> String {
@@ -2560,6 +2570,7 @@ impl LegacyConfig {
             ));
         }
 
+        let (cpu_config, cpu_pinning) = self.cpu_settings();
         self.log_repetition();
         self.warn_cores_above(crate::cpu_topology::logical_cpu_ids().len());
         Ok(ModernConfig {
@@ -2582,12 +2593,7 @@ impl LegacyConfig {
                     default_extent: ExtentSpec::full_allocation(),
                     default_chunk: ChunkSpec::auto(),
                 },
-                cpu_config: CpuConfig {
-                    // TM5's Cores is a worker count, not a request to exclude SMT siblings. Keep TMR's usual CPU ranking.
-                    cpu_type: "threads".to_string(),
-                    usage_percent: 100,
-                    count: (self.main_section.cores > 0).then_some(self.main_section.cores),
-                },
+                cpu_config,
                 error_mode: "log".to_string(),
                 timing: TimingConfig {
                     // TM5's 0 is "until stopped"
@@ -2597,10 +2603,7 @@ impl LegacyConfig {
                     default_test_duration_secs: None,
                 },
                 large_pages: true,
-                // TM5 never reserves a core for responsiveness, for Cores=0 ("ALL") or any positive count: it's TMR's own default
-                // (`default_skip_spec`), not TM5's. Without this, Cores=0 would still leave out the weakest core, and a positive
-                // Cores at or above the machine's full count would be capped one short of it for no TM5 reason.
-                cpu_pinning: CpuPinningConfig { skip_spec: "0".to_string(), ..CpuPinningConfig::default() },
+                cpu_pinning,
                 memory_allocation: self.memory_allocation(),
                 channels: self.memory_setup.channels,
                 seal: Some(if sealed { "tmr" } else { "off" }.to_string()),
@@ -2620,6 +2623,15 @@ impl LegacyConfig {
                 tm5_lock_mb: self.memory_setup.lock_granularity_mb.max(1),
                 tm5_interleave_type: self.memory_setup.interleave_type,
             }),
+        })
+    }
+
+    /// TM5's Cores is a worker count. Both ALL (0) and fixed counts use logical CPUs with no responsiveness reserve.
+    fn cpu_settings(&self) -> (CpuConfig, CpuPinningConfig) {
+        let n = self.main_section.cores;
+        (CpuConfig { cpu_type: "threads".into(), usage_percent: 100, count: (n > 0).then_some(n) }, CpuPinningConfig {
+            skip_spec: "0".into(),
+            ..CpuPinningConfig::default()
         })
     }
 
@@ -2837,6 +2849,26 @@ impl LegacyConfig {
             _ => Err(format!("Unknown legacy test function: '{}'", cfg_quoted(legacy_name))),
         }
     }
+}
+
+/// CPU settings for Run setup. Reading a .cfg here does not convert or log its test plan.
+pub(crate) fn read_cpu_settings(path: &str) -> Result<crate::cpu_selection::CpuSettings, String> {
+    let found = crate::home::config_path(path).map_err(|looked| format!("Config file does not exist: {path} ({looked})"))?;
+    let file = found.to_string_lossy();
+    let extension = found.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if !extension.eq_ignore_ascii_case("cfg") {
+        match ModernConfig::load_from_file(&file) {
+            Ok(config) => {
+                config.validate_system()?;
+                return Ok(config.system.cpu_settings());
+            }
+            Err(e) if extension.eq_ignore_ascii_case("json") => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let (parsed, _) = LegacyConfig::read_file(&file)?;
+    let (cpu, pinning) = parsed?.cpu_settings();
+    Ok(crate::cpu_selection::CpuSettings { cpus: cpu.cpus(), cpu_type: cpu.cpu_type, pinning })
 }
 
 // Configuration loader that handles both formats. `path` as typed, from the current folder; a relative one not there, from the configs

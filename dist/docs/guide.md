@@ -135,8 +135,9 @@ or another `minpage=`:
 
 The Memory report's 4 KB column says which kind a run took.
 
-- **Double-click TMR** (or its Start menu entry) for its window. Open **Run setup** for the plan,
-  cycles, error action, memory slider, **Load config…** and the command-line box. The memory slider
+- **Double-click TMR** (or its Start menu entry) for its window. The header and **System** tab
+  show the CPU, caches, RAM and DIMMs before you press Start. Open **Run setup** for the plan,
+  cycles, error action, CPU and memory controls, **Load config…** and the command-line box. The memory slider
   can reserve a percentage of currently available RAM or target a percentage of total RAM. Loading
   a config inherits its settings until you choose an override. Press **Start** to test. Setup
   collapses and becomes read-only during the run. The caption keeps the plan or config filename
@@ -156,6 +157,15 @@ The Memory report's 4 KB column says which kind a run took.
   now, with the seal's fastest width. The menu saves a first calibration automatically. For an existing
   cache or seal calibration, choose **Keep existing** or **Replace** for that measurement. **Stop**
   ends calibration at its next checkpoint. The Log tab shows which completed measurements were saved.
+- **Choose workers in Run setup.** Pick **cores** for one worker per physical core or **threads**
+  to include SMT siblings. **Skip cores** reserves whole physical cores, starting with the
+  lowest-ranked ones. A built-in run reserves one by default. A TM5 import reserves zero.
+  Choose **0** to use them all or **By core ID** to reserve a particular core.
+  **Workers** takes a percentage of the remaining eligible CPUs or an exact count. For example,
+  on 4 cores / 8 threads, reserving one core leaves 6 eligible threads. At 50% TMR runs 3 workers.
+  The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
+  **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
+  command-line box also updates the preview.
 - **Try the window with sample data** from **••• → Demo**, or launch `tmr --gui --demo`. Three steps
   replay in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds. The chart, step
   reports, errors, log and final summary use simulated observations. **Exit demo** restores your

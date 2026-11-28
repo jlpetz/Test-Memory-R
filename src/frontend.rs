@@ -34,6 +34,7 @@ pub use crate::calibration::{CalibrationResults, Recheck, RecheckProbe};
 pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
 pub mod demo;
+pub mod preflight;
 pub fn plan_names() -> impl Iterator<Item = &'static str> {
     crate::plans::PLANS.iter().map(|p| p.name)
 }

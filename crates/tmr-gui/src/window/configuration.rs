@@ -1,16 +1,16 @@
 use super::*;
 use crate::model::{args_of, args_text};
 
-const INHERIT: &str = "Use run default";
+pub(super) const INHERIT: &str = "Use run default";
 const RESERVE: &str = "Reserve % of available";
 const TARGET: &str = "Target % of total";
 
-fn setting<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+pub(super) fn setting<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
     args.iter().rev().filter_map(|a| a.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
 /// Editing one preset preserves filters, quoted paths, absolute sizes and other advanced parameters.
-fn edit(text: &str, key: &str, value: Option<&str>) -> String {
+pub(super) fn edit(text: &str, key: &str, value: Option<&str>) -> String {
     let mut args = args_of(text);
     args.retain(|a| {
         let name = a.split_once('=').map(|(k, _)| k);
@@ -56,7 +56,7 @@ fn summary(text: &str) -> String {
     } else if config.is_none() && setting(&args, "test").is_none() {
         parts.push("Plan stability".into());
     }
-    for key in ["test", "memory", "cpus", "cycles", "duration", "errors"] {
+    for key in ["test", "memory", "cputype", "cpus", "skip-cores", "cycles", "duration", "errors"] {
         if let Some(value) = setting(&args, key) {
             let part = if key == "memory" {
                 percentage(&args).map(|(mode, n)| if mode == RESERVE { format!("reserve {n}% free") } else { format!("target {n}% total") })
@@ -71,7 +71,9 @@ fn summary(text: &str) -> String {
 
 impl Window {
     pub(super) fn apply_preset(&mut self, key: &'static str, value: &str) {
-        if key == "memory" && matches!(value, RESERVE | TARGET) {
+        if let Some(value) = self.cpu_setup.preset_value(key, value) {
+            self.model.args = edit(&self.model.args, key, Some(&value));
+        } else if key == "memory" && matches!(value, RESERVE | TARGET) {
             let args = args_of(&self.model.args);
             let percent = percentage(&args).map_or(if value == TARGET { 50 } else { 10 }, |(_, n)| n);
             self.set_memory(value, percent);
@@ -179,7 +181,13 @@ impl Window {
             .placeholder_text("Command-line parameters, e.g. memory=50% cycles=3")
             .on_text_changed(context.callback(Message::Args));
         let title = if self.model.session_over() { "Next run · command-line parameters" } else { "Command-line parameters" };
-        StackPanel::new().spacing(5.).children((primary, memory, TextBlock::new().text(title), parameters))
+        StackPanel::new().spacing(5.).children((
+            primary,
+            memory,
+            self.cpu_controls(&args, context),
+            TextBlock::new().text(title),
+            parameters,
+        ))
     }
 }
 

@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::commands::Command;
-use crate::config::{CpuPinningConfig, MemoryAllocationConfig};
+use crate::config::MemoryAllocationConfig;
+use crate::cpu_selection::CpuSettings;
 use crate::cpu_topology::{get_cpu_topology, is_hybrid_cpu};
 use crate::frontend::{
     CacheCalibrationState, Candidate, Frontend, LargePageAnswer, LargePageQuestion, MeasureWhy, ParamNote, SealCalibrationState, Selection,
@@ -30,6 +31,10 @@ pub(crate) const CACHE_LATENCY_FILTER: &str =
     "Lat-L1-*,Lat-L2-*,Lat-L3-Read,Lat-L3-Write,Lat-L3-Copy,Lat-DRAM-Read,Lat-DRAM-Write,Lat-DRAM-Copy";
 /// The flags that pick a mode's defaults, which `run` takes out before it looks for a one-shot command (`logfile::wanted` too)
 pub(crate) const MODE_FLAGS: [&str; 3] = ["--ram-latency", "--cache-latency", "--quick-test"];
+pub(crate) const RAM_DEFAULTS: &[(&str, &str)] = &[("memory", "10%-from-available"), ("cpus", "50%")];
+pub(crate) const CACHE_DEFAULTS: &[(&str, &str)] = &[("memory", "10%-from-available"), ("cpus", "1")];
+pub(crate) const QUICK_DEFAULTS: &[(&str, &str)] =
+    &[("memory", "60%-from-available"), ("skip-cores", "1"), ("cpus", "100%"), ("plan", "quick")];
 /// Every flag a session takes, exactly: any other is refused before anything runs (`Stopped::UnknownFlags`); `--help` names each
 pub(crate) const KNOWN_FLAGS: [&str; 30] = [
     "--ram-latency", "--cache-latency", "--quick-test", "--calibrate-cache", "--calibrate-curve", "--calibrate-seal", "--calibrate-all",
@@ -200,12 +205,7 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
         args.retain(|a| a != "--ram-latency");
 
         // Inject ram-latency defaults
-        let mut ram_latency_defaults = vec![
-            ("memory", "10%-from-available"),
-            ("cpus", "50%"), // Multi-threaded for realistic DRAM behavior
-        ];
-
-        for (key, default_value) in ram_latency_defaults.drain(..) {
+        for (key, default_value) in RAM_DEFAULTS {
             let param_prefix = format!("{}=", key);
             if !args.iter().any(|a| a.starts_with(&param_prefix)) {
                 args.push(format!("{}={}", key, default_value));
@@ -225,12 +225,7 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
         args.retain(|a| a != "--cache-latency");
 
         // Inject cache-latency defaults: single thread for clean measurements
-        let mut cache_latency_defaults = vec![
-            ("memory", "10%-from-available"),
-            ("cpus", "1"), // Single physical core for diagnostic-quality measurements
-        ];
-
-        for (key, default_value) in cache_latency_defaults.drain(..) {
+        for (key, default_value) in CACHE_DEFAULTS {
             let param_prefix = format!("{}=", key);
             if !args.iter().any(|a| a.starts_with(&param_prefix)) {
                 args.push(format!("{}={}", key, default_value));
@@ -249,13 +244,12 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
         fe.event(Setup::QuickTest.into());
 
         // Inject quick-test defaults (only if not already specified)
-        let mut quick_defaults = vec![("memory", "60%-from-available"), ("skip-cores", "1"), ("cpus", "100%"), ("plan", "quick")];
         if !args.iter().any(|a| a.starts_with("plan=")) {
             plan_param = crate::plans::find("quick").ok();
         }
 
         // Only add defaults that aren't already specified on command line
-        for (key, default_value) in quick_defaults.drain(..) {
+        for (key, default_value) in QUICK_DEFAULTS {
             let param_prefix = format!("{}=", key);
             if !args.iter().any(|a| a.starts_with(&param_prefix)) {
                 args.push(format!("{}={}", key, default_value));
@@ -298,33 +292,23 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
     let config_file = params::get_string(&validated_params, "config", "");
     let config_file = if config_file.is_empty() { None } else { Some(config_file) };
 
-    let (
-        mut enhanced_memory_strategy,
-        mut error_mode,
-        mut suite_timing,
-        mut cputype,
-        mut cpus,
-        mut pinning_config,
-        mut alloc_config,
-        config_opt,
-    ) = if let Some(ref config_path) = config_file {
-        let config = load_config(config_path)?;
-        (
-            config.to_memory_strategy(),
-            config.to_error_mode(),
-            config.to_test_suite_timing(),
-            config.system.cpu_config.cpu_type.clone(),
-            config.system.cpu_config.cpus(),
-            config.system.cpu_pinning.clone(),
-            config.system.memory_allocation.clone(), // Use the config's allocation settings
-            Some(config),                            // Keep the full config for test sequence
-        )
-    } else {
-        // Build config from validated command-line parameters
-        let (enhanced_memory_strategy, error_mode, suite_timing, cputype, cpus, pinning_config, alloc_config) =
-            build_config_from_validated_params(&validated_params, fe.as_ref());
-        (enhanced_memory_strategy, error_mode, suite_timing, cputype, cpus, pinning_config, alloc_config, None)
-    };
+    let (mut enhanced_memory_strategy, mut error_mode, mut suite_timing, cpu, mut alloc_config, config_opt) =
+        if let Some(ref config_path) = config_file {
+            let config = load_config(config_path)?;
+            (
+                config.to_memory_strategy(),
+                config.to_error_mode(),
+                config.to_test_suite_timing(),
+                config.system.cpu_settings().overridden(&validated_params),
+                config.system.memory_allocation.clone(), // Use the config's allocation settings
+                Some(config),                            // Keep the full config for test sequence
+            )
+        } else {
+            // Build config from validated command-line parameters
+            let (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config) =
+                build_config_from_validated_params(&validated_params, fe.as_ref());
+            (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config, None)
+        };
 
     // A config's SIMD width (TODO 99), unless width= gave one: a width this CPU lacks stops the run
     if let Some(width) = config_opt.as_ref().and_then(|c| c.system.width.as_deref()) {
@@ -365,27 +349,7 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
                         log::debug!("CLI override: enhanced_memory_strategy");
                     }
                 }
-                "cpus" => {
-                    cpus = params::get_string(&validated_params, "cpus", "100%");
-                    log::debug!("CLI override: cpus = {}", cpus);
-                }
-                "cputype" => {
-                    cputype = params::get_string(&validated_params, "cputype", "threads");
-                    log::debug!("CLI override: cputype = {}", cputype);
-                }
-                "skip-cores" => {
-                    // Resolved later against the cores (`cpu_selection::choose`)
-                    pinning_config.skip_spec = params::get_string(&validated_params, "skip-cores", "1");
-                    log::debug!("CLI override: skip_spec = {}", pinning_config.skip_spec);
-                }
-                "cpu-stride" => {
-                    pinning_config.stride_spec = Some(params::get_string(&validated_params, "cpu-stride", "1"));
-                    log::debug!("CLI override: stride_spec = {:?}", pinning_config.stride_spec);
-                }
-                "--disable-pinning" => {
-                    pinning_config.enable_pinning = false;
-                    log::debug!("CLI override: enable_pinning = false");
-                }
+                "cpus" | "cputype" | "skip-cores" | "cpu-stride" | "--disable-pinning" => log::debug!("CLI override: {key} = {value:?}"),
                 "topology" => {
                     if let params::ParamValue::String(topology_str) = value {
                         use crate::cpu_topology::{TopologyDetectionMethod, set_topology_detection_method};
@@ -487,19 +451,14 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
     // core number at cpu-stride='s spacing. Selected even when pinning is off: the list also decides which NUMA node each thread's
     // memory comes from, so a pinned/unpinned A/B differs in scheduling alone. The pool skips only the affinity call
     // (`RuntimeConfig.pin_threads`).
+    let CpuSettings { cpu_type: cputype, cpus, pinning: pinning_config } = &cpu;
     let avoid_smt = cputype == "cores";
     fe.event(Setup::CpuType { cputype: cputype.clone(), avoid_smt }.into());
-    let skip = match crate::cpu_selection::SkipSpec::parse(&pinning_config.skip_spec) {
-        Ok(skip) => skip,
+    let request = match cpu.request() {
+        Ok(request) => request,
         Err(e) => return Ok(SessionEnd::Stopped(Stopped::Invalid(e))),
     };
-    let request = crate::cpu_selection::Request {
-        skip,
-        cpus: &cpus,
-        stride: pinning_config.stride_spec.as_deref(),
-        count_cores: avoid_smt,
-        one_per_core: pinning_config.avoid_smt_doubling || avoid_smt,
-    };
+    let skip = request.skip;
     let topology = get_cpu_topology();
     let cores = crate::cpu_selection::cores(topology);
     let choice = match crate::cpu_selection::choose(&cores, &request) {
@@ -900,8 +859,8 @@ fn show_the_machine(fe: &dyn Frontend, system: Setup, topology: Setup) {
 }
 
 /// Parsed configuration bundle produced from validated CLI parameters:
-/// `(memory_strategy, error_mode, suite_timing, cputype, cpus, pinning, alloc)`.
-type ParsedRunConfig = (EnhancedMemoryStrategy, ErrorMode, TestSuiteTiming, String, String, CpuPinningConfig, MemoryAllocationConfig);
+/// `(memory_strategy, error_mode, suite_timing, cpu selection, alloc)`.
+type ParsedRunConfig = (EnhancedMemoryStrategy, ErrorMode, TestSuiteTiming, CpuSettings, MemoryAllocationConfig);
 
 /// Build configuration from validated parameters (using centralized registry). What the allocation and pinning parameters set goes to `fe`,
 /// once they are read.
@@ -912,9 +871,7 @@ fn error_mode_of(validated: &HashMap<String, params::ParamValue>) -> ErrorMode {
 }
 
 fn build_config_from_validated_params(validated: &HashMap<String, params::ParamValue>, fe: &dyn Frontend) -> ParsedRunConfig {
-    // Extract basic string parameters with defaults
-    let cputype = params::get_string(validated, "cputype", "threads");
-    let cpus = params::get_string(validated, "cpus", "100%");
+    let cpu = CpuSettings::default().overridden(validated);
 
     let error_mode = error_mode_of(validated);
 
@@ -935,16 +892,6 @@ fn build_config_from_validated_params(validated: &HashMap<String, params::ParamV
     } else {
         EnhancedMemoryStrategy::default()
     };
-
-    // Build CPU pinning config: skip_spec/stride_spec, which the selection resolves against the cores (`cpu_selection::choose`)
-    let mut pinning_config = CpuPinningConfig {
-        skip_spec: params::get_string(validated, "skip-cores", "1"),
-        stride_spec: params::has_param(validated, "cpu-stride").then(|| params::get_string(validated, "cpu-stride", "1")),
-        ..Default::default()
-    };
-    if params::get_bool(validated, "--disable-pinning", false) {
-        pinning_config.enable_pinning = false;
-    }
 
     // Build memory allocation config
     let mut alloc_config = MemoryAllocationConfig::default();
@@ -977,16 +924,16 @@ fn build_config_from_validated_params(validated: &HashMap<String, params::ParamV
 
     // Note skip-cores if specified: as given, which the selection resolves later (TODO 108: the count it noted was the default's)
     if params::has_param(validated, "skip-cores") {
-        notes.push(ParamNote::SkipCores(pinning_config.skip_spec.clone()));
+        notes.push(ParamNote::SkipCores(cpu.pinning.skip_spec.clone()));
     }
-    if !pinning_config.enable_pinning {
+    if !cpu.pinning.enable_pinning {
         notes.push(ParamNote::PinningOff);
     }
     if !notes.is_empty() {
         fe.event(Setup::ParamNotes(notes).into());
     }
 
-    (enhanced_memory_strategy, error_mode, suite_timing, cputype, cpus, pinning_config, alloc_config)
+    (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config)
 }
 
 /// What the large-page question decided (`settle_large_pages`).
@@ -1216,7 +1163,8 @@ mod tests {
         let pinning = |line: &[&str]| {
             let args: Vec<String> = line.iter().map(|s| s.to_string()).collect();
             let fe = Notes(Mutex::default());
-            let (.., pinning, _) = build_config_from_validated_params(&params::parse_and_validate_args(&args).unwrap(), &fe);
+            let (.., cpu, _) = build_config_from_validated_params(&params::parse_and_validate_args(&args).unwrap(), &fe);
+            let pinning = cpu.pinning;
             (pinning.skip_spec, pinning.stride_spec, fe.0.into_inner().unwrap())
         };
         for spec in ["0", "25%", "0-7"] {
