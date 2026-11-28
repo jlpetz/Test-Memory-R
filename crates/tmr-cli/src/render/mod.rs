@@ -25,6 +25,7 @@ use crate::renderer::{ConsoleRenderer, create_console_reporter};
 pub struct CliFrontend {
     /// When the ticker was last drawn: from the first tick, then at each draw
     last_draw: Mutex<Option<Instant>>,
+    system: Mutex<tmr::system_load::SystemSampler>,
 }
 
 impl CliFrontend {
@@ -74,7 +75,10 @@ impl Frontend for CliFrontend {
             };
             // The WHEA lines name the failing component, which is what tells a marginal DIMM from a marginal NIC. Once the console is held
             // this draws nothing and leaves them queued.
-            crate::console::draw_ticker(|| ticker::render(&snapshot), || progress.take_whea_descriptions())
+            crate::console::draw_ticker(
+                || ticker::render(&snapshot, self.system.lock().unwrap_or_else(|e| e.into_inner()).sample()),
+                || progress.take_whea_descriptions(),
+            )
         });
     }
 

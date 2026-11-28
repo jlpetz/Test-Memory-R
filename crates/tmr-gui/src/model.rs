@@ -2900,6 +2900,9 @@ mod tests {
     fn ticker_parts(text: &str) -> Vec<&str> {
         let mut parts = Vec::new();
         for part in text.lines().filter(|line| !line.is_empty()).flat_map(|line| line.split(" | ")) {
+            if part.starts_with("CPU ") {
+                continue;
+            } // The header gauges show this sample separately.
             match part.strip_prefix("Runtime: ").map(|runtime| runtime.split_once(" (").ok_or(runtime)) {
                 Some(Ok((clock, left))) => parts.extend([clock, left.strip_suffix(')').unwrap_or(left)]),
                 Some(Err(clock)) => parts.push(clock),

@@ -20,8 +20,8 @@ const BYTES_PER_GIB_F64: f64 = 1024.0 * 1024.0 * 1024.0;
 ///
 /// Each bracketed part appears only when the matching limit exists. Errors are always shown, the running test's live ones included; the
 /// WHEA C/UC split only when there is one.
-pub(super) fn render(snapshot: &ProgressSnapshot) -> String {
-    let mut line = format!("\n{}", suite_line(snapshot, snapshot.errors()));
+pub(super) fn render(snapshot: &ProgressSnapshot, system: tmr::system_load::SystemLoad) -> String {
+    let mut line = format!("\n{} | {}", system.ticker(), suite_line(snapshot, snapshot.errors()));
 
     if let Some(test) = &snapshot.test {
         let live = &test.live;

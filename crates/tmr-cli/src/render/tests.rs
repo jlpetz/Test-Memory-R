@@ -198,7 +198,8 @@ fn the_ticker_draws_as_its_golden() {
     let mut text = String::new();
     let mut case = |name: &str, drawn: String| text += &format!("## {name}\n{drawn}\n");
     let running = snapshot();
-    case("limits, a test on its own time limit, its figures in", ticker::render(&running));
+    let system = tmr::system_load::SystemLoad { cpu_percent: Some(60), memory: Some((3435973837, 64 << 30)) };
+    case("limits, a test on its own time limit, its figures in", ticker::render(&running, system));
     case("the stamp it ends with", ticker::test_stamp(&running, Duration::from_secs(15)).unwrap());
 
     let mut pending = snapshot();
@@ -209,7 +210,7 @@ fn the_ticker_draws_as_its_golden() {
     let test = pending.test.as_mut().unwrap();
     test.time_limit = None;
     test.live = LiveFigures { stage: Some(Stage::CheckingSeal), ..Default::default() };
-    case("no limits, errors and WHEA, a stage, no figures yet", ticker::render(&pending));
+    case("no limits, errors and WHEA, a stage, no figures yet", ticker::render(&pending, system));
     case("its stamp: the finished tests' errors only", ticker::test_stamp(&pending, Duration::from_secs(15)).unwrap());
 
     // TODO 112: Mem-Refresh's wait, with what's left of it: the default 500 ms, and a bit fade's 30 minutes
@@ -217,17 +218,17 @@ fn the_ticker_draws_as_its_golden() {
         let mut waiting = snapshot();
         let wait = WaitLeft { left: Duration::from_millis(left), of: Duration::from_millis(of) };
         waiting.test.as_mut().unwrap().live = LiveFigures { stage: Some(Stage::Waiting), wait: Some(wait), ..Default::default() };
-        case(case_name, ticker::render(&waiting));
+        case(case_name, ticker::render(&waiting, system));
     }
 
     let mut limit_reached = snapshot();
     limit_reached.runtime = Duration::from_secs(3600);
     let test = limit_reached.test.as_mut().unwrap();
     (test.publishes, test.live) = (false, LiveFigures::default());
-    case("the time limit reached, a test with no live figures", ticker::render(&limit_reached));
+    case("the time limit reached, a test with no live figures", ticker::render(&limit_reached, system));
 
     let before = ProgressSnapshot { test: None, cycle: 1, tests_done: 0, cycle_elapsed: Duration::ZERO, ..snapshot() };
-    case("before the first test", ticker::render(&before));
+    case("before the first test", ticker::render(&before, system));
     assert_eq!(ticker::test_stamp(&before, Duration::from_secs(1)), None, "no stamp before the first test");
     check("ticker", &text);
 }
