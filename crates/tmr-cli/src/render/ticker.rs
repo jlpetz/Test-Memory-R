@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use tmr::frontend::{ErrorCounts, ProgressSnapshot};
+use tmr::language::{Language, Phrase as P};
 
 /// Bytes in a MiB and a GiB, for the ticker's figures (the engine's `constants` has the GiB's too)
 const BYTES_PER_MIB_F64: f64 = 1024.0 * 1024.0;
@@ -20,12 +21,13 @@ const BYTES_PER_GIB_F64: f64 = 1024.0 * 1024.0 * 1024.0;
 ///
 /// Each bracketed part appears only when the matching limit exists. Errors are always shown, the running test's live ones included; the
 /// WHEA C/UC split only when there is one.
-pub(super) fn render(snapshot: &ProgressSnapshot, system: tmr::system_load::SystemLoad) -> String {
-    let mut line = format!("\n{} | {}", system.ticker(), suite_line(snapshot, snapshot.errors()));
+pub(super) fn render(snapshot: &ProgressSnapshot, system: tmr::system_load::SystemLoad, language: Language) -> String {
+    let mut line = format!("\n{} | {}", system.ticker(), suite_line(snapshot, snapshot.errors(), language));
 
     if let Some(test) = &snapshot.test {
         let live = &test.live;
-        let _ = write!(line, "\nTest {}/{} {} ({}", test.number, snapshot.tests_per_cycle, test.name, hms(test.elapsed));
+        let _ =
+            write!(line, "\n{} {}/{} {} ({}", language.text(P::Test), test.number, snapshot.tests_per_cycle, test.name, hms(test.elapsed));
         if let Some(limit) = test.time_limit {
             let _ = write!(line, ", {}%", percent(test.elapsed.as_millis(), limit.as_millis()));
         }
@@ -46,9 +48,9 @@ pub(super) fn render(snapshot: &ProgressSnapshot, system: tmr::system_load::Syst
                 live.bytes_per_sec / BYTES_PER_GIB_F64,
             );
         } else if test.publishes {
-            line.push_str(" | pending");
+            let _ = write!(line, " | {}", language.text(P::Pending));
         } else {
-            line.push_str(" | no live data");
+            let _ = write!(line, " | {}", language.text(P::NoData));
         }
     }
     line
@@ -65,43 +67,57 @@ pub(super) fn render(snapshot: &ProgressSnapshot, system: tmr::system_load::Syst
 /// time, the one its report shows. `None` before the first test.
 pub(super) fn test_stamp(snapshot: &ProgressSnapshot, duration: Duration) -> Option<String> {
     let test = snapshot.test.as_ref()?;
-    let mut line = suite_line(snapshot, snapshot.errors_of_finished_tests());
+    let mut line = suite_line(snapshot, snapshot.errors_of_finished_tests(), Language::English);
     let _ = write!(line, " | Test {}/{} {} ({})", test.number, snapshot.tests_per_cycle, test.name, hms(duration));
     Some(line)
 }
 
 /// `Runtime | Cycle | errors`: the ticker's first line, and the start of each test's stamp: `errors`, the ticker's the running test's too,
 /// a stamp's the finished tests' alone.
-fn suite_line(snapshot: &ProgressSnapshot, errors: ErrorCounts) -> String {
+fn suite_line(snapshot: &ProgressSnapshot, errors: ErrorCounts, language: Language) -> String {
     let tests = snapshot.tests_per_cycle;
     let cycle = u64::from(snapshot.cycle);
 
     let runtime = snapshot.runtime;
-    let mut line = format!("Runtime: {}", hms(runtime));
+    let mut line = format!("{}: {}", language.text(P::Runtime), hms(runtime));
     if let Some(limit) = snapshot.time_limit {
         match limit.checked_sub(runtime) {
             Some(left) if !left.is_zero() => {
-                let _ = write!(line, " (remaining {})", hms(left));
+                let _ = write!(line, " ({} {})", language.text(P::Remaining), hms(left));
             }
-            _ => line.push_str(" (limit reached, finishing cycle)"),
+            _ => {
+                let _ = write!(line, " ({})", language.text(P::FinishingCycle));
+            }
         }
     }
 
     match snapshot.cycle_limit {
         Some(limit) => {
-            let _ = write!(line, " | Cycle {}/{} ({}", cycle, limit, hms(snapshot.cycle_elapsed));
+            let _ = write!(line, " | {} {}/{} ({}", language.text(P::Cycle), cycle, limit, hms(snapshot.cycle_elapsed));
             // Whole-run completion, counting finished tests only: Cycle 4/8 with 1 of 6 tests done is (3*6 + 1) / (8*6) = 40%.
             let done = cycle.saturating_sub(1) * tests + snapshot.tests_done;
             let _ = write!(line, ", {}%)", percent(done as u128, u128::from(limit) * tests as u128));
         }
         None => {
-            let _ = write!(line, " | Cycle {} ({})", cycle, hms(snapshot.cycle_elapsed));
+            let _ = write!(line, " | {} {} ({})", language.text(P::Cycle), cycle, hms(snapshot.cycle_elapsed));
         }
     }
 
     // The one form, the per-test topline's too (TODO 109): always shown, the test and seal parts and the C/UC split only when non-zero
     let flag = if errors.total() > 0 { "⚠️ " } else { "" };
-    let _ = write!(line, " | {flag}{errors}");
+    if language == Language::English {
+        let _ = write!(line, " | {flag}{errors}");
+    } else {
+        let _ = write!(line, " | {flag}{}: {} ({}: {}", language.text(P::Errors), errors.total(), language.text(P::Test), errors.test);
+        if errors.sealed {
+            let _ = write!(line, ", seal: {}", errors.seal);
+        }
+        let _ = write!(line, ", WHEA: {}", errors.whea.total);
+        if errors.whea.total > 0 {
+            let _ = write!(line, " {}C/{}UC", errors.whea.corrected, errors.whea.uncorrected());
+        }
+        line.push(')');
+    }
     line
 }
 

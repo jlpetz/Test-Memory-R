@@ -20,7 +20,7 @@ fn a_cycle_prints_as_its_golden() {
     // Its fake cycle logs as it is built, before the capture
     let _turn = turn();
     let cycle = FakeCycle::new(ErrorMode::Log, Flip::Verify);
-    let (ran, text) = capture(|| cycle.run(&CliFrontend::new()));
+    let (ran, text) = capture(|| cycle.run(&CliFrontend::default()));
     assert_eq!(ran.ended(), (None, false), "the cycle ran to its end");
     assert_eq!(ran.errors(), [0, 1, 0, 0], "the flipped bit is the verify's one error");
     check("cycle", &mask_run(&text));
@@ -28,7 +28,7 @@ fn a_cycle_prints_as_its_golden() {
 
 /// The console's frontend, as the CLI hands it to the run
 fn cli() -> Arc<dyn Frontend> {
-    Arc::new(CliFrontend::new())
+    Arc::new(CliFrontend::default())
 }
 
 /// A frontend that shows each event as one line, `<Event ...>`, above the ticker as the log records are, so a capture has the events in

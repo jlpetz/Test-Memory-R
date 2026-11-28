@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use env_logger::Builder;
 use tmr::frontend::RunStatus;
+use tmr::language::{Language, Phrase};
 use tmr::session::SessionEnd;
 
 /// What the engine's reports and the CLI's renders return: the engine's `Result`
@@ -32,7 +33,14 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// stops TMR before
 /// testing, so it exits 2 like every other "stopped before testing" case (`RunStatus::NotRun`);
 /// the console gets it once, the log file too. `tmr` alone is its help (`bare_is_help`).
-pub fn main(args: Vec<String>) -> i32 {
+pub fn main(mut args: Vec<String>) -> i32 {
+    let language = match Language::take(&mut args) {
+        Ok(language) => language.unwrap_or_default(),
+        Err(e) => {
+            crate::console::eprint(&format!("{e}\n"));
+            return RunStatus::NotRun.exit_code();
+        }
+    };
     let args = bare_is_help(args);
     let flags: Vec<_> = args
         .iter()
@@ -51,8 +59,9 @@ pub fn main(args: Vec<String>) -> i32 {
     setup_logging(log_file);
 
     crate::console::print(&format!(
-        "🚀 Test Memory R (TMR) v{} - High-Performance Memory Testing Tool\n{}\n",
+        "🚀 Test Memory R (TMR) v{} - {}\n{}\n",
         tmr::BUILD.version,
+        if language == Language::English { "High-Performance Memory Testing Tool" } else { language.text(Phrase::Description) },
         "=".repeat(80)
     ));
     // A run's warning comes near its start and again at its end, where neither is missed; a command's help ends with it
@@ -62,8 +71,8 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 
     let program = args.first().cloned().unwrap_or_default();
-    let status = match tmr::session::run(args, Arc::new(crate::render::CliFrontend::new())) {
-        Ok(end) => finish(&end, &program),
+    let status = match tmr::session::run(args, Arc::new(crate::render::CliFrontend::new(language))) {
+        Ok(end) => finish(&end, &program, language),
         Err(e) => {
             report_error(e.as_ref());
             RunStatus::NotRun.exit_code()
@@ -73,6 +82,24 @@ pub fn main(args: Vec<String>) -> i32 {
         warn_if_classic();
     }
     status
+}
+
+/// Localized everyday commands precede the full reference, which also covers advanced switches.
+fn localized_usage(language: Language) -> String {
+    use std::fmt::Write as _;
+    let mut output = format!("\n{}\n", language.text(Phrase::Usage));
+    for (command, label) in [
+        ("--gui", Phrase::GuiHelp),
+        ("--gui --demo", Phrase::DemoHelp),
+        ("plan=quick", Phrase::QuickHelp),
+        ("config=plan.cfg", Phrase::ConfigHelp),
+        ("memory=50%-target", Phrase::MemoryHelp),
+        ("--show-results run.json", Phrase::ResultsHelp),
+    ] {
+        let _ = writeln!(output, "  tmr {command:<25} {}", language.text(label));
+    }
+    let _ = writeln!(output, "\n{}", language.text(Phrase::Reference));
+    output
 }
 
 /// A privilege grant/removal can complete with console output alone if its usual log is unavailable.
@@ -125,9 +152,14 @@ fn report_error(e: &dyn std::error::Error) {
 
 /// How the session ended, on the console (`program` the exe's name, for the help an unknown flag shows), and its exit status. A one-shot
 /// command runs here.
-fn finish(end: &SessionEnd, program: &str) -> i32 {
+fn finish(end: &SessionEnd, program: &str, language: Language) -> i32 {
     let status = match end {
         SessionEnd::Command(command) => {
+            if let tmr::commands::Command::Help(_) = command
+                && language != Language::English
+            {
+                crate::console::print(&localized_usage(language));
+            }
             let status = run_command(command);
             if matches!(command, tmr::commands::Command::Help(_)) {
                 warn_if_classic();
@@ -139,7 +171,27 @@ fn finish(end: &SessionEnd, program: &str) -> i32 {
         SessionEnd::SignOutChosen => RunStatus::Passed,
         SessionEnd::Stopped(_) => RunStatus::NotRun,
     };
-    crate::render::show_end(end, program);
+    if let SessionEnd::Ran { status, elapsed, plan_only: false } = end
+        && language != Language::English
+    {
+        let verdict = match status {
+            RunStatus::Passed => Phrase::Passed,
+            RunStatus::Failed => Phrase::Failed,
+            RunStatus::Interrupted => Phrase::Interrupted,
+            RunStatus::NotRun => Phrase::NotRun,
+        };
+        crate::console::print(&format!(
+            "\n{} · {} {:.1} s\n",
+            language.text(verdict),
+            language.text(Phrase::Runtime),
+            elapsed.as_secs_f64()
+        ));
+        if *status == RunStatus::Interrupted {
+            crate::console::print(&format!("{}\n", language.text(Phrase::StopHint)));
+        }
+    } else {
+        crate::render::show_end(end, program);
+    }
     status.exit_code()
 }
 

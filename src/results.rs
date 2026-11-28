@@ -8,6 +8,23 @@ use crate::constants::{BYTES_PER_GIB_F64, MB_F64};
 use crate::failing_bits::FailingBits;
 use crate::progress::TestSummary;
 
+/// Check a proposed log/result pair without retaining the run's per-cycle and per-thread data.
+pub fn has_run_id(path: &Path, id: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Header {
+        metadata: Identity,
+    }
+    #[derive(Deserialize)]
+    struct Identity {
+        run_id: String,
+    }
+    !id.is_empty()
+        && fs::File::open(path)
+            .ok()
+            .and_then(|file| serde_json::from_reader::<_, Header>(std::io::BufReader::new(file)).ok())
+            .is_some_and(|header| header.metadata.run_id == id)
+}
+
 /// For `skip_serializing_if`: a count that is zero is left out, and reads back as zero.
 fn is_zero(n: &u64) -> bool {
     *n == 0

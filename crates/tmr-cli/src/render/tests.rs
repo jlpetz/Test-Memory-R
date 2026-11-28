@@ -30,7 +30,7 @@ const GIB: u64 = 1 << 30;
 fn events_print_as_their_golden() {
     // Its payloads are the engine's, built before the captures
     let _turn = turn();
-    let fe = CliFrontend::new();
+    let fe = CliFrontend::default();
     let left_out =
         |names: &[&str]| Run::LeftOut { tests: names.iter().map(|name| (name.to_string(), "no AVX-512F".to_string())).collect() };
     // A sealed run's: its errors the test's, and in the last case, one of them the seal's
@@ -144,7 +144,7 @@ fn events_print_as_their_golden() {
 /// A cycle's end has no line on the console (TODO 29): it is for the GUI
 #[test]
 fn a_cycle_ending_prints_nothing() {
-    let fe = CliFrontend::new();
+    let fe = CliFrontend::default();
     for partial in [false, true] {
         let ((), printed) = capture(|| fe.event(Run::CycleFinished { cycle: 2, partial }.into()));
         assert_eq!(printed, "", "partial: {partial}");
@@ -155,7 +155,7 @@ fn a_cycle_ending_prints_nothing() {
 /// and the log's colours; and no ticker, only the WHEA lines it prints above itself, on its clock as on a console.
 #[test]
 fn a_redirected_stdout_gets_no_escape_codes_and_no_ticker() {
-    let fe = CliFrontend::new();
+    let fe = CliFrontend::default();
     let shown = || {
         fe.event(
             Setup::SystemInfo {
@@ -192,6 +192,16 @@ fn a_redirected_stdout_gets_no_escape_codes_and_no_ticker() {
     assert_eq!(redirected, format!("{whea}\na line\n"));
 }
 
+#[test]
+fn translated_ticker_keeps_the_test_name_and_counter_values() {
+    let snap = snapshot();
+    let output = ticker::render(&snap, Default::default(), tmr::language::Language::Spanish);
+    assert!(output.contains("Tiempo transcurrido:"));
+    assert!(output.contains("Ciclo"));
+    assert!(output.contains(&format!("Errores: {}", snap.errors().total())));
+    assert!(output.contains(&snap.test.unwrap().name));
+}
+
 /// The ticker in each of its forms, and a step's stamp, each after a `## case` line.
 #[test]
 fn the_ticker_draws_as_its_golden() {
@@ -199,7 +209,7 @@ fn the_ticker_draws_as_its_golden() {
     let mut case = |name: &str, drawn: String| text += &format!("## {name}\n{drawn}\n");
     let running = snapshot();
     let system = tmr::system_load::SystemLoad { cpu_percent: Some(60), memory: Some((3435973837, 64 << 30)) };
-    case("limits, a test on its own time limit, its figures in", ticker::render(&running, system));
+    case("limits, a test on its own time limit, its figures in", ticker::render(&running, system, tmr::language::Language::English));
     case("the stamp it ends with", ticker::test_stamp(&running, Duration::from_secs(15)).unwrap());
 
     let mut pending = snapshot();
@@ -210,7 +220,7 @@ fn the_ticker_draws_as_its_golden() {
     let test = pending.test.as_mut().unwrap();
     test.time_limit = None;
     test.live = LiveFigures { stage: Some(Stage::CheckingSeal), ..Default::default() };
-    case("no limits, errors and WHEA, a stage, no figures yet", ticker::render(&pending, system));
+    case("no limits, errors and WHEA, a stage, no figures yet", ticker::render(&pending, system, tmr::language::Language::English));
     case("its stamp: the finished tests' errors only", ticker::test_stamp(&pending, Duration::from_secs(15)).unwrap());
 
     // TODO 112: Mem-Refresh's wait, with what's left of it: the default 500 ms, and a bit fade's 30 minutes
@@ -218,17 +228,17 @@ fn the_ticker_draws_as_its_golden() {
         let mut waiting = snapshot();
         let wait = WaitLeft { left: Duration::from_millis(left), of: Duration::from_millis(of) };
         waiting.test.as_mut().unwrap().live = LiveFigures { stage: Some(Stage::Waiting), wait: Some(wait), ..Default::default() };
-        case(case_name, ticker::render(&waiting, system));
+        case(case_name, ticker::render(&waiting, system, tmr::language::Language::English));
     }
 
     let mut limit_reached = snapshot();
     limit_reached.runtime = Duration::from_secs(3600);
     let test = limit_reached.test.as_mut().unwrap();
     (test.publishes, test.live) = (false, LiveFigures::default());
-    case("the time limit reached, a test with no live figures", ticker::render(&limit_reached, system));
+    case("the time limit reached, a test with no live figures", ticker::render(&limit_reached, system, tmr::language::Language::English));
 
     let before = ProgressSnapshot { test: None, cycle: 1, tests_done: 0, cycle_elapsed: Duration::ZERO, ..snapshot() };
-    case("before the first test", ticker::render(&before, system));
+    case("before the first test", ticker::render(&before, system, tmr::language::Language::English));
     assert_eq!(ticker::test_stamp(&before, Duration::from_secs(1)), None, "no stamp before the first test");
     check("ticker", &text);
 }
@@ -401,7 +411,7 @@ fn cpu_performance() -> CpuPerformanceSummary {
 /// `Setup::Starting` is shown apart, with a Ctrl+C of the test's own: the CLI's (`crate::take_ctrl_c`) would take it from the test process.
 #[test]
 fn setup_events_print_as_their_golden() {
-    let fe = CliFrontend::new();
+    let fe = CliFrontend::default();
     let at = |day| chrono::Utc.with_ymd_and_hms(2026, 10, day, 9, 5, 0).unwrap();
     let args = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     let not_a_config = |kept: Result<&str, &str>, last_good| UnreadableConfig::NotAConfig {
