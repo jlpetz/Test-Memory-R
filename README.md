@@ -230,7 +230,7 @@ builds, CI checks and the published crates.
 
 The window checks GitHub's latest TMR release once at startup by default. GitHub receives a
 single HTTPS request, the connection's IP address and the `TMR` user-agent. Test results,
-settings and hardware details stay on your PC. Turn off **Menu → App → Settings → Check for
+settings and hardware details stay on your PC. Turn off **Menu → Settings → Check for
 updates when the window opens**, or use `tmr --gui --no-update-check` even on the first launch.
 The console and the tests run offline. Opening the release page is a separate browser action.
 
@@ -264,7 +264,7 @@ every account and group the security policy gives it to, with their SIDs (other 
 the PC among them). A hardware error's Windows event, which the log records when Windows has no
 message for it (and always at `RUST_LOG=debug`), names the PC by its full name, DNS domain included.
 Paths in either file can have your user folder in them (`C:\Users\<name>\...`).
-`tmr --sanitize <results file or log>` (**Menu → Tools → Sanitize results and log…** in the window) writes copies of the pair beside them, `<name>.sanitized.json` and `<name>.sanitized.log`,
+`tmr --sanitize <results file or log>` (**Menu → Sanitize results and log…** in the window) writes copies of the pair beside them, `<name>.sanitized.json` and `<name>.sanitized.log`,
 with each of those replaced by `<removed>`: the DIMM serials, the system UUID, both hashes, the user
 folders, the accounts, the PC's and the users' names, and the machine's SIDs. Either file names the
 pair; the other must be beside it (in TMR's `results\` and `logs\`, or in the same folder) and carry

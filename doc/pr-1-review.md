@@ -68,9 +68,13 @@ sensor refresh and setup instructions are tracked in [TODO 122](todo/122-timings
 
 ### Owner’s A/B build
 
-Compare the existing native Demo with `feat/gui-language-and-updates`. In B, Files / Tools / App stay inside the flyout,
-active time sits beside the badge, Settings switches have accessible names, and the smaller About retains selectable build details.
-Try both at minimum width, with the demo showing a failed step. In B, App → Settings can follow the Windows display
+Compare the existing native Demo with `feat/gui-language-and-updates`. After the owner's first comparison, B keeps the hamburger
+and opens the original single-level menu. The error count sits below the gauges in both builds. About keeps the 128-pixel logo,
+the revised description and selectable build details. The package author's name has been removed from the description.
+
+Try both at minimum width, with the demo showing a failed step. B places the runtime beside the badge and shortens the window's
+heading to “TMR” on narrow windows. In Settings, tab to a switch with Narrator on to hear its visible label.
+In B, Menu → Settings can follow the Windows display
 language or pin one of six translations for both frontends. Test a single-launch override with `--language=es`.
 The language expansion is [TODO 138](todo/138-languages.md).
 

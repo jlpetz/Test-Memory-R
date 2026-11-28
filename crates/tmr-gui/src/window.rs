@@ -1,5 +1,5 @@
 //! The native window draws the same run events as the CLI. Its header shows status, runtime, system load and machine information.
-//! The command bar opens Run setup, starts or stops a test, and offers the `…` menu. The Run tab shows progress, throughput, results
+//! The command bar opens Run setup, starts or stops a test, and offers the main menu. The Run tab shows progress, throughput, results
 //! and errors. Log, Plan, System, Threads and Memory show the console's sections. Compare opens two saved results files.
 //! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
@@ -106,7 +106,7 @@ pub(crate) enum Message {
     Compared((PathBuf, PathBuf), Result<ResultsComparison, String>),
     /// The chart's ▾: shown or hidden, which `window.json` keeps (TODO 109)
     Chart,
-    /// An item of the `…` menu: its label
+    /// The selected main menu item's label
     Menu(String),
     /// A file or a folder opened, or why the shell couldn't
     Opened(Result<(), String>),
@@ -526,7 +526,7 @@ impl Window {
         }
     }
 
-    /// An item of the `…` menu: a file or a folder to open, on a thread of its own, or About
+    /// Dispatch a main menu action. Opening a file or folder runs on a background thread.
     fn menu(&mut self, label: &str, context: &ComponentContext<Self>) {
         let Some(action) = MENU_ACTIONS.into_iter().find(|&key| self.tr(key) == label) else { return };
         let path = match action {
@@ -1080,8 +1080,7 @@ impl Window {
         }
     }
 
-    /// Three rows on the left: the title, the badge and the runtime; the run's errors, and under the runtime the time its limit leaves;
-    /// the info line. The system panel is on the right, right-justified like the runtime.
+    /// The title, status and runtime sit above the gauges, error count and info line. System details occupy the right column.
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let info = self.model.info_line();
@@ -1133,7 +1132,7 @@ impl Window {
                     // A tooltip wraps its target: the target's grid placement goes first
                     .tooltip(self.tr(P::RuntimeTip)),
             ));
-        // Put errors first, under the title, so their count stays visible on every tab. The tooltip keeps the full split on narrow windows.
+        // The count stays visible on every tab. The tooltip keeps the full split on narrow windows.
         let mut counts: Vec<(u64, View)> = Vec::new();
         if let Some(count) = &self.model.error_count {
             let (weight, colour) = if count.alarm { (FontWeight::SEMI_BOLD, p.error) } else { (FontWeight::NORMAL, p.text_secondary) };
@@ -1154,8 +1153,8 @@ impl Window {
         let left = Grid::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).row_spacing(2.0).rows([GridLength::Auto; 4]);
         let left = left.children((
             top,
-            self.resource_meters(2, context),
-            Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
+            self.resource_meters(1, context),
+            Grid::new().grid_row(2).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
             TextBlock::new()
                 .text(info.clone())
                 .foreground(brush(p.text_secondary))
@@ -1290,19 +1289,18 @@ impl Window {
             if on { MenuItem::item(key, self.tr(phrase)) } else { MenuItem::disabled(key, self.tr(phrase)) }
         };
         let menu = [
-            MenuItem::submenu(20usize, self.tr(P::MenuFiles), [
-                item(self.model.log_path.is_some(), 0, P::OpenLog),
-                item(true, 1, P::OpenLogs),
-                item(self.model.results_path().is_some(), 3, P::OpenResults),
-                item(true, 4, P::OpenResultsFolder),
-            ]),
-            MenuItem::submenu(21usize, self.tr(P::MenuTools), [
-                item(true, 9, P::Sanitize),
-                item(true, 10, P::SanitizeSingle),
-                item(takes, 8, P::Calibrate),
-                item(takes || self.demo.is_some(), 11, P::Demo),
-            ]),
-            MenuItem::submenu(22usize, self.tr(P::MenuApp), [item(true, 6, P::Settings), item(true, 7, P::About)]),
+            item(self.model.log_path.is_some(), 0, P::OpenLog),
+            item(true, 1, P::OpenLogs),
+            MenuItem::separator(2usize),
+            item(self.model.results_path().is_some(), 3, P::OpenResults),
+            item(true, 4, P::OpenResultsFolder),
+            item(true, 9, P::Sanitize),
+            item(true, 10, P::SanitizeSingle),
+            MenuItem::separator(5usize),
+            item(takes, 8, P::Calibrate),
+            item(takes || self.demo.is_some(), 11, P::Demo),
+            item(true, 6, P::Settings),
+            item(true, 7, P::About),
         ];
         let more = Button::new()
             .grid_column(3)
@@ -1743,7 +1741,7 @@ impl Window {
         let line = |text: String| View::from(TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true));
         let mut parts: Vec<(u64, View)> = Vec::new();
         if let Some(png) = crate::ICON.get().and_then(|ico| largest_png(ico)) {
-            let logo = Image::new().source_data(EncodedImage::new(png)).width(64.0).height(64.0);
+            let logo = Image::new().source_data(EncodedImage::new(png)).width(128.0).height(128.0);
             parts.push((0, logo.horizontal_alignment(HorizontalAlignment::Center).into()));
         }
         parts.push((
@@ -1755,7 +1753,7 @@ impl Window {
                 .font_weight(FontWeight::SEMI_BOLD)
                 .into(),
         ));
-        parts.push((2, line(format!("{} · {}", self.tr(P::Description), env!("CARGO_PKG_AUTHORS")))));
+        parts.push((2, line(self.tr(P::Description).to_owned())));
         parts.push((3, line(format!("Version {} ({} build) · commit {commit}{changes}", build.version, build.profile))));
         parts.push((4, line(build.rustc.to_string())));
         parts.push((5, line(format!("Licence: {}, at your choice", env!("CARGO_PKG_LICENSE").replace(" OR ", " or ")))));
