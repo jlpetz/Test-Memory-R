@@ -21,6 +21,8 @@ use crate::runner::RunStatus;
 pub enum Command {
     /// `--create-demo-configs`: two demo configs in the configs folder in TMR's home
     DemoConfigs,
+    /// `--check-config <settings|plan> <file> [unknown=accept|warn|halt]`: one JSON file, read only.
+    CheckConfig(Vec<String>),
     /// `--compare-results <baseline.json> <current.json> [output.json]`: the command line, the exe's name first
     Compare(Vec<String>),
     /// `--show-results <results.json>`: the command line, the exe's name first
@@ -60,6 +62,7 @@ impl Command {
         if args.len() > 1 {
             match args[1].as_str() {
                 "--create-demo-configs" => return Some(Command::DemoConfigs),
+                "--check-config" => return Some(Command::CheckConfig(args.to_vec())),
                 "--compare-results" => return Some(Command::Compare(args.to_vec())),
                 "--show-results" => return Some(Command::ShowResults(args.to_vec())),
                 "--sanitize" => return Some(Command::Sanitize(args.to_vec())),
@@ -98,6 +101,7 @@ pub fn run(
 ) -> io::Result<RunStatus> {
     match command {
         Command::DemoConfigs => return demo_configs(out),
+        Command::CheckConfig(args) => return crate::config_check::run(args, out),
         Command::Compare(args) => return compare(args, out),
         Command::ShowResults(args) => return show_results(args, out, text),
         Command::Sanitize(args) => return sanitize(args, false, out),
@@ -146,6 +150,8 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;
     cmd(out, "config=legacy.cfg", "Load legacy TestMem5 config (v1.0)")?;
     cmd(out, "--create-demo-configs", "Create demo configuration files")?;
+    writeln!(out, "  {program_name} --check-config <settings|plan> <file> [unknown=accept|warn|halt]")?;
+    more(out, "Check a JSON file without running tests or saving changes (default: accept)")?;
     writeln!(out, "  {} --compare-results baseline.json current.json [output.json]", program_name)?;
     more(out, "Compare two test results (here, or in the results folder)")?;
     cmd(out, "--show-results results.json", "How a run ended, then its final summary (here, or in the results folder)")?;

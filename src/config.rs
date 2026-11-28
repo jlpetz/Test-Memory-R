@@ -1129,9 +1129,13 @@ impl ModernConfig {
 
         let config: ModernConfig = serde_json::from_str(&content).map_err(|e| format!("Failed to parse JSON config: {}", e))?;
 
-        // Validate config version compatibility
-        match config.config_format_version.as_str() {
-            "2.0" => Ok(config),
+        config.validate_version()?;
+        Ok(config)
+    }
+
+    pub(crate) fn validate_version(&self) -> Result<(), String> {
+        match self.config_format_version.as_str() {
+            "2.0" => Ok(()),
             "1.0" => Err("Config format version 1.0 detected - please use legacy .cfg format or upgrade to v2.0".to_string()),
             version => Err(format!("Unsupported config format version '{}' - TMR {} supports v2.0", version, APP_VERSION)),
         }

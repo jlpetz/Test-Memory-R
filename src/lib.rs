@@ -47,6 +47,7 @@ compile_error!(
 // reported (TODO 69 E).
 pub mod atomic_file; // files written whole, a temp put in their place: the results, tmr-cfg.json and the window's window.json
 pub mod commands; // the one-shot commands, writing to their caller's writer (TODO 29)
+mod config_check;
 pub mod cpu_check; // whether this CPU has the features TMR is built for (TODO 104)
 pub mod frontend; // the engine's interface to whoever shows a session: its events (TODO 29)
 pub mod home; // the folder TMR keeps its configs, results, logs and settings in: beside the exe, or TMR_HOME (TODO 104)

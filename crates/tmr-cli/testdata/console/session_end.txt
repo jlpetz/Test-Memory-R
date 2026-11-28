@@ -44,6 +44,8 @@ USAGE:
   tmr config=test.json                # Load modern JSON config (v2.0)
   tmr config=legacy.cfg               # Load legacy TestMem5 config (v1.0)
   tmr --create-demo-configs           # Create demo configuration files
+  tmr --check-config <settings|plan> <file> [unknown=accept|warn|halt]
+                                      # Check a JSON file without running tests or saving changes (default: accept)
   tmr --compare-results baseline.json current.json [output.json]
                                       # Compare two test results (here, or in the results folder)
   tmr --show-results results.json     # How a run ended, then its final summary (here, or in the results folder)

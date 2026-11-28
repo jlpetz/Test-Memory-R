@@ -4749,7 +4749,7 @@ type CycleOrder = Vec<(String, bool)>;
 ///
 /// A config can name any test the built-in suite has, latency and bandwidth tests included (TODO 94), by its name or its `-Auto` name, plus
 /// the aliases `get_test_function_by_name` knows.
-fn create_test_definitions_from_config(
+pub(crate) fn create_test_definitions_from_config(
     config: &crate::config::ModernConfig, cache_info: &CacheInfo,
 ) -> Result<(Vec<TestDefinition>, Option<CycleOrder>), String> {
     let plan = config.plan()?;

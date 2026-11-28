@@ -268,6 +268,27 @@ Explicit command-line settings override the config. The last command validates t
 and prints the startup plan without allocating test memory or running tests. A config supplies
 its own test list, so `config=` cannot be combined with `plan=`.
 
+### Checking a JSON file
+
+```
+tmr --check-config plan configs\soak.json unknown=halt
+tmr --check-config settings settings\tmr-cfg.json unknown=warn
+```
+
+Both commands check the file at the path you give. They read that file once and leave it and any
+backup alone. For a plan, the check also resolves the enabled tests, their settings and the cycle
+order. Allocation and hardware-dependent checks still happen when you start a run.
+
+| Unknown-field policy | Result |
+|---|---|
+| `unknown=accept` (default for the checker) | Ignore extra fields. |
+| `unknown=warn` | List each extra field by its JSON path and succeed if the rest is valid. |
+| `unknown=halt` | List the extra fields and return exit code 2. Useful for release configs. |
+
+Malformed JSON and invalid recognized settings fail in every mode. An ordinary `config=…` run
+continues to reject unknown plan fields so a misspelled test parameter is caught before a run.
+An ordinary app-settings save preserves extra fields.
+
 ### Importing a TM5 config
 
 TMR keeps the test numbers, sequence and repeated entries, and translates the timing and chunk
