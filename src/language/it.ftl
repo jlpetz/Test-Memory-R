@@ -39,6 +39,7 @@ Parameters = Parametri, come sulla riga di comando: memory=50% cycles=3 (vuoto: 
 Theme = Tema
 LanguageLabel = Lingua
 LiveHistory = Registra la cronologia in tempo reale
+KeepEachRun = Conserva una cronologia per ogni esecuzione
 StartOnOpen = Avvia il run all'apertura, con i parametri dati o quelli dell'ultimo run
 Serials = Conserva numeri di serie dei DIMM, UUID del sistema e impronte della macchina in output, log e risultati (--serials).
 CheckUpdates = Cerca aggiornamenti

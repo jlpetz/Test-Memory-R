@@ -111,6 +111,8 @@ pub struct SystemConfig {
     /// Enable whole-run live history for a recorded suite. When absent, use the saved application preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_keep: Option<crate::live_history::Retention>,
     /// The seal kernels' SIMD width: `"auto"` (this machine's `--calibrate-seal` width, else the seal's rule, 256 with AVX2), `"128"`,
     /// `"256"`, `"512"`; unset, `width`'s when that is set, else `"auto"`.
     #[serde(default)]
@@ -1602,6 +1604,7 @@ impl ModernConfig {
                 seal: None,
                 record: None,
                 live: None,
+                live_keep: None,
                 seal_width: None,
                 width: None,
                 thread_priority: None,
@@ -1751,6 +1754,7 @@ impl ModernConfig {
                 seal: None,
                 record: None,
                 live: None,
+                live_keep: None,
                 seal_width: None,
                 width: None,
                 thread_priority: None,
@@ -2614,6 +2618,7 @@ impl LegacyConfig {
                 seal: Some(if sealed { "tmr" } else { "off" }.to_string()),
                 record: None,
                 live: None,
+                live_keep: None,
                 seal_width: None,
                 width: None,
                 thread_priority: None,

@@ -69,14 +69,8 @@ fn open(path: &Path, new: bool) -> io::Result<File> {
 /// reparse point that names no other file, as OneDrive's files are, is opened through it again, with no right to act as TMR given to
 /// what it opens (a named pipe's server), and must be the same file.
 fn in_place(path: &Path) -> io::Result<File> {
-    let named = OpenOptions::new().write(true).create(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
-    let (kind, mut info) = (named.metadata()?, BY_HANDLE_FILE_INFORMATION::default());
-    // SAFETY: the file's handle, open for the call, and a struct of the size the call fills, which outlives it
-    unsafe { GetFileInformationByHandle(handle(&named), &mut info) }.map_err(os_error)?;
+    let (named, kind) = open_owned_file(path, &mut OpenOptions::new())?;
     let link = || io::Error::other("it is a link, and a save writes no file through one");
-    if kind.file_type().is_symlink() || info.nNumberOfLinks > 1 {
-        return Err(link());
-    }
     let file = if kind.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
         named
     } else {
@@ -87,6 +81,27 @@ fn in_place(path: &Path) -> io::Result<File> {
         through
     };
     file.set_len(0)?;
+    Ok(file)
+}
+
+fn open_owned_file(path: &Path, options: &mut OpenOptions) -> io::Result<(File, fs::Metadata)> {
+    let file = options.write(true).create(true).truncate(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
+    let kind = file.metadata()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file owns this handle and the output has the required size and lifetime.
+    unsafe { GetFileInformationByHandle(handle(&file), &mut info) }.map_err(os_error)?;
+    if kind.file_type().is_symlink() || info.nNumberOfLinks > 1 {
+        return Err(io::Error::other("it is a link, and a save writes no file through one"));
+    }
+    Ok((file, kind))
+}
+
+/// Let one writer inspect and then reuse its own recording through the same handle.
+pub(crate) fn open_live_file(path: &Path) -> io::Result<File> {
+    let (file, kind) = open_owned_file(path, OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0))?;
+    if !kind.is_file() || kind.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(io::Error::other("the reusable recording requires a regular file"));
+    }
     Ok(file)
 }
 

@@ -122,6 +122,7 @@ pub(crate) enum Message {
     AboutClosed,
     Language(Option<usize>),
     LiveHistory(bool),
+    KeepEachRun(bool),
     KeepLanguage,
     AutoUpdate(bool),
     CheckVersion,
@@ -747,6 +748,14 @@ impl Component for Window {
                 if self.settings.auto_update != on {
                     self.settings.auto_update = on;
                     self.save_settings();
+                }
+            }
+            Message::KeepEachRun(on) => {
+                use tmr::live_history::Retention;
+                let keep = if on { Retention::Paired } else { Retention::Latest };
+                if self.settings_open && self.settings_writable() && keep != self.settings.live_keep {
+                    self.settings.live_keep = keep;
+                    self.settings_pending = true;
                 }
             }
             Message::LiveHistory(on) => {
@@ -1739,7 +1748,13 @@ impl Window {
             matches!(self.version, update::Status::Checking),
             StackPanel::new().spacing(8.).children((
                 general,
-                history_switch(self.language, self.settings.live_history, self.settings_writable(), context.callback(Message::LiveHistory)),
+                history_controls(
+                    self.language,
+                    &self.settings,
+                    self.settings_writable(),
+                    context.callback(Message::LiveHistory),
+                    context.callback(Message::KeepEachRun),
+                ),
             )),
             context.callback(Message::Language),
             context.callback(Message::AutoUpdate),
@@ -2161,8 +2176,18 @@ fn preference_panel(
     )))
 }
 
-fn history_switch(language: Language, on: bool, editable: bool, toggled: impl IntoPayloadCallback<bool>) -> View {
-    switch_row(language.text(P::LiveHistory), ToggleSwitch::new().is_enabled(editable).is_on(on).on_toggled(toggled))
+fn history_controls(
+    language: Language, settings: &crate::settings::Settings, editable: bool, enable: impl IntoPayloadCallback<bool>,
+    keep: impl IntoPayloadCallback<bool>,
+) -> View {
+    let control = || ToggleSwitch::new().is_enabled(editable);
+    StackPanel::new().spacing(8.).children((
+        switch_row(language.text(P::LiveHistory), control().is_on(settings.live_history).on_toggled(enable)),
+        switch_row(
+            language.text(P::KeepEachRun),
+            control().is_on(settings.live_keep == tmr::live_history::Retention::Paired).on_toggled(keep),
+        ),
+    ))
 }
 
 fn switch_row(words: &str, switch: ToggleSwitch) -> View {
@@ -2358,7 +2383,7 @@ mod tests {
                 (language, settings.language, system),
                 settings.auto_update,
                 false,
-                StackPanel::new().children((general, super::history_switch(language, settings.live_history, true, |_: bool| {}))),
+                StackPanel::new().children((general, super::history_controls(language, settings, true, |_: bool| {}, |_: bool| {}))),
                 |_: Option<usize>| {},
                 |_: bool| {},
                 || {},

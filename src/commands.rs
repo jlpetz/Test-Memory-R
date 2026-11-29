@@ -242,6 +242,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
         "live=off",
         "Record the whole run in one JSONL file. Defaults on with full or compact. Use record=off live=on for history alone.",
     )?;
+    entry(out, "live-keep=latest", "Keep logs/Live.jsonl (latest, default) or a separate file for each run (paired).")?;
     entry(out, "errors=halt", "Error handling (log/halt/panic)")?;
     entry(out, "errors=halt:100", "  ...or stop the run once it has found 100 errors, about: counted twice a second")?;
     entry(out, "seal=tmr", "Seal: check and reseal around every chunk (tmr, the default; tm5; off)")?;

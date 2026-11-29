@@ -724,6 +724,7 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
                 seal_width_override: seal_width_override.as_deref(),
                 record_override: record_override.as_deref(),
                 live_override: params::has_param(&validated_params, "live").then(|| params::get_bool(&validated_params, "live", true)),
+                live_keep: crate::live_history::Retention::parse(&params::get_string(&validated_params, "live-keep", "")),
                 mirror_override,
                 load_levels_override: load_levels_override.as_deref(),
                 load_pairs_override,

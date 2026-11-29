@@ -20,8 +20,31 @@ const READ_BLOCK: usize = 8192;
 // A malformed or interrupted line must never make the recovery window allocate the size of the recording.
 const MAX_RECORD: usize = 64 * 1024;
 
-pub fn saved_enabled() -> bool {
-    crate::home::existing_window_settings().and_then(|v| v.get("live_history")?.as_bool()).unwrap_or(true)
+pub const LATEST_FILE: &str = "Live.jsonl";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Retention {
+    #[default]
+    Latest,
+    Paired,
+}
+
+impl Retention {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "latest" => Some(Self::Latest),
+            "paired" => Some(Self::Paired),
+            _ => None,
+        }
+    }
+}
+
+pub fn saved_preferences() -> (bool, Retention) {
+    let saved = crate::home::existing_window_settings();
+    let enabled = saved.as_ref().and_then(|v| v.get("live_history")?.as_bool()).unwrap_or(true);
+    let keep = saved.as_ref().and_then(|v| Retention::parse(v.get("live_keep")?.as_str()?)).unwrap_or_default();
+    (enabled, keep)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -30,6 +53,35 @@ struct Header {
     version: u32,
     run_id: String,
     sample_period_ms: u64,
+    #[serde(default)]
+    run_stem: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    history_only: bool,
+    #[serde(skip_deserializing)]
+    fields: serde_json::Value,
+}
+
+impl Header {
+    fn new(id: &str, stem: String, gui: bool, history_only: bool) -> Self {
+        Self {
+            format: FORMAT.into(),
+            version: VERSION,
+            run_id: id.into(),
+            sample_period_ms: PERIOD.as_millis() as u64,
+            run_stem: stem,
+            source: if gui { "gui" } else { "cli" }.into(),
+            history_only,
+            fields: serde_json::json!({
+                "run_id":"identifier","seq":"sample number","ended":"boolean","at_unix_ms":"Unix ms UTC","run_ms":"ms",
+                "cycle":"cycle number","cycle_limit":"cycles","step":"step number","steps_per_cycle":"steps","name":"test name",
+                "step_ms":"ms","stage":"stage name","bytes":"bytes","recent_bytes_per_sec":"bytes/s",
+                "test_errors":"count","seal_errors":"count","whea_errors":"count","whea_corrected":"count",
+                "resources":{"at_unix_ms":"Unix ms UTC","cpu_percent":"%","available_bytes":"bytes","total_bytes":"bytes"}
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -118,18 +170,38 @@ impl Sample {
     }
 }
 
-/// Always create a fresh file, including when two runs ask for the same name. Each write hands a complete line to Windows.
+/// Each write hands a complete line to Windows. A concurrent run can keep a separate file if the shared name is in use.
 struct Recording {
     file: File,
     line: Vec<u8>,
 }
 
 impl Recording {
-    fn create(log: &Path, id: &str) -> io::Result<Self> {
-        let file = OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(log.with_extension("live.jsonl"))?;
+    fn create(log: &Path, header: &Header, keep: Retention) -> io::Result<Self> {
+        let paired =
+            || OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(log.with_extension("live.jsonl"));
+        let file = match keep {
+            Retention::Latest => Self::reuse(&log.with_file_name(LATEST_FILE)).or_else(|e| {
+                log::warn!("Could not reuse Live.jsonl ({e}). Trying {}", log.with_extension("live.jsonl").display());
+                paired()
+            })?,
+            Retention::Paired => paired()?,
+        };
         let mut out = Self { file, line: Vec::with_capacity(1024) };
-        out.write(&Header { format: FORMAT.into(), version: VERSION, run_id: id.into(), sample_period_ms: PERIOD.as_millis() as u64 })?;
+        out.write(header)?;
         Ok(out)
+    }
+
+    fn reuse(path: &Path) -> io::Result<File> {
+        let mut file = crate::atomic_file::open_live_file(path)?;
+        if file.metadata()?.len() > 0 {
+            if read_header(&file).is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "unrecognized live history header"));
+            }
+            file.rewind()?;
+            file.set_len(0)?;
+        }
+        Ok(file)
     }
 
     fn write(&mut self, record: &impl Serialize) -> io::Result<()> {
@@ -182,17 +254,23 @@ fn collect(
 
 impl Recorder {
     pub(crate) fn start(
-        record: crate::results::Record, enabled: Option<bool>, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>,
+        record: crate::results::Record, enabled: Option<bool>, keep: Option<Retention>, progress: &Arc<ProgressTracker>,
+        window_closed: Option<&'static AtomicBool>,
     ) -> Option<Self> {
         let standalone = record == crate::results::Record::Off;
-        if (standalone && enabled != Some(true)) || (!standalone && !crate::logfile::is_open()) || !enabled.unwrap_or_else(saved_enabled) {
+        if (standalone && enabled != Some(true)) || (!standalone && !crate::logfile::is_open()) || enabled == Some(false) {
             return None;
         }
+        let (saved_on, saved_keep) = saved_preferences();
+        if !enabled.unwrap_or(saved_on) {
+            return None;
+        }
+        let keep = keep.unwrap_or(saved_keep);
         let progress = Arc::clone(progress);
         let id = crate::run_context::run_id();
+        let header = Header::new(&id, crate::run_context::run_file_stem(), window_closed.is_some(), standalone);
         let log = if standalone {
-            let source = if window_closed.is_some() { "gui" } else { "cli" };
-            crate::home::logs().join(format!("{}.{id}.{source}.log", crate::run_context::run_file_stem()))
+            crate::home::logs().join(format!("{}.{id}.{}.log", header.run_stem, header.source))
         } else {
             crate::logfile::path()
         };
@@ -201,7 +279,7 @@ impl Recorder {
             if standalone {
                 crate::logfile::create_dir()?;
             }
-            let mut recording = Recording::create(&log, &id)?;
+            let mut recording = Recording::create(&log, &header, keep)?;
             thread::scope(|scope| -> io::Result<()> {
                 let (samples, received) = mpsc::sync_channel(8);
                 thread::Builder::new().name("tmr-history-sampler".into()).spawn_scoped(scope, move || {
@@ -274,31 +352,52 @@ fn tail_sample(file: &mut File, id: &str) -> io::Result<Option<Sample>> {
     Ok(None)
 }
 
-fn read_recording(path: &Path, id: &str, has_header: bool) -> Option<Sample> {
-    let mut file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
+fn open_recording(path: &Path, options: &mut OpenOptions) -> Option<File> {
+    let file = options.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return None;
     }
-    if has_header {
-        let mut bytes = Vec::new();
-        BufReader::new((&file).take(MAX_RECORD as u64)).read_until(b'\n', &mut bytes).ok()?;
-        let header: Header = serde_json::from_slice(&bytes).ok()?;
-        if !bytes.ends_with(b"\n") || header.format != FORMAT || header.version != VERSION || header.run_id != id {
-            return None;
-        }
+    Some(file)
+}
+
+/// A closed transcript or recording. Hold this handle throughout recovery so its identity and contents stay stable.
+pub fn open_inactive(path: &Path) -> Option<File> {
+    open_recording(path, OpenOptions::new().share_mode(FILE_SHARE_READ.0))
+}
+
+fn read_header(file: &File) -> Option<Header> {
+    let mut bytes = Vec::new();
+    BufReader::new(file.take(MAX_RECORD as u64)).read_until(b'\n', &mut bytes).ok()?;
+    let header: Header = serde_json::from_slice(&bytes).ok()?;
+    (bytes.ends_with(b"\n") && header.format == FORMAT && header.version == VERSION).then_some(header)
+}
+
+/// The fixed file's equivalent dated name lets the window order a history-only GUI run among its other runs.
+pub fn standalone_gui_name(file: &File) -> Option<String> {
+    let header = read_header(file)?;
+    (header.history_only && header.source == "gui").then(|| format!("{}.{}.gui.live.jsonl", header.run_stem, header.run_id))
+}
+
+fn read_recording(path: &Path, id: &str, has_header: bool) -> Option<Sample> {
+    let mut file = open_recording(path, &mut OpenOptions::new())?;
+    if has_header && read_header(&file)?.run_id != id {
+        return None;
     }
     tail_sample(&mut file, id).ok().flatten()
 }
 
 /// The latest complete sample of this run, also readable from the two legacy rotating segments.
 pub fn latest(log: &Path, id: &str) -> Option<Sample> {
-    read_recording(&log.with_extension("live.jsonl"), id, true).or_else(|| {
-        ["live-a.jsonl", "live-b.jsonl"]
-            .into_iter()
-            .filter_map(|ext| read_recording(&log.with_extension(ext), id, false))
-            .max_by_key(|s| s.seq)
-    })
+    [
+        (log.with_extension("live.jsonl"), true),
+        (log.with_file_name(LATEST_FILE), true),
+        (log.with_extension("live-a.jsonl"), false),
+        (log.with_extension("live-b.jsonl"), false),
+    ]
+    .into_iter()
+    .filter_map(|(path, header)| read_recording(&path, id, header))
+    .max_by_key(|s| (s.seq, s.ended))
 }
 
 #[cfg(test)]
@@ -332,12 +431,78 @@ mod tests {
     }
 
     #[test]
+    fn header_describes_each_sample_field_and_resource_unit() {
+        use std::collections::BTreeSet;
+        let header = Header::new("run", "test".into(), false, false);
+        let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
+        let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
+        let sample = serde_json::to_value(sample).unwrap();
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(keys(&header.fields), keys(&sample));
+        assert_eq!(keys(&header.fields["resources"]), keys(&sample["resources"]));
+        assert_eq!(header.fields["resources"]["available_bytes"], "bytes");
+        assert_eq!(header.fields["recent_bytes_per_sec"], "bytes/s");
+        assert_eq!(header.fields["resources"]["at_unix_ms"], "Unix ms UTC");
+    }
+
+    #[test]
+    fn concurrent_recorders_keep_both_runs_and_only_a_later_latest_run_reuses_the_slot() {
+        let dir = TempDir::new("history-keep");
+        let log = std::path::PathBuf::from(dir.file("first.log"));
+        let second = log.with_file_name("second.log");
+        let shared = log.with_file_name(LATEST_FILE);
+        let snapshot = tracker("Read").snapshot().unwrap();
+        let start = |base: &Path, id, keep| {
+            let header = Header::new(id, base.file_stem().unwrap().to_str().unwrap().into(), false, false);
+            let mut out = Recording::create(base, &header, keep).unwrap();
+            out.write(&Sample::capture(id, 1, &snapshot, None)).unwrap();
+            out
+        };
+        let first = start(&log, "a", Retention::Latest);
+        let second_writer = start(&second, "b", Retention::Latest);
+        assert_eq!(read_recording(&shared, "a", true).unwrap().seq, 1);
+        assert_eq!(read_recording(&second.with_extension("live.jsonl"), "b", true).unwrap().seq, 1);
+        drop((first, second_writer));
+        let before = std::fs::read(&shared).unwrap();
+        drop(start(&log, "archived", Retention::Paired));
+        assert_eq!(std::fs::read(&shared).unwrap(), before);
+        drop(start(&log, "next", Retention::Latest));
+        assert!(latest(&log, "a").is_none());
+        for (path, id) in [(&log, "archived"), (&log, "next"), (&second, "b")] {
+            assert_eq!(latest(path, id).unwrap().seq, 1);
+        }
+    }
+
+    #[test]
+    fn preserve_an_unrecognized_live_file_and_prefer_the_latest_matching_sample_across_copies() {
+        let dir = TempDir::new("history-existing");
+        let log = std::path::PathBuf::from(dir.file("test.log"));
+        let slot = log.with_file_name(LATEST_FILE);
+        let dated = log.with_extension("live.jsonl");
+        let header = Header::new("run", "test".into(), true, false);
+        let mut sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), None);
+        std::fs::write(&slot, "another application's data\n").unwrap();
+        let mut out = Recording::create(&log, &header, Retention::Latest).unwrap();
+        out.write(&sample).unwrap();
+        drop(out);
+        assert_eq!(std::fs::read_to_string(&slot).unwrap(), "another application's data\n");
+        std::fs::copy(&dated, &slot).unwrap();
+        sample.seq = 2;
+        sample.ended = true;
+        let mut out = Recording::create(&log, &header, Retention::Latest).unwrap();
+        out.write(&sample).unwrap();
+        drop(out);
+        assert!(latest(&log, "run").unwrap().ended);
+    }
+
+    #[test]
     fn full_history_retains_the_first_sample_and_recovers_beyond_a_mebibyte() {
         let dir = TempDir::new("history-append");
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let path = log.with_extension("live.jsonl");
-        let mut out = Recording::create(&log, "run").unwrap();
-        assert!(Recording::create(&log, "run").is_err());
+        let header = Header::new("run", "test".into(), false, false);
+        let mut out = Recording::create(&log, &header, Retention::Paired).unwrap();
+        assert!(Recording::create(&log, &header, Retention::Paired).is_err());
         let mut sample = Sample::capture("run", 1, &tracker("read test").snapshot().unwrap(), None);
         for seq in 1..=5000 {
             sample.seq = seq;
@@ -385,14 +550,17 @@ mod tests {
         crate::logfile::create_dir().unwrap();
         let log = crate::logfile::path();
         let tracker = tracker("retention");
-        assert!(Recorder::start(Record::Full, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Full, None, None, &tracker, None).is_none());
         crate::logfile::open(&log).unwrap();
-        assert!(Recorder::start(Record::Off, None, &tracker, None).is_none());
+        let shared = log.with_file_name(LATEST_FILE);
+        std::fs::write(&shared, "previous run").unwrap();
+        assert!(Recorder::start(Record::Off, None, None, &tracker, None).is_none());
         for record in [Record::Full, Record::Compact] {
-            assert!(Recorder::start(record, Some(false), &tracker, None).is_none());
+            assert!(Recorder::start(record, Some(false), None, &tracker, None).is_none());
         }
         assert!(!log.with_extension("live.jsonl").exists());
-        let history = Recorder::start(Record::Compact, None, &tracker, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "previous run");
+        let history = Recorder::start(Record::Compact, None, None, &tracker, None).unwrap();
         history.finish();
         crate::logfile::close();
         let id = crate::logfile::run_id_in(&log).unwrap().unwrap();
@@ -405,16 +573,18 @@ mod tests {
     fn explicitly_enabled_history_only_creates_one_file_without_a_log_or_results() {
         crate::test_support::test_home();
         let tracker = tracker("read test");
-        assert!(Recorder::start(Record::Off, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Off, None, None, &tracker, None).is_none());
         let args = crate::params::parse_and_validate_args(&["record=off".into(), "live=ON".into()]).unwrap();
         assert!(crate::params::parse_and_validate_args(&["live=typo".into()]).is_err());
-        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), &tracker, None).unwrap().finish();
+        assert!(crate::params::parse_and_validate_args(&["live-keep=Paired".into()]).is_ok());
+        assert!(crate::params::parse_and_validate_args(&["live-keep=typo".into()]).is_err());
+        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), None, &tracker, None).unwrap().finish();
         let mut files: Vec<_> = std::fs::read_dir(crate::home::logs()).unwrap().map(|e| e.unwrap().path()).collect();
         files.sort();
         assert_eq!(files.len(), 1);
         let id = crate::run_context::run_id();
         let base = crate::home::logs().join(format!("{}.{id}.cli.log", crate::run_context::run_file_stem()));
-        assert_eq!(files, [base.with_extension("live.jsonl")]);
+        assert_eq!(files, [base.with_file_name(LATEST_FILE)]);
         assert!(latest(&base, &id).unwrap().ended);
         assert!(!crate::logfile::path().exists());
         assert!(!crate::home::results().join(format!("{}.json", crate::run_context::run_file_stem())).exists());

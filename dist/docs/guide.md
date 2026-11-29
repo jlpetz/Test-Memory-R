@@ -259,8 +259,8 @@ the entry. The notice holds a saved **Start on open** preference so you can insp
 Press **Start** when ready. An explicit `--start` takes effect immediately. Demo runs in memory.
 
 **Live history.** During a recorded CLI or GUI test suite, TMR appends one JSON object every two
-seconds to `<run>.live.jsonl` beside its log. The file covers the whole run and stays there after
-the next run starts. Its first line names the format (`tmr.live`), version, run ID and sample period.
+seconds to a single file. The first line names the format (`tmr.live`), version, run ID, timestamped
+run name, frontend, sample interval and the fields and units used by the following rows.
 Each sample includes that run ID, a sequence number (`seq`), UTC time in Unix milliseconds,
 elapsed run time, cycle, step, work and error counts. The CLI, window gauges and recorder share one
 background CPU and available-memory reading with its own timestamp. An unavailable reading is
@@ -274,11 +274,24 @@ background CPU and available-memory reading with its own timestamp. An unavailab
 | `record=off live=on` | No | No | On |
 
 **Menu → Settings → Record live history** sets the preference for full and compact runs in both
-frontends. A native plan can set `"live": true` or `false` under `"system"`. A `live=on` or
+frontends. A TMR JSON test plan can set `"live": true` or `false` under `"system"`. A `live=on` or
 `live=off` argument overrides the plan and saved preference. With `record=off`, only an explicit
-`live=on` or `"live": true` enables history. A history-only file includes the run ID and `gui` or
-`cli` in its name. After an interrupted history-only GUI run, the window offers the last sample and
-opens the logs folder.
+`live=on` or `"live": true` enables history. After an interrupted history-only GUI run, the window
+offers the last sample and opens the logs folder.
+
+| History retention | File | When to choose it |
+|---|---|---|
+| Keep latest (default), `live-keep=latest` | `logs\Live.jsonl` | Inspect the most recent run. The next recorded run using this setting replaces it. |
+| Keep each run, `live-keep=paired` | `logs\<run>.live.jsonl` | Keep a run for later comparison. Its filename shares the log and result stem. A history-only file includes the run ID and frontend in its name. |
+
+In Settings, **Keep a separate history for each run** selects paired retention for both frontends.
+A plan can set `"live_keep": "latest"` or `"paired"` under `"system"`. The command line takes
+precedence. Disabling live history leaves previous recordings in place. If TMR cannot reuse
+`Live.jsonl`, for example because another run is writing it, TMR reports why and tries the paired name.
+It also preserves a pre-existing file with an unrecognized header.
+To match a history to a log or result, check the header’s `run_id` in either location.
+After a history-only run’s file is reused, recovery can still find older GUI logs. **Dismiss**
+acknowledges an older interruption you have already inspected.
 
 The file grows until the run ends. At one sample every two seconds, a day has about 43,200 samples.
 A background writer hands each complete line to Windows. If storage stalls and eight samples are
@@ -289,7 +302,7 @@ matching sample and can also read the earlier two-file format. To inspect or plo
 read the file in sequence and ignore an incomplete last line.
 
 The file contains the test names from your plan. The **Sanitize** commands process the log and
-results. Review the `.live.jsonl` file yourself before sharing it.
+results. Review the JSONL file yourself before sharing it.
 
 ## Reading a result
 
@@ -519,7 +532,7 @@ In its home:
 |---|---|
 | `configs\` | your configs and any editable demos you generate |
 | `results\` | one `TMR_<date>_<time>.json` a run, saved at the end of setup and as the run goes, so a crash keeps the cycles saved so far |
-| `logs\` | the run’s `TMR_<date>_<time>.log` and its matching `.live.jsonl` progress history when enabled |
+| `logs\` | the run’s `TMR_<date>_<time>.log` and, when enabled, `Live.jsonl` or a dated `.live.jsonl` history |
 | `settings\` | `tmr-cfg.json`, what TMR's calibrations (`tmr --calibrate-all`) measured, and of which system (`tmr --show-calibration` shows it, and whether it is this machine's); `window.json`, the window's settings |
 
 Calibration saves preserve custom and newer-version fields in `tmr-cfg.json`, including nested

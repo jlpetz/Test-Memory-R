@@ -13,6 +13,7 @@
   ],
   "language": "system",
   "live_history": true,
+  "live_keep": "latest",
   "check_updates_on_open": true,
   "chart": true,
   "meters": "both",

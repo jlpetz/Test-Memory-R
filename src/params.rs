@@ -208,6 +208,15 @@ impl ParamRegistry {
             can_override_config: true,
             parser: |v| crate::results::Record::parse(v).map(|_| ParamValue::String(v.to_string())),
         });
+        params.insert("live-keep", ParamDef {
+            key: "live-keep",
+            can_override_config: true,
+            parser: |v| {
+                crate::live_history::Retention::parse(v)
+                    .map(|_| ParamValue::String(v.to_string()))
+                    .ok_or_else(|| format!("live-keep '{v}': use latest or paired"))
+            },
+        });
         params.insert("live", ParamDef {
             key: "live",
             can_override_config: true,

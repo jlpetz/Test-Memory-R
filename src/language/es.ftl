@@ -39,6 +39,7 @@ Parameters = Parámetros, como en la línea de comandos: memory=50% cycles=3 (va
 Theme = Tema
 LanguageLabel = Idioma
 LiveHistory = Guardar el historial en vivo
+KeepEachRun = Guardar un historial por ejecución
 StartOnOpen = Iniciar la ejecución al abrir la ventana, con los parámetros dados o los de la última
 Serials = Conservar números de serie DIMM, UUID del sistema y huellas del equipo en la salida, el registro y los resultados (--serials).
 CheckUpdates = Buscar actualizaciones

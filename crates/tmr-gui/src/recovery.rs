@@ -1,7 +1,6 @@
 //! Detect interruption from the GUI session's transcript and recover the last complete sample with the same run ID.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub const STARTED: &str = "# TMR GUI session started";
@@ -32,19 +31,29 @@ pub fn previous(logs: &Path, results: &Path) -> Option<Observation> {
     let mut files: Vec<_> = fs::read_dir(logs)
         .ok()?
         .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            name.to_str().is_some_and(|s| s.strip_suffix(".log").is_some_and(run_stem) || standalone_gui_id(s).is_some())
-                && e.file_type().is_ok_and(|t| t.is_file())
+        .filter_map(|e| {
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            let path = e.path();
+            let name = e.file_name().into_string().ok()?;
+            if name.eq_ignore_ascii_case(tmr::live_history::LATEST_FILE) {
+                let file = tmr::live_history::open_inactive(&path)?;
+                let key = tmr::live_history::standalone_gui_name(&file).filter(|s| standalone_gui_id(s).is_some())?;
+                Some((key, path, Some(file)))
+            } else if name.strip_suffix(".log").is_some_and(run_stem) || standalone_gui_id(&name).is_some() {
+                Some((name, path, None))
+            } else {
+                None
+            }
         })
-        .map(|e| e.path())
         .collect();
-    files.sort_unstable_by(|a, b| b.cmp(a));
+    files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
     // An existing writer is another live window or CLI. Windows refuses this non-write-sharing reader in that case.
-    for log in files.into_iter().take(32) {
-        let Ok(mut file) = OpenOptions::new().read(true).share_mode(1).open(&log) else { continue };
-        if let Some(id) = log.file_name().and_then(|s| s.to_str()).and_then(standalone_gui_id) {
-            let base = log.with_extension("").with_extension("log");
+    for (key, log, held) in files.into_iter().take(32) {
+        let Some(mut file) = held.or_else(|| tmr::live_history::open_inactive(&log)) else { continue };
+        if let Some(id) = standalone_gui_id(&key) {
+            let base = logs.join(&key).with_extension("").with_extension("log");
             let Some(sample) = tmr::live_history::latest(&base, id) else { continue };
             if sample.ended {
                 return None;
@@ -141,6 +150,24 @@ mod tests {
             assert!(previous(&root, &root).is_none());
             fs::remove_file(journal).unwrap();
         }
+        // A history-only run in the reusable slot must keep its chronological place among dated logs.
+        let shared = root.join(tmr::live_history::LATEST_FILE);
+        let mut header = header;
+        header["history_only"] = true.into();
+        header["source"] = "gui".into();
+        header["run_stem"] = "TMR_2026-11-29_02-02-02".into();
+        sample["ended"] = false.into();
+        fs::write(&shared, format!("{header}\n{sample}\n")).unwrap();
+        let found = previous(&root, &root).unwrap();
+        assert_eq!(found.source, shared);
+        assert!(found.history_only);
+        for (stem, source) in [("TMR_2026-11-28_02-02-02", "gui"), ("TMR_2026-11-30_02-02-02", "cli")] {
+            header["run_stem"] = stem.into();
+            header["source"] = source.into();
+            fs::write(&shared, format!("{header}\n{sample}\n")).unwrap();
+            assert!(previous(&root, &root).is_none());
+        }
+        fs::remove_file(shared).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_file(result).unwrap();
         fs::remove_dir(root).unwrap();

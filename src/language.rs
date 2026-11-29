@@ -83,6 +83,7 @@ phrases! {
     Theme,
     LanguageLabel,
     LiveHistory,
+    KeepEachRun,
     StartOnOpen,
     Serials,
     CheckUpdates,

@@ -82,7 +82,8 @@ The language expansion is [TODO 138](todo/138-languages.md).
 
 Startup and manual release checks use GitHub’s redirect headers with a bounded wait. Settings also opens the release page.
 The contributor's `live.json` inspired a shared flight recorder for both frontends. It keeps one append-only JSONL file for the
-whole run and requests a disk sync at orderly shutdown. GUI recovery pairs the newest complete matching sample with the
+whole run and requests a disk sync at orderly shutdown. By default the next recorded run reuses `logs\Live.jsonl`.
+`live-keep=paired` keeps the dated file for each run. GUI recovery pairs the newest complete matching sample with the
 transcript and any matching result. `live=off` keeps just the ordinary log and results. `record=off live=on` keeps just the history.
 A clean close suppresses the notice. See the [user guide](../dist/docs/guide.md#release-checks-and-interrupted-runs) for the settings.
 Temperature capture remains with TODO 122.

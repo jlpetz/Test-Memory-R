@@ -18,8 +18,9 @@ decisions). Tools that ship a signed driver read it already; TMR takes it from t
 
 ## Post-run analysis to evaluate with the temperature work
 
-Use the whole-run `.live.jsonl` and matching error timestamps to report peak and percentile temperatures per sensor and to show
-the readings around each error. Identify sensors individually on the host, including systems with many DIMMs or cores. Compare
+Use the run ID to match `logs\Live.jsonl` or the run's paired JSONL file to its errors. At startup, extend the existing field
+and unit header with the actual detected sensor IDs, labels and units, including systems with many DIMMs or cores. Report
+peak and percentile temperatures per sensor and show the readings around each error. Compare
 actual reading times, carry missing readings and sequence gaps through the analysis, and keep repeated observations of a stale
 sensor value from biasing its percentiles.
 

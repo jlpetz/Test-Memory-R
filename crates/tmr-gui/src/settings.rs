@@ -81,6 +81,7 @@ pub struct Settings {
     pub chart: bool,
     pub language: LanguagePreference,
     pub live_history: bool,
+    pub live_keep: tmr::live_history::Retention,
     pub language_windows: Option<Language>,
     pub auto_update: bool,
     pub dismissed_run: Option<String>,
@@ -109,6 +110,7 @@ impl Default for Settings {
             chart: true,
             language: LanguagePreference::System,
             live_history: true,
+            live_keep: tmr::live_history::Retention::Latest,
             language_windows: None,
             auto_update: true,
             dismissed_run: None,
@@ -224,6 +226,10 @@ impl Settings {
                     None => problems.push(wrong("a supported language")),
                 },
                 "language_windows" => settings.language_windows = value.as_str().and_then(Language::parse),
+                "live_keep" => match value.as_str().and_then(tmr::live_history::Retention::parse) {
+                    Some(keep) => settings.live_keep = keep,
+                    None => problems.push(wrong("latest or paired")),
+                },
                 "live_history" => match value.as_bool() {
                     Some(on) => settings.live_history = on,
                     None => problems.push(wrong("true or false")),
@@ -287,6 +293,7 @@ impl Settings {
         let mut file = self.file.clone();
         file.insert("language".into(), Value::from(self.language.code()));
         file.insert("live_history".into(), Value::from(self.live_history));
+        file.insert("live_keep".into(), serde_json::json!(self.live_keep));
         if let Some(seen) = self.language_windows {
             file.insert("language_windows".into(), Value::from(seen.code()));
         } else {
@@ -349,7 +356,7 @@ mod tests {
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
-             \"language\": \"system\",\n  \"live_history\": true,\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
         )
@@ -398,14 +405,15 @@ mod tests {
         let mut settings =
             Settings { language: LanguagePreference::Fixed(Japanese), language_windows: Some(Spanish), ..Settings::default() };
         settings.live_history = false;
+        settings.live_keep = tmr::live_history::Retention::Paired;
         settings.save().unwrap();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::Fixed(Japanese));
-        assert!(!tmr::live_history::saved_enabled());
+        assert_eq!(tmr::live_history::saved_preferences(), (false, tmr::live_history::Retention::Paired));
         assert!(!Settings::load().0.live_history);
         assert_eq!(Settings::load().0.language_windows, Some(Spanish));
         tmr::atomic_file::write(&file, b"{broken").unwrap();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::Fixed(Japanese));
-        assert!(!tmr::live_history::saved_enabled());
+        assert_eq!(tmr::live_history::saved_preferences(), (false, tmr::live_history::Retention::Paired));
         assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
         settings.language = LanguagePreference::System;
         settings.language_windows = None;

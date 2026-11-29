@@ -39,6 +39,7 @@ Parameters = Parameters, as on the command line: memory=50% cycles=3 (none: the 
 Theme = Theme
 LanguageLabel = Language
 LiveHistory = Record live history
+KeepEachRun = Keep a separate history for each run
 StartOnOpen = Start the run as the window opens, with the parameters given or the last run's
 Serials = Keep DIMM serial numbers, the system UUID and machine fingerprints in output, logs and results (--serials).
 CheckUpdates = Check for updates
