@@ -171,7 +171,7 @@ fn exit_status(result: &Result<SessionEnd, String>) -> RunStatus {
 
 /// The window has closed. Reactor 0.100.0 can't keep it open, so a session still running is stopped as Stop stops it, and has `CLOSE_GRACE`
 /// to end its step and save its results; the cycles it finished are in the results file already. After that it ends with the process.
-fn end_session(session: JoinHandle<()>) {
+fn end_session(session: JoinHandle<()>) -> bool {
     if !session.is_finished() {
         tmr::request_stop();
     }
@@ -181,6 +181,9 @@ fn end_session(session: JoinHandle<()>) {
     }
     if session.is_finished() {
         let _ = session.join();
+        true
+    } else {
+        false
     }
 }
 
@@ -205,16 +208,21 @@ pub fn main(mut args: Vec<String>, icon: &'static [u8]) -> Closed {
         Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
     };
     let _ = ICON.set(icon);
-    let shown = windows_reactor::App::run_component::<window::Window>((args, language));
+    let pending_master = window::PendingMaster::default();
+    let shown = windows_reactor::App::run_component::<window::Window>((args, language, pending_master.clone()));
     WINDOW_CLOSED_NORMALLY.store(shown.is_ok(), Ordering::Relaxed);
     WINDOW_CLOSED.store(true, Ordering::Relaxed);
-    if let Some(worker) = CALIBRATION.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        end_session(worker);
-    }
+    let calibration = CALIBRATION.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let calibration_ended = calibration.is_none_or(end_session);
     let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner).take();
     let started = session.is_some();
-    if let Some(session) = session {
-        end_session(session);
+    let session_ended = session.is_none_or(end_session);
+    // Closing the window may retire its feed before the run can deliver the final batch.
+    if session_ended
+        && calibration_ended
+        && let Err(error) = pending_master.flush()
+    {
+        log::error!("Could not save the notifications switch on close: {error}");
     }
     if shown.is_ok() {
         tmr::logfile::write_text(recovery::CLOSED);

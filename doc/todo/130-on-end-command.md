@@ -24,9 +24,9 @@ play it without loading WinUI. WinUI's `Invoke` cue represents a user activating
 
 ## Real-run event contract
 
-- Give GUI and CLI the same two events, `first_error` and `end`. Independently enable a system sound or a command for either.
-  Start with sounds off and commands unset. Use the native Demo to compare the same sample run with notifications off and on.
-  Its preview is local to the demo and only plays system sounds.
+- Give GUI and CLI the same two events, `first_error` and `end`. Independently enable a sound or a command for either.
+  Start with the master off, built-in chimes selected and commands unset. The native Demo replays the same sample run
+  with notifications off and on. Its preview is local to the demo and only plays system sounds.
 - For `first_error`, observe the existing `ErrorCounts::total()` on the 500 ms monitor tick. It includes test mismatches, seal
   failures and every WHEA hardware event TMR counts during the run, including corrected events. A jump from zero to thousands
   raises one event. Latch it until the next run. Check the final counters after the last WHEA drain as well, emitting a late
@@ -64,7 +64,7 @@ edits the active profile. A shared TM5 `.cfg`, run `.json` or saved run-paramete
 | Elevated | `<verified admin home>\settings\notifications-<SID>.json` | Reuse the protected home selected by `src/home.rs` (normally `%ProgramFiles%\TMR Admin`), its account SID, directory and permission checks, and its checked-handle settings reader. |
 
 Each profile starts quiet and enables its own commands explicitly. Reuse atomic saves. A missing, invalid or unreadable primary
-leaves commands disabled. Never import or recover an enabled command from the other profile, a legacy file or a stale backup.
+leaves commands disabled. Never import or recover an enabled command from a different settings file or a backup.
 Show “Runs as Administrator” in elevated Settings. The existing administrator consent controls launching TMR's workload.
 
 Launch the selected absolute executable directly. The PowerShell script option uses the system
@@ -81,13 +81,22 @@ The runner publishes the first counted error from the monitor or the last WHEA d
 results save and writing the final engine log records. Both frontends take the same path. Each command has its own kill-on-close
 Windows job from the moment of process creation. A hung descendant counts toward the same 60-second deadline even if its parent exited.
 
-**Menu → Settings → Run notifications** and `tmr --notifications` edit the same two independent sound and command choices. A
-WAV or MP3 can replace the built-in sound for either event. An end-file selection plays the same recording for any verdict.
+**Menu → Settings → Run notifications** and `tmr --notifications` edit the same two independent sound and command choices.
+A local recording that Windows can decode can replace either built-in sound. A custom end sound plays for every verdict.
 Custom clips have a 60-second cap. Closing TMR allows up to 65 seconds total for outstanding actions. Preview in Settings plays
-only sound. Demo keeps its separate off/on switch and built-in cues. A hard freeze or power loss prevents TMR from publishing
+only sound. Demo uses its own off/on state and built-in cues. A hard freeze or power loss prevents TMR from publishing
 an end event. The settings, CLI examples, script environment and profile rules are in the [user guide](../../dist/docs/guide.md#run-notifications).
 
 For custom audio both frontends use Windows `MediaPlayer`, with a local file source, an application playback session and no
 change to the system volume. On Server 2025 the Windows media source opened a synthetic PCM WAV (9 ms) and MP3 (313 ms).
 The automated session had no audio endpoint. Both files produced a player failure callback there. Listening over Remote
 Desktop was verified for the built-in Critical Stop cue. [Windows audio formats](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/supported-codecs)
+
+On 2026-11-30 the owner asked for a master switch beside the CPU and free-memory gauges and at the top of notification
+Settings. Both operate on the active run immediately. During testing or calibration the choice stays in memory until the
+work finishes. An orderly Stop saves the final choice. A crash or forced exit leaves the previous on-disk choice intact. In Demo both controls
+operate on the demo's own state, which starts off. Existing profiles keep their prior behavior when upgraded.
+
+The sound picker now offers **Select audio file**. Windows opened test recordings through `MediaSource.CreateFromStream`
+on Server 2025. Its media transcoder decoded 250 ms of FLAC and 255 ms of AAC in M4A to non-silent PCM.
+These checks use the media pipeline without an audio endpoint.

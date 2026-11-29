@@ -154,9 +154,11 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;
     cmd(out, "config=legacy.cfg", "Load legacy TestMem5 config (v1.0)")?;
     cmd(out, "--create-demo-configs", "Create demo configuration files")?;
-    cmd(out, "--notifications", "Show this account's first-error and end settings (add reset to turn both off)")?;
+    cmd(out, "--notifications", "Show this account's notification switch and the actions for each event")?;
+    cmd(out, "--notifications on|off", "Enable or mute notifications and keep the selected sounds and commands")?;
+    cmd(out, "--notifications reset", "Restore both built-in sounds, clear commands and turn notifications off")?;
     writeln!(out, "  {program_name} --notifications <first-error|end> [sound=off|built-in|PATH] [command=off|PATH]")?;
-    more(out, "Use an absolute WAV/MP3 or EXE/PS1 path. Quote arguments containing spaces.")?;
+    more(out, "Use an absolute local media path for sound or an EXE/PS1 path for a command. Quote paths containing spaces.")?;
     writeln!(out, "  {program_name} --check-config <settings|plan> <file> [unknown=accept|warn|halt]")?;
     more(out, "Check a JSON file without running tests or saving changes (default: accept)")?;
     writeln!(out, "  {} --compare-results baseline.json current.json [output.json]", program_name)?;

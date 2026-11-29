@@ -57,7 +57,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Media_Audio", # Notification chimes in TMR's application audio session (TODO 130)
-    "Media_Core", # Windows' decoder and application audio output for custom WAV and MP3 notifications
+    "Media_Core", # Windows' decoder and application audio output for custom notification sounds
     "Media_Playback",
     "Storage_Streams",
     "Win32_Security",
@@ -76,7 +76,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
-    "Win32_System_WinRT",
+    "Win32_System_WinRT_Storage", # Check the open media stream against the selected local file
 ] }
 num_cpus = "1.17"
 log = "0.4"

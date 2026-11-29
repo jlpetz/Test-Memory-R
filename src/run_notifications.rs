@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::frontend::{ErrorCounts, RunOutcome, RunStatus};
-use crate::notification_actions::{DRAIN_LIMIT, EventKind, NotificationEvent, NotificationPublisher, NotificationWorker};
+use crate::notification_actions::{DRAIN_LIMIT, EventKind, NotificationEvent, NotificationGate, NotificationPublisher, NotificationWorker};
 use crate::notification_settings::{EventSettings, NotificationSettings};
 
 pub(crate) struct FirstError {
@@ -44,14 +44,18 @@ pub(crate) struct RunNotifications {
 }
 
 impl RunNotifications {
-    pub(crate) fn for_account() -> Option<Self> {
-        let settings = NotificationSettings::load().unwrap_or_else(|e| {
-            log::warn!("Run notifications are off because the settings could not be read: {e}");
-            NotificationSettings::default()
-        });
+    pub(crate) fn for_account(gate: Option<NotificationGate>) -> Option<Self> {
+        let settings = NotificationSettings::load()
+            .inspect_err(|e| {
+                log::warn!("Run notifications are off because the settings could not be read: {e}");
+            })
+            .ok()?;
+        if !settings.has_actions() || gate.is_none() && !settings.enabled {
+            return None;
+        }
+        let gate = gate.unwrap_or_else(|| NotificationGate::new(settings.enabled));
         let first_enabled = settings.first_error != EventSettings::default();
-        let worker = NotificationWorker::start(settings)?;
-        let publisher = worker.publisher();
+        let (worker, publisher) = NotificationWorker::start(settings, gate)?;
         let mut pending = WORKERS.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|w| !w.is_finished());
         pending.push(worker);
@@ -119,9 +123,30 @@ mod tests {
     use crate::frontend::WheaCounts;
 
     #[test]
+    fn a_muted_first_error_is_consumed_and_end_uses_the_live_setting() {
+        for enable_end in [false, true] {
+            let gate = NotificationGate::new(false);
+            let (publisher, reader) = NotificationPublisher::channel(gate.clone());
+            let mut run = RunNotifications::new(publisher, true);
+            let errors = ErrorCounts { test: 12, ..Default::default() };
+            run.first.as_ref().unwrap().observe(errors, Duration::from_secs(2));
+            gate.set_enabled(true);
+            run.tally(Some(RunOutcome::Completed), errors, Duration::from_secs(3));
+            gate.set_enabled(enable_end);
+            run.finish(RunStatus::Failed);
+            let events: Vec<_> = reader.into_iter().map(|delivery| delivery.event.kind).collect();
+            if enable_end {
+                assert_eq!(events, [EventKind::End(RunStatus::Failed, Some(RunOutcome::Completed))]);
+            } else {
+                assert!(events.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_burst_and_the_final_whea_drain_publish_once_each_run_and_before_end() {
         for late_only in [false, true] {
-            let (publisher, reader) = NotificationPublisher::channel();
+            let (publisher, reader) = NotificationPublisher::channel(NotificationGate::new(true));
             let mut run = RunNotifications::new(publisher, true);
             let mut errors = ErrorCounts::default();
             let first = run.first.as_ref().unwrap();
@@ -137,11 +162,11 @@ mod tests {
             run.tally(Some(RunOutcome::Interrupted), errors, Duration::from_secs(3));
             run.results_saved(PathBuf::from("run.json"));
             run.finish(RunStatus::Failed);
-            let first = reader.recv().unwrap();
+            let first = reader.recv().unwrap().event;
             assert!(matches!(first.kind, EventKind::FirstError));
             assert_eq!(first.errors, if late_only { 1 } else { 900 });
             assert!(first.results.is_none());
-            let end = reader.recv().unwrap();
+            let end = reader.recv().unwrap().event;
             assert!(matches!(end.kind, EventKind::End(RunStatus::Failed, Some(RunOutcome::Interrupted))));
             assert_eq!(end.errors, errors.total());
             assert_eq!(end.results, Some(PathBuf::from("run.json")));
@@ -155,15 +180,15 @@ mod tests {
         let first_path = PathBuf::from(temp.file("first.log"));
         let next_path = PathBuf::from(temp.file("next.log"));
         crate::logfile::open(&first_path).unwrap();
-        let (publisher, reader) = NotificationPublisher::channel();
+        let (publisher, reader) = NotificationPublisher::channel(NotificationGate::new(true));
         let mut run = RunNotifications::new(publisher, true);
         run.capture_log();
         run.tally(Some(RunOutcome::Halted), ErrorCounts { test: 5, ..Default::default() }, Duration::from_secs(1));
         run.finish(RunStatus::Failed);
         crate::logfile::close();
         crate::logfile::open(&next_path).unwrap();
-        for event in reader {
-            let log = event.log.unwrap();
+        for delivery in reader {
+            let log = delivery.event.log.unwrap();
             assert_eq!(log.path(), first_path);
             crate::logfile::notification(Some(&log), log::Level::Warn, format_args!("late from first run"));
         }
@@ -181,13 +206,13 @@ mod tests {
             (RunStatus::NotRun, Some(RunOutcome::Interrupted)),
             (RunStatus::NotRun, None),
         ] {
-            let (publisher, reader) = NotificationPublisher::channel();
+            let (publisher, reader) = NotificationPublisher::channel(NotificationGate::new(true));
             let mut run = RunNotifications::new(publisher, true);
             if let Some(reason) = outcome {
                 run.tally(Some(reason), ErrorCounts::default(), Duration::from_secs(1));
             }
             run.finish(status);
-            let only = reader.recv().unwrap();
+            let only = reader.recv().unwrap().event;
             assert!(matches!(only.kind, EventKind::End(s, reason) if s == status && reason == outcome));
             assert!(only.results.is_none());
             assert!(reader.try_recv().is_err());

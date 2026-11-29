@@ -32,8 +32,7 @@ impl Window {
             let panel = StackPanel::new().width(width);
             if mode == MeterDisplay::Text { panel.children((text,)) } else { panel.children((dial(value, self.palette()), text)) }
         };
-        Button::new()
-            .grid_row(row)
+        let meters = Button::new()
             .style(ButtonStyle::Subtle)
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name(&about)
@@ -42,8 +41,18 @@ impl Window {
                 meter("CPU", self.load.cpu_percent, cpu, 58.0),
                 meter(self.tr(P::Available), self.load.available_percent(), mem, 144.0),
             )))
-            .tooltip(about)
+            .tooltip(about);
+        meter_controls(row, meters, self.notification_switch(context, true))
     }
+}
+
+pub(super) fn meter_controls(row: i32, meters: View, master: View) -> View {
+    StackPanel::new()
+        .grid_row(row)
+        .orientation(Orientation::Horizontal)
+        .spacing(6.)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .children((meters, Border::new().vertical_alignment(VerticalAlignment::Center).content(master)))
 }
 
 /// A fixed-size dial. Its eight arc segments stay put; a refresh only moves the needle.

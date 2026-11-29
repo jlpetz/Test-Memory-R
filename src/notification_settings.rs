@@ -1,14 +1,55 @@
 //! Per-account real-run notifications. An absent primary starts quiet. Only the selected profile's primary can enable an action.
 
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_NAME_OPENED, FILE_SHARE_READ, FILE_TYPE_DISK, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, SECURITY_IDENTIFICATION, VOLUME_NAME_GUID,
+};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredProfile")]
 pub struct NotificationSettings {
+    pub enabled: bool,
     pub first_error: EventSettings,
     pub end: EventSettings,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        let cue = EventSettings { sound: SoundChoice::BuiltIn, command: None };
+        Self { enabled: false, first_error: cue.clone(), end: cue }
+    }
+}
+
+/// Profiles written before the master switch implicitly enabled every configured action.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredProfile {
+    #[serde(default, deserialize_with = "read_switch")]
+    enabled: Option<bool>,
+    first_error: EventSettings,
+    end: EventSettings,
+}
+
+// A missing member is the old format. An explicit null is a damaged switch.
+fn read_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
+}
+
+impl From<StoredProfile> for NotificationSettings {
+    fn from(stored: StoredProfile) -> Self {
+        let StoredProfile { enabled, first_error, end } = stored;
+        let mut profile = Self { enabled: false, first_error, end };
+        profile.enabled = enabled.unwrap_or_else(|| profile.has_actions());
+        profile
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +69,10 @@ pub enum SoundChoice {
 }
 
 impl NotificationSettings {
+    pub fn has_actions(&self) -> bool {
+        self.first_error != EventSettings::default() || self.end != EventSettings::default()
+    }
+
     /// The current account's location, including its elevation boundary.
     pub fn path() -> Result<PathBuf, String> {
         crate::home::notification_settings_path()
@@ -103,7 +148,7 @@ impl NotificationSettings {
     }
 }
 
-fn target_path(path: &Path, extensions: &[&str], kind: &str) -> Result<(), String> {
+fn target_path(path: &Path, kind: &str) -> Result<(), String> {
     let valid_component = |component| match component {
         Component::ParentDir => false,
         Component::Normal(name) => {
@@ -115,7 +160,7 @@ fn target_path(path: &Path, extensions: &[&str], kind: &str) -> Result<(), Strin
     if !path.is_absolute()
         || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         || !path.components().all(valid_component)
-        || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| extensions.iter().any(|s| ext.eq_ignore_ascii_case(s)))
+        || path.file_name().is_none()
     {
         return Err(format!("Choose an absolute drive path to a {kind}: {}", path.display()));
     }
@@ -123,11 +168,29 @@ fn target_path(path: &Path, extensions: &[&str], kind: &str) -> Result<(), Strin
 }
 
 fn command_path(path: &Path) -> Result<(), String> {
-    target_path(path, &["exe", "ps1"], "Windows executable (.exe) or PowerShell script (.ps1)")
+    target_path(path, "Windows executable (.exe) or PowerShell script (.ps1)")?;
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("ps1")) {
+        return Err(format!("Choose a Windows executable (.exe) or PowerShell script (.ps1): {}", path.display()));
+    }
+    Ok(())
 }
 
+/// A convenience filter for the Windows picker. Its All files option also accepts media for other installed Windows decoders.
+pub const AUDIO_PICKER_PATTERN: &str = concat!(
+    "*.wav;*.mp3;*.flac;*.aac;*.adts;*.m4a;*.m4b;*.mp4;*.m4v;*.mov;*.wma;*.wmv;*.asf;",
+    "*.mkv;*.mka;*.webm;*.ogg;*.oga;*.opus;*.aiff;*.aif;*.ac3;*.eac3;*.amr;*.caf;*.avi"
+);
+
 fn sound_path(path: &Path) -> Result<(), String> {
-    target_path(path, &["wav", "mp3"], "WAV or MP3 file")
+    target_path(path, "local media file")?;
+    let excluded = [
+        "exe", "com", "dll", "bat", "cmd", "ps1", "js", "vbs", "hta", "scr", "lnk", "url", "website", "m3u", "m3u8", "pls", "wpl", "asx",
+        "wax", "wvx", "wmx", "xspf", "mpd", "ism", "ismc", "sdp", "ram",
+    ];
+    if path.extension().is_some_and(|ext| excluded.iter().any(|e| ext.eq_ignore_ascii_case(e))) {
+        return Err(format!("Choose a local media file for the sound: {}", path.display()));
+    }
+    Ok(())
 }
 
 /// Check again immediately before launch, including the interpreter for a script.
@@ -137,11 +200,49 @@ pub fn check_command(path: &Path) -> Result<(), String> {
 }
 
 pub fn check_sound(path: &Path) -> Result<(), String> {
+    open_sound(path).map(drop)
+}
+
+/// Hold a local file read-only until the decoder stream opens and its own handle passes `check_sound_handle`.
+pub(crate) fn open_sound(path: &Path) -> Result<File, String> {
     sound_path(path)?;
-    if !path.is_file() {
-        return Err(format!("Sound file not found: {}", path.display()));
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .security_qos_flags(SECURITY_IDENTIFICATION.0)
+        .open(path)
+        .map_err(|e| format!("Couldn't open sound file {}: {e}", path.display()))?;
+    let handle = HANDLE(file.as_raw_handle());
+    let mut prefix = [0u16; 1];
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_GUID.0);
+    // SAFETY: file owns the handle and the output buffer lives through the call. Network shares have no volume GUID path.
+    let local_disk = unsafe { GetFileType(handle) == FILE_TYPE_DISK && GetFinalPathNameByHandleW(handle, &mut prefix, flags) != 0 };
+    if !local_disk || !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(format!("Notification sounds require a file on a local volume: {}", path.display()));
     }
-    Ok(())
+    Ok(file)
+}
+
+/// A directory or link could have changed between the two opens. Compare handles while the WinRT stream still owns its lock.
+pub(crate) fn check_sound_handle(expected: &File, actual: HANDLE) -> io::Result<()> {
+    let expected = HANDLE(expected.as_raw_handle());
+    let unsupported = |e: &io::Error| {
+        [ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED].iter().any(|code| e.raw_os_error() == Some(code.0 as i32))
+    };
+    let same = match (crate::atomic_file::file_id(expected), crate::atomic_file::file_id(actual)) {
+        (Ok(a), Ok(b)) => a == b,
+        (Err(a), Err(b)) if unsupported(&a) && unsupported(&b) => {
+            let id = |file| -> io::Result<_> {
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                // SAFETY: the caller owns both open handles, and info is writable for the duration of the call.
+                unsafe { GetFileInformationByHandle(file, &mut info) }.map_err(crate::atomic_file::os_error)?;
+                Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+            };
+            id(expected)? == id(actual)?
+        }
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    };
+    if same { Ok(()) } else { Err(io::Error::other("The selected notification sound changed while Windows was opening it")) }
 }
 
 #[cfg(test)]
@@ -154,6 +255,7 @@ mod tests {
         let dir = TempDir::new("notify-primary");
         let path = PathBuf::from(dir.file("notifications.json"));
         let enabled = NotificationSettings {
+            enabled: true,
             end: EventSettings { sound: SoundChoice::BuiltIn, command: Some(r"C:\chosen.exe".into()) },
             ..Default::default()
         };
@@ -171,15 +273,39 @@ mod tests {
     }
 
     #[test]
+    fn legacy_actions_retain_their_intent_and_an_explicit_switch_wins() {
+        let off = r#"{"sound":"off","command":null}"#;
+        let command = r#"{"sound":"off","command":"C:\\notify.exe"}"#;
+        let legacy = |end| format!(r#"{{"first_error":{off},"end":{end}}}"#);
+        for (end, originally_on) in [(off, false), (command, true)] {
+            let profile: NotificationSettings = serde_json::from_str(&legacy(end)).unwrap();
+            assert_eq!(profile.enabled, originally_on);
+            assert_eq!(profile.has_actions(), originally_on);
+            assert_eq!(profile.first_error.sound, SoundChoice::Off);
+            let toggled = NotificationSettings { enabled: !originally_on, ..profile };
+            let saved = serde_json::to_string(&toggled).unwrap();
+            assert_eq!(serde_json::from_str::<NotificationSettings>(&saved).unwrap(), toggled);
+            assert!(
+                serde_json::from_str::<NotificationSettings>(&format!(r#"{{"enabled":null,"first_error":{off},"end":{end}}}"#)).is_err()
+            );
+        }
+        let fresh = NotificationSettings::default();
+        assert!(!fresh.enabled);
+        assert!(fresh.has_actions());
+        assert_eq!((fresh.first_error.sound, fresh.end.sound), (SoundChoice::BuiltIn, SoundChoice::BuiltIn));
+    }
+
+    #[test]
     fn parallel_edits_to_different_events_both_survive() {
         let dir = TempDir::new("notify-concurrent");
         let path = PathBuf::from(dir.file("notifications.json"));
         std::thread::scope(|s| {
-            s.spawn(|| NotificationSettings::update_at(&path, |p| p.first_error.sound = SoundChoice::BuiltIn).unwrap());
-            NotificationSettings::update_at(&path, |p| p.end.sound = SoundChoice::BuiltIn).unwrap();
+            s.spawn(|| NotificationSettings::update_at(&path, |p| p.first_error.sound = SoundChoice::Off).unwrap());
+            NotificationSettings::update_at(&path, |p| p.end.sound = SoundChoice::Off).unwrap();
         });
         let loaded = NotificationSettings::read(&path).unwrap();
-        assert_eq!((loaded.first_error.sound, loaded.end.sound), (SoundChoice::BuiltIn, SoundChoice::BuiltIn));
+        assert_eq!((loaded.first_error.sound, loaded.end.sound), (SoundChoice::Off, SoundChoice::Off));
+        assert!(!loaded.enabled);
         assert!(loaded.first_error.command.is_none() && loaded.end.command.is_none());
         assert!(!crate::settings_file::backup_of(&path).exists());
     }
@@ -203,5 +329,37 @@ mod tests {
         assert!(command_path(Path::new(r"C:\two words\report.PS1")).is_ok());
         assert!(sound_path(Path::new(r"C:\two words\siren.MP3")).is_ok());
         assert!(sound_path(Path::new(r"C:\run.exe")).is_err());
+    }
+
+    #[test]
+    fn local_media_files_include_containers_and_other_decoder_extensions() {
+        let temp = TempDir::new("local-media");
+        for name in ["play.FLAC", "sound.aac", "clip.MP4", "clip.webm", "audio.opus", "sound.m4a", "another.ext"] {
+            let path = PathBuf::from(temp.file(name));
+            std::fs::write(&path, b"fixture").unwrap();
+            let file = open_sound(&path).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), 7);
+        }
+        for name in ["bad.m3u8", "bad.url", "bad.wpl", "bad.lnk", "bad.asx", "bad.ps1", "bad.exe"] {
+            assert!(sound_path(Path::new(&temp.file(name))).is_err());
+        }
+        for path in [r"https://test/audio.mp3", r"\\network\share\test.wav", r"\\.\pipe\test.wav", r"C:\clip.mp3:stream"] {
+            assert!(sound_path(Path::new(path)).is_err());
+        }
+    }
+
+    #[test]
+    fn the_player_stream_must_reference_the_verified_local_file() {
+        let temp = TempDir::new("stream-identity");
+        let original = PathBuf::from(temp.file("first.wav"));
+        let other = PathBuf::from(temp.file("another.wav"));
+        for file in [&original, &other] {
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        let expected = open_sound(&original).unwrap();
+        let actual = File::open(&original).unwrap();
+        let wrong = File::open(&other).unwrap();
+        check_sound_handle(&expected, HANDLE(actual.as_raw_handle())).unwrap();
+        assert!(check_sound_handle(&expected, HANDLE(wrong.as_raw_handle())).is_err());
     }
 }

@@ -4,6 +4,7 @@ mod sound;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,39 +41,69 @@ pub(crate) struct NotificationEvent {
     pub results: Option<PathBuf>,
 }
 
+/// The GUI's in-memory master switch. Share it with each run so a mute also reaches earlier runs' pending actions.
+#[derive(Clone, Debug, Default)]
+pub struct NotificationGate(Arc<AtomicU64>);
+
+impl NotificationGate {
+    pub fn new(enabled: bool) -> Self {
+        Self(Arc::new(AtomicU64::new(u64::from(enabled))))
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.epoch() & 1 != 0
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        // Every transition changes the epoch, including a quick off/on while a sound or command is still queued.
+        let _ =
+            self.0.try_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| (enabled != (epoch & 1 != 0)).then(|| epoch.wrapping_add(1)));
+    }
+
+    fn epoch(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) struct Delivery {
+    pub(crate) event: NotificationEvent,
+    epoch: u64,
+}
+
 #[derive(Clone)]
-pub(crate) struct NotificationPublisher(Sender<NotificationEvent>);
+pub(crate) struct NotificationPublisher {
+    sender: Sender<Delivery>,
+    gate: NotificationGate,
+}
 
 impl NotificationPublisher {
     pub(crate) fn publish(&self, event: NotificationEvent) {
-        // The latch and finalizer bound the unbounded channel to one first_error and one end. The sender never waits for capacity.
-        let _ = self.0.send(event);
+        // The latch observes the first error even while muted. Only events observed while enabled enter the delivery queue.
+        let epoch = self.gate.epoch();
+        if epoch & 1 != 0 {
+            let _ = self.sender.send(Delivery { event, epoch });
+        }
     }
 
-    #[cfg(test)]
-    pub(crate) fn channel() -> (Self, Receiver<NotificationEvent>) {
+    pub(crate) fn channel(gate: NotificationGate) -> (Self, Receiver<Delivery>) {
         let (sender, receiver) = mpsc::channel();
-        (Self(sender), receiver)
+        (Self { sender, gate }, receiver)
     }
 }
 
 pub(crate) struct NotificationWorker {
-    publisher: NotificationPublisher,
     done: Receiver<()>,
 }
 
 impl NotificationWorker {
-    pub(crate) fn start(settings: NotificationSettings) -> Option<Self> {
-        if settings == NotificationSettings::default() {
-            return None;
-        }
-        let (sender, events) = mpsc::channel();
+    pub(crate) fn start(settings: NotificationSettings, gate: NotificationGate) -> Option<(Self, NotificationPublisher)> {
+        let (publisher, events) = NotificationPublisher::channel(gate.clone());
         let (finished, done) = mpsc::channel();
         match thread::Builder::new().name("tmr-notifications".into()).spawn(move || {
-            dispatch(events, settings);
+            dispatch(events, settings, &gate);
             drop(finished);
         }) {
-            Ok(_) => Some(Self { publisher: NotificationPublisher(sender), done }),
+            Ok(_) => Some((Self { done }, publisher)),
             Err(e) => {
                 log::warn!("Couldn't start run notifications: {e}");
                 None
@@ -80,33 +111,28 @@ impl NotificationWorker {
         }
     }
 
-    pub(crate) fn publisher(&self) -> NotificationPublisher {
-        self.publisher.clone()
-    }
-
     pub(crate) fn is_finished(&self) -> bool {
         matches!(self.done.try_recv(), Err(mpsc::TryRecvError::Disconnected))
     }
 
     pub(crate) fn drain_until(self, deadline: Instant) {
-        drop(self.publisher);
         if self.done.recv_timeout(deadline.saturating_duration_since(Instant::now())) == Err(mpsc::RecvTimeoutError::Timeout) {
             log::warn!("Run notifications reached the process shutdown deadline");
         }
     }
 }
 
-fn dispatch(events: Receiver<NotificationEvent>, settings: NotificationSettings) {
+fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &NotificationGate) {
     thread::scope(|scope| {
-        let (sounds, queue) = mpsc::channel::<(EventKind, SoundChoice, Option<Arc<crate::logfile::OpenLog>>)>();
+        let (sounds, queue) = mpsc::channel::<(EventKind, SoundChoice, Option<Arc<crate::logfile::OpenLog>>, u64)>();
         if settings.first_error.sound != SoundChoice::Off || settings.end.sound != SoundChoice::Off {
             let player = thread::Builder::new().name("tmr-notification-audio".into()).spawn_scoped(scope, move || {
-                for (kind, choice, log) in queue {
+                for (kind, choice, log, epoch) in queue {
                     let status = match kind {
                         EventKind::FirstError => None,
                         EventKind::End(status, _) => Some(status),
                     };
-                    if let Err(e) = preview_notification_sound(choice, status) {
+                    if let Err(e) = sound::play(choice, status, &|| gate.epoch() == epoch) {
                         crate::logfile::notification(
                             log.as_deref(),
                             log::Level::Warn,
@@ -119,22 +145,26 @@ fn dispatch(events: Receiver<NotificationEvent>, settings: NotificationSettings)
                 log::warn!("Couldn't start notification audio: {e}");
             }
         }
-        for event in events {
+        for Delivery { event, epoch } in events {
+            if gate.epoch() != epoch {
+                continue;
+            }
             let kind = event.kind;
             let prefs = match kind {
                 EventKind::FirstError => &settings.first_error,
                 EventKind::End(..) => &settings.end,
             };
             if prefs.sound != SoundChoice::Off {
-                let _ = sounds.send((kind, prefs.sound.clone(), event.log.clone()));
+                let _ = sounds.send((kind, prefs.sound.clone(), event.log.clone(), epoch));
             }
             if let Some(target) = &prefs.command {
                 let origin = event.log.clone();
                 let task =
                     thread::Builder::new().name(format!("tmr-notification-{}", kind.name())).spawn_scoped(
                         scope,
-                        move || match command::run(target, &event) {
-                            Ok(status) => crate::logfile::notification(
+                        move || match command::run(target, &event, &|| gate.epoch() == epoch) {
+                            Ok(None) => (),
+                            Ok(Some(status)) => crate::logfile::notification(
                                 event.log.as_deref(),
                                 if status.success() { log::Level::Info } else { log::Level::Warn },
                                 format_args!("{} notification command exited with {status}", kind.name()),
@@ -160,4 +190,30 @@ fn dispatch(events: Receiver<NotificationEvent>, settings: NotificationSettings)
         }
         drop(sounds);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn muting_invalidates_pending_actions_even_after_unmute_and_new_runs_are_independent() {
+        let gate = NotificationGate::new(true);
+        let (publisher, events) = NotificationPublisher::channel(gate.clone());
+        let event = || NotificationEvent { kind: EventKind::FirstError, errors: 1, runtime: Duration::ZERO, log: None, results: None };
+        publisher.publish(event());
+        let queued = events.recv().unwrap();
+        gate.set_enabled(true);
+        assert_eq!(queued.epoch, gate.epoch());
+        gate.set_enabled(false);
+        publisher.publish(event());
+        assert!(events.try_recv().is_err());
+        let next_run = NotificationGate::new(false);
+        next_run.set_enabled(true);
+        assert!(!gate.enabled());
+        gate.set_enabled(true);
+        assert_ne!(queued.epoch, gate.epoch());
+        publisher.publish(event());
+        assert_eq!(events.recv().unwrap().epoch, gate.epoch());
+    }
 }

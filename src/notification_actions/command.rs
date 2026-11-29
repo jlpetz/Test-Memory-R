@@ -18,7 +18,10 @@ use windows::Win32::System::Threading::{CREATE_NO_WINDOW, PROC_THREAD_ATTRIBUTE_
 use super::{ACTION_LIMIT, EventKind, NotificationEvent};
 use crate::notification_settings::check_command;
 
-pub(super) fn run(target: &Path, event: &NotificationEvent) -> Result<ExitStatus, String> {
+pub(super) fn run(target: &Path, event: &NotificationEvent, active: &dyn Fn() -> bool) -> Result<Option<ExitStatus>, String> {
+    if !active() {
+        return Ok(None);
+    }
     check_command(target)?;
     let system = system_directory().map_err(|e| e.to_string())?;
     let elevated = crate::home::elevated();
@@ -49,7 +52,7 @@ pub(super) fn run(target: &Path, event: &NotificationEvent) -> Result<ExitStatus
         cmd.current_dir(target.parent().ok_or("The command needs an absolute path")?);
     }
     event_environment(&mut cmd, event);
-    supervise(&mut cmd, ACTION_LIMIT).map_err(|e| e.to_string())
+    supervise(&mut cmd, ACTION_LIMIT, active).map_err(|e| e.to_string())
 }
 
 fn system_directory() -> io::Result<PathBuf> {
@@ -87,7 +90,7 @@ fn event_environment(cmd: &mut Command, event: &NotificationEvent) {
     }
 }
 
-fn supervise(cmd: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
+fn supervise(cmd: &mut Command, limit: Duration, active: &dyn Fn() -> bool) -> io::Result<Option<ExitStatus>> {
     // SAFETY: an unnamed job with default security is private to this launcher and its handle is not inheritable.
     let handle = unsafe { CreateJobObjectW(None, None) }?;
     // SAFETY: CreateJobObjectW returned a fresh owned handle. No other code closes it.
@@ -101,6 +104,10 @@ fn supervise(cmd: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
     // Windows assigns the child at creation, before it can start a descendant. Keep the handle AND the job list storage alive through spawn.
     let jobs = [job.as_raw_handle()];
     let attributes = ProcThreadAttributeList::build().attribute(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, &jobs).finish()?;
+    // Recheck after filesystem/ACL and job setup. Once Windows starts this command its supervised job runs to completion or timeout.
+    if !active() {
+        return Ok(None);
+    }
     let mut child = cmd
         .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
@@ -121,7 +128,7 @@ fn supervise(cmd: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
             )
         }?;
         if accounting.ActiveProcesses == 0 {
-            return child.wait();
+            return child.wait().map(Some);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -176,11 +183,12 @@ mod tests {
         let shell = system_directory().unwrap().join("cmd.exe");
         let mut immediate = Command::new(&shell);
         immediate.args(["/d", "/c", "exit 23"]);
-        assert_eq!(supervise(&mut immediate, Duration::from_secs(10)).unwrap().code(), Some(23));
+        assert_eq!(supervise(&mut immediate, Duration::from_secs(10), &|| false).unwrap(), None);
+        assert_eq!(supervise(&mut immediate, Duration::from_secs(10), &|| true).unwrap().unwrap().code(), Some(23));
 
         // cmd exits as soon as the background ping starts. A supervisor that only waits on cmd would incorrectly return success.
         let mut descendant = Command::new(shell);
         descendant.args(["/d", "/c"]).raw_arg(r#"start "" /b "%SystemRoot%\system32\ping.exe" -n 30 127.0.0.1"#);
-        assert_eq!(supervise(&mut descendant, Duration::from_millis(800)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(supervise(&mut descendant, Duration::from_millis(800), &|| true).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }

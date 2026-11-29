@@ -47,9 +47,11 @@ USAGE:
   tmr config=test.json                # Load modern JSON config (v2.0)
   tmr config=legacy.cfg               # Load legacy TestMem5 config (v1.0)
   tmr --create-demo-configs           # Create demo configuration files
-  tmr --notifications                 # Show this account's first-error and end settings (add reset to turn both off)
+  tmr --notifications                 # Show this account's notification switch and the actions for each event
+  tmr --notifications on|off          # Enable or mute notifications and keep the selected sounds and commands
+  tmr --notifications reset           # Restore both built-in sounds, clear commands and turn notifications off
   tmr --notifications <first-error|end> [sound=off|built-in|PATH] [command=off|PATH]
-                                      # Use an absolute WAV/MP3 or EXE/PS1 path. Quote arguments containing spaces.
+                                      # Use an absolute local media path for sound or an EXE/PS1 path for a command. Quote paths containing spaces.
   tmr --check-config <settings|plan> <file> [unknown=accept|warn|halt]
                                       # Check a JSON file without running tests or saving changes (default: accept)
   tmr --compare-results baseline.json current.json [output.json]

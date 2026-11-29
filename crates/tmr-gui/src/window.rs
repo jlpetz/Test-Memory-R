@@ -8,6 +8,7 @@ mod configuration;
 mod cpus;
 mod heatmap;
 mod notifications;
+pub(crate) use notifications::PendingMaster;
 mod replay;
 mod resources;
 use std::path::PathBuf;
@@ -58,7 +59,7 @@ pub(crate) enum Message {
     Feed(Box<Batch>),
     DemoTick(u64),
     DemoSpeed(String),
-    DemoNotifications(bool),
+    NotificationMaster(Option<u64>, bool),
     DemoSoundsFinished {
         generation: u64,
         failed: bool,
@@ -328,6 +329,7 @@ impl Window {
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
         let mut args = self.model.command();
+        let gate = self.notifications.start_run();
         // Only the process flag, the protected Settings switch or this launch's answer supplies consent. The parameter box is saved.
         tmr::session::take_admin_flag(&mut args);
         if self.launch_allows_admin || tmr::home::window_consent() {
@@ -345,7 +347,7 @@ impl Window {
             args.push("--serials".to_string());
         }
         let session = std::thread::Builder::new().name("tmr-engine".to_string()).spawn(move || {
-            let result = tmr::session::run(args, fe).map_err(|e| {
+            let result = tmr::session::run_with_notification_gate(args, fe, gate).map_err(|e| {
                 // In the log file, as the CLI has it; the window shows it as the session's end
                 log::error!(target: tmr::logfile::FILE_ONLY_TARGET, "{e}");
                 e.to_string()
@@ -363,6 +365,7 @@ impl Window {
             }
             // As calibrate()'s: the logger's side waits for the next run, and the log file is done with
             Err(e) => {
+                self.notifications.run_ended();
                 self.log = Some(log);
                 tmr::logfile::write_text(recovery::ENDED);
                 tmr::logfile::close();
@@ -391,6 +394,7 @@ impl Window {
         }
         let allow_admin = self.launch_allows_admin || tmr::home::window_consent();
         let frontend = GuiFrontend { feed: tx.clone(), transcript: None };
+        self.notifications.start_run();
         let calibration = std::thread::Builder::new().name("tmr-calibrate".to_string()).spawn(move || {
             if let Err(e) = tmr::session::authorize_run(allow_admin, &frontend) {
                 tmr::logfile::write_text(recovery::ENDED);
@@ -413,6 +417,7 @@ impl Window {
                 listen(Feeds { events: rx, log }, None, self.priority, context);
             }
             Err(e) => {
+                self.notifications.run_ended();
                 self.log = Some(log);
                 tmr::logfile::write_text(recovery::ENDED);
                 tmr::logfile::close();
@@ -463,6 +468,7 @@ impl Window {
         // Raised at setup's selection, normal again as the session ends: here, as the model changes it, and before the log file closes
         self.follow_priority();
         if ended {
+            self.notifications.run_ended();
             // The lines logged since the waiter took the batch's, the priority's line among them: this run's Log tab's, not the next's
             let (log, dropped) = feeds.log.take();
             self.model.logged(log, dropped);
@@ -581,7 +587,7 @@ impl Window {
                     }
                 }
                 self.settings_open = true;
-                if self.notifications.active {
+                if self.notifications.active && self.demo.is_none() {
                     self.notifications.reload();
                 }
                 None
@@ -628,10 +634,10 @@ impl Drop for Window {
 }
 
 impl Component for Window {
-    type Input = (Vec<String>, Option<LanguagePreference>);
+    type Input = (Vec<String>, Option<LanguagePreference>, PendingMaster);
     type Message = Message;
 
-    fn create((args, requested): &Self::Input, context: &ComponentContext<Self>) -> Self {
+    fn create((args, requested, pending_master): &Self::Input, context: &ComponentContext<Self>) -> Self {
         crate::window_opened();
         let (mut settings, palettes, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
@@ -678,7 +684,7 @@ impl Component for Window {
             about: false,
             about_copy_feedback: None,
             settings_open: false,
-            notifications: Default::default(),
+            notifications: notifications::Page::load(pending_master.clone()),
             launch_allows_admin,
             admin_answer: None,
             calibration_question: None,
@@ -823,7 +829,14 @@ impl Component for Window {
                 }
             }
             Message::DemoTick(generation) => self.advance_demo(generation, context),
-            Message::DemoNotifications(enabled) => self.set_demo_notifications(enabled, context),
+            Message::NotificationMaster(scope, enabled) if scope == self.demo.as_ref().map(|_| self.demo_generation) => {
+                if self.demo.is_some() {
+                    self.set_demo_notifications(enabled, context);
+                } else {
+                    self.notifications.set_master(enabled);
+                }
+            }
+            Message::NotificationMaster(..) => {}
             Message::DemoSoundsFinished { generation, failed } => {
                 if failed && self.demo.is_some() && self.demo_generation == generation {
                     self.model.log.extend([self.language.text(P::DemoSoundFailed).to_owned()]);
@@ -991,7 +1004,9 @@ impl Component for Window {
             Message::SettingsPage(Some(label)) if self.settings_open => {
                 if label == self.tr(P::RunNotifications) && !self.notifications.active {
                     self.notifications.active = true;
-                    self.notifications.reload();
+                    if self.demo.is_none() {
+                        self.notifications.reload();
+                    }
                 } else if label == self.tr(P::GeneralSettings) {
                     self.notifications.active = false;
                 }
@@ -1256,7 +1271,11 @@ impl Window {
             .children((
                 left,
                 Border::new().grid_column(1).width(1.0).margin(Thickness::xy(0.0, 4.0)).background(brush(p.chart_grid)),
-                Border::new().grid_column(2).vertical_alignment(VerticalAlignment::Center).content(self.system_info(context)),
+                Border::new()
+                    .grid_column(2)
+                    .max_width((self.width - 2.0 * PAGE_MARGIN_X) * 0.45)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(self.system_info(context)),
             ))
     }
 
@@ -1767,7 +1786,12 @@ impl Window {
             return dialog.content(TextBlock::new());
         }
         let content = if self.notifications.active {
-            self.notifications.content(self.language, tmr::home::elevated(), context.callback(Message::Notification))
+            let controls = if self.demo.is_some() {
+                TextBlock::new().text(self.tr(P::NotifyDemoScope)).text_wrapping(TextWrapping::Wrap).into()
+            } else {
+                self.notifications.content(self.language, tmr::home::elevated(), context.callback(Message::Notification))
+            };
+            notifications::notification_page(self.notification_switch(context, false), controls)
         } else {
             self.general_preferences(context)
         };

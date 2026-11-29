@@ -120,8 +120,19 @@ pub fn authorize_run(allow_admin: bool, fe: &dyn Frontend) -> crate::Result<()> 
 
 /// A session: `command_line` (the exe's name first) set up, then run, its events to `fe`. Returns how it ended.
 pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<SessionEnd> {
+    session(command_line, fe, None)
+}
+
+pub use crate::notification_actions::NotificationGate;
+
+/// The GUI supplies its live switch before Start so a toggle takes effect even while preflight or consent is pending.
+pub fn run_with_notification_gate(command_line: Vec<String>, fe: Arc<dyn Frontend>, gate: NotificationGate) -> crate::Result<SessionEnd> {
+    session(command_line, fe, Some(gate))
+}
+
+fn session(command_line: Vec<String>, fe: Arc<dyn Frontend>, gate: Option<NotificationGate>) -> crate::Result<SessionEnd> {
     let mut notifications = None;
-    let result = run_session(command_line, fe, &mut notifications);
+    let result = run_session(command_line, fe, &mut notifications, gate);
     if let Some(notifications) = notifications {
         let status = match &result {
             Ok(SessionEnd::Ran { status, .. }) => *status,
@@ -136,6 +147,7 @@ pub use crate::run_notifications::drain as drain_notifications;
 
 fn run_session(
     command_line: Vec<String>, fe: Arc<dyn Frontend>, notifications: &mut Option<crate::run_notifications::RunNotifications>,
+    gate: Option<NotificationGate>,
 ) -> crate::Result<SessionEnd> {
     // A frontend checks first (tmr.exe does), and this is for one that didn't: the kernels would fault on a CPU without them
     if let Some(refusal) = crate::cpu_check::refusal() {
@@ -572,7 +584,7 @@ fn run_session(
     let plan_only = args.iter().any(|a| a == "--startup-debug");
     if !plan_only {
         authorize_run(allow_admin, &*fe)?;
-        *notifications = crate::run_notifications::RunNotifications::for_account();
+        *notifications = crate::run_notifications::RunNotifications::for_account(gate);
     }
 
     // Serials out of what the run shows and keeps unless `--serials`, before SMBIOS is first read and logged (TODO 105)

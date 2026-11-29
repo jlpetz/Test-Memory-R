@@ -43,6 +43,10 @@ impl Notice {
 }
 
 impl Demo {
+    pub(super) fn notifications_enabled(&self) -> bool {
+        self.preview.notifications
+    }
+
     pub(super) fn change_speed(&mut self, choice: &str) {
         if let Some((_, speed)) = SPEEDS.iter().find(|(label, _)| *label == choice) {
             self.speed = *speed;
@@ -60,8 +64,7 @@ impl Window {
     }
 
     pub(super) fn start_demo(&mut self, context: &ComponentContext<Self>) {
-        let notifications = self.demo.as_ref().is_some_and(|demo| demo.preview.notifications);
-        self.replay_demo(notifications, context);
+        self.replay_demo(false, context);
     }
 
     pub(super) fn set_demo_notifications(&mut self, enabled: bool, context: &ComponentContext<Self>) {
@@ -130,14 +133,9 @@ impl Window {
     pub(super) fn demo_controls(&self, context: &ViewContext<Self>) -> View {
         let demo = self.demo.as_ref().expect("controls are shown in the demo");
         let items = SPEEDS.iter().enumerate().map(|(i, (label, _))| MenuItem::item(i, *label));
-        let speed = Button::new()
+        Button::new()
             .content(format!("{} · {}× ▾", self.tr(P::DemoSpeed), demo.speed))
-            .menu(Menu::new(items, context.callback(Message::DemoSpeed)));
-        let notifications = switch_row(
-            self.tr(P::DemoNotifications),
-            ToggleSwitch::new().is_on(demo.preview.notifications).on_toggled(context.callback(Message::DemoNotifications)),
-        );
-        StackPanel::new().orientation(Orientation::Horizontal).spacing(10.).children((speed, notifications))
+            .menu(Menu::new(items, context.callback(Message::DemoSpeed)))
     }
 }
 

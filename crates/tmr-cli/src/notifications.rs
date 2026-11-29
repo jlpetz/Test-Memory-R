@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use tmr::notification_settings::{EventSettings, NotificationSettings, SoundChoice};
 
 const USAGE: &str =
-    "Usage: tmr --notifications [reset | <first-error|end> [sound=off|built-in|<WAV/MP3 path>] [command=off|<EXE/PS1 path>]]";
+    "Usage: tmr --notifications [on | off | reset | <first-error|end> [sound=off|built-in|<media path>] [command=off|<EXE/PS1 path>]]";
 
 pub(super) fn run(args: &[String]) -> Result<String, String> {
     let profile = match args {
         [] => NotificationSettings::load()?,
+        [switch] if matches!(switch.as_str(), "on" | "off") => NotificationSettings::update(|profile| profile.enabled = switch == "on")?,
         [reset] if reset == "reset" => {
             let quiet = NotificationSettings::default();
             quiet.save()?;
@@ -23,7 +24,13 @@ pub(super) fn run(args: &[String]) -> Result<String, String> {
     };
     let elevation = if tmr::home::elevated() { "Runs as Administrator" } else { "Ordinary account profile" };
     let path = NotificationSettings::path()?;
-    Ok(format!("{elevation}\n{}\n{}\n{}\n", path.display(), describe("first-error", &profile.first_error), describe("end", &profile.end)))
+    let switch = if profile.enabled { "on" } else { "off" };
+    Ok(format!(
+        "{elevation}\n{}\nNotifications: {switch}\n{}\n{}\n",
+        path.display(),
+        describe("first-error", &profile.first_error),
+        describe("end", &profile.end)
+    ))
 }
 
 fn describe(event: &str, settings: &EventSettings) -> String {
@@ -100,5 +107,20 @@ mod tests {
         assert!(Edit::parse(&["sound=off".into(), "sound=built-in".into()]).is_err());
         assert!(Edit::parse(&["command=".into()]).is_err());
         assert!(Edit::parse(&["config=plan.json".into()]).is_err());
+    }
+
+    #[test]
+    fn the_cli_switch_preserves_event_actions_and_prints_its_effective_state() {
+        tmr::test_support::test_home();
+        let command = |args: &[&str]| run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        let reset = command(&["reset"]);
+        assert!(reset.contains("Notifications: off\n") && reset.contains("first-error  sound=built-in  command=off"));
+        let muted = command(&["end", "sound=off"]);
+        assert!(muted.contains("Notifications: off\n") && muted.contains("end  sound=off  command=off"));
+        let on = command(&["on"]);
+        assert!(on.contains("Notifications: on\n") && on.contains("end  sound=off  command=off"));
+        let off = command(&["off"]);
+        assert_eq!(off, muted);
+        assert_eq!(command(&[]), muted);
     }
 }

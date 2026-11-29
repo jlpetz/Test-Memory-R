@@ -170,11 +170,11 @@ The Memory report's 4 KB column says which kind a run took.
   command-line box also updates the preview.
 - **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The three
   steps replay quietly in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds.
-  Turn on **Demo notifications** to replay the same run with a Windows sound and a visible notice
-  at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
+  Turn on **Demo notifications** beside the CPU and free-memory gauges to replay the same demo with
+  a Windows sound and a visible notice at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
   Volume mixer, including Remote Audio in a redirected desktop session. All six sample errors still appear
-  with notifications off. Changing this control affects only the demo. **Exit demo** restores
-  your previous run or setup. The demo uses simulated observations, allocates no test memory and
+  with notifications off. Each new demo starts muted. **Exit demo** restores your real notification
+  preference and your previous run or setup. The demo uses simulated observations, allocates no test memory and
   creates no run log or results file.
 - **Read the header** to see this PC's CPU busy percentage and currently available physical RAM,
   as a percentage of total physical RAM and in GiB. They refresh about every three seconds, including
@@ -332,9 +332,22 @@ A script can read the exit code: 0 passed, 1 failed or found errors, 2 stopped b
 
 ## Run notifications
 
-Open **Menu → Settings → Run notifications**. **First error** and **End of run** each have a
-**Sound** and a **Command**. Both start off. Choose either one or both for each event. Changes
-apply to the next GUI or CLI run under the same Windows account and elevation.
+**Notifications** beside the CPU and free-memory gauges switches all real-run sounds and
+commands on or off together. The same switch appears at the top of **Menu → Settings →
+Run notifications**. On a fresh profile it starts off, with the built-in first-error and end
+chimes ready for the first time you turn it on. Muting keeps your chosen sounds and commands.
+An existing profile keeps the actions you had enabled.
+
+While idle, TMR saves the switch immediately. During a test or calibration the switch takes effect
+in memory. TMR saves the final choice after the workload ends, including an orderly Stop. If the machine crashes
+first, the next launch uses the previously saved choice. Turning notifications back on applies
+to future events. A first error already observed while muted stays silent. Muting stops a custom
+sound that is playing. A built-in chime already playing can finish, and a command already running
+keeps its original timeout.
+
+**First error** and **End of run** each have a **Sound** and a **Command**. Choose either action,
+both or neither for each event. Those choices apply to the next real GUI or CLI run under the
+same Windows account and elevation.
 
 - **First error** fires once, even if the first sample contains hundreds of errors. Test
   mismatches, seal errors and WHEA hardware events all count, including corrected WHEA events.
@@ -344,10 +357,14 @@ apply to the next GUI or CLI run under the same Windows account and elevation.
   Stop for the first error or a failed run, Asterisk for a pass, and Exclamation for a clean
   user stop or a run that could not start testing. A clean time limit passes. Stopping after
   an error still fails. Preflight, standalone calibration and Demo leave real-run actions idle.
-- **Sound** accepts a built-in chime or a local WAV or MP3, including a recording of a siren.
-  A custom end sound plays for every verdict. Preview plays only the selected sound. The
+- **Sound** accepts a built-in chime or a local recording. **Select audio file** offers WAV, MP3,
+  FLAC, AAC (`.aac` or `.m4a`), WMA and other common formats. **All files** lets you try
+  another extension. Windows needs a decoder for the audio and a reader for its container.
+  **Play sound** lets you hear the file on this PC without running the command.
+  A custom end sound plays for every verdict. The
   Windows mixer controls TMR’s volume and output device, including Remote Audio in an RDP
   session. Each custom clip can play for up to 60 seconds. Two cues for a run play in order.
+  [Windows codec support](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/supported-codecs)
 - **Command** accepts an absolute path to a `.ps1` or `.exe`. Windows PowerShell runs the
   script noninteractively with profiles disabled, under its normal execution policy.
   Scripts can send a message or read the run artifacts if you configure them to do so.
@@ -363,10 +380,12 @@ the end of a run as follows. Substitute paths to files on your PC.
 tmr --notifications
 tmr --notifications first-error 'sound=C:\Sounds\Siren.mp3'
 tmr --notifications end sound=built-in 'command=C:\Program Files\TMR Hooks\Notify.ps1'
+tmr --notifications on
 ```
 
-`sound=off` or `command=off` disables that action alone. `tmr --notifications reset` turns
-off both events in the active profile. Ordinary settings live in the account’s
+`tmr --notifications off` mutes the profile and preserves both events’ choices for next time.
+`sound=off` or `command=off` disables that action alone. `tmr --notifications reset` restores
+the quiet factory profile with built-in cues and no commands. Ordinary settings live in the account’s
 `%LOCALAPPDATA%\TMR\notifications.json`. Administrator settings live in
 `settings\notifications-<SID>.json` under the verified administrator home. An elevated command
 runs as administrator. Its target and containing path must pass TMR’s administrator ownership

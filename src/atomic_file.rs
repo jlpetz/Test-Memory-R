@@ -80,7 +80,7 @@ fn in_place(path: &Path) -> io::Result<File> {
         named
     } else {
         let through = OpenOptions::new().write(true).security_qos_flags(SECURITY_IDENTIFICATION.0).open(path)?;
-        if id(&through)? != id(&named)? {
+        if file_id(handle(&through))? != file_id(handle(&named))? {
             return Err(link());
         }
         through
@@ -110,12 +110,11 @@ pub(crate) fn open_live_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// The file `file` is: its volume and its ID in it (all 128 bits: ReFS's don't fit `nFileIndex`'s 64)
-fn id(file: &File) -> io::Result<FILE_ID_INFO> {
+/// The opened file's volume and ID (all 128 bits: ReFS's don't fit `nFileIndex`'s 64).
+pub(crate) fn file_id(file: HANDLE) -> io::Result<FILE_ID_INFO> {
     let mut id = FILE_ID_INFO::default();
     // SAFETY: the file's handle, open for the call, and a struct of the size given, which outlives it
-    unsafe { GetFileInformationByHandleEx(handle(file), FileIdInfo, (&raw mut id).cast(), size_of::<FILE_ID_INFO>() as u32) }
-        .map_err(os_error)?;
+    unsafe { GetFileInformationByHandleEx(file, FileIdInfo, (&raw mut id).cast(), size_of::<FILE_ID_INFO>() as u32) }.map_err(os_error)?;
     Ok(id)
 }
 
