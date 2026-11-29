@@ -247,3 +247,14 @@ comparison" sat above "Throughput: +756.0 MiB/s (from 0)". Now a comparison with
 has the row ("finished with no cycle, so no figures"), which invalidates it, and no overall changes at all
 (`TestComparison::overall_comparison` is `None`; the text says "None: a run with no cycle has no figures"): a run's figures against
 none are only its own. Its steps' lines still say the run stopped before them.
+
+## Concurrent saves on Windows, 2026-11-30
+
+The concurrent-save test at `a3ea169` reported that one of 200 saves wrote in place. The log did not identify which
+Windows operation triggered the fallback. It also did not establish that a reader saw partial data.
+[Windows CI run](https://github.com/jlpetz/Test-Memory-R/actions/runs/46235785838)
+
+When another writer holds `<file>.tmp`, the saving process can now create a private sibling in the same directory.
+It flushes the contents, preserves the destination permissions and renames the open file over the destination.
+The regression test holds the usual temp open and occupies a candidate sibling name while the second save completes.
+A crash during a competing save can leave a private temp on disk. Existing readers still use the destination file.

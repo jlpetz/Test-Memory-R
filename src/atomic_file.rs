@@ -2,7 +2,7 @@
 //! calibrations (forum feedback, 2026-11-23), `tmr-cfg.json` and the window's `window.json`. A save goes to `<file>.tmp`, flushed to the
 //! disk, then put in the file's place (`replace`, which keeps the file's permissions), so a crash, or a system that went down, leaves the
 //! last save whole, not part of this one, and a reader finds the last save or this one, never no file. The temp is the save's alone until
-//! it is in the file's place (`make_temp`), so two saves of one file at once, by two TMRs, take turns.
+//! it is in the file's place (`make_temp`). When the usual temp belongs to another writer, a second save uses a private sibling.
 //!
 //! The file is written in place instead, flushed as well, but no longer whole if the system goes down mid-write, when the temp can't be
 //! made or the replace is refused (a viewer holding the file without letting it be deleted); never through a link (`in_place`). The two
@@ -17,21 +17,22 @@ use std::io::{self, Write as _};
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
-    HANDLE, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ, SetKernelObjectSecurity,
     SetSecurityDescriptorControl,
 };
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FileIdInfo, FileRenameInfo, FileRenameInfoEx, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, SECURITY_IDENTIFICATION, SetFileInformationByHandle,
-    WRITE_DAC,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FileDispositionInfo, FileIdInfo, FileRenameInfo,
+    FileRenameInfoEx, GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL,
+    SECURITY_IDENTIFICATION, SetFileInformationByHandle, WRITE_DAC,
 };
 use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
@@ -44,9 +45,7 @@ pub enum Written {
     InPlace,
 }
 
-/// How long a save waits for another save of its file to be done with the temp (`made`), or for the file to be let go of so it can be
-/// replaced (`write_by`), before it writes the file in place: a save takes milliseconds, and an antivirus's look at a new file about as
-/// long
+/// How long a save waits for the destination to be let go of so it can be replaced (for example, after an antivirus scan).
 const WAIT: Duration = Duration::from_secs(1);
 
 /// Writes `bytes` as `path`, whole (the module's doc): to `<path>.tmp`, on the disk, put in `path`'s place (`replace`); in place, also on
@@ -119,10 +118,7 @@ pub(crate) fn file_id(file: HANDLE) -> io::Result<FILE_ID_INFO> {
 }
 
 /// `temp` made new, never one already there (a link among them), and the save's alone until it is in the file's place: others may read
-/// it, not write, rename or delete it. So a second save of the file, another TMR's, waits for it (`made`), where it deleted it and made
-/// its own, which left the first nothing to put in the file's place and both writing the file in place (review: two TMRs saving at once
-/// wrote half their saves in place, and a reader saw the file empty). The temp is put there itself (`replace`), so it has the rights to be
-/// renamed and to be given the file's permissions.
+/// it, not write, rename or delete it. The temp's own handle is used to set its permissions, rename it, or discard a failed write.
 fn make_temp(temp: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
@@ -251,35 +247,66 @@ fn temp_of(path: &Path) -> PathBuf {
     PathBuf::from(temp)
 }
 
-/// The save's temp, `open(temp, true)`. A new file (TODO 104): in an install for all users results\ is writable by every user, and TMR
-/// may run elevated, so the temp is never a file someone else put there, a link among them. One a crashed or failed save left is removed
-/// first (a link, not what it names). Another save's, held so it can't be removed, or made since it was, is waited for, up to `WAIT`,
-/// as that save puts it in its file's place; one that can't be removed otherwise, like a folder, leaves the file to be written in place.
-fn made(temp: &Path, open: &impl Fn(&Path, bool) -> io::Result<File>) -> io::Result<File> {
-    let until = Instant::now() + WAIT;
-    loop {
-        let removed = fs::remove_file(temp).err();
-        let made = open(temp, true);
-        let since = removed.as_ref().is_none_or(|e| e.kind() == io::ErrorKind::NotFound);
-        let held = removed.filter(|e| is(e, &[ERROR_SHARING_VIOLATION]));
-        match made {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && (held.is_some() || since) && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(5))
-            }
-            // The cause, when another save held it past `WAIT`
-            Err(e) => return Err(held.unwrap_or(e)),
-            made => return made,
+/// CREATE_NEW can lose a race even if remove_file just succeeded or saw no file. Windows also reports access denied while a file is
+/// delete-pending. A folder or read-only file blocking the usual temp, or no permission to add any file, is a permanent refusal.
+fn temp_contended(path: &Path, removal: Option<&io::Error>, creation: &io::Error) -> bool {
+    let sharing = |e: &io::Error| is(e, &[ERROR_SHARING_VIOLATION, ERROR_DELETE_PENDING]);
+    if removal.is_some_and(sharing) || sharing(creation) {
+        return true;
+    }
+    if creation.kind() == io::ErrorKind::AlreadyExists && removal.is_none_or(|e| e.kind() == io::ErrorKind::NotFound) {
+        return true;
+    }
+    if !is(creation, &[ERROR_ACCESS_DENIED]) && !removal.is_some_and(|e| is(e, &[ERROR_ACCESS_DENIED])) {
+        return false;
+    }
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() || m.permissions().readonly()) {
+        return false;
+    }
+    // An absent temp and ERROR_ACCESS_DENIED also describes an old install whose directory grants no FILE_ADD_FILE.
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    !OpenOptions::new()
+        .access_mode(FILE_ADD_FILE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(folder)
+        .is_err_and(|e| is(&e, &[ERROR_ACCESS_DENIED]))
+}
+
+/// A path already in use is never removed or opened. A crash during contention may leave a private sibling for manual recovery.
+fn private_temp(temp: &Path, open: &impl Fn(&Path, bool) -> io::Result<File>) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..128 {
+        let mut name = temp.as_os_str().to_owned();
+        name.push(format!(".{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let candidate = PathBuf::from(name);
+        match open(&candidate, true) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists || is(&e, &[ERROR_SHARING_VIOLATION, ERROR_DELETE_PENDING]) => {}
+            Err(e) if is(&e, &[ERROR_ACCESS_DENIED]) && fs::symlink_metadata(&candidate).is_ok() => {}
+            Err(e) => return Err(e),
         }
     }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no unused private temporary name"))
+}
+
+fn discard_temp(file: &File) {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: make_temp obtained DELETE on this exact file. Windows copies the structure before this call returns.
+    let _ = unsafe {
+        SetFileInformationByHandle(handle(file), FileDispositionInfo, (&raw const disposition).cast(), size_of_val(&disposition) as u32)
+    };
 }
 
 /// `write`, its files opened by `open` (`open`, or a test's that refuses one)
 fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<File>, allow_in_place: bool) -> Result<Written, String> {
-    let temp = temp_of(path);
-    let (file, temp_file) = (path.display(), temp.display());
+    let usual = temp_of(path);
+    let (file, temp_file) = (path.display(), usual.display());
     let in_place = || open(path, false).and_then(|mut file| flushed(&mut file, bytes));
-    let mut made = match made(&temp, &open) {
-        Ok(made) => made,
+    let removal = fs::remove_file(&usual).err();
+    let (temp, mut made) = match open(&usual, true) {
+        Ok(made) => (usual.clone(), made),
+        Err(e) if temp_contended(&usual, removal.as_ref(), &e) => private_temp(&usual, &open)
+            .map_err(|e| format!("Couldn't create a private temp beside the busy {temp_file} to save {file}: {e}"))?,
         Err(e) if !allow_in_place => return Err(format!("Couldn't make {temp_file} to save {file}: {e}")),
         Err(e) => {
             log::info!("Couldn't make {temp_file} ({e}): writing {file} in place");
@@ -288,34 +315,30 @@ fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<
                 .map_err(|in_place| format!("Couldn't make {temp_file} ({e}) or write {file} in place ({in_place})"));
         }
     };
-    // Not in place: a write that failed here (a full disk) would fail there too, after emptying the file. The temp is let go of before
-    // it is removed by name, which removes no other save's: one made since is held (`make_temp`).
+    let temp_file = temp.display();
+    // A full disk would also fail in place, after emptying the file. Remove the failed temp by its owned handle, never a reused name.
     if let Err(e) = flushed(&mut made, bytes) {
-        drop(made);
-        let _ = fs::remove_file(&temp);
+        discard_temp(&made);
         return Err(format!("Couldn't write {temp_file}, so {file} is as it was: {e}"));
     }
     // A file held by a program that doesn't let it be deleted is waited for, up to `WAIT`: an antivirus's look at the last save holds it
     let until = Instant::now() + WAIT;
     let replaced = loop {
         match replace(&made, path) {
-            Err(e) if is(&e, &[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED]) && Instant::now() < until => {
+            Err(e) if is(&e, &[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING]) && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5))
             }
             replaced => break replaced,
         }
     };
     if let Err(refused) = replaced {
-        if !allow_in_place {
-            drop(made);
-            let _ = fs::remove_file(&temp);
+        if !allow_in_place || temp != usual {
+            discard_temp(&made);
             return Err(format!("Couldn't replace {file}: {refused}"));
         }
         log::warn!("Couldn't replace {file} with {temp_file} ({refused}): writing it in place");
-        // Held while the file is written: another save waits for this one
         in_place().map_err(|e| format!("Couldn't replace {file} ({refused}) or write it in place ({e}): this save is in {temp_file}"))?;
-        drop(made);
-        let _ = fs::remove_file(&temp);
+        discard_temp(&made);
         return Ok(Written::InPlace);
     }
     Ok(Written::Replaced)
@@ -385,6 +408,41 @@ mod tests {
         fs::write(&temp, b"half of a save, from before a crash").unwrap();
         assert_eq!(write(&path, b"third"), Ok(Written::Replaced), "past the stale temp");
         assert_eq!((fs::read(&path).unwrap(), temp.exists()), (b"third".to_vec(), false));
+    }
+
+    #[test]
+    fn a_held_temp_uses_a_private_replacement_and_leaves_collisions_alone() {
+        use std::cell::OnceCell;
+        let dir = TempDir::new("atomic-held-temp");
+        let path = PathBuf::from(dir.file("window.json"));
+        let usual = temp_of(&path);
+        fs::write(&path, b"previous").unwrap();
+        let mut first = make_temp(&usual).unwrap();
+        first.write_all(b"first writer").unwrap();
+        let collision = OnceCell::new();
+        let competing_open = |at: &Path, new: bool| {
+            assert!(new, "an active writer must not cause an in-place write");
+            if at != usual && collision.set(at.to_owned()).is_ok() {
+                fs::write(at, b"an unrelated file")?;
+            }
+            open(at, new)
+        };
+        assert_eq!(write_by(&path, b"another complete save", competing_open, true), Ok(Written::Replaced));
+        assert_eq!(fs::read(&path).unwrap(), b"another complete save");
+        assert_eq!(fs::read(collision.get().unwrap()).unwrap(), b"an unrelated file");
+        assert_eq!(fs::read(&usual).unwrap(), b"first writer");
+        let refused = |at: &Path, new: bool| {
+            assert!(new);
+            if at == usual { make_temp(at) } else { Err(io::Error::other("private file creation refused")) }
+        };
+        assert!(write_by(&path, b"lost", refused, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"another complete save");
+        // The first writer can still commit with its original handle after the second has published a complete file.
+        first.sync_all().unwrap();
+        replace(&first, &path).unwrap();
+        drop(first);
+        assert_eq!(fs::read(&path).unwrap(), b"first writer");
+        assert!(!usual.exists());
     }
 
     /// A temp that can't be made, the save writes the file in place, flushed; when it can't be written in place either, the error names
