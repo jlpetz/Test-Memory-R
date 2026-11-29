@@ -57,6 +57,8 @@ pub(crate) enum Message {
     Feed(Box<Batch>),
     DemoTick(u64),
     DemoSpeed(String),
+    DemoNotifications(bool),
+    DemoSoundsPlayed,
     ExitDemo,
     ToggleConfig,
     Preset(&'static str, String),
@@ -810,6 +812,8 @@ impl Component for Window {
                 }
             }
             Message::DemoTick(generation) => self.advance_demo(generation, context),
+            Message::DemoNotifications(enabled) => self.set_demo_notifications(enabled, context),
+            Message::DemoSoundsPlayed => {}
             Message::DemoSpeed(speed) => {
                 if let Some(demo) = &mut self.demo {
                     demo.change_speed(&speed);
@@ -1363,11 +1367,15 @@ impl Window {
             .automation_name(self.tr(P::MenuButton))
             .content("☰")
             .menu(Menu::new(menu, context.callback(Message::Menu)));
-        Grid::new()
-            .grid_row(row)
+        let bar = Grid::new()
             .column_spacing(8.0)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
-            .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more))
+            .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more));
+        let mut rows = vec![(0_u64, bar)];
+        if let Some(notice) = self.demo.as_ref().and_then(|demo| demo.latest_notice(self.language)) {
+            rows.push((1, TextBlock::new().text(notice).font_weight(FontWeight::SEMI_BOLD).into()));
+        }
+        StackPanel::new().grid_row(row).spacing(4.).keyed_children(rows)
     }
 
     /// The run button (TODO 109): Start, then Stop in the error colour, Stopping… while the step ends, Finishing… while the session saves

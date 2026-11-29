@@ -145,7 +145,7 @@ impl Status {
         }
     }
 
-    fn of(status: RunStatus) -> Self {
+    pub(crate) fn of(status: RunStatus) -> Self {
         match status {
             RunStatus::Passed => Status::Passed,
             RunStatus::Failed => Status::Failed,

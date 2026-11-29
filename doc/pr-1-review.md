@@ -18,10 +18,10 @@ the Run setup and Demo adaptations through `923f21d`, and the final menu and Abo
 
 ## Deferred work
 
-All six commits have been reviewed. Two contributor features remain for implementation review.
+All six commits have been reviewed. Two contributor features have follow-up work.
 
 1. [TODO 122](todo/122-timings-and-temperatures.md) covers temperatures, memory timings, recording and comparison, and the decision on companion tools.
-2. [TODO 130](todo/130-on-end-command.md) covers optional first-error and completion sounds.
+2. [TODO 130](todo/130-on-end-command.md) records the sound review, the Demo preview and the proposed GUI and CLI notifications.
 
 ## Commit 1 checklist
 
@@ -41,12 +41,12 @@ All six commits have been reviewed. Two contributor features remain for implemen
 | 10 | Parameter presets | Collapsible Run setup edits the same command line as manual input. |
 | 11 | Warning and available RAM | CPU and available RAM are visible before and during a run. The save-your-work reminder stays in the docs. |
 | 12 | Failing-bit display | All 64 positions fit beside Errors. Brightness shows repeat failures. Clicking reveals exact counts and rescan directions. |
-| 13 | Optional first-error and completion sounds | Deferred to [TODO 130](todo/130-on-end-command.md). Review the contributor's sound code before implementing the feature. |
+| 13 | Optional first-error and completion sounds | Reviewed for [TODO 130](todo/130-on-end-command.md). Reuse the opt-in Windows sounds. Real runs need a first-error latch and the shared end verdict for the GUI and CLI. |
 | 14 | Read-only timings and temperatures | Deferred to [TODO 122](todo/122-timings-and-temperatures.md). Start with the contributor's reader, then follow its later revisions. |
 
 ### Pending review
 
-None for commit 1. Items 13 and 14 return to their respective TODOs for implementation review.
+None for the commit 1 checklist. Item 14's implementation review is tracked in TODO 122.
 
 ## Commit 6 checklist
 

@@ -168,10 +168,13 @@ The Memory report's 4 KB column says which kind a run took.
   The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
-- **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. Three steps
-  replay in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds. The chart, step
-  reports, errors, log and final summary use simulated observations. **Exit demo** restores your
-  previous run or setup. A demo allocates no test memory and creates no run log or results file.
+- **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The three
+  steps replay quietly in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds.
+  Turn on **Demo notifications** to replay the same run with a Windows sound and a visible notice
+  at its first error and again when it finishes **Failed**. All six sample errors still appear
+  with notifications off. Changing this control affects only the demo. **Exit demo** restores
+  your previous run or setup. The demo uses simulated observations, allocates no test memory and
+  creates no run log or results file.
 - **Read the header** to see this PC's CPU busy percentage and currently available physical RAM,
   as a percentage of total physical RAM and in GiB. They refresh about every three seconds, including
   before Start and during a demo. Click the gauges to cycle between gauges and text, text only,

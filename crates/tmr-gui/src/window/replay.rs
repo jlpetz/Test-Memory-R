@@ -1,4 +1,7 @@
+use tmr::frontend::RunStatus;
 use tmr::frontend::demo::Replay;
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, MB_ICONEXCLAMATION, MB_ICONHAND};
 
 use super::*;
 
@@ -6,8 +9,42 @@ const SPEEDS: [(&str, u8); 3] = [("1× · 60 seconds", 1), ("2× · 30 seconds",
 
 pub(super) struct Demo {
     pub(super) saved: Box<Model>,
-    replay: Replay,
     speed: u8,
+    preview: Preview,
+    /// At most two sound tasks per replay. Switching to quiet or exiting cancels any playback still queued.
+    sounds: Vec<ComponentTask>,
+}
+
+#[derive(Default)]
+struct Preview {
+    replay: Replay,
+    notifications: bool,
+    latest: Option<Notice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notice {
+    FirstError,
+    End(RunStatus),
+}
+
+impl Notice {
+    fn text(self, language: Language) -> String {
+        match self {
+            Self::FirstError => language.text(P::DemoFirstErrorNotification).to_owned(),
+            Self::End(status) => format!("{} · {}", language.text(P::DemoEndNotification), language.text(Status::of(status).phrase())),
+        }
+    }
+
+    fn sound(self) {
+        let sound = match self {
+            Self::FirstError | Self::End(RunStatus::Failed) => MB_ICONHAND,
+            Self::End(RunStatus::Passed) => MB_ICONASTERISK,
+            Self::End(RunStatus::Interrupted | RunStatus::NotRun) => MB_ICONEXCLAMATION,
+        };
+        // SAFETY: MessageBeep takes only a Windows system sound identifier.
+        let _ = unsafe { MessageBeep(sound) };
+    }
 }
 
 impl Demo {
@@ -15,6 +52,10 @@ impl Demo {
         if let Some((_, speed)) = SPEEDS.iter().find(|(label, _)| *label == choice) {
             self.speed = *speed;
         }
+    }
+
+    pub(super) fn latest_notice(&self, language: Language) -> Option<String> {
+        self.preview.latest.map(|notice| notice.text(language))
     }
 }
 
@@ -24,14 +65,27 @@ impl Window {
     }
 
     pub(super) fn start_demo(&mut self, context: &ComponentContext<Self>) {
+        let notifications = self.demo.as_ref().is_some_and(|demo| demo.preview.notifications);
+        self.replay_demo(notifications, context);
+    }
+
+    pub(super) fn set_demo_notifications(&mut self, enabled: bool, context: &ComponentContext<Self>) {
+        if self.demo.as_ref().is_some_and(|demo| demo.preview.notifications != enabled) {
+            self.replay_demo(enabled, context);
+        }
+    }
+
+    fn replay_demo(&mut self, notifications: bool, context: &ComponentContext<Self>) {
         self.start_after_recovery_check = false;
+        let speed = self.demo.as_ref().map_or(2, |demo| demo.speed);
         self.exit_demo();
         let saved = std::mem::replace(&mut self.model, Model::new(&[]));
         self.model.start();
         for event in Replay::opening() {
             demo_event(&mut self.model, event);
         }
-        self.demo = Some(Demo { saved: Box::new(saved), replay: Replay::default(), speed: 2 });
+        let preview = Preview { notifications, ..Default::default() };
+        self.demo = Some(Demo { saved: Box::new(saved), speed, preview, sounds: Vec::new() });
         self.tab = Tab::Run;
         self.demo_generation += 1;
         self.advance_demo(self.demo_generation, context);
@@ -39,6 +93,9 @@ impl Window {
 
     pub(super) fn exit_demo(&mut self) {
         if let Some(demo) = self.demo.take() {
+            for sound in demo.sounds {
+                sound.cancel();
+            }
             self.model = *demo.saved;
         }
     }
@@ -48,23 +105,42 @@ impl Window {
             return;
         }
         let Some(demo) = &mut self.demo else { return };
+        let mut notices = Vec::new();
         for _ in 0..demo.speed {
-            if !advance_frame(&mut demo.replay, &mut self.model) {
-                return;
+            if !demo.preview.advance_frame(&mut self.model, &mut notices) {
+                break;
             }
         }
-        context.spawn_background(move |_| {
-            std::thread::sleep(TICK);
-            Message::DemoTick(generation)
-        });
+        if !notices.is_empty() {
+            self.model.log.extend(notices.iter().map(|notice| notice.text(self.language)));
+            demo.sounds.push(context.spawn_background(move |task| {
+                for notice in notices {
+                    if !task.is_cancelled() {
+                        notice.sound();
+                    }
+                }
+                Message::DemoSoundsPlayed
+            }));
+        }
+        if self.model.status == Status::Running {
+            context.spawn_background(move |_| {
+                std::thread::sleep(TICK);
+                Message::DemoTick(generation)
+            });
+        }
     }
 
     pub(super) fn demo_controls(&self, context: &ViewContext<Self>) -> View {
-        let speed = self.demo.as_ref().map_or(2, |demo| demo.speed);
+        let demo = self.demo.as_ref().expect("controls are shown in the demo");
         let items = SPEEDS.iter().enumerate().map(|(i, (label, _))| MenuItem::item(i, *label));
-        Button::new()
-            .content(format!("{} · {speed}× ▾", self.tr(P::DemoSpeed)))
-            .menu(Menu::new(items, context.callback(Message::DemoSpeed)))
+        let speed = Button::new()
+            .content(format!("{} · {}× ▾", self.tr(P::DemoSpeed), demo.speed))
+            .menu(Menu::new(items, context.callback(Message::DemoSpeed)));
+        let notifications = switch_row(
+            self.tr(P::DemoNotifications),
+            ToggleSwitch::new().is_on(demo.preview.notifications).on_toggled(context.callback(Message::DemoNotifications)),
+        );
+        StackPanel::new().orientation(Orientation::Horizontal).spacing(10.).children((speed, notifications))
     }
 }
 
@@ -74,16 +150,35 @@ fn demo_event(model: &mut Model, event: Event) {
     model.apply(event);
 }
 
-fn advance_frame(replay: &mut Replay, model: &mut Model) -> bool {
-    let Some(frame) = replay.advance() else { return false };
-    if let Some(text) = frame.observation {
-        model.logged(vec![LogLine { text, alarm: true }], 0);
+impl Preview {
+    fn advance_frame(&mut self, model: &mut Model, notices: &mut Vec<Notice>) -> bool {
+        let Some(frame) = self.replay.advance() else { return false };
+        let mut errors = frame.snapshot.errors().total();
+        if let Some(text) = frame.observation {
+            model.logged(vec![LogLine { text, alarm: true }], 0);
+        }
+        model.tick(Some(frame.snapshot), Vec::new());
+        let mut verdict = None;
+        for run in frame.events {
+            if let Run::SuiteEnded { status, errors: final_errors, .. } = &run {
+                errors = errors.max(final_errors.total());
+                verdict = Some(*status);
+            }
+            demo_event(model, Event::Run(run));
+        }
+        if self.notifications {
+            if errors > 0 && self.latest.is_none() {
+                notices.push(Notice::FirstError);
+                self.latest = Some(Notice::FirstError);
+            }
+            if let Some(status) = verdict {
+                let notice = Notice::End(status);
+                notices.push(notice);
+                self.latest = Some(notice);
+            }
+        }
+        true
     }
-    model.tick(Some(frame.snapshot), Vec::new());
-    for run in frame.events {
-        demo_event(model, Event::Run(run));
-    }
-    true
 }
 
 #[cfg(test)]
@@ -96,14 +191,16 @@ mod tests {
         for event in Replay::opening() {
             demo_event(&mut model, event);
         }
-        let mut replay = Replay::default();
+        let mut preview = Preview::default();
+        let mut notices = Vec::new();
         for _ in 0..79 {
-            assert!(advance_frame(&mut replay, &mut model));
+            assert!(preview.advance_frame(&mut model, &mut notices));
         }
         assert!(model.errors.total() >= 4 && model.failing_bits.is_empty());
-        assert!(advance_frame(&mut replay, &mut model)); // The second step publishes the first bit report.
+        assert!(preview.advance_frame(&mut model, &mut notices));
         assert_eq!(model.failing_bits.brief(), " (bits 31, 47)");
-        assert_eq!(std::iter::from_fn(|| advance_frame(&mut replay, &mut model).then_some(())).count(), 40);
+        assert_eq!(std::iter::from_fn(|| preview.advance_frame(&mut model, &mut notices).then_some(())).count(), 40);
+        assert!(notices.is_empty());
         assert_eq!(model.status, Status::Failed);
         assert_eq!(model.runtime.as_secs(), 60);
         assert_eq!(model.rows.len(), 3);
@@ -113,5 +210,24 @@ mod tests {
         let counts: Vec<_> = model.failing_bits.entries().iter().map(|b| (b.bit, b.checks, b.words_0to1)).collect();
         assert_eq!(counts, [(31, 4, 4), (47, 1, 1), (63, 1, 1)]);
         assert_eq!(model.series.marks().count(), 6);
+    }
+
+    #[test]
+    fn replay_notifies_once_for_the_first_of_six_errors_then_for_the_verdict_only_when_enabled() {
+        let mut preview = Preview { notifications: true, ..Default::default() };
+        let mut model = Model::new(&[]);
+        let mut notices = Vec::new();
+        for frame in 1..=120 {
+            assert!(preview.advance_frame(&mut model, &mut notices));
+            match frame {
+                48 => assert_eq!(notices, [Notice::FirstError]),
+                120 => assert_eq!(notices, [Notice::End(RunStatus::Failed)]),
+                _ => assert!(notices.is_empty()),
+            }
+            notices.clear();
+        }
+        assert_eq!(model.status, Status::Failed);
+        assert_eq!(preview.latest, Some(Notice::End(RunStatus::Failed)));
+        assert!(!preview.advance_frame(&mut model, &mut notices) && notices.is_empty());
     }
 }
