@@ -117,6 +117,7 @@ DemoSpeed = デモ速度
 DemoNotifications = デモの通知
 DemoFirstErrorNotification = 最初のエラーの通知
 DemoEndNotification = 実行終了の通知
+DemoSoundFailed = Windows で通知音を再生できませんでした。サウンド設定のサウンド構成と、音量ミキサーの出力デバイスを確認してください。
 Simulated = 模擬実行
 AdminTitle = 管理者として実行しますか？
 CliArgs = コマンドライン引数

@@ -117,6 +117,7 @@ DemoSpeed = Demo speed
 DemoNotifications = Demo notifications
 DemoFirstErrorNotification = First-error notification
 DemoEndNotification = End-of-run notification
+DemoSoundFailed = Windows couldn’t play the notification sound. Check the sound scheme and the output device in Volume mixer.
 Simulated = Simulated run
 AdminTitle = Run as Administrator?
 CliArgs = Command-line parameters

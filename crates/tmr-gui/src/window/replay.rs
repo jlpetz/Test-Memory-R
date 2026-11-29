@@ -1,7 +1,7 @@
 use tmr::frontend::RunStatus;
 use tmr::frontend::demo::Replay;
-use windows::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, MB_ICONEXCLAMATION, MB_ICONHAND};
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_NODEFAULT, SND_SYNC};
+use windows::core::w;
 
 use super::*;
 
@@ -36,14 +36,15 @@ impl Notice {
         }
     }
 
-    fn sound(self) {
-        let sound = match self {
-            Self::FirstError | Self::End(RunStatus::Failed) => MB_ICONHAND,
-            Self::End(RunStatus::Passed) => MB_ICONASTERISK,
-            Self::End(RunStatus::Interrupted | RunStatus::NotRun) => MB_ICONEXCLAMATION,
+    fn play_sound(self) -> bool {
+        let alias = match self {
+            Self::FirstError | Self::End(RunStatus::Failed) => w!("SystemHand"),
+            Self::End(RunStatus::Passed) => w!("SystemAsterisk"),
+            Self::End(RunStatus::Interrupted | RunStatus::NotRun) => w!("SystemExclamation"),
         };
-        // SAFETY: MessageBeep takes only a Windows system sound identifier.
-        let _ = unsafe { MessageBeep(sound) };
+        // Play the configured chime in TMR's audio session so it follows Remote Audio over RDP. Only the background task waits.
+        // SAFETY: each alias is a static, nul-terminated UTF-16 string. SND_ALIAS takes no module handle.
+        unsafe { PlaySoundW(alias, None, SND_ALIAS | SND_SYNC | SND_NODEFAULT).as_bool() }
     }
 }
 
@@ -114,12 +115,14 @@ impl Window {
         if !notices.is_empty() {
             self.model.log.extend(notices.iter().map(|notice| notice.text(self.language)));
             demo.sounds.push(context.spawn_background(move |task| {
+                let mut failed = false;
                 for notice in notices {
-                    if !task.is_cancelled() {
-                        notice.sound();
+                    if task.is_cancelled() {
+                        break;
                     }
+                    failed |= !notice.play_sound();
                 }
-                Message::DemoSoundsPlayed
+                Message::DemoSoundsFinished { generation, failed }
             }));
         }
         if self.model.status == Status::Running {

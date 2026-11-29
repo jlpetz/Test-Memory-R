@@ -58,7 +58,10 @@ pub(crate) enum Message {
     DemoTick(u64),
     DemoSpeed(String),
     DemoNotifications(bool),
-    DemoSoundsPlayed,
+    DemoSoundsFinished {
+        generation: u64,
+        failed: bool,
+    },
     ExitDemo,
     ToggleConfig,
     Preset(&'static str, String),
@@ -813,7 +816,11 @@ impl Component for Window {
             }
             Message::DemoTick(generation) => self.advance_demo(generation, context),
             Message::DemoNotifications(enabled) => self.set_demo_notifications(enabled, context),
-            Message::DemoSoundsPlayed => {}
+            Message::DemoSoundsFinished { generation, failed } => {
+                if failed && self.demo.is_some() && self.demo_generation == generation {
+                    self.model.log.extend([self.language.text(P::DemoSoundFailed).to_owned()]);
+                }
+            }
             Message::DemoSpeed(speed) => {
                 if let Some(demo) = &mut self.demo {
                     demo.change_speed(&speed);

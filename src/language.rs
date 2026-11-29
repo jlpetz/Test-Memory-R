@@ -161,6 +161,7 @@ phrases! {
     DemoNotifications,
     DemoFirstErrorNotification,
     DemoEndNotification,
+    DemoSoundFailed,
     Simulated,
     AdminTitle,
     CliArgs,

@@ -12,6 +12,12 @@ sounds and the idea of one alert on the transition. The GUI badge can receive it
 check runs. A zero-count stop sounds like a pass, and calibration takes the same completion path. The CLI and external commands
 have no part in this implementation. [Contributor's sound patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295)
 
+The first demo used the same `MessageBeep` call. On Server 2025 over Remote Desktop the owner saw the notice and heard silence,
+even with the Critical Stop WAV assigned and Remote Audio selected and unmuted. Microsoft documents that `MessageBeep` does
+not redirect to the client. The demo now plays the same sound-scheme alias with `PlaySoundW` in TMR's audio session and
+logs a playback failure. Use the same path for real runs. [MessageBeep](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebeep)
+and [PlaySound](https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)).
+
 ## First implementation for real runs
 
 - Give GUI and CLI the same two events, `first_error` and `end`. Independently enable a system sound or a command for either.

@@ -117,6 +117,7 @@ DemoSpeed = 演示速度
 DemoNotifications = 演示通知
 DemoFirstErrorNotification = 首次错误通知
 DemoEndNotification = 运行结束通知
+DemoSoundFailed = Windows 无法播放通知声音。请检查声音方案和音量混合器中的输出设备。
 Simulated = 模拟运行
 AdminTitle = 以管理员身份运行？
 CliArgs = 命令行参数

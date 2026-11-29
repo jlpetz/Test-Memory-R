@@ -117,6 +117,7 @@ DemoSpeed = Velocidad de demo
 DemoNotifications = Notificaciones de la demo
 DemoFirstErrorNotification = Aviso del primer error
 DemoEndNotification = Aviso de fin de ejecución
+DemoSoundFailed = Windows no pudo reproducir el sonido de notificación. Comprueba la combinación de sonidos y el dispositivo de salida en el mezclador de volumen.
 Simulated = Ejecución simulada
 AdminTitle = ¿Ejecutar como administrador?
 CliArgs = Parámetros de la línea de comandos

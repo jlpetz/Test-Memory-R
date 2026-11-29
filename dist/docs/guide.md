@@ -171,7 +171,8 @@ The Memory report's 4 KB column says which kind a run took.
 - **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The three
   steps replay quietly in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds.
   Turn on **Demo notifications** to replay the same run with a Windows sound and a visible notice
-  at its first error and again when it finishes **Failed**. All six sample errors still appear
+  at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
+  Volume mixer, including Remote Audio in a redirected desktop session. All six sample errors still appear
   with notifications off. Changing this control affects only the demo. **Exit demo** restores
   your previous run or setup. The demo uses simulated observations, allocates no test memory and
   creates no run log or results file.
