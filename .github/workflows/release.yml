@@ -36,12 +36,15 @@ jobs:
     - name: Check the build tools
       run: python -B -m unittest discover -s tools -p test_build_tools.py
 
-    # A tag that isn't the workspace's version would ship a tmr.exe that names another (TODO 104)
-    - name: 🏷️ Check the tag is the version
+    # A tag that isn't the workspace's version would ship a tmr.exe that names another (TODO 104). Its release notes, written with
+    # the version bump (dist/release-notes/README.md), are the release's text: without them the release stops here, before the build
+    - name: 🏷️ Check the tag is the version, with its release notes
       shell: pwsh
       run: |
         $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'test-memory-r').version
         if ("v$version" -ne "${{ github.ref_name }}") { throw "The tag ${{ github.ref_name }} isn't the workspace's version, v$version" }
+        $notes = "dist/release-notes/$version.md"
+        if (-not (Test-Path -LiteralPath $notes) -or -not (Get-Content -LiteralPath $notes -Raw).Trim()) { throw "No release notes for $version in $notes (dist/release-notes/README.md)" }
         "VERSION=$version" >> $env:GITHUB_ENV
 
     - name: ⚙️ Install cargo-nextest and cargo-about
@@ -131,6 +134,10 @@ jobs:
         # An upload that half-failed is deleted by hand before a re-run.
         overwrite_files: false
         prerelease: ${{ contains(github.ref_name, '-') }}
+        # Titled as every release is (0.1.0 and 0.1.2 took the tag's name, untitled), its text the version's notes, GitHub's
+        # generated "Full Changelog" link after them (the repo has no pull requests, so that is all it generates)
+        name: TMR ${{ env.VERSION }}
+        body_path: dist/release-notes/${{ env.VERSION }}.md
         generate_release_notes: true
         files: |
           target/installer/tmr-${{ env.VERSION }}-setup.exe

@@ -107,7 +107,20 @@ closed one: resubmit by hand, `--skip-pr-check`).
   geometry; nightly 2026-11-19 and a `cargo update`). Local `ci_local.py --release` and GitHub's CI green first; release.yml run
   44693902052: build green, winget's notice (no token), crates-io skipped. The six assets' SHA-256s check against SHA256SUMS.txt;
   tmr.build.json names 66a34db with a clean checkout. Left for the owner: the installer tried on a desktop, the crates by hand,
-  winget after 0.1.1's PR.
+  winget after 0.1.1's PR. Its release page had only GitHub's changelog link, titled with the tag: titled "TMR 0.1.2" and given its
+  notes by hand on 2026-11-29, as 0.1.1's had been (0.1.0 left as it is, the owner).
+
+## Each release, in order (from 0.1.3; the owner, 2026-11-29)
+
+1. **The version bump and the release notes, one commit:** `[workspace.package] version` and the three `=` pins in
+   `[workspace.dependencies]`, `TMR_BLESS=1 cargo test --workspace` for the goldens' version lines, and
+   `dist/release-notes/<version>.md`, the release page's text (what goes in it: `dist/release-notes/README.md`). The build-tool check
+   (`ci_local.py --quick` and every CI run) fails while the version has no notes, so a bump without them is caught at the bump.
+2. `python tools/ci_local.py --release`, push, GitHub's CI green.
+3. The owner's hand checks for the release (TODO 104's entry lists the current ones).
+4. Tag `v<version>`. release.yml refuses a tag that isn't the version, or has no notes, before it builds; it titles the release
+   "TMR <version>" and publishes the notes with GitHub's "Full Changelog" link after them.
+5. After it: crates.io and winget as in the 0.1.1 list above.
 
 ## Why
 
@@ -200,16 +213,22 @@ the crates exist.
 
 ## The release (stage 4)
 
-`release.yml`, on a `v*.*.*` tag: refuses a tag that isn't the workspace's version, runs CI's clippy
+`release.yml`, on a `v*.*.*` tag: refuses a tag that isn't the workspace's version or has no
+`dist/release-notes/<version>.md` (from 2026-11-29), runs CI's clippy
 and tests (CI doesn't run on tags), builds with `--locked`, stages the installer's files (`tmr.exe`;
 `docs\`: `dist/docs/guide.md`, the licences, `THIRD-PARTY-NOTICES.html` from `cargo about` with
 `dist/about.toml` and `about.hbs`; `configs\`: `dist/configs/README.txt` and the two demo configs,
-which `tmr --create-demo-configs` writes with `TMR_HOME` on the stage), builds `dist/tmr.iss` with
+which `tools/demo_configs.py` has the release `tmr.exe` make in a throwaway home, in Program Files on
+the elevated runner, TODO 137; the installer puts them in `examples\`), builds `dist/tmr.iss` with
 Inno Setup 7.1 (a 64-bit setup, `SetupArchitecture=x64`, the owner 2026-10-26; the runners have only
 6.7, so the job takes 7.1.0's release, pinned by its SHA-256), and uploads the installer, `tmr.exe`,
 `tmr.pdb`, the notices and `SHA256SUMS.txt`. A tag with a `-` is a pre-release. For all users,
 `{app}\configs`, `results`, `logs` and a `{}` `tmr-cfg.json` (`dist/tmr-cfg.json`, which TMR reads
 as no settings) get `users-modify`; `{app}` and `tmr.exe` keep Program Files' ACL.
+
+Since TODO 137 (2026-11-24) the two paragraphs below are history: the installer gives the four folders `users-modify` only when
+it makes them for all users, installs no settings files and moves none (the first normal run copies old ones in), and the demo
+configs go to `examples\`; TMR run as administrator keeps its files in a home of its own (`doc/todo/137-elevated-runs.md`).
 
 Since 2026-11-23 (the owner): `tmr-cfg.json` and `window.json` are in `{app}\settings\`, made
 `users-modify` as `logs\` is, so a user's TMR can make a save's temp beside them and every save is

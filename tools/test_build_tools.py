@@ -109,6 +109,22 @@ class BuildToolsTests(unittest.TestCase):
         self.assertEqual(ordinary.parent, Path(tempfile.gettempdir()))
         self.assertNotEqual(admin.name, demo_configs.throwaway_home(True).name)
 
+    def test_the_workspace_version_has_its_release_notes(self):
+        # Written with the version bump, before the tag (dist/release-notes/README.md): this fails at the bump, in every quick check,
+        # not at the release. release.yml publishes the file as the release's text, titled "TMR <version>", GitHub's changelog link
+        # after it, so the file has none of its own.
+        import tomllib
+        cargo = tomllib.loads((build_release.ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        version = cargo["workspace"]["package"]["version"]
+        notes = build_release.ROOT / "dist" / "release-notes" / f"{version}.md"
+        self.assertTrue(notes.is_file(), f"{version} has no release notes: write {notes.relative_to(build_release.ROOT)}")
+        text = notes.read_text(encoding="utf-8")
+        self.assertTrue(text.strip(), f"{notes.name} is empty")
+        self.assertNotIn("Full Changelog", text, "release.yml adds GitHub's changelog link after the notes")
+        release = ci_local.WORKFLOWS[True].read_text(encoding="utf-8")
+        self.assertIn("name: TMR ${{ env.VERSION }}", release)
+        self.assertIn("body_path: dist/release-notes/${{ env.VERSION }}.md", release)
+
     def export_github_environment(self, selected):
         """Run the actual PowerShell exporter, with ordinary temporary files in place of GitHub's command files."""
         source = self.root / "environment.json"
