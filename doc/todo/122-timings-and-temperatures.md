@@ -16,6 +16,19 @@ decisions). Tools that ship a signed driver read it already; TMR takes it from t
 - **HWiNFO out**: its free version's shared memory is time-limited (12 hours, re-enabled by hand, as remembered; not verified, its site
   refuses automated reads), which an unattended soak can't have. HWMonitor has no interface known to us.
 
+## Post-run analysis to evaluate with the temperature work
+
+Use the whole-run `.live.jsonl` and matching error timestamps to report peak and percentile temperatures per sensor and to show
+the readings around each error. Identify sensors individually on the host, including systems with many DIMMs or cores. Compare
+actual reading times, carry missing readings and sequence gaps through the analysis, and keep repeated observations of a stale
+sensor value from biasing its percentiles.
+
+Compare a separate DuckDB SQL tool that reads JSONL directly with a Rust DataFrame implementation using Polars.
+Use the same long recording for both and measure peak memory, query time and distribution size. Include a simple streaming Rust
+reader as a baseline for peak and threshold queries. Choose the tool when sensor data and representative recordings are available.
+The test executable and its recorder need no analytics dependency. [DuckDB JSON reader](https://duckdb.org/docs/stable/data/json/loading_json)
+and [Polars user guide](https://docs.pola.rs/).
+
 ## The sources, as read in their code (2026-11-06)
 
 ### ZenTimings (irusanov/ZenTimings, GPL-3.0; v142.713 of 2026-10-06, the owner's 142.714+9e482d3)

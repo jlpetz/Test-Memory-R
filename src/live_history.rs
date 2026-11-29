@@ -1,8 +1,8 @@
-//! Two bounded JSONL segments per recorded suite. The sampler owns both cursors. A separate worker only requests disk syncs.
+//! Append-only flight recording. The writer owns the file. Neither the ticker nor a test worker waits on it.
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -14,59 +14,22 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLA
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
 const PERIOD: Duration = Duration::from_secs(2);
-const MAX_LINE: usize = 2048;
-const MAX_KIB: u16 = 1024;
+const FORMAT: &str = "tmr.live";
+const VERSION: u32 = 1;
+const READ_BLOCK: usize = 8192;
+// A malformed or interrupted line must never make the recovery window allocate the size of the recording.
+const MAX_RECORD: usize = 64 * 1024;
 
-/// Per file, including each line's newline. A filled segment holds at least 50 maximum-sized samples.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Size(u16);
-
-impl Default for Size {
-    fn default() -> Self {
-        Self(128)
-    }
+pub fn saved_enabled() -> bool {
+    crate::home::existing_window_settings().and_then(|v| v.get("live_history")?.as_bool()).unwrap_or(true)
 }
 
-impl Size {
-    pub const MIN: u16 = (50 * MAX_LINE / 1024) as u16;
-    pub const MAX: u16 = MAX_KIB;
-
-    pub fn new(kib: u64) -> Option<Self> {
-        (u64::from(Self::MIN)..=u64::from(Self::MAX)).contains(&kib).then_some(Self(kib as u16))
-    }
-
-    pub fn kib(self) -> u16 {
-        self.0
-    }
-
-    /// Like --language, this is a per-run override. Leave the executable and all other arguments intact.
-    pub fn take(args: &mut Vec<String>) -> Result<Option<Self>, String> {
-        let mut selected = None;
-        let mut i = 1;
-        while i < args.len() {
-            let (value, count) = if args[i] == "--live-size" {
-                (args.get(i + 1).map(String::as_str).unwrap_or_default(), 2)
-            } else if let Some(value) = args[i].strip_prefix("--live-size=") {
-                (value, 1)
-            } else {
-                i += 1;
-                continue;
-            };
-            selected = Some(value.parse().ok().and_then(Self::new).ok_or_else(|| {
-                format!("--live-size needs a whole number from {} to {} KiB per file (for example --live-size=128).", Self::MIN, Self::MAX)
-            })?);
-            args.drain(i..i + count);
-        }
-        Ok(selected)
-    }
-}
-
-/// Shared application defaults for the CLI and GUI, including settings written before live history existed.
-pub fn saved_preferences() -> (bool, Size) {
-    let saved = crate::home::existing_window_settings();
-    let enabled = saved.as_ref().and_then(|v| v.get("live_history")?.as_bool()).unwrap_or(true);
-    let size = saved.as_ref().and_then(|v| Size::new(v.get("live_size_kib")?.as_u64()?)).unwrap_or_default();
-    (enabled, size)
+#[derive(Serialize, Deserialize)]
+struct Header {
+    format: String,
+    version: u32,
+    run_id: String,
+    sample_period_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -155,43 +118,28 @@ impl Sample {
     }
 }
 
-fn paths(log: &Path) -> [PathBuf; 2] {
-    ["live-a.jsonl", "live-b.jsonl"].map(|ext| log.with_extension(ext))
+/// Always create a fresh file, including when two runs ask for the same name. Each write hands a complete line to Windows.
+struct Recording {
+    file: File,
+    line: Vec<u8>,
 }
 
-struct Segments {
-    files: [Arc<File>; 2],
-    active: usize,
-    used: usize,
-    cap: usize,
-}
-
-impl Segments {
-    fn open(log: &Path, cap: usize) -> io::Result<Self> {
-        let [a, b] = paths(log);
-        // Same ownership rule as the run log: never truncate a pre-existing path. Reuse only our own open handles.
-        let open = |path| OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(path).map(Arc::new);
-        Ok(Self { files: [open(a)?, open(b)?], active: 0, used: 0, cap })
+impl Recording {
+    fn create(log: &Path, id: &str) -> io::Result<Self> {
+        let file = OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(log.with_extension("live.jsonl"))?;
+        let mut out = Self { file, line: Vec::with_capacity(1024) };
+        out.write(&Header { format: FORMAT.into(), version: VERSION, run_id: id.into(), sample_period_ms: PERIOD.as_millis() as u64 })?;
+        Ok(out)
     }
 
-    fn append(&mut self, sample: &Sample, sync: &mpsc::SyncSender<Arc<File>>) -> io::Result<()> {
-        let mut line = serde_json::to_vec(sample)?;
-        line.push(b'\n');
-        if line.len() > MAX_LINE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "live sample exceeds its size bound"));
+    fn write(&mut self, record: &impl Serialize) -> io::Result<()> {
+        self.line.clear();
+        serde_json::to_writer(&mut self.line, record)?;
+        self.line.push(b'\n');
+        if self.line.len() > MAX_RECORD {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "live record exceeds its size bound"));
         }
-        if self.used + line.len() > self.cap {
-            // A slow or failed sync must never hold up rotation. The sync worker never changes file length or the shared cursor.
-            let _ = sync.try_send(Arc::clone(&self.files[self.active]));
-            self.active ^= 1;
-            let mut next = self.files[self.active].as_ref();
-            next.set_len(0)?;
-            next.seek(SeekFrom::Start(0))?;
-            self.used = 0;
-        }
-        self.files[self.active].as_ref().write_all(&line)?;
-        self.used += line.len();
-        Ok(())
+        self.file.write_all(&self.line)
     }
 }
 
@@ -200,23 +148,48 @@ pub(crate) struct Recorder {
     writer: thread::JoinHandle<()>,
 }
 
+/// Ordinary samples never wait for disk. A full queue leaves a gap in `seq`. The final sample may wait while the writer drains the queue.
+fn collect(
+    id: &str, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>, samples: mpsc::SyncSender<Sample>,
+) {
+    let system = crate::system_load::SystemMonitor::subscribe();
+    let mut seq = 0;
+    let mut stopping = false;
+    loop {
+        let next = Instant::now() + PERIOD;
+        if let Some(snapshot) = progress.snapshot() {
+            seq += 1;
+            let mut sample = Sample::capture(id, seq, &snapshot, system.latest());
+            if stopping || closed.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                sample.ended = true;
+                let _ = samples.send(sample);
+                return;
+            }
+            if matches!(samples.try_send(sample), Err(mpsc::TrySendError::Disconnected(_))) {
+                return;
+            }
+        }
+        if stopping {
+            return;
+        }
+        stopping = match stopped.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(()) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+    }
+}
+
 impl Recorder {
     pub(crate) fn start(
-        record: crate::results::Record, enabled: Option<bool>, size: Option<Size>, progress: &Arc<ProgressTracker>,
-        window_closed: Option<&'static AtomicBool>,
+        record: crate::results::Record, enabled: Option<bool>, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>,
     ) -> Option<Self> {
         let standalone = record == crate::results::Record::Off;
-        if enabled == Some(false) || (standalone && enabled != Some(true)) || (!standalone && !crate::logfile::is_open()) {
+        if (standalone && enabled != Some(true)) || (!standalone && !crate::logfile::is_open()) || !enabled.unwrap_or_else(saved_enabled) {
             return None;
         }
-        let (saved_on, saved_size) = saved_preferences();
-        if !enabled.unwrap_or(saved_on) {
-            return None;
-        }
-        let size = size.unwrap_or(saved_size);
         let progress = Arc::clone(progress);
         let id = crate::run_context::run_id();
-        // History-only suites have no transcript. Include the run ID so two starts in the same second have separate files.
         let log = if standalone {
             let source = if window_closed.is_some() { "gui" } else { "cli" };
             crate::home::logs().join(format!("{}.{id}.{source}.log", crate::run_context::run_file_stem()))
@@ -228,38 +201,21 @@ impl Recorder {
             if standalone {
                 crate::logfile::create_dir()?;
             }
-            let mut segments = Segments::open(&log, usize::from(size.kib()) * 1024)?;
-            let (sync, requests) = mpsc::sync_channel::<Arc<File>>(2);
-            thread::Builder::new().name("tmr-history-sync".into()).spawn(move || {
-                for file in requests {
-                    if let Err(e) = file.sync_data() {
-                        log::debug!("Live history rotation sync: {e}");
-                    }
-                }
-            })?;
-            let mut seq = 0;
-            let mut stopping = false;
-            let system = crate::system_load::SystemMonitor::subscribe();
-            loop {
-                let next = Instant::now() + PERIOD;
-                if let Some(s) = progress.snapshot() {
-                    seq += 1;
-                    let mut sample = Sample::capture(&id, seq, &s, system.latest());
-                    sample.ended = stopping || window_closed.is_some_and(|closed| closed.load(Ordering::Relaxed));
-                    segments.append(&sample, &sync)?;
+            let mut recording = Recording::create(&log, &id)?;
+            thread::scope(|scope| -> io::Result<()> {
+                let (samples, received) = mpsc::sync_channel(8);
+                thread::Builder::new().name("tmr-history-sampler".into()).spawn_scoped(scope, move || {
+                    collect(&id, &progress, window_closed, stopped, samples);
+                })?;
+                for sample in received {
+                    recording.write(&sample)?;
                     if sample.ended {
-                        return Ok(());
+                        recording.file.sync_all()?;
+                        break;
                     }
                 }
-                if stopping {
-                    return Ok(());
-                }
-                stopping = match stopped.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                    Ok(()) => true,
-                    Err(mpsc::RecvTimeoutError::Timeout) => false,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                };
-            }
+                Ok(())
+            })
         };
         match thread::Builder::new().name("tmr-live-history".into()).spawn(move || {
             if let Err(e) = write() {
@@ -276,37 +232,73 @@ impl Recorder {
 
     pub(crate) fn finish(self) {
         let _ = self.stop.send(());
-        let _ = self.writer.join();
+        if self.writer.join().is_err() {
+            log::warn!("Live history writer panicked");
+        }
     }
 }
 
-/// An interrupted window shows the newest complete matching sample across both files. A torn final line or an older-format log is fine.
-pub fn latest(log: &Path, id: &str) -> Option<Sample> {
-    let mut latest: Option<Sample> = None;
-    for path in paths(log) {
-        let Ok(file) = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path) else { continue };
-        let Ok(meta) = file.metadata() else { continue };
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || meta.len() > u64::from(MAX_KIB) * 1024 {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        if file.take(u64::from(MAX_KIB) * 1024).read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        for line in bytes.split_inclusive(|&c| c == b'\n').rev() {
-            if line.ends_with(b"\n")
-                && line.len() <= MAX_LINE
-                && let Ok(s) = serde_json::from_slice::<Sample>(line)
-                && s.run_id == id
-            {
-                if latest.as_ref().is_none_or(|previous| s.seq > previous.seq) {
-                    latest = Some(s);
+/// Read backwards with bounded memory. Bytes after the last newline may have been torn. Legacy A/B files can start with a sample.
+fn tail_sample(file: &mut File, id: &str) -> io::Result<Option<Sample>> {
+    let mut position = file.metadata()?.len();
+    let mut block = [0; READ_BLOCK];
+    let mut reversed = Vec::with_capacity(1024);
+    let mut complete = false;
+    while position > 0 {
+        let count = position.min(READ_BLOCK as u64) as usize;
+        position -= count as u64;
+        file.seek(SeekFrom::Start(position))?;
+        file.read_exact(&mut block[..count])?;
+        // The start of the file is also a record boundary.
+        for byte in block[..count].iter().rev().copied().chain((position == 0).then_some(b'\n')) {
+            if byte == b'\n' {
+                if complete {
+                    reversed.reverse();
+                    if let Ok(sample) = serde_json::from_slice::<Sample>(&reversed)
+                        && sample.run_id == id
+                    {
+                        return Ok(Some(sample));
+                    }
                 }
-                break;
+                reversed.clear();
+                complete = true;
+            } else if complete {
+                if reversed.len() >= MAX_RECORD {
+                    complete = false;
+                } else {
+                    reversed.push(byte);
+                }
             }
         }
     }
-    latest
+    Ok(None)
+}
+
+fn read_recording(path: &Path, id: &str, has_header: bool) -> Option<Sample> {
+    let mut file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return None;
+    }
+    if has_header {
+        let mut bytes = Vec::new();
+        BufReader::new((&file).take(MAX_RECORD as u64)).read_until(b'\n', &mut bytes).ok()?;
+        let header: Header = serde_json::from_slice(&bytes).ok()?;
+        if !bytes.ends_with(b"\n") || header.format != FORMAT || header.version != VERSION || header.run_id != id {
+            return None;
+        }
+    }
+    tail_sample(&mut file, id).ok().flatten()
+}
+
+/// The latest complete sample of this run, also readable from the two legacy rotating segments.
+pub fn latest(log: &Path, id: &str) -> Option<Sample> {
+    read_recording(&log.with_extension("live.jsonl"), id, true).or_else(|| {
+        ["live-a.jsonl", "live-b.jsonl"]
+            .into_iter()
+            .filter_map(|ext| read_recording(&log.with_extension(ext), id, false))
+            .max_by_key(|s| s.seq)
+    })
 }
 
 #[cfg(test)]
@@ -323,68 +315,60 @@ mod tests {
     }
 
     #[test]
-    fn size_flags_share_units_and_bounds() {
-        let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        let mut line = args("tmr --live-size 100 plan=quick --live-size=1024");
-        assert_eq!(Size::take(&mut line).unwrap().unwrap().kib(), 1024);
-        assert_eq!(line, args("tmr plan=quick"));
-        for bad in ["--live-size", "--live-size=", "--live-size=99", "--live-size 1025", "--live-size 1.5", "--live-size=hi"] {
-            assert!(Size::take(&mut args(&format!("tmr {bad}"))).is_err(), "{bad}");
+    fn a_stalled_writer_skips_ticks_and_gets_the_end_sample_when_it_resumes() {
+        let tracker = tracker("read test");
+        // Neither channel buffers. The stop rendezvous can succeed only after the sampler has tried publishing a tick.
+        let (stop, stopped) = mpsc::sync_channel(0);
+        let (samples, received) = mpsc::sync_channel(0);
+        let worker = thread::spawn(move || collect("run", &tracker, None, stopped, samples));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(mpsc::TrySendError::Full(())) = stop.try_send(()) {
+            assert!(Instant::now() < deadline, "sampling blocked on the writer");
+            thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(Size::default().kib(), 128);
+        let last = received.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(last.ended && last.seq >= 2);
+        worker.join().unwrap();
     }
 
     #[test]
-    fn rotation_preserves_at_least_fifty_samples_while_sync_is_busy() {
-        let dir = TempDir::new("history-rotation");
-        let log = PathBuf::from(dir.file("test.log"));
-        let id = "f".repeat(32);
-        let cap = usize::from(Size::MIN) * 1024;
-        let mut files = Segments::open(&log, cap).unwrap();
-        // Never drain the pending flush. The writer must be able to wrap repeatedly while the sync worker is busy.
-        let (sync, pending) = mpsc::sync_channel(1);
-        let snapshot = tracker(&"\0".repeat(3000)).snapshot().unwrap();
-        let mut sample = Sample::capture(&id, 0, &snapshot, None);
-        let mut flips = 0;
-        let mut seqs = Vec::new();
-        for seq in 1..1000 {
+    fn full_history_retains_the_first_sample_and_recovers_beyond_a_mebibyte() {
+        let dir = TempDir::new("history-append");
+        let log = std::path::PathBuf::from(dir.file("test.log"));
+        let path = log.with_extension("live.jsonl");
+        let mut out = Recording::create(&log, "run").unwrap();
+        assert!(Recording::create(&log, "run").is_err());
+        let mut sample = Sample::capture("run", 1, &tracker("read test").snapshot().unwrap(), None);
+        for seq in 1..=5000 {
             sample.seq = seq;
-            let active = files.active;
-            files.append(&sample, &sync).unwrap();
-            if active != files.active {
-                flips += 1;
-                let old = std::fs::read_to_string(&paths(&log)[active]).unwrap();
-                seqs = old.lines().map(|l| serde_json::from_str::<Sample>(l).unwrap().seq).collect();
-                assert!(seqs.len() >= 50 && old.len() <= cap);
-                assert_eq!(seqs.last(), Some(&(seq - 1)));
-                if flips == 4 {
-                    break;
-                }
-            }
+            out.write(&sample).unwrap();
         }
-        assert_eq!(flips, 4);
-        assert!(pending.try_recv().is_ok());
-        drop(files);
-        let [a, b] = paths(&log);
-        let mut both = [a, b]
-            .into_iter()
-            .flat_map(|p| {
-                let s = std::fs::read_to_string(p).unwrap();
-                assert!(s.len() <= cap);
-                s.lines().map(|l| serde_json::from_str::<Sample>(l).unwrap().seq).collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        both.sort_unstable();
-        seqs.push(sample.seq);
-        assert_eq!(both, seqs, "no duplicates, gaps or old tail after truncating and rewinding");
-        assert_eq!(latest(&log, &id).unwrap().seq, sample.seq);
+        // A corrupt over-sized line, then an incomplete JSON object, including several recovery block boundaries.
+        out.file.write_all(&vec![b'x'; MAX_RECORD + READ_BLOCK]).unwrap();
+        out.file.write_all(b"\n{\"seq\":5001").unwrap();
+        drop(out);
+        assert!(path.metadata().unwrap().len() > 1024 * 1024);
+        let mut lines = BufReader::new(File::open(&path).unwrap()).lines().map(Result::unwrap);
+        let header: Header = serde_json::from_str(&lines.next().unwrap()).unwrap();
+        assert_eq!((header.version, header.run_id.as_str()), (VERSION, "run"));
+        assert_eq!(serde_json::from_str::<Sample>(&lines.next().unwrap()).unwrap().seq, 1);
+        drop(lines);
+        assert_eq!(latest(&log, "run").unwrap().seq, 5000);
+        assert!(latest(&log, "other").is_none());
+        let text = format!(
+            "{}\n{}\n",
+            r#"{"format":"tmr.live","version":9,"run_id":"run","sample_period_ms":2000}"#,
+            serde_json::to_string(&sample).unwrap()
+        );
+        std::fs::write(&path, text).unwrap();
+        assert!(latest(&log, "run").is_none());
     }
 
     #[test]
     fn recovery_ignores_wrong_runs_malformed_lines_and_an_unterminated_record() {
         let dir = TempDir::new("history-tail");
-        let log = PathBuf::from(dir.file("test.log"));
-        let [a, b] = paths(&log);
+        let log = std::path::PathBuf::from(dir.file("test.log"));
+        let [a, b] = ["live-a.jsonl", "live-b.jsonl"].map(|ext| log.with_extension(ext));
         let s = tracker("memory test").snapshot().unwrap();
         let line = |id, seq| serde_json::to_string(&Sample::capture(id, seq, &s, None)).unwrap();
         std::fs::write(&a, format!("{}\n{}\n", line("this", 88), line("other", 100))).unwrap();
@@ -393,46 +377,44 @@ mod tests {
         assert_eq!(found.seq, 89);
         assert!(found.summary().contains("Step 2/4 memory test"));
         assert!(latest(&log, "unknown").is_none());
-        assert!(Segments::open(&log, 100 * 1024).is_err(), "an existing segment cannot be overwritten by another run");
-        assert_eq!(latest(&log, "this").unwrap().seq, 89);
     }
 
     #[test]
-    fn recorded_suite_writes_matching_samples_and_off_creates_neither_file() {
+    fn recorded_suite_writes_matching_samples_and_off_creates_no_history() {
         crate::test_support::test_home();
         crate::logfile::create_dir().unwrap();
         let log = crate::logfile::path();
         let tracker = tracker("retention");
-        assert!(Recorder::start(Record::Full, None, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Full, None, &tracker, None).is_none());
         crate::logfile::open(&log).unwrap();
-        assert!(Recorder::start(Record::Off, None, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Off, None, &tracker, None).is_none());
         for record in [Record::Full, Record::Compact] {
-            assert!(Recorder::start(record, Some(false), None, &tracker, None).is_none());
+            assert!(Recorder::start(record, Some(false), &tracker, None).is_none());
         }
-        assert!(paths(&log).iter().all(|p| !p.exists()));
-        let history = Recorder::start(Record::Compact, None, Some(Size::default()), &tracker, None).unwrap();
+        assert!(!log.with_extension("live.jsonl").exists());
+        let history = Recorder::start(Record::Compact, None, &tracker, None).unwrap();
         history.finish();
         crate::logfile::close();
         let id = crate::logfile::run_id_in(&log).unwrap().unwrap();
         let last = latest(&log, &id).unwrap();
         assert_eq!((last.name.as_str(), last.step), ("retention", Some(2)));
-        assert!(paths(&log).iter().all(|p| p.exists()));
+        assert!(last.ended);
     }
 
     #[test]
-    fn explicitly_enabled_history_only_creates_two_files_without_a_log_or_results() {
+    fn explicitly_enabled_history_only_creates_one_file_without_a_log_or_results() {
         crate::test_support::test_home();
         let tracker = tracker("read test");
-        assert!(Recorder::start(Record::Off, None, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Off, None, &tracker, None).is_none());
         let args = crate::params::parse_and_validate_args(&["record=off".into(), "live=ON".into()]).unwrap();
         assert!(crate::params::parse_and_validate_args(&["live=typo".into()]).is_err());
-        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), None, &tracker, None).unwrap().finish();
+        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), &tracker, None).unwrap().finish();
         let mut files: Vec<_> = std::fs::read_dir(crate::home::logs()).unwrap().map(|e| e.unwrap().path()).collect();
         files.sort();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 1);
         let id = crate::run_context::run_id();
         let base = crate::home::logs().join(format!("{}.{id}.cli.log", crate::run_context::run_file_stem()));
-        assert_eq!(files, paths(&base));
+        assert_eq!(files, [base.with_extension("live.jsonl")]);
         assert!(latest(&base, &id).unwrap().ended);
         assert!(!crate::logfile::path().exists());
         assert!(!crate::home::results().join(format!("{}.json", crate::run_context::run_file_stem())).exists());

@@ -121,7 +121,6 @@ pub(crate) enum Message {
     CopyBuildInfo(String),
     AboutClosed,
     Language(Option<usize>),
-    LiveSize(f64),
     LiveHistory(bool),
     KeepLanguage,
     AutoUpdate(bool),
@@ -179,7 +178,6 @@ pub(crate) struct Window {
     settings_pending: bool,
     language: Language,
     launch_language: Option<LanguagePreference>,
-    launch_live_size: Option<tmr::live_history::Size>,
     windows_language: Option<Language>,
     version: update::Status,
     previous: Option<recovery::Observation>,
@@ -320,9 +318,6 @@ impl Window {
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
         let mut args = self.model.command();
-        if !args.iter().any(|arg| arg == "--live-size" || arg.starts_with("--live-size=")) {
-            args.push(format!("--live-size={}", self.launch_live_size.unwrap_or(self.settings.live_size).kib()));
-        }
         // Only the process flag, the protected Settings switch or this launch's answer supplies consent. The parameter box is saved.
         tmr::session::take_admin_flag(&mut args);
         if self.launch_allows_admin || tmr::home::window_consent() {
@@ -620,10 +615,10 @@ impl Drop for Window {
 }
 
 impl Component for Window {
-    type Input = (Vec<String>, Option<LanguagePreference>, Option<tmr::live_history::Size>);
+    type Input = (Vec<String>, Option<LanguagePreference>);
     type Message = Message;
 
-    fn create((args, requested, live_size): &Self::Input, context: &ComponentContext<Self>) -> Self {
+    fn create((args, requested): &Self::Input, context: &ComponentContext<Self>) -> Self {
         crate::window_opened();
         let (mut settings, palettes, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
@@ -659,7 +654,6 @@ impl Component for Window {
             language: requested.unwrap_or(settings.language).resolve(windows_language),
             windows_language,
             launch_language: *requested,
-            launch_live_size: *live_size,
             version: Default::default(),
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
@@ -758,17 +752,6 @@ impl Component for Window {
             Message::LiveHistory(on) => {
                 if self.settings_open && self.settings_writable() && on != self.settings.live_history {
                     self.settings.live_history = on;
-                    self.settings_pending = true;
-                }
-            }
-            Message::LiveSize(kib) => {
-                if self.settings_open
-                    && self.settings_writable()
-                    && let Some(size) = tmr::live_history::Size::new(kib.round() as u64)
-                    && size != self.launch_live_size.unwrap_or(self.settings.live_size)
-                {
-                    self.settings.live_size = size;
-                    self.launch_live_size = None;
                     self.settings_pending = true;
                 }
             }
@@ -1756,14 +1739,7 @@ impl Window {
             matches!(self.version, update::Status::Checking),
             StackPanel::new().spacing(8.).children((
                 general,
-                history_controls(
-                    self.language,
-                    self.settings.live_history,
-                    self.launch_live_size.unwrap_or(self.settings.live_size),
-                    self.settings_writable(),
-                    context.callback(Message::LiveHistory),
-                    context.callback(Message::LiveSize),
-                ),
+                history_switch(self.language, self.settings.live_history, self.settings_writable(), context.callback(Message::LiveHistory)),
             )),
             context.callback(Message::Language),
             context.callback(Message::AutoUpdate),
@@ -2185,24 +2161,8 @@ fn preference_panel(
     )))
 }
 
-fn history_controls(
-    language: Language, on: bool, size: tmr::live_history::Size, editable: bool, toggled: impl IntoPayloadCallback<bool>,
-    changed: impl IntoPayloadCallback<f64>,
-) -> View {
-    use tmr::live_history::Size;
-    let label = language.text(P::LiveSize);
-    StackPanel::new().spacing(4.).children((
-        switch_row(language.text(P::LiveHistory), ToggleSwitch::new().is_enabled(editable).is_on(on).on_toggled(toggled)),
-        TextBlock::new().text(format!("{label} · {} KiB", size.kib())),
-        Slider::new()
-            .minimum(f64::from(Size::MIN))
-            .maximum(f64::from(Size::MAX))
-            .step_frequency(1.)
-            .value(f64::from(size.kib()))
-            .is_enabled(editable)
-            .automation_name(label)
-            .on_value_changed(changed),
-    ))
+fn history_switch(language: Language, on: bool, editable: bool, toggled: impl IntoPayloadCallback<bool>) -> View {
+    switch_row(language.text(P::LiveHistory), ToggleSwitch::new().is_enabled(editable).is_on(on).on_toggled(toggled))
 }
 
 fn switch_row(words: &str, switch: ToggleSwitch) -> View {
@@ -2398,10 +2358,7 @@ mod tests {
                 (language, settings.language, system),
                 settings.auto_update,
                 false,
-                StackPanel::new().children((
-                    general,
-                    super::history_controls(language, settings.live_history, settings.live_size, true, |_: bool| {}, |_: f64| {}),
-                )),
+                StackPanel::new().children((general, super::history_switch(language, settings.live_history, true, |_: bool| {}))),
                 |_: Option<usize>| {},
                 |_: bool| {},
                 || {},
@@ -2412,7 +2369,6 @@ mod tests {
         pump.update_view(dialog(true, content(&settings))).unwrap();
         (settings.keep_serials, settings.start_on_open) = (true, true);
         settings.live_history = false;
-        settings.live_size = tmr::live_history::Size::new(256).unwrap();
         settings.language = tmr::language::LanguagePreference::Fixed(tmr::language::Language::Russian);
         pump.update_view(dialog(true, content(&settings))).unwrap();
         pump.update_view(dialog(false, content(&settings))).unwrap();

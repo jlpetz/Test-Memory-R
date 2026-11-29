@@ -42,7 +42,6 @@ USAGE:
   tmr --gui --start                   #   ...and start the run as it opens
   tmr --gui --demo                    # Open the interactive demo with simulated test, seal and WHEA errors
   tmr --language=system               # Windows display language, or choose 1 en English, 2 it Italiano, 3 ru Русский, 4 zh 简体中文, 5 ja 日本語, 6 es Español
-  tmr --live-size=128                 # Live history per file in KiB (100-1024). Two rotating files per recorded run.
   tmr --gui --no-update-check         # Skip the automatic release check on this launch
   tmr --cli                           # The console, not the window, as any setting gives; alone, this help
   tmr config=test.json                # Load modern JSON config (v2.0)
@@ -130,7 +129,7 @@ COMMAND LINE PARAMETERS:
                                       #   lines); default: the config's, else 2
   record=compact                      # What the run keeps: full (every thread's rows, indented; the default), compact (the erring
                                       #   threads' rows only, unindented: long runs), off (no results file, no log file)
-  live=off                            # Rolling history only: on or off. Defaults on with full or compact. Use record=off live=on for history alone.
+  live=off                            # Record the whole run in one JSONL file. Defaults on with full or compact. Use record=off live=on for history alone.
   errors=halt                         # Error handling (log/halt/panic)
   errors=halt:100                     #   ...or stop the run once it has found 100 errors, about: counted twice a second
   seal=tmr                            # Seal: check and reseal around every chunk (tmr, the default; tm5; off)

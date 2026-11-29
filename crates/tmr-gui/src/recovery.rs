@@ -24,7 +24,7 @@ fn run_stem(name: &str) -> bool {
 }
 
 fn standalone_gui_id(name: &str) -> Option<&str> {
-    let (stem, id) = name.strip_suffix(".gui.live-a.jsonl")?.rsplit_once('.')?;
+    let (stem, id) = name.strip_suffix(".gui.live.jsonl").or_else(|| name.strip_suffix(".gui.live-a.jsonl"))?.rsplit_once('.')?;
     (run_stem(stem) && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
@@ -124,19 +124,23 @@ mod tests {
             fs::write(&path, format!("# TMR\n# run id: {id}\n{STARTED}\n{marker}\n")).unwrap();
             assert!(previous(&root, &root).is_none());
         }
-        let journal = root.join(format!("TMR_2026-11-29_02-02-02.{id}.gui.live-a.jsonl"));
         let mut sample = serde_json::json!({
             "run_id":id,"seq":1,"at_unix_ms":0,"run_ms":12000,"cycle":1,"steps_per_cycle":5,"step":2,"name":"Read",
             "test_errors":1,"seal_errors":0,"whea_errors":0,"whea_corrected":0
         });
-        fs::write(&journal, format!("{sample}\n{{\"seq\":2")).unwrap();
-        let found = previous(&root, &root).unwrap();
-        assert!(found.history_only && found.results.is_none());
-        assert!(found.sample.unwrap().summary().contains("Step 2/5 Read"));
-        sample["ended"] = true.into();
-        fs::write(&journal, format!("{sample}\n")).unwrap();
-        assert!(previous(&root, &root).is_none());
-        fs::remove_file(journal).unwrap();
+        let header = serde_json::json!({"format":"tmr.live","version":1,"run_id":id,"sample_period_ms":2000});
+        for (suffix, first_line) in [("live-a.jsonl", String::new()), ("live.jsonl", format!("{header}\n"))] {
+            let journal = root.join(format!("TMR_2026-11-29_02-02-02.{id}.gui.{suffix}"));
+            sample["ended"] = false.into();
+            fs::write(&journal, format!("{first_line}{sample}\n{{\"seq\":2")).unwrap();
+            let found = previous(&root, &root).unwrap();
+            assert!(found.history_only && found.results.is_none());
+            assert!(found.sample.unwrap().summary().contains("Step 2/5 Read"));
+            sample["ended"] = true.into();
+            fs::write(&journal, format!("{first_line}{sample}\n")).unwrap();
+            assert!(previous(&root, &root).is_none());
+            fs::remove_file(journal).unwrap();
+        }
         fs::remove_file(path).unwrap();
         fs::remove_file(result).unwrap();
         fs::remove_dir(root).unwrap();

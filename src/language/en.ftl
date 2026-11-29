@@ -38,7 +38,6 @@ LogHint = The log's lines: from Start
 Parameters = Parameters, as on the command line: memory=50% cycles=3 (none: the defaults)
 Theme = Theme
 LanguageLabel = Language
-LiveSize = Live history per file
 LiveHistory = Record live history
 StartOnOpen = Start the run as the window opens, with the parameters given or the last run's
 Serials = Keep DIMM serial numbers, the system UUID and machine fingerprints in output, logs and results (--serials).

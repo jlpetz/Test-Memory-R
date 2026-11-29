@@ -127,7 +127,11 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
     // The command line as typed, for the results file (`RunConfigSnapshot::command_line`): `args` gains the defaults the modes below add
     let mut args = command_line.clone();
     let allow_admin = take_admin_flag(&mut args);
-    let live_size = crate::live_history::Size::take(&mut args)?;
+    if args.iter().skip(1).any(|a| a == "--live-size" || a.starts_with("--live-size=")) {
+        return Ok(SessionEnd::Stopped(Stopped::Invalid(
+            "Live history now records the whole run. Remove --live-size or use live=off.".into(),
+        )));
+    }
 
     // core-priority= first: it decides how the topology is typed, which `--show-topology` and
     // `--debug-topology` print before any other parameter is read (TODO 96)
@@ -720,7 +724,6 @@ pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<Se
                 seal_width_override: seal_width_override.as_deref(),
                 record_override: record_override.as_deref(),
                 live_override: params::has_param(&validated_params, "live").then(|| params::get_bool(&validated_params, "live", true)),
-                live_size,
                 mirror_override,
                 load_levels_override: load_levels_override.as_deref(),
                 load_pairs_override,
@@ -1112,6 +1115,9 @@ mod tests {
         // --no-serials is gone: leaving them out is the default, and --serials keeps them (the owner, 2026-11-23)
         for flag in ["--helpme", "--versions", "--quick-tests", "--no-serials"] {
             assert!(matches!(session(&["tmr", flag]), SessionEnd::Stopped(Stopped::UnknownFlags(f)) if f == [flag]), "{flag}");
+        }
+        for line in [vec!["tmr", "--live-size=128"], vec!["tmr", "--live-size", "128"]] {
+            assert!(matches!(session(&line), SessionEnd::Stopped(Stopped::Invalid(e)) if e.contains("live=off")));
         }
         let line = ["tmr", "--calibrate-cache", "--calibration-file", "my.json"];
         assert!(matches!(session(&line), SessionEnd::Stopped(Stopped::UnknownFlags(f)) if f == ["--calibration-file"]));

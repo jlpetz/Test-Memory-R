@@ -60,7 +60,7 @@ The owner compared the alternatives in the native Demo. [Original diff](https://
 | 4. About | Revised description, smaller logo, author name and build details. | Kept the description and project link, the original logo size, and added whole-block selection and one-click copying of build details. |
 | 5. Languages | A saved choice among six GUI languages. | Six shared GUI/CLI catalogues, automatic Windows display language, and saved or per-launch overrides. Further translation is TMR's TODO 138. |
 | 6. Updates | A manual release check. | Optional automatic startup check, manual check and release link, documented in the privacy section. |
-| 7. Save last progress | Periodically rewrite and flush `logs/live.json`. | Two bounded JSONL segments per run retain multiple samples. The CLI and GUI use the same recorder. |
+| 7. Save last progress | Periodically rewrite and flush `logs/live.json`. | CLI and GUI append to one JSONL file per run. Recovery reads the last complete sample. |
 | 8. Show unfinished run | Reopen the last observation and matching results. | The next GUI shows the last complete observation from an interrupted GUI run. A notice holds automatic startup, and explicit `--start` still works. |
 
 The fork's translated Compare labels and preset labels, themed icons and guide edits belong with their respective items. Its external
@@ -81,8 +81,8 @@ language or pin one of six translations for both frontends. Test a single-launch
 The language expansion is [TODO 138](todo/138-languages.md).
 
 Startup and manual release checks use GitHub’s redirect headers with a bounded wait. Settings also opens the release page.
-The contributor's `live.json` inspired a per-run rolling history for both frontends. Two open JSONL files retain recent samples.
-Rotation requests a background sync and immediately switches files. GUI recovery pairs the newest complete matching sample with the
+The contributor's `live.json` inspired a shared flight recorder for both frontends. It keeps one append-only JSONL file for the
+whole run and requests a disk sync at orderly shutdown. GUI recovery pairs the newest complete matching sample with the
 transcript and any matching result. `live=off` keeps just the ordinary log and results. `record=off live=on` keeps just the history.
 A clean close suppresses the notice. See the [user guide](../dist/docs/guide.md#release-checks-and-interrupted-runs) for the settings.
 Temperature capture remains with TODO 122.

@@ -38,7 +38,6 @@ LogHint = ログの行：開始から
 Parameters = コマンドラインと同じパラメータ：memory=50% cycles=3（空：既定値）
 Theme = テーマ
 LanguageLabel = 言語
-LiveSize = ライブ履歴のファイルあたりのサイズ
 LiveHistory = ライブ履歴を記録する
 StartOnOpen = ウィンドウを開いたときに実行を開始。指定したパラメータ、または前回のもの
 Serials = 出力、ログ、結果に DIMM のシリアル番号、システム UUID、マシンのフィンガープリントを含めます（--serials）。

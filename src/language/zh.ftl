@@ -38,7 +38,6 @@ LogHint = 日志行：从开始
 Parameters = 参数，与命令行相同：memory=50% cycles=3（空：默认值）
 Theme = 主题
 LanguageLabel = 语言
-LiveSize = 每个文件的实时记录大小
 LiveHistory = 保存实时记录
 StartOnOpen = 窗口打开时开始运行，使用给定参数或上次的参数
 Serials = 在输出、日志和结果中保留 DIMM 序列号、系统 UUID 和机器指纹（--serials）。

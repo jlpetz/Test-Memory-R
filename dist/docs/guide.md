@@ -258,11 +258,13 @@ A normal window close or completed session does not raise the notice. **Dismiss*
 the entry. The notice holds a saved **Start on open** preference so you can inspect the evidence.
 Press **Start** when ready. An explicit `--start` takes effect immediately. Demo runs in memory.
 
-**Live history.** During a recorded CLI or GUI test suite, TMR samples progress every two seconds.
-Beside the run log are `<run>.live-a.jsonl` and `<run>.live-b.jsonl`. Each line is one JSON object
-with the run ID, sequence number (`seq`), UTC timestamp in Unix milliseconds, cycle, step, work
-and error counts. CPU use and available memory carry the time those counters were actually read.
-Temperature recording is planned. Setup and standalone calibration use the ordinary log.
+**Live history.** During a recorded CLI or GUI test suite, TMR appends one JSON object every two
+seconds to `<run>.live.jsonl` beside its log. The file covers the whole run and stays there after
+the next run starts. Its first line names the format (`tmr.live`), version, run ID and sample period.
+Each sample includes that run ID, a sequence number (`seq`), UTC time in Unix milliseconds,
+elapsed run time, cycle, step, work and error counts. The CLI, window gauges and recorder share one
+background CPU and available-memory reading with its own timestamp. An unavailable reading is
+`null`. Setup and standalone calibration use the ordinary log.
 
 | Run settings | Run log | Results | Live history |
 |---|---|---|---|
@@ -274,22 +276,20 @@ Temperature recording is planned. Setup and standalone calibration use the ordin
 **Menu → Settings → Record live history** sets the preference for full and compact runs in both
 frontends. A native plan can set `"live": true` or `false` under `"system"`. A `live=on` or
 `live=off` argument overrides the plan and saved preference. With `record=off`, only an explicit
-`live=on` or `"live": true` enables history. These files include the run ID and `gui` or `cli` in
-their names. After an interrupted history-only GUI run, the window offers the last sample and
+`live=on` or `"live": true` enables history. A history-only file includes the run ID and `gui` or
+`cli` in its name. After an interrupted history-only GUI run, the window offers the last sample and
 opens the logs folder.
 
-**Menu → Settings → Live history per file** sets the default for both frontends. Its range is
-100–1024 KiB per file, with 128 KiB selected initially (256 KiB total per run). Override it
-for one run with `tmr plan=quick --live-size=256` or enter `--live-size=256` in the window’s
-Run setup. The slider saves when you close Settings and is locked during a real run.
+The file grows until the run ends. At one sample every two seconds, a day has about 43,200 samples.
+A background writer hands each complete line to Windows. If storage stalls and eight samples are
+already queued, the sampler skips the next sample. A gap in `seq` shows where that happened.
+At an orderly stop, TMR drains the queue, writes an `ended: true` sample and requests a disk sync.
+A hard reset can lose recent cached writes. Recovery reads backwards to the latest complete,
+matching sample and can also read the earlier two-file format. To inspect or plot the run yourself,
+read the file in sequence and ignore an incomplete last line.
 
-TMR appends to one file at a time. When it fills, the writer switches to the other file and
-requests a background disk sync for the completed file. Sampling and the ticker continue
-independently of the sync. A hard reset can lose recent cached writes. To inspect the lead-up,
-combine complete lines from both files for that run ID and sort by `seq`. Either file can be the
-newer one. Both files stay in the logs folder after a run. Each full file holds at least 50 samples.
-The JSONL files contain the test names from your plan. The **Sanitize** commands process the log
-and results. Review the JSONL files yourself if you choose to share them.
+The file contains the test names from your plan. The **Sanitize** commands process the log and
+results. Review the `.live.jsonl` file yourself before sharing it.
 
 ## Reading a result
 
@@ -519,7 +519,7 @@ In its home:
 |---|---|
 | `configs\` | your configs and any editable demos you generate |
 | `results\` | one `TMR_<date>_<time>.json` a run, saved at the end of setup and as the run goes, so a crash keeps the cycles saved so far |
-| `logs\` | the run’s `TMR_<date>_<time>.log` and its two rotating `.live-a.jsonl` / `.live-b.jsonl` progress files |
+| `logs\` | the run’s `TMR_<date>_<time>.log` and its matching `.live.jsonl` progress history when enabled |
 | `settings\` | `tmr-cfg.json`, what TMR's calibrations (`tmr --calibrate-all`) measured, and of which system (`tmr --show-calibration` shows it, and whether it is this machine's); `window.json`, the window's settings |
 
 Calibration saves preserve custom and newer-version fields in `tmr-cfg.json`, including nested

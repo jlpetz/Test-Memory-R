@@ -108,7 +108,6 @@ pub struct TestRunOverrides<'a> {
     /// What the run records (`record=full|compact|off`, TODO 105)
     pub record_override: Option<&'a str>,
     pub live_override: Option<bool>,
-    pub live_size: Option<crate::live_history::Size>,
     pub seal_width_override: Option<&'a str>,
     /// Override every mirror test's mode (`mirror=`).
     pub mirror_override: Option<crate::config::MirrorMode>,
@@ -885,7 +884,6 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
         seal_width_override: _,
         record_override,
         live_override,
-        live_size,
         mirror_override,
         load_levels_override,
         load_pairs_override,
@@ -1396,7 +1394,6 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     let history = crate::live_history::Recorder::start(
         record,
         live_override.or(config.and_then(|c| c.system.live)),
-        live_size,
         &progress,
         fe.window_close_signal(),
     );

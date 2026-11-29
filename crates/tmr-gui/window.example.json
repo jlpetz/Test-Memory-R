@@ -13,7 +13,6 @@
   ],
   "language": "system",
   "live_history": true,
-  "live_size_kib": 128,
   "check_updates_on_open": true,
   "chart": true,
   "meters": "both",

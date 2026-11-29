@@ -205,11 +205,7 @@ pub fn main(mut args: Vec<String>, icon: &'static [u8]) -> Closed {
         Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
     };
     let _ = ICON.set(icon);
-    let live_size = match tmr::live_history::Size::take(&mut args) {
-        Ok(value) => value,
-        Err(e) => return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) },
-    };
-    let shown = windows_reactor::App::run_component::<window::Window>((args, language, live_size));
+    let shown = windows_reactor::App::run_component::<window::Window>((args, language));
     WINDOW_CLOSED_NORMALLY.store(shown.is_ok(), Ordering::Relaxed);
     WINDOW_CLOSED.store(true, Ordering::Relaxed);
     if let Some(worker) = CALIBRATION.lock().unwrap_or_else(PoisonError::into_inner).take() {

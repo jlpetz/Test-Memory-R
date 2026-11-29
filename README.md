@@ -247,9 +247,9 @@ release or earlier, which kept them by default, as anonymous; a file that left t
 `--compare-results` tells two runs' machines apart by the CPU and its cache sizes, the BIOS, and each
 memory module's part number and speed.
 
-**Live history.** Full and compact runs keep recent progress, error counts, CPU use and available
-memory in two small local files. `live=off` disables those files and keeps the ordinary log and
-results. [Recovery settings and file sizes](dist/docs/guide.md#release-checks-and-interrupted-runs)
+**Live history.** Full and compact runs can keep progress, error counts, CPU use and available
+memory for the whole run in one local `.live.jsonl` file. Recording is on by default.
+`live=off` keeps just the ordinary log and results. [Recording and recovery settings](dist/docs/guide.md#release-checks-and-interrupted-runs)
 
 **No results, no log.** `record=off` disables the results file, run log and live history. An explicit
 `record=off live=on` keeps just the history. The console still shows the run. `calibrate=off` also

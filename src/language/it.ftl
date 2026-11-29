@@ -38,7 +38,6 @@ LogHint = Le righe del log: da Avvia
 Parameters = Parametri, come sulla riga di comando: memory=50% cycles=3 (vuoto: i predefiniti)
 Theme = Tema
 LanguageLabel = Lingua
-LiveSize = Cronologia in tempo reale per file
 LiveHistory = Registra la cronologia in tempo reale
 StartOnOpen = Avvia il run all'apertura, con i parametri dati o quelli dell'ultimo run
 Serials = Conserva numeri di serie dei DIMM, UUID del sistema e impronte della macchina in output, log e risultati (--serials).

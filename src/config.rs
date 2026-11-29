@@ -108,7 +108,7 @@ pub struct SystemConfig {
     /// What the run records (`record=`, TODO 105): `"full"` (the default), `"compact"` or `"off"`
     #[serde(default)]
     pub record: Option<String>,
-    /// Enable rolling history for a recorded suite. When absent, use the saved application preference.
+    /// Enable whole-run live history for a recorded suite. When absent, use the saved application preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<bool>,
     /// The seal kernels' SIMD width: `"auto"` (this machine's `--calibrate-seal` width, else the seal's rule, 256 with AVX2), `"128"`,

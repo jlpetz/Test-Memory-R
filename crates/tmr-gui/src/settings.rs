@@ -80,7 +80,6 @@ impl Theme {
 pub struct Settings {
     pub chart: bool,
     pub language: LanguagePreference,
-    pub live_size: tmr::live_history::Size,
     pub live_history: bool,
     pub language_windows: Option<Language>,
     pub auto_update: bool,
@@ -109,7 +108,6 @@ impl Default for Settings {
         Settings {
             chart: true,
             language: LanguagePreference::System,
-            live_size: Default::default(),
             live_history: true,
             language_windows: None,
             auto_update: true,
@@ -215,6 +213,7 @@ impl Settings {
         // The setting before `keep_serials`, which every window.json has had (`true`, its default, as the window wrote it): not read, so a
         // file written then doesn't keep the serials, and gone from the next save
         file.remove(RETIRED_SERIALS);
+        file.remove("live_size_kib"); // Removed when live history became one whole-run file.
         let mut palettes = Palettes::DEFAULT;
         for (key, value) in &file {
             let wrong = |what: &str| format!("{key} = {value} is not {what}");
@@ -228,10 +227,6 @@ impl Settings {
                 "live_history" => match value.as_bool() {
                     Some(on) => settings.live_history = on,
                     None => problems.push(wrong("true or false")),
-                },
-                "live_size_kib" => match value.as_u64().and_then(tmr::live_history::Size::new) {
-                    Some(size) => settings.live_size = size,
-                    None => problems.push(wrong("an integer from 100 to 1024 KiB per file")),
                 },
                 "check_updates_on_open" => match value.as_bool() {
                     Some(on) => settings.auto_update = on,
@@ -291,7 +286,6 @@ impl Settings {
     fn text(&self) -> String {
         let mut file = self.file.clone();
         file.insert("language".into(), Value::from(self.language.code()));
-        file.insert("live_size_kib".into(), Value::from(self.live_size.kib()));
         file.insert("live_history".into(), Value::from(self.live_history));
         if let Some(seen) = self.language_windows {
             file.insert("language_windows".into(), Value::from(seen.code()));
@@ -355,7 +349,7 @@ mod tests {
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
-             \"language\": \"system\",\n  \"live_history\": true,\n  \"live_size_kib\": 128,\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"language\": \"system\",\n  \"live_history\": true,\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
         )
@@ -403,17 +397,15 @@ mod tests {
         assert!(!file.exists());
         let mut settings =
             Settings { language: LanguagePreference::Fixed(Japanese), language_windows: Some(Spanish), ..Settings::default() };
-        settings.live_size = tmr::live_history::Size::new(384).unwrap();
         settings.live_history = false;
         settings.save().unwrap();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::Fixed(Japanese));
-        assert_eq!(tmr::live_history::saved_preferences(), (false, settings.live_size));
+        assert!(!tmr::live_history::saved_enabled());
         assert!(!Settings::load().0.live_history);
-        assert_eq!(Settings::load().0.live_size, settings.live_size);
         assert_eq!(Settings::load().0.language_windows, Some(Spanish));
         tmr::atomic_file::write(&file, b"{broken").unwrap();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::Fixed(Japanese));
-        assert_eq!(tmr::live_history::saved_preferences(), (false, settings.live_size));
+        assert!(!tmr::live_history::saved_enabled());
         assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
         settings.language = LanguagePreference::System;
         settings.language_windows = None;

@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) use setup::show_end;
-use tmr::frontend::{Event, Frontend, LargePageAnswer, LargePageQuestion, ProgressTracker, Reporter};
+use tmr::frontend::{Event, Frontend, LargePageAnswer, LargePageQuestion, ProgressTracker, Reporter, Run};
 
 use crate::renderer::{ConsoleRenderer, create_console_reporter};
 
@@ -37,6 +37,9 @@ impl CliFrontend {
 
 impl Frontend for CliFrontend {
     fn event(&self, event: Event) {
+        if matches!(event, Event::Run(Run::SuiteStarted { .. })) && crate::console::is_console() {
+            self.system.get_or_init(tmr::system_load::SystemMonitor::subscribe);
+        }
         // No wildcard arm: an event the CLI doesn't show fails to compile
         let shown = match &event {
             Event::Setup(setup) => setup::show(setup, crate::take_ctrl_c),
@@ -76,11 +79,7 @@ impl Frontend for CliFrontend {
             };
             // The WHEA lines name the failing component, which is what tells a marginal DIMM from a marginal NIC. Once the console is held
             // this draws nothing and leaves them queued.
-            let load = crate::console::is_console()
-                .then(|| self.system.get_or_init(tmr::system_load::SystemMonitor::subscribe).latest())
-                .flatten()
-                .map(|(_, load)| load)
-                .unwrap_or_default();
+            let load = self.system.get().and_then(|system| system.latest()).map(|(_, load)| load).unwrap_or_default();
             crate::console::draw_ticker(|| ticker::render(&snapshot, load, self.language), || progress.take_whea_descriptions())
         });
     }
