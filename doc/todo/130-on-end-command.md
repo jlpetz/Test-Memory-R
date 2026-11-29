@@ -12,11 +12,15 @@ sounds and the idea of one alert on the transition. The GUI badge can receive it
 check runs. A zero-count stop sounds like a pass, and calibration takes the same completion path. The CLI and external commands
 have no part in this implementation. [Contributor's sound patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295)
 
-The first demo used the same `MessageBeep` call. On Server 2025 over Remote Desktop the owner saw the notice and heard silence,
-even with the Critical Stop WAV assigned and Remote Audio selected and unmuted. Microsoft documents that `MessageBeep` does
-not redirect to the client. The demo now plays the same sound-scheme alias with `PlaySoundW` in TMR's audio session and
-logs a playback failure. Use the same path for real runs. [MessageBeep](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebeep)
-and [PlaySound](https://learn.microsoft.com/en-us/previous-versions/dd743680(v=vs.85)).
+The first demo used the same `MessageBeep` call. On 2026-11-29 the owner compared four calls in a standalone Reactor window
+over Remote Desktop on Server 2025. `MessageBeep` returned success and the client heard silence. `PlaySoundW` playing the same
+Critical Stop chime in the application's audio session was audible, as was WinUI 3's `Invoke` sound. The separate `Beep`
+reference tone returned “The system cannot find the file specified.” Microsoft documents the Remote Desktop limitation of
+`MessageBeep`. [MessageBeep](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebeep)
+
+The updated demo uses `PlaySoundW` and logs a failure if Windows rejects playback. For real runs, use the same call on the
+shared GUI and CLI notification worker. It honors the user's Windows sound scheme and TMR's mixer output, and the CLI can
+play it without loading WinUI. WinUI's `Invoke` cue represents a user activating a control. [PlaySound](https://learn.microsoft.com/en-us/previous-versions/dd743680%28v%3Dvs.85%29) · [WinUI control sounds](https://learn.microsoft.com/en-us/windows/apps/develop/ui/sound)
 
 ## First implementation for real runs
 
