@@ -1,6 +1,7 @@
-//! System-wide CPU busy time and available physical memory for frontend timers.
-use std::cell::OnceCell;
-use std::sync::Mutex;
+//! One background Windows sampler shared by the CLI, window and flight recorder.
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::Duration;
 
 use windows::Win32::System::Performance::*;
 use windows::core::{PCWSTR, w};
@@ -12,8 +13,43 @@ pub struct SystemLoad {
     pub memory: Option<(u64, u64)>,
 }
 
-// Both frontends already poll these counters. The run recorder takes a copy with the observation's own time.
-static LAST_READING: Mutex<Option<(i64, SystemLoad)>> = Mutex::new(None);
+type Latest = Mutex<Option<(i64, SystemLoad)>>;
+static SUBSCRIBERS: Mutex<Weak<Latest>> = Mutex::new(Weak::new());
+
+/// Keep sampling while a consumer holds a subscription. Readers only copy a timestamp and its counters.
+pub struct SystemMonitor(Arc<Latest>);
+
+impl SystemMonitor {
+    pub fn subscribe() -> Self {
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(latest) = subscribers.upgrade() {
+            return Self(latest);
+        }
+        let latest = Arc::new(Mutex::new(None));
+        *subscribers = Arc::downgrade(&latest);
+        let weak = subscribers.clone();
+        let worker = thread::Builder::new().name("tmr-system-load".into()).spawn(move || {
+            let mut cpu = CpuQuery::open();
+            while let Some(latest) = weak.upgrade() {
+                let load = SystemLoad {
+                    cpu_percent: cpu.as_mut().and_then(CpuQuery::sample),
+                    memory: crate::runner::memory_status().map(|m| (m.avail_phys, m.total_phys)),
+                };
+                *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some((chrono::Utc::now().timestamp_millis(), load));
+                drop(latest);
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+        if let Err(e) = worker {
+            log::warn!("Could not start system load sampling: {e}");
+        }
+        Self(latest)
+    }
+
+    pub fn latest(&self) -> Option<(i64, SystemLoad)> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 impl SystemLoad {
     pub fn available_percent(self) -> Option<u8> {
@@ -38,9 +74,6 @@ struct CpuQuery {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
 }
-
-// SAFETY: PDH queries have no thread affinity. The owner moves between timer callbacks and always samples with exclusive access.
-unsafe impl Send for CpuQuery {}
 
 impl Drop for CpuQuery {
     fn drop(&mut self) {
@@ -78,37 +111,16 @@ impl CpuQuery {
     }
 }
 
-#[derive(Default)]
-pub struct SystemSampler {
-    cpu: OnceCell<Option<CpuQuery>>,
-}
-
-impl SystemSampler {
-    fn read(&mut self) -> SystemLoad {
-        self.cpu.get_or_init(CpuQuery::open);
-        SystemLoad {
-            cpu_percent: self.cpu.get_mut().and_then(Option::as_mut).and_then(CpuQuery::sample),
-            memory: crate::runner::memory_status().map(|m| (m.avail_phys, m.total_phys)),
-        }
-    }
-
-    pub fn sample(&mut self) -> SystemLoad {
-        let load = self.read();
-        *LAST_READING.lock().unwrap_or_else(|e| e.into_inner()) = Some((chrono::Utc::now().timestamp_millis(), load));
-        load
-    }
-
-    /// GUI samples every three seconds. A redirected CLI may never draw, so the recorder can sample on its own timer.
-    pub(crate) fn history_reading(&mut self) -> (i64, SystemLoad) {
-        let now = chrono::Utc::now().timestamp_millis();
-        let last = *LAST_READING.lock().unwrap_or_else(|e| e.into_inner());
-        last.filter(|(at, _)| (0..=4000).contains(&(now - at))).unwrap_or_else(|| (now, self.read()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontends_and_recorder_share_one_observation_source() {
+        let cli = SystemMonitor::subscribe();
+        let gui = SystemMonitor::subscribe();
+        assert!(Arc::ptr_eq(&cli.0, &gui.0));
+    }
 
     #[test]
     fn changing_figures_keep_runtime_in_the_same_column() {

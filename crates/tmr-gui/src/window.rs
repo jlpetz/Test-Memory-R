@@ -65,7 +65,7 @@ pub(crate) enum Message {
     ReadCpuSource(u64),
     CpuSource(u64, Box<Result<cpus::Source, String>>),
     CpuSlider(cpus::SliderKind, usize),
-    LoadSample(tmr::system_load::SystemSampler, tmr::system_load::SystemLoad),
+    LoadSample(tmr::system_load::SystemMonitor, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
     WordBits(bool),
     Start,
@@ -682,7 +682,7 @@ impl Component for Window {
             palettes,
             priority,
         };
-        resources::sample(Default::default(), Duration::ZERO, context);
+        resources::sample(tmr::system_load::SystemMonitor::subscribe(), Duration::ZERO, context);
         context.spawn_background(|_| Message::Host(Box::new(tmr::frontend::preflight::Host::detect())));
         if check {
             window.check_version(context);

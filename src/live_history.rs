@@ -239,12 +239,12 @@ impl Recorder {
             })?;
             let mut seq = 0;
             let mut stopping = false;
-            let mut fallback_sampler = crate::system_load::SystemSampler::default();
+            let system = crate::system_load::SystemMonitor::subscribe();
             loop {
                 let next = Instant::now() + PERIOD;
                 if let Some(s) = progress.snapshot() {
                     seq += 1;
-                    let mut sample = Sample::capture(&id, seq, &s, Some(fallback_sampler.history_reading()));
+                    let mut sample = Sample::capture(&id, seq, &s, system.latest());
                     sample.ended = stopping || window_closed.is_some_and(|closed| closed.load(Ordering::Relaxed));
                     segments.append(&sample, &sync)?;
                     if sample.ended {

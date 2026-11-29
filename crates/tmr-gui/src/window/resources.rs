@@ -1,13 +1,13 @@
-use tmr::system_load::SystemSampler;
+use tmr::system_load::SystemMonitor;
 
 use super::*;
 use crate::settings::MeterDisplay;
 
-pub(super) fn sample(mut sampler: SystemSampler, delay: Duration, context: &ComponentContext<Window>) {
+pub(super) fn sample(monitor: SystemMonitor, delay: Duration, context: &ComponentContext<Window>) {
     context.spawn_background(move |_| {
         std::thread::sleep(delay);
-        let load = sampler.sample();
-        Message::LoadSample(sampler, load)
+        let load = monitor.latest().map(|(_, load)| load).unwrap_or_default();
+        Message::LoadSample(monitor, load)
     });
 }
 

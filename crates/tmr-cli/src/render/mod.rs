@@ -12,7 +12,7 @@ mod setup;
 mod tests;
 mod ticker;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) use setup::show_end;
@@ -26,7 +26,7 @@ pub struct CliFrontend {
     language: tmr::language::Language,
     /// When the ticker was last drawn: from the first tick, then at each draw
     last_draw: Mutex<Option<Instant>>,
-    system: Mutex<tmr::system_load::SystemSampler>,
+    system: OnceLock<tmr::system_load::SystemMonitor>,
 }
 
 impl CliFrontend {
@@ -76,10 +76,12 @@ impl Frontend for CliFrontend {
             };
             // The WHEA lines name the failing component, which is what tells a marginal DIMM from a marginal NIC. Once the console is held
             // this draws nothing and leaves them queued.
-            crate::console::draw_ticker(
-                || ticker::render(&snapshot, self.system.lock().unwrap_or_else(|e| e.into_inner()).sample(), self.language),
-                || progress.take_whea_descriptions(),
-            )
+            let load = crate::console::is_console()
+                .then(|| self.system.get_or_init(tmr::system_load::SystemMonitor::subscribe).latest())
+                .flatten()
+                .map(|(_, load)| load)
+                .unwrap_or_default();
+            crate::console::draw_ticker(|| ticker::render(&snapshot, load, self.language), || progress.take_whea_descriptions())
         });
     }
 
