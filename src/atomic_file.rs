@@ -53,7 +53,12 @@ const WAIT: Duration = Duration::from_secs(1);
 /// the disk, when the temp can't be made or the replace is refused, which the log says. A temp a crashed save left is removed first. The
 /// error names the file, and the temp when the save is left in it: a refused replace whose file won't be written in place either.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<Written, String> {
-    write_by(path, bytes, open)
+    write_by(path, bytes, open, true)
+}
+
+/// For notification preferences, a failed save must leave the previously enabled or disabled actions intact.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_by(path, bytes, open, false).map(drop)
 }
 
 /// `path` opened to be written from its start: `new`, the temp (`make_temp`); else the file itself, in place (`in_place`)
@@ -270,12 +275,13 @@ fn made(temp: &Path, open: &impl Fn(&Path, bool) -> io::Result<File>) -> io::Res
 }
 
 /// `write`, its files opened by `open` (`open`, or a test's that refuses one)
-fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<File>) -> Result<Written, String> {
+fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<File>, allow_in_place: bool) -> Result<Written, String> {
     let temp = temp_of(path);
     let (file, temp_file) = (path.display(), temp.display());
     let in_place = || open(path, false).and_then(|mut file| flushed(&mut file, bytes));
     let mut made = match made(&temp, &open) {
         Ok(made) => made,
+        Err(e) if !allow_in_place => return Err(format!("Couldn't make {temp_file} to save {file}: {e}")),
         Err(e) => {
             log::info!("Couldn't make {temp_file} ({e}): writing {file} in place");
             return in_place()
@@ -301,6 +307,11 @@ fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<
         }
     };
     if let Err(refused) = replaced {
+        if !allow_in_place {
+            drop(made);
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Couldn't replace {file}: {refused}"));
+        }
         log::warn!("Couldn't replace {file} with {temp_file} ({refused}): writing it in place");
         // Held while the file is written: another save waits for this one
         in_place().map_err(|e| format!("Couldn't replace {file} ({refused}) or write it in place ({e}): this save is in {temp_file}"))?;
@@ -336,7 +347,7 @@ impl Drop for NoNewFiles<'_> {
 
 /// `icacls <target> <args>`, which must succeed
 #[cfg(test)]
-fn icacls(target: &Path, args: &[&str]) {
+pub(crate) fn icacls(target: &Path, args: &[&str]) {
     let done = std::process::Command::new("icacls").arg(target).args(args).output().expect("icacls");
     let said = [&done.stdout, &done.stderr].map(|said| String::from_utf8_lossy(said).trim().to_string()).join(" ");
     assert!(done.status.success(), "icacls {} {args:?}: {said}", target.display());
@@ -386,17 +397,19 @@ mod tests {
         let temp = temp_of(&path);
         fs::write(&path, b"as it was").unwrap();
         let no_temp = |at: &Path, new: bool| if new { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { open(at, new) };
-        assert_eq!(write_by(&path, b"in place", no_temp), Ok(Written::InPlace));
+        assert!(write_by(&path, b"lost", no_temp, false).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"as it was");
+        assert_eq!(write_by(&path, b"in place", no_temp, true), Ok(Written::InPlace));
         assert_eq!((fs::read(&path).unwrap(), temp.exists()), (b"in place".to_vec(), false));
 
         let neither = |_: &Path, _: bool| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        let error = write_by(&path, b"lost", neither).unwrap_err();
+        let error = write_by(&path, b"lost", neither, true).unwrap_err();
         assert!(error.contains(&*path.to_string_lossy()) && error.contains(&*temp.to_string_lossy()), "{error}");
         assert_eq!(fs::read(&path).unwrap(), b"in place");
 
         // A handle that can't be written, as a full disk refuses one
         let unwritable = |at: &Path, new: bool| if new { File::open(&path) } else { open(at, new) };
-        let error = write_by(&path, b"lost", unwritable).unwrap_err();
+        let error = write_by(&path, b"lost", unwritable, true).unwrap_err();
         assert!(error.contains(&*temp.to_string_lossy()) && error.contains("as it was"), "{error}");
         assert_eq!((fs::read(&path).unwrap(), temp.exists()), (b"in place".to_vec(), false));
     }

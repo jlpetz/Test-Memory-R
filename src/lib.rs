@@ -3,6 +3,7 @@
 #![feature(clflushopt_target_feature)]
 #![feature(simd_x86_clflushopt)]
 #![feature(x86_amx_intrinsics)]
+#![feature(windows_process_extensions_raw_attribute)]
 // AMX: the amx-tile and amx-int8 target features, `_tile_*`, their detection (TODO 102)
 // The engine prints nothing and exits nowhere: it hands its frontend events (`frontend.rs`, TODO 29), and the one-shot commands write to
 // their caller's writer (`commands.rs`). The CLI, which prints, is its own crate (`crates/tmr-cli`). Test code prints freely.
@@ -54,6 +55,9 @@ pub mod home; // the folder TMR keeps its configs, results, logs and settings in
 pub mod language;
 pub mod live_history;
 pub mod logfile; // the log file, which every frontend's logger writes (TODO 29)
+mod notification_actions;
+pub mod notification_settings;
+mod run_notifications;
 pub mod sanitize; // copies of a run's results file and log without its serials, accounts and names, to post (--sanitize)
 pub mod session; // a command line's setup, then its run, through a frontend (TODO 29)
 pub mod settings_file; // tmr-cfg.json and window.json in the home's settings\: taken from the old place, saved with a last good copy

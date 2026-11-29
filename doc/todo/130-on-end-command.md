@@ -22,7 +22,7 @@ The updated demo uses `PlaySoundW` and logs a failure if Windows rejects playbac
 shared GUI and CLI notification worker. It honors the user's Windows sound scheme and TMR's mixer output, and the CLI can
 play it without loading WinUI. WinUI's `Invoke` cue represents a user activating a control. [PlaySound](https://learn.microsoft.com/en-us/previous-versions/dd743680%28v%3Dvs.85%29) · [WinUI control sounds](https://learn.microsoft.com/en-us/windows/apps/develop/ui/sound)
 
-## First implementation for real runs
+## Real-run event contract
 
 - Give GUI and CLI the same two events, `first_error` and `end`. Independently enable a system sound or a command for either.
   Start with sounds off and commands unset. Use the native Demo to compare the same sample run with notifications off and on.
@@ -55,10 +55,10 @@ play it without loading WinUI. WinUI's `Invoke` cue represents a user activating
 
 ## Per-account app settings
 
-Both frontends should read the same notification settings for the actual Windows account and elevation. The GUI Settings dialog
+Both frontends read the same notification settings for the actual Windows account and elevation. The GUI Settings dialog
 edits the active profile. A shared TM5 `.cfg`, run `.json` or saved run-parameter string cannot supply a command.
 
-| Process | Proposed location | Why |
+| Process | Location | Why |
 | --- | --- | --- |
 | Ordinary | `%LOCALAPPDATA%\TMR\notifications.json`, resolved through Windows' local app-data known folder | The all-users install grants Users Modify on the ordinary `settings\` directory. Portable homes can also be shared. The account's private directory gives its commands a per-user home. |
 | Elevated | `<verified admin home>\settings\notifications-<SID>.json` | Reuse the protected home selected by `src/home.rs` (normally `%ProgramFiles%\TMR Admin`), its account SID, directory and permission checks, and its checked-handle settings reader. |
@@ -67,7 +67,7 @@ Each profile starts quiet and enables its own commands explicitly. Reuse atomic 
 leaves commands disabled. Never import or recover an enabled command from the other profile, a legacy file or a stale backup.
 Show “Runs as Administrator” in elevated Settings. The existing administrator consent controls launching TMR's workload.
 
-Launch an absolute executable directly with explicit arguments. Offer a PowerShell script selection that uses the system
+Launch the selected absolute executable directly. The PowerShell script option uses the system
 interpreter with `-NoProfile -NonInteractive -File` and the chosen path. In the elevated profile verify that the executable,
 the selected script and their containing paths are administrator-controlled before launch, and use a protected working directory.
 An administrator who configures a command also controls the helpers, files and startup code it loads.
@@ -75,8 +75,19 @@ Protecting the setting alone would still let an ordinary process replace a scrip
 
 ## Delivery
 
-The native Demo previews notifications without starting a real test or running a command. Real runs still need the shared event
-publisher, settings UI and reader, notification worker, command lifecycle tests, and user guide and privacy text for commands
-that transmit run information. Test bursts, final-only WHEA events, stop before/after the first recorded step, failed/absent artifacts,
-hung children and profile isolation. Custom WAV files can follow the system-sound implementation. A machine freeze or reboot
-can only be reported from elsewhere, for example by an external service observing a missed heartbeat. Heartbeats are separate work.
+Real runs snapshot the active account's profile after preflight and administrator consent. Invalid arguments, a declined
+workload and a choice to sign out leave actions idle. Once authorized, setup failures produce an end notification as well.
+The runner publishes the first counted error from the monitor or the last WHEA drain. It publishes the end after attempting the
+results save and writing the final engine log records. Both frontends take the same path. Each command has its own kill-on-close
+Windows job from the moment of process creation. A hung descendant counts toward the same 60-second deadline even if its parent exited.
+
+**Menu → Settings → Run notifications** and `tmr --notifications` edit the same two independent sound and command choices. A
+WAV or MP3 can replace the built-in sound for either event. An end-file selection plays the same recording for any verdict.
+Custom clips have a 60-second cap. Closing TMR allows up to 65 seconds total for outstanding actions. Preview in Settings plays
+only sound. Demo keeps its separate off/on switch and built-in cues. A hard freeze or power loss prevents TMR from publishing
+an end event. The settings, CLI examples, script environment and profile rules are in the [user guide](../../dist/docs/guide.md#run-notifications).
+
+For custom audio both frontends use Windows `MediaPlayer`, with a local file source, an application playback session and no
+change to the system volume. On Server 2025 the Windows media source opened a synthetic PCM WAV (9 ms) and MP3 (313 ms).
+The automated session had no audio endpoint. Both files produced a player failure callback there. Listening over Remote
+Desktop was verified for the built-in Critical Stop cue. [Windows audio formats](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/supported-codecs)

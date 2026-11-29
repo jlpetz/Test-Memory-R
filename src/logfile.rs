@@ -4,7 +4,7 @@
 //! through the records `level` says, so every frontend writes the same file.
 
 use std::io::Write;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Log target for a record that goes to the log file only. The CLI's logger prints every other record on the console as well. Use it where
 /// the console gets the same text another way, as WHEA events do through the ticker's queue.
@@ -29,9 +29,30 @@ pub fn is_shown_target(target: &str) -> bool {
 }
 
 /// The run's log file, once `open` has created it, until `close` (TODO 109: a file a run, so a session after another has its own)
-static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+#[derive(Debug)]
+pub(crate) struct OpenLog {
+    file: Mutex<std::fs::File>,
+    path: std::path::PathBuf,
+}
 
-fn file() -> MutexGuard<'static, Option<std::fs::File>> {
+impl OpenLog {
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    fn write(&self, text: &str) {
+        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = file.write_all(text.as_bytes());
+        if !text.ends_with('\n') {
+            let _ = file.write_all(b"\n");
+        }
+        let _ = file.flush();
+    }
+}
+
+static FILE: Mutex<Option<Arc<OpenLog>>> = Mutex::new(None);
+
+fn file() -> MutexGuard<'static, Option<Arc<OpenLog>>> {
     FILE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -44,8 +65,10 @@ pub fn close() {
 /// The run's log file closed and deleted (`record=off` in a config, TODO 105): it holds only setup's first lines, and the run keeps
 /// none. Nothing when none is open.
 pub fn discard() {
-    if file().take().is_some() {
-        let _ = std::fs::remove_file(path());
+    if let Some(log) = file().take() {
+        let path = log.path.clone();
+        drop(log);
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -67,7 +90,7 @@ impl Levels {
 
     /// Whether `record` goes to the log file
     pub fn to_file(&self, record: &log::Record) -> bool {
-        record.level() <= self.file || is_shown_target(record.target())
+        (record.level() <= self.file || is_shown_target(record.target())) && record.target() != NOTIFICATION_TARGET
     }
 
     /// Whether a frontend shows `record` as a record (`[stamp LEVEL module] message`); `SHOWN_TARGET`'s and `INSTANT_TARGET`'s it
@@ -114,6 +137,21 @@ pub fn shown_line(record: &log::Record) -> String {
 /// Whether the run's log file is open, so a line naming it names a file that's there
 pub fn is_open() -> bool {
     file().is_some()
+}
+
+/// A worker may still report its command's exit after the window closes this log or starts a new run.
+pub(crate) fn opened() -> Option<Arc<OpenLog>> {
+    file().clone()
+}
+
+const NOTIFICATION_TARGET: &str = "tmr::notification";
+
+pub(crate) fn notification(log: Option<&OpenLog>, level: log::Level, message: std::fmt::Arguments<'_>) {
+    if let Some(log) = log {
+        let stamp = chrono::Local::now().format("%H:%M:%S%.3f");
+        log.write(&format!("[{stamp} {level} notification] {message}"));
+    }
+    log::log!(target: NOTIFICATION_TARGET, level, "{message}");
 }
 
 /// Whether a command line (the exe's name first) keeps a log file: a session does, and so do the one-shot commands that change the system
@@ -164,7 +202,7 @@ pub fn open(path: &std::path::Path) -> std::io::Result<()> {
         crate::run_context::run_file_stem(),
         crate::run_context::run_id(),
     );
-    *file() = Some(log_file);
+    *file() = Some(Arc::new(OpenLog { file: Mutex::new(log_file), path: path.to_owned() }));
     Ok(())
 }
 
@@ -199,13 +237,8 @@ pub fn write_text(text: &str) {
     if text.is_empty() {
         return;
     }
-    if let Some(file) = file().as_mut() {
-        let text = without_colours(text);
-        let _ = file.write_all(text.as_bytes());
-        if !text.ends_with('\n') {
-            let _ = file.write_all(b"\n");
-        }
-        let _ = file.flush();
+    if let Some(log) = opened() {
+        log.write(&without_colours(text));
     }
 }
 
@@ -232,15 +265,14 @@ pub fn without_colours(text: &str) -> String {
 
 /// Adds `record`'s lines to the log file, without colours, when there is one: each its prefix (`prefixed`), in one write.
 pub fn write(record: &log::Record) {
-    if let Some(file) = file().as_mut() {
+    if let Some(log) = opened() {
         let prefix = format!(
             "[{} {} {}]",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
             record.level(),
             record.module_path().unwrap_or("unknown")
         );
-        let _ = file.write_all(prefixed(&prefix, &record.args().to_string()).as_bytes());
-        let _ = file.flush();
+        log.write(&prefixed(&prefix, &record.args().to_string()));
     }
 }
 

@@ -461,8 +461,7 @@ impl WheaMonitor {
     /// Drains a last time and closes the subscription.
     ///
     /// Call this at end of run, *before* reading the final [`counts`](Self::counts) — the final drain can raise them. Not required for
-    /// cleanup: dropping the monitor closes the handles either way (see the note below the impl), so the early-return paths in the runner
-    /// leak nothing; they just skip this last drain, and report nothing anyway.
+    /// cleanup: dropping the monitor also closes its handles. The runner takes the last drain even when allocation fails before testing.
     pub fn stop(&self) {
         if !self.is_active() {
             return;

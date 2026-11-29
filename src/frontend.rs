@@ -43,6 +43,7 @@ pub use crate::loaded::LoadedSummary;
 pub use crate::memory::allocator::PageSizeLevel;
 pub use crate::memory::lsa::Sid;
 pub use crate::memory::privileges::{BROAD_CAUTION, BROAD_MARK, BROAD_RISK, Candidate, LargePageQuestion, Reach, broad_legend};
+pub use crate::notification_actions::{play_notification_chime, preview_notification_sound};
 pub use crate::progress::{ErrorCounts, LiveFigures, ProgressSnapshot, ProgressTracker, RunOutcome, TestSnapshot, TestSummary, WaitLeft};
 pub use crate::reporting::models::{
     AllocationReport, AllocationThread, CacheInfo, ColumnAlignment, ConsolidatedMemoryReport, CpuInfo, CpuPerformance, CpuTopologyEntry,

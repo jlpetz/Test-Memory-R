@@ -15,6 +15,8 @@ struct Home {
     admin_sid: Option<String>,
 }
 static HOME: OnceLock<Result<Home, String>> = OnceLock::new();
+#[cfg(any(test, feature = "test-support"))]
+static TEST_HOME: OnceLock<PathBuf> = OnceLock::new();
 
 fn selected() -> Result<&'static Home, String> {
     #[cfg(test)]
@@ -33,9 +35,8 @@ fn selected() -> Result<&'static Home, String> {
 /// The engine tests and the frontend fixtures use a fresh, process-wide temporary home, including when the test runner is elevated.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn use_test_home() {
-    static TEMP: OnceLock<PathBuf> = OnceLock::new();
     extern "C" fn clean() {
-        if let Some(dir) = TEMP.get() {
+        if let Some(dir) = TEST_HOME.get() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -57,7 +58,7 @@ pub(crate) fn use_test_home() {
         } else {
             std::fs::create_dir(&path).map_err(|e| e.to_string())?;
         }
-        TEMP.set(path.clone()).expect("only this initializer owns the freshly created temporary directory");
+        TEST_HOME.set(path.clone()).expect("only this initializer owns the freshly created temporary directory");
         let admin_sid = if elevated {
             admin::open(Some(&path))?;
             Some(crate::memory::lsa::Token::read()?.user.to_string())
@@ -67,7 +68,7 @@ pub(crate) fn use_test_home() {
         Ok(Home { path, admin_sid })
     });
     home.as_ref().expect("initialize temporary test home");
-    assert!(TEMP.get().is_some(), "a frontend fixture used the installed home before selecting test storage");
+    assert!(TEST_HOME.get().is_some(), "a frontend fixture used the installed home before selecting test storage");
 }
 
 /// Called before either frontend reads settings or opens a log. Failure stops startup.
@@ -85,7 +86,35 @@ pub fn window_settings_name() -> String {
     selected().expect("TMR home must be available before use").window_settings_name()
 }
 
+pub(crate) fn notification_settings_path() -> Result<PathBuf, String> {
+    let home = selected()?;
+    home.notification_settings_path(|| {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(test) = TEST_HOME.get() {
+            return Ok(test.join("LocalAppData"));
+        }
+        admin::known_folder(&windows::Win32::UI::Shell::FOLDERID_LocalAppData)
+    })
+}
+
+pub(crate) fn check_notification_command(path: &Path) -> Result<(), String> {
+    if selected()?.admin_sid.is_some() {
+        admin::check_command(path)
+    } else if path.is_file() {
+        Ok(())
+    } else {
+        Err(format!("Command file not found: {}", path.display()))
+    }
+}
+
 impl Home {
+    fn notification_settings_path(&self, local_app_data: impl FnOnce() -> Result<PathBuf, String>) -> Result<PathBuf, String> {
+        match &self.admin_sid {
+            Some(sid) => Ok(self.path.join(crate::settings_file::FOLDER).join(format!("notifications-{sid}.json"))),
+            None => Ok(local_app_data()?.join("TMR").join("notifications.json")),
+        }
+    }
+
     fn window_settings_name(&self) -> String {
         self.admin_sid.as_ref().map_or_else(|| "window.json".into(), |sid| format!("window-{sid}.json"))
     }
@@ -302,6 +331,23 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_profiles_use_the_account_and_elevation() {
+        let path = PathBuf::from(r"C:\portable");
+        let ordinary = Home { path: path.clone(), admin_sid: None };
+        assert_eq!(
+            ordinary.notification_settings_path(|| Ok(r"C:\user\Local".into())).unwrap(),
+            Path::new(r"C:\user\Local\TMR\notifications.json")
+        );
+        for sid in ["S-1-5-21-100", "S-1-5-21-101"] {
+            let admin = Home { path: path.clone(), admin_sid: Some(sid.into()) };
+            assert_eq!(
+                admin.notification_settings_path(|| panic!("an elevated profile never looks in LocalAppData")).unwrap(),
+                path.join("settings").join(format!("notifications-{sid}.json"))
+            );
+        }
+    }
 
     /// A canonical path loses the `\\?\` prefix a user never typed, a drive's and a share's; any other path is kept as it is.
     #[test]

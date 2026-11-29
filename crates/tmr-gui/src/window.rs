@@ -7,6 +7,7 @@ mod about;
 mod configuration;
 mod cpus;
 mod heatmap;
+mod notifications;
 mod replay;
 mod resources;
 use std::path::PathBuf;
@@ -137,6 +138,8 @@ pub(crate) enum Message {
     DismissPrevious,
     /// The Settings dialog (TODO 105): closed; its switches and the theme, each saved to window.json as it changes
     SettingsClosed,
+    SettingsPage(Option<String>),
+    Notification(notifications::Edit),
     StartOnOpen(bool),
     AllowAdmin(bool),
     AdminAnswer(ContentDialogResult),
@@ -199,6 +202,7 @@ pub(crate) struct Window {
     about_copy_feedback: Option<P>,
     /// The Settings dialog is open
     settings_open: bool,
+    notifications: notifications::Page,
     launch_allows_admin: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
     calibration_question: Option<(String, mpsc::SyncSender<bool>)>,
@@ -577,6 +581,9 @@ impl Window {
                     }
                 }
                 self.settings_open = true;
+                if self.notifications.active {
+                    self.notifications.reload();
+                }
                 None
             }
             P::About => {
@@ -671,6 +678,7 @@ impl Component for Window {
             about: false,
             about_copy_feedback: None,
             settings_open: false,
+            notifications: Default::default(),
             launch_allows_admin,
             admin_answer: None,
             calibration_question: None,
@@ -980,6 +988,16 @@ impl Component for Window {
                     self.save_settings();
                 }
             }
+            Message::SettingsPage(Some(label)) if self.settings_open => {
+                if label == self.tr(P::RunNotifications) && !self.notifications.active {
+                    self.notifications.active = true;
+                    self.notifications.reload();
+                } else if label == self.tr(P::GeneralSettings) {
+                    self.notifications.active = false;
+                }
+            }
+            Message::SettingsPage(_) => {}
+            Message::Notification(edit) => self.edit_notification(edit, context),
             Message::AdminAnswer(result) => {
                 if let Some(reply) = self.admin_answer.take() {
                     let yes = result == ContentDialogResult::Secondary;
@@ -1748,6 +1766,20 @@ impl Window {
         if !open {
             return dialog.content(TextBlock::new());
         }
+        let content = if self.notifications.active {
+            self.notifications.content(self.language, tmr::home::elevated(), context.callback(Message::Notification))
+        } else {
+            self.general_preferences(context)
+        };
+        dialog.content(notifications::settings_pages(
+            self.language,
+            self.notifications.active,
+            context.callback(Message::SettingsPage),
+            content,
+        ))
+    }
+
+    fn general_preferences(&self, context: &ViewContext<Self>) -> View {
         let general = settings_content(
             (&self.settings, self.language),
             context.callback(Message::StartOnOpen),
@@ -1757,7 +1789,7 @@ impl Window {
             context.callback(Message::Theme),
             context.callback(Message::Meters),
         );
-        dialog.content(preference_panel(
+        preference_panel(
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
             self.settings.auto_update,
             matches!(self.version, update::Status::Checking),
@@ -1774,7 +1806,7 @@ impl Window {
             context.callback(Message::Language),
             context.callback(Message::AutoUpdate),
             context.callback(|()| Message::CheckVersion),
-        ))
+        )
     }
 
     /// The ••• menu's Sanitize, once it has run: the copies it wrote beside the pair (or the file alone) and what it replaced, or why it

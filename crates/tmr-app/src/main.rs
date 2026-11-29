@@ -241,10 +241,12 @@ fn main() {
             eprintln!("{error}");
             show_fatal(error);
         }
+        tmr::session::drain_notifications();
         exit(closed.exit_code);
     }
 
     let status = tmr_cli::main(args);
+    tmr::session::drain_notifications();
     // Otherwise this console: the shell takes it over, after the help, as tmr.exe exits
     if let (Some(exe), Some(shell)) = (&exe, &shell)
         && let Err(e) = shell::stay(shell, exe)

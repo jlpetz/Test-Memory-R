@@ -330,6 +330,59 @@ check before TMR overwrites the failing chunk again.
 A script can read the exit code: 0 passed, 1 failed or found errors, 2 stopped before testing,
 3 interrupted. Errors still give code 1 if the run was also interrupted.
 
+## Run notifications
+
+Open **Menu → Settings → Run notifications**. **First error** and **End of run** each have a
+**Sound** and a **Command**. Both start off. Choose either one or both for each event. Changes
+apply to the next GUI or CLI run under the same Windows account and elevation.
+
+- **First error** fires once, even if the first sample contains hundreds of errors. Test
+  mismatches, seal errors and WHEA hardware events all count, including corrected WHEA events.
+  The monitor checks every half second. A first error found during the final WHEA check still
+  comes before the end notification.
+- **End of run** uses the verdict in the results. The built-in sounds are Windows Critical
+  Stop for the first error or a failed run, Asterisk for a pass, and Exclamation for a clean
+  user stop or a run that could not start testing. A clean time limit passes. Stopping after
+  an error still fails. Preflight, standalone calibration and Demo leave real-run actions idle.
+- **Sound** accepts a built-in chime or a local WAV or MP3, including a recording of a siren.
+  A custom end sound plays for every verdict. Preview plays only the selected sound. The
+  Windows mixer controls TMR’s volume and output device, including Remote Audio in an RDP
+  session. Each custom clip can play for up to 60 seconds. Two cues for a run play in order.
+- **Command** accepts an absolute path to a `.ps1` or `.exe`. Windows PowerShell runs the
+  script noninteractively with profiles disabled, under its normal execution policy.
+  Scripts can send a message or read the run artifacts if you configure them to do so.
+  Each event can start its command while the other command or a sound is still running.
+  After 60 seconds TMR terminates the command and its remaining descendants. TMR allows
+  up to 65 seconds total for notifications at process exit. Delivery failures appear in
+  diagnostics and leave the run verdict intact.
+
+From PowerShell, show your settings, enable a first-error siren, and enable both actions at
+the end of a run as follows. Substitute paths to files on your PC.
+
+```powershell
+tmr --notifications
+tmr --notifications first-error 'sound=C:\Sounds\Siren.mp3'
+tmr --notifications end sound=built-in 'command=C:\Program Files\TMR Hooks\Notify.ps1'
+```
+
+`sound=off` or `command=off` disables that action alone. `tmr --notifications reset` turns
+off both events in the active profile. Ordinary settings live in the account’s
+`%LOCALAPPDATA%\TMR\notifications.json`. Administrator settings live in
+`settings\notifications-<SID>.json` under the verified administrator home. An elevated command
+runs as administrator. Its target and containing path must pass TMR’s administrator ownership
+and permission checks. Put scripts and their helpers in an administrator-controlled folder.
+Elevated commands start in the protected TMR home with Windows system paths. Shared run plans
+cannot configure these actions.
+
+| Child environment variable | Value |
+| --- | --- |
+| `TMR_EVENT` | `first_error` or `end` |
+| `TMR_ERRORS`, `TMR_RUNTIME_SECS` | Total errors observed when the event fired and elapsed whole seconds |
+| `TMR_OUTCOME`, `TMR_EXIT_CODE` | End only. `passed` (0), `failed` (1), `not_run` (2), or `interrupted` (3) |
+| `TMR_END_REASON` | End only, when known. `completed`, `time_limit`, `halted`, or `interrupted` |
+| `TMR_LOG` | Path to this run’s log if opened |
+| `TMR_RESULTS` | End only, when the final results were successfully saved |
+
 ## What each test does
 
 The [test reference](tests/README.md) lists the plans and every test, with its defaults. Each

@@ -875,7 +875,9 @@ pub enum CalibrateFirst {
 }
 
 /// Runs the suite `setup` describes, `fe` showing it (TODO 29), and says how the run ended.
-pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn Frontend>) -> RunStatus {
+pub(crate) fn run_tests_with_layout_and_timing_filtered(
+    setup: RunSetup, fe: &Arc<dyn Frontend>, mut notifications: Option<&mut crate::run_notifications::RunNotifications>,
+) -> RunStatus {
     let RunSetup { calibrate_first, layout, error_mode, suite_timing, runtime_config, config, overrides, cache_info } = setup;
     let TestRunOverrides {
         single_test_filter,
@@ -909,6 +911,9 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     if record == crate::results::Record::Off {
         log::info!(target: crate::logfile::SHOWN_TARGET, "📝 record=off: this run keeps no results file and no log file");
         crate::logfile::discard();
+    }
+    if let Some(run) = notifications.as_deref_mut() {
+        run.capture_log();
     }
 
     fe.event(Run::MemoryPlan(Box::new(layout.memory_plan())).into());
@@ -1186,6 +1191,7 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     // visibility that our verify reads cannot have (DDR5 on-die ECC corrections, faults during non-verifying tests), but testing works
     // without it. See whea.rs for the transport choice.
     fe.event(Run::WheaMonitoring(progress.whea.start()).into());
+    let setup_started = Instant::now();
 
     let thread_totals: Arc<Mutex<ThreadTotals>> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -1203,7 +1209,7 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
             Ok(allocation) => allocation,
             Err(e) => {
                 fe.event(Run::NotRun(NotRun::Allocation(e)).into());
-                return RunStatus::NotRun;
+                return finish_before_suite(&progress, fe.as_ref(), notifications, setup_started);
             }
         };
 
@@ -1269,7 +1275,7 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     if let Err(e) = plan_latency_steps(&mut test_definitions, &allocated_blocks, runtime_config.cpu_list.as_deref(), cache_info) {
         fe.event(Run::NotRun(NotRun::Config(e.clone())).into());
         log::error!(target: crate::logfile::FILE_ONLY_TARGET, "Config error: {}", e);
-        return RunStatus::NotRun;
+        return finish_before_suite(&progress, fe.as_ref(), notifications, setup_started);
     }
 
     let tests_per_cycle = test_definitions.len() as u64;
@@ -1288,11 +1294,12 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     let monitor_priority = runtime_config.thread_priority;
     // errors=halt:N's count, which the monitor watches (TODO 106)
     let halt_after = error_mode.halt_after();
+    let first_error = notifications.as_ref().and_then(|n| n.first.clone());
     let monitor_handle = thread::spawn(move || {
         if let Err(e) = monitor_priority.apply() {
             log::debug!("The monitor's thread at {monitor_priority} priority: {e}");
         }
-        monitor(progress_clone, fe_clone, halt_after);
+        monitor(progress_clone, fe_clone, halt_after, first_error);
     });
 
     // Create thread pool with pre-allocated blocks
@@ -1512,6 +1519,9 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     // is derived from it directly. A halt fails the run even at zero counts: the one halt trigger that carries no count is a lost worker
     // result.
     let errors = progress.errors();
+    if let Some(run) = notifications.as_deref_mut() {
+        run.tally(Some(outcome), errors, suite_duration);
+    }
     let failed = outcome == RunOutcome::Halted || errors.total() > 0;
     // `tests_done` counts the current cycle only; a finished cycle means tests ran.
     let any_test_ran = cycles_done > 0 || progress.tests_done() > 0;
@@ -1529,9 +1539,28 @@ pub fn run_tests_with_layout_and_timing_filtered(setup: RunSetup, fe: &Arc<dyn F
     fe.event(Run::SuiteEnded { outcome, status, errors }.into());
 
     // Always display and save results (even for partial/interrupted runs)
-    display_and_save_results(&test_run_result, suite_duration, whea_totals, whea_monitored, outcome, status, fe.as_ref());
+    let saved = display_and_save_results(&test_run_result, suite_duration, whea_totals, whea_monitored, outcome, status, fe.as_ref());
+    if let (Some(run), Some(path)) = (notifications, saved) {
+        run.results_saved(path.into());
+    }
 
     status
+}
+
+/// Allocation or plan setup failed after WHEA subscribed. Keep hardware events from that interval in the verdict too.
+fn finish_before_suite(
+    progress: &ProgressTracker, fe: &dyn Frontend, notifications: Option<&mut crate::run_notifications::RunNotifications>, started: Instant,
+) -> RunStatus {
+    progress.whea.stop();
+    let late = progress.take_whea_descriptions();
+    if !late.is_empty() {
+        fe.event(Run::LateWhea(late).into());
+    }
+    let errors = progress.errors();
+    if let Some(run) = notifications {
+        run.tally(None, errors, started.elapsed());
+    }
+    if errors.total() == 0 { RunStatus::NotRun } else { RunStatus::Failed }
 }
 
 /// How a cycle ended (`execute_test_cycle`)
@@ -5289,7 +5318,7 @@ pub(crate) fn cpu_performance_of(
 fn display_and_save_results(
     test_run_result: &Arc<Mutex<TestRunResult>>, suite_duration: std::time::Duration, whea_totals: crate::whea::WheaCounts,
     whea_monitored: bool, outcome: RunOutcome, status: RunStatus, fe: &dyn Frontend,
-) {
+) -> Option<String> {
     let mut result = test_run_result.lock().unwrap_or_else(PoisonError::into_inner);
     result.finalize(suite_duration);
     // Run-level WHEA figures come from the monitor's cumulative counters, not from summing the per-test deltas: a test that never started
@@ -5307,12 +5336,18 @@ fn display_and_save_results(
     // Save results to file, unless the run records nothing (record=off)
     if result.metadata.record == crate::results::Record::Off {
         log::info!(target: crate::logfile::SHOWN_TARGET, "📝 record=off: no results file or log file was kept");
-        return;
+        return None;
     }
     let path = result.save_path();
     match result.save_atomic(&path) {
-        Ok(_) => fe.event(Run::ResultsSaved { path }.into()),
-        Err(e) => log::error!("Failed to save results: {}", e),
+        Ok(_) => {
+            fe.event(Run::ResultsSaved { path: path.clone() }.into());
+            Some(path)
+        }
+        Err(e) => {
+            log::error!("Failed to save results: {}", e);
+            None
+        }
     }
 }
 
@@ -5743,7 +5778,7 @@ pub mod test_support {
 
         /// Runs it from the run's entry point, `fe` showing it, and says how it ended
         pub fn run(self, fe: &Arc<dyn Frontend>) -> RunStatus {
-            run_tests_with_layout_and_timing_filtered(self.setup, fe)
+            run_tests_with_layout_and_timing_filtered(self.setup, fe, None)
         }
     }
 
@@ -7793,7 +7828,7 @@ mod tests {
             }
         }
         let fe = Saves::default();
-        let ((), records) = records_of(|| {
+        let (saved, records) = records_of(|| {
             display_and_save_results(
                 &test_run_result,
                 Duration::from_secs(70),
@@ -7804,6 +7839,7 @@ mod tests {
                 &fe,
             )
         });
+        assert_eq!(saved.as_ref(), Some(&path));
         assert_eq!(*fe.0.lock().unwrap(), std::slice::from_ref(&path), "said once, with where");
         assert!(records.is_empty(), "and only by the frontend: {records:?}");
         let stats = TestRunResult::load_from_file(&path).unwrap().overall_stats;

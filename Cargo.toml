@@ -56,6 +56,10 @@ unic-langid = { version = "0.9", features = ["likelysubtags"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Media_Audio", # Notification chimes in TMR's application audio session (TODO 130)
+    "Media_Core", # Windows' decoder and application audio output for custom WAV and MP3 notifications
+    "Media_Playback",
+    "Storage_Streams",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_UI_Shell",
@@ -64,6 +68,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_EventLog", # WHEA monitoring (TODO 63): EvtSubscribe, EvtNext, EvtRender
+    "Win32_System_JobObjects", # Bound notification commands and their descendants
     "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_Performance",
@@ -71,6 +76,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_WinRT",
 ] }
 num_cpus = "1.17"
 log = "0.4"

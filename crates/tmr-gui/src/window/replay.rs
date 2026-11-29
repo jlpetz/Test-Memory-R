@@ -1,7 +1,5 @@
 use tmr::frontend::RunStatus;
 use tmr::frontend::demo::Replay;
-use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_NODEFAULT, SND_SYNC};
-use windows::core::w;
 
 use super::*;
 
@@ -37,14 +35,10 @@ impl Notice {
     }
 
     fn play_sound(self) -> bool {
-        let alias = match self {
-            Self::FirstError | Self::End(RunStatus::Failed) => w!("SystemHand"),
-            Self::End(RunStatus::Passed) => w!("SystemAsterisk"),
-            Self::End(RunStatus::Interrupted | RunStatus::NotRun) => w!("SystemExclamation"),
-        };
-        // Play the configured chime in TMR's audio session so it follows Remote Audio over RDP. Only the background task waits.
-        // SAFETY: each alias is a static, nul-terminated UTF-16 string. SND_ALIAS takes no module handle.
-        unsafe { PlaySoundW(alias, None, SND_ALIAS | SND_SYNC | SND_NODEFAULT).as_bool() }
+        tmr::frontend::play_notification_chime(match self {
+            Self::FirstError => None,
+            Self::End(status) => Some(status),
+        })
     }
 }
 

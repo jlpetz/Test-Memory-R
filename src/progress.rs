@@ -493,7 +493,10 @@ fn live_figures(workers: &[TestProgress]) -> LiveFigures {
 
 /// The engine's monitor thread while a suite runs (TODO 29): every 500 ms it drains what WHEA queued, then hands `fe` its tick, which the
 /// CLI draws its ticker on; when the suite is over, `fe`'s last call. The WHEA drain is the engine's, whatever the frontend draws.
-pub fn monitor(progress: Arc<ProgressTracker>, fe: Arc<dyn Frontend>, halt_after: Option<u64>) {
+pub(crate) fn monitor(
+    progress: Arc<ProgressTracker>, fe: Arc<dyn Frontend>, halt_after: Option<u64>,
+    first_error: Option<Arc<crate::run_notifications::FirstError>>,
+) {
     let mut halting = false;
     loop {
         thread::sleep(Duration::from_millis(500));
@@ -502,11 +505,17 @@ pub fn monitor(progress: Arc<ProgressTracker>, fe: Arc<dyn Frontend>, halt_after
         // so it is safe to do on every 500ms tick — the descriptions are cached and only printed when the frontend draws (TODO 63).
         progress.whea.poll();
 
+        let first = first_error.as_deref().filter(|first| first.pending());
+        let snapshot = if first.is_some() || (halt_after.is_some() && !halting) { progress.snapshot() } else { None };
+        if let (Some(first), Some(snapshot)) = (first, snapshot.as_ref()) {
+            first.observe(snapshot.errors(), snapshot.runtime);
+        }
+
         // errors=halt:N (TODO 106): here, one place on one thread, never in the tests. The count is the verdict's, the WHEA events just
         // polled included, as the ticker shows it; the run stops at the step's next check, so at about N
         if let Some(limit) = halt_after
             && !halting
-            && let Some(errors) = halt_due(progress.snapshot().as_ref(), limit)
+            && let Some(errors) = halt_due(snapshot.as_ref(), limit)
         {
             halting = true;
             log::error!(target: crate::logfile::SHOWN_TARGET, "🛑 {errors} errors, errors=halt:{limit}'s count: halting the run");

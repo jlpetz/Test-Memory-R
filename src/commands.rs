@@ -154,6 +154,9 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;
     cmd(out, "config=legacy.cfg", "Load legacy TestMem5 config (v1.0)")?;
     cmd(out, "--create-demo-configs", "Create demo configuration files")?;
+    cmd(out, "--notifications", "Show this account's first-error and end settings (add reset to turn both off)")?;
+    writeln!(out, "  {program_name} --notifications <first-error|end> [sound=off|built-in|PATH] [command=off|PATH]")?;
+    more(out, "Use an absolute WAV/MP3 or EXE/PS1 path. Quote arguments containing spaces.")?;
     writeln!(out, "  {program_name} --check-config <settings|plan> <file> [unknown=accept|warn|halt]")?;
     more(out, "Check a JSON file without running tests or saving changes (default: accept)")?;
     writeln!(out, "  {} --compare-results baseline.json current.json [output.json]", program_name)?;
@@ -1246,8 +1249,10 @@ mod tests {
         // And every flag a session takes, and the frontends' (`--gui` and `--cli`, tmr-app's launch.rs; `--start`, the window's), each named
         // on a line, but --help itself and the short forms of it and of --version
         let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || ",;:()".contains(c)).collect();
-        let flags: Vec<&str> =
-            crate::session::KNOWN_FLAGS.into_iter().chain(["--gui", "--cli", "--start", "--demo", "--no-update-check"]).collect();
+        let flags: Vec<&str> = crate::session::KNOWN_FLAGS
+            .into_iter()
+            .chain(["--gui", "--cli", "--start", "--demo", "--no-update-check", "--notifications"])
+            .collect();
         for flag in flags.iter().filter(|flag| !["--help", "-h", "-?", "-v"].contains(flag)) {
             assert!(words.contains(flag), "--help names no {flag}");
         }

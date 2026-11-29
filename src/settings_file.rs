@@ -83,6 +83,15 @@ fn make_folder(path: &Path) -> Result<(), String> {
 /// its exclusive Windows handle does not. In an old install whose executable directory takes no new files, lock one byte far past
 /// the end of the existing config and disallow renaming it while the legacy in-place update runs.
 pub(crate) fn lock(path: &Path) -> Result<fs::File, String> {
+    lock_file(path, path.parent() == Some(crate::home::dir()))
+}
+
+/// Account profile updates always use a sidecar, even when the ordinary home is itself LocalAppData\TMR.
+pub(crate) fn lock_sidecar(path: &Path) -> Result<fs::File, String> {
+    lock_file(path, false)
+}
+
+fn lock_file(path: &Path, legacy: bool) -> Result<fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::time::{Duration, Instant};
@@ -90,7 +99,6 @@ pub(crate) fn lock(path: &Path) -> Result<fs::File, String> {
     use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HANDLE};
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, LockFile};
     make_folder(path)?;
-    let legacy = path.parent() == Some(crate::home::dir());
     let name = if legacy { path.to_owned() } else { path.with_added_extension("lock") };
     let acquire = || -> std::io::Result<fs::File> {
         let mut opts = fs::OpenOptions::new();

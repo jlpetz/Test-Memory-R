@@ -38,8 +38,8 @@ impl Drop for Local {
     }
 }
 
-fn known_folder(id: &GUID) -> Result<PathBuf, String> {
-    // SAFETY: a machine known-folder ID, using the current token. The returned string is copied before it is freed.
+pub(super) fn known_folder(id: &GUID) -> Result<PathBuf, String> {
+    // SAFETY: a known-folder ID, using the current token. The returned string is copied before it is freed.
     unsafe {
         let ptr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| e.to_string())?;
         let path = PathBuf::from(OsString::from_wide(ptr.as_wide()));
@@ -106,6 +106,14 @@ fn validate_location(path: &Path) -> Result<(), String> {
         check(path, Access::Ancestor).map_err(|e| format!("{e}. Choose a home under an administrator-controlled directory."))?;
     }
     Ok(())
+}
+
+/// Check every component from the fixed drive root. The immediate directory must also prevent planting a DLL next to an executable.
+pub(super) fn check_command(path: &Path) -> Result<(), String> {
+    validate_location(path)?;
+    let parent = path.parent().ok_or("The command requires an absolute path")?;
+    check(parent, Access::CustomHome)?;
+    open_setting(path).map(drop).map_err(|e| format!("Cannot use administrator notification command {}: {e}", path.display()))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -338,6 +346,29 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn administrator_commands_require_a_protected_file_and_directory() {
+        if !crate::memory::privileges::is_elevated() {
+            return;
+        }
+        let dir = crate::home::dir().join("notification-scripts");
+        private_directory(&dir).unwrap();
+        let script = dir.join("notify.ps1");
+        std::fs::write(&script, b"# test fixture").unwrap();
+        check_command(&script).unwrap();
+        let link = dir.join("linked.ps1");
+        if crate::atomic_file::symlink(&script, &link) {
+            assert!(check_command(&link).is_err());
+        }
+        crate::atomic_file::icacls(&script, &["/grant", "*S-1-5-32-545:(W)"]);
+        assert!(check_command(&script).is_err(), "Users can write the command");
+        crate::atomic_file::icacls(&script, &["/remove:g", "*S-1-5-32-545"]);
+        check_command(&script).unwrap();
+        crate::atomic_file::icacls(&dir, &["/grant", "*S-1-5-32-545:(WD)"]);
+        assert!(check_command(&script).is_err(), "Users can plant a DLL beside an executable");
+    }
+
     #[test]
     fn damaged_admin_settings_are_reported_and_preserved_in_place() {
         use std::io::Write;

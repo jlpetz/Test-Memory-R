@@ -233,6 +233,10 @@ single HTTPS request, the connection's IP address and the `TMR` user-agent. Test
 settings and hardware details stay on your PC. Turn off **Menu → Settings → Check for
 updates when the window opens**, or use `tmr --gui --no-update-check` even on the first launch.
 The console and the tests run offline. Opening the release page is a separate browser action.
+If you enable a first-error or end-of-run command, that program receives the event, counts and
+available file paths. A script you choose can read those files and send information to its own
+destination. These commands start off in each account’s ordinary and administrator profiles.
+See [Run notifications](dist/docs/guide.md#run-notifications).
 
 **What TMR records.** Every run's console output, log and results file include the system it ran on:
 the CPU, the BIOS, the motherboard, and each memory module's manufacturer, part number, speed and

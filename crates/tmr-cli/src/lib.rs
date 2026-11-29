@@ -11,6 +11,7 @@
 mod console; // the one path to stdout and stderr, the ticker's, and whether stdout is a console
 #[cfg(test)]
 mod golden; // the console's output against goldens, for the engine/presentation split (TODO 29)
+mod notifications; // the active account's notification settings, edited only by an explicit CLI command
 mod prompts; // the CLI's questions, over any reader and writer (TODO 29)
 mod render; // the CLI's frontend: a session's events as the console shows them (TODO 29)
 pub use render::transcript; // the console's text of an event, for the window's Log tab too (TODO 109)
@@ -45,6 +46,18 @@ pub fn main(mut args: Vec<String>) -> i32 {
         }
     };
     let args = bare_is_help(args);
+    if args.get(1).is_some_and(|flag| flag == "--notifications") {
+        return match notifications::run(&args[2..]) {
+            Ok(text) => {
+                crate::console::print(&text);
+                RunStatus::Passed.exit_code()
+            }
+            Err(error) => {
+                crate::console::eprint(&format!("{error}\n"));
+                RunStatus::NotRun.exit_code()
+            }
+        };
+    }
     let flags: Vec<_> = args
         .iter()
         .filter(|a| !matches!(a.as_str(), "--allow-admin" | "--quick-test" | "--cache-latency" | "--ram-latency"))
