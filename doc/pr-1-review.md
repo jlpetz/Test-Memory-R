@@ -1,6 +1,6 @@
 # PrimeBuild-pc's first pull request
 
-Review status on 2026-11-29. The numbers below follow the original commits and the 14-item checklist for commit 1.
+Review status on 2026-11-30. The numbers below follow the original commits and the 14-item checklist for commit 1.
 The first batch landed at `b30663c`. The settings and reporting changes followed through `a201571`,
 the Run setup and Demo adaptations through `923f21d`, and the final menu and About changes through `0110b99`.
 [Pull request](https://github.com/jlpetz/Test-Memory-R/pull/1) · [Commit 1 update to the contributor](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7240708240)
@@ -18,10 +18,8 @@ the Run setup and Demo adaptations through `923f21d`, and the final menu and Abo
 
 ## Deferred work
 
-All six commits have been reviewed. Two contributor features have follow-up work.
-
-1. [TODO 122](todo/122-timings-and-temperatures.md) covers temperatures, memory timings, recording and comparison, and the decision on companion tools.
-2. [TODO 130](todo/130-on-end-command.md) records the sound review, the Demo preview and the proposed GUI and CLI notifications.
+All six commits have been reviewed. [TODO 122](todo/122-timings-and-temperatures.md) covers the remaining work on temperatures,
+memory timings, recording and comparison, and the decision on companion tools.
 
 ## Commit 1 checklist
 
@@ -41,7 +39,7 @@ All six commits have been reviewed. Two contributor features have follow-up work
 | 10 | Parameter presets | Collapsible Run setup edits the same command line as manual input. |
 | 11 | Warning and available RAM | CPU and available RAM are visible before and during a run. The save-your-work reminder stays in the docs. |
 | 12 | Failing-bit display | All 64 positions fit beside Errors. Brightness shows repeat failures. Clicking reveals exact counts and rescan directions. |
-| 13 | Optional first-error and completion sounds | Reviewed for [TODO 130](todo/130-on-end-command.md). Reuse the opt-in Windows sounds. Real runs need a first-error latch and the shared end verdict for the GUI and CLI. |
+| 13 | Optional first-error and completion sounds | Completed under [TODO 130](todo/130-on-end-command.md). GUI and CLI share one first-error alert per run, verdict-aware end sounds and optional commands. The built-in chime uses TMR’s audio output after testing over Remote Desktop. |
 | 14 | Read-only timings and temperatures | Deferred to [TODO 122](todo/122-timings-and-temperatures.md). Start with the contributor's reader, then follow its later revisions. |
 
 ### Pending review

@@ -219,10 +219,12 @@ and tests (CI doesn't run on tags), builds with `--locked`, stages the installer
 `docs\`: `dist/docs/guide.md`, the licences, `THIRD-PARTY-NOTICES.html` from `cargo about` with
 `dist/about.toml` and `about.hbs`; `configs\`: `dist/configs/README.txt` and the two demo configs,
 which `tools/demo_configs.py` has the release `tmr.exe` make in a throwaway home, in Program Files on
-the elevated runner, TODO 137; the installer puts them in `examples\`), builds `dist/tmr.iss` with
+the elevated runner, TODO 137; the installer puts them in `examples\`; `sounds\` holds the reference
+FLAC and AAC clips and their notices), builds `dist/tmr.iss` with
 Inno Setup 7.1 (a 64-bit setup, `SetupArchitecture=x64`, the owner 2026-10-26; the runners have only
 6.7, so the job takes 7.1.0's release, pinned by its SHA-256), and uploads the installer, `tmr.exe`,
-`tmr.pdb`, the notices and `SHA256SUMS.txt`. A tag with a `-` is a pre-release. For all users,
+`tmr.pdb`, the build manifest, the optional `tmr-<version>-sounds.zip` for portable users, the notices
+and `SHA256SUMS.txt`. A tag with a `-` is a pre-release. For all users,
 `{app}\configs`, `results`, `logs` and a `{}` `tmr-cfg.json` (`dist/tmr-cfg.json`, which TMR reads
 as no settings) get `users-modify`; `{app}` and `tmr.exe` keep Program Files' ACL.
 

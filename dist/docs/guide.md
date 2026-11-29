@@ -361,8 +361,9 @@ same Windows account and elevation.
   FLAC, AAC (`.aac` or `.m4a`), WMA and other common formats. **All files** lets you try
   another extension. Windows needs a decoder for the audio and a reader for its container.
   **Play sound** lets you hear the file on this PC without running the command.
-  A custom end sound plays for every verdict. The
-  Windows mixer controls TMR’s volume and output device, including Remote Audio in an RDP
+  You can choose a separate end sound for a pass or failure. Each initially uses the common
+  end sound. Clean stops and runs that did not start always use the common end sound.
+  The Windows mixer controls TMR’s volume and output device, including Remote Audio in an RDP
   session. Each custom clip can play for up to 60 seconds. Two cues for a run play in order.
   [Windows codec support](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/supported-codecs)
 - **Command** accepts an absolute path to a `.ps1` or `.exe`. Windows PowerShell runs the
@@ -373,16 +374,27 @@ same Windows account and elevation.
   up to 65 seconds total for notifications at process exit. Delivery failures appear in
   diagnostics and leave the run verdict intact.
 
-From PowerShell, show your settings, enable a first-error siren, and enable both actions at
-the end of a run as follows. Substitute paths to files on your PC.
+Two optional recordings are in `sounds\` beside the installed executable. Portable users can
+extract the release’s `tmr-<version>-sounds.zip` beside `tmr.exe`. Choose `Failure-siren.flac`
+under **First error** for a nine-second alarm, and `Pass-applause.m4a` under the passed end sound
+for applause after a clean run. To hear the siren only at a failed finish, choose it under the
+failed end sound instead. The pack includes each recording’s source and license.
+
+From PowerShell, the following sets a first-error siren and pass-only applause. Substitute the
+absolute path to your sounds folder. The end command in the example is optional.
 
 ```powershell
 tmr --notifications
-tmr --notifications first-error 'sound=C:\Sounds\Siren.mp3'
-tmr --notifications end sound=built-in 'command=C:\Program Files\TMR Hooks\Notify.ps1'
+tmr --notifications first-error 'sound=C:\Program Files\TMR\sounds\Failure-siren.flac'
+tmr --notifications end 'pass-sound=C:\Program Files\TMR\sounds\Pass-applause.m4a'
+tmr --notifications end 'command=C:\Program Files\TMR Hooks\Notify.ps1'
 tmr --notifications on
 ```
 
+`tmr --notifications end pass-sound=inherit fail-sound=inherit` restores the common end sound
+for both verdicts. Using `off` for either verdict silences just that end sound.
+`tmr --notifications end sound=off` mutes the default end sound while keeping any explicit
+pass or failure sound.
 `tmr --notifications off` mutes the profile and preserves both events’ choices for next time.
 `sound=off` or `command=off` disables that action alone. `tmr --notifications reset` restores
 the quiet factory profile with built-in cues and no commands. Ordinary settings live in the account’s

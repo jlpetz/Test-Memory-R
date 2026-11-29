@@ -303,6 +303,9 @@ This project is licensed under either of:
 
 at your option.
 
+The optional applause recording is by qubodup and is available under CC0.
+The sound pack includes the [recording credits and licenses](dist/sounds/README.txt).
+
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 TMR by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
 additional terms or conditions.

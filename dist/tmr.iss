@@ -2,9 +2,9 @@
 ;
 ;   iscc /DAppVersion=0.1.0 /DStage=<folder> dist\tmr.iss
 ;
-; <folder> holds what it installs: tmr.exe, docs\ and configs\. For all users by default, in Program Files (it asks UAC); "install for
-; me only" on its first page or /CURRENTUSER, in %LOCALAPPDATA%\Programs, with no UAC. winget passes /ALLUSERS or /CURRENTUSER by the
-; scope it picks.
+; <folder> holds tmr.exe, its build manifest, docs\, configs\ and sounds\. Setup installs in Program Files for all users by default
+; (it asks UAC). "Install for me only" on its first page or /CURRENTUSER uses %LOCALAPPDATA%\Programs with no UAC. winget passes
+; /ALLUSERS or /CURRENTUSER by the scope it picks.
 ;
 ; TMR keeps its files beside tmr.exe (src/home.rs): configs\, results\, logs\ and settings\, which holds tmr-cfg.json and window.json
 ; (src/settings_file.rs). Users can't write in Program Files, and TMR runs its tests unelevated, so for all users those four folders are
@@ -76,6 +76,7 @@ Name: "{app}\settings"; Flags: uninsneveruninstall; Check: not IsAdminInstallMod
 Source: "{#Stage}\tmr.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\tmr.build.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
+Source: "{#Stage}\sounds\*"; DestDir: "{app}\sounds"; Flags: ignoreversion
 ; Ship the examples separately. An elevated upgrade must not write through an ordinary user's configs directory.
 Source: "{#Stage}\configs\*"; DestDir: "{app}\examples"; Flags: ignoreversion
 ; Settings are created on first use. The ordinary launch imports earlier settings with the user's permissions.

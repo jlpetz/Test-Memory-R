@@ -78,14 +78,12 @@ jobs:
     - name: 🚧 Build release binary
       run: python tools/build_release.py --locked
 
-    # What the installer installs (dist/tmr.iss): tmr.exe; docs\, the guide, the licences and the third-party notices; configs\, its
-    # README and the two demo configs, which tmr.exe makes in a throwaway home (tools/demo_configs.py: in Program Files on the runner,
-    # which is elevated; Rust-nightly-build.yml runs it on every push, so this step is proven before a tag)
+    # The installer and optional sound-pack download use the same recordings and license notices.
     - name: 📂 Stage the installer's files
       shell: pwsh
       run: |
         $stage = "target\stage"
-        New-Item -ItemType Directory -Force "$stage\docs", "$stage\configs" | Out-Null
+        New-Item -ItemType Directory -Force "$stage\docs", "$stage\configs", "$stage\sounds" | Out-Null
         Copy-Item target\release\tmr.exe $stage
         Copy-Item target\release\tmr.build.json $stage
         Copy-Item dist\docs\* "$stage\docs" -Recurse
@@ -95,6 +93,8 @@ jobs:
         Copy-Item dist\configs\* "$stage\configs"
         python tools/demo_configs.py "$stage\tmr.exe" "$stage\configs"
         if ($LASTEXITCODE -ne 0) { throw "tools/demo_configs.py failed" }
+        Copy-Item -LiteralPath dist\sounds\Failure-siren.flac, dist\sounds\Pass-applause.m4a, dist\sounds\README.txt, LICENSE-MIT, LICENSE-APACHE -Destination "$stage\sounds" -ErrorAction Stop
+        Compress-Archive -LiteralPath "$stage\sounds" -DestinationPath "target\tmr-$env:VERSION-sounds.zip" -Force
         Get-ChildItem $stage -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
 
     # Inno Setup 7.1, for its 64-bit setup (SetupArchitecture=x64). The runners and Chocolatey have only 6.7, so its own release, pinned
@@ -119,7 +119,7 @@ jobs:
     - name: 🔢 Checksums
       shell: pwsh
       run: |
-        $files = "target\release\tmr.exe", "target\release\tmr.pdb", "target\release\tmr.build.json", "target\installer\tmr-$env:VERSION-setup.exe", "target\stage\docs\THIRD-PARTY-NOTICES.html"
+        $files = "target\release\tmr.exe", "target\release\tmr.pdb", "target\release\tmr.build.json", "target\installer\tmr-$env:VERSION-setup.exe", "target\tmr-$env:VERSION-sounds.zip", "target\stage\docs\THIRD-PARTY-NOTICES.html"
         $files | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $(Split-Path $_ -Leaf)" } | Set-Content target\SHA256SUMS.txt
         Get-Content target\SHA256SUMS.txt
         Get-Content target\SHA256SUMS.txt | Out-File -Append $env:GITHUB_STEP_SUMMARY
@@ -144,6 +144,7 @@ jobs:
           target/release/tmr.exe
           target/release/tmr.pdb
           target/release/tmr.build.json
+          target/tmr-${{ env.VERSION }}-sounds.zip
           target/stage/docs/THIRD-PARTY-NOTICES.html
           target/SHA256SUMS.txt
       env:

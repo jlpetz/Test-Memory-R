@@ -1,52 +1,98 @@
 //! Per-account notification settings. The window's gate controls current and queued work while the master preference waits for the final feed.
 
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tmr::frontend::RunStatus;
-use tmr::notification_settings::{AUDIO_PICKER_PATTERN, EventSettings, NotificationSettings, SoundChoice};
+use tmr::notification_settings::{AUDIO_PICKER_PATTERN, NotificationSettings, SoundChoice};
 use tmr::session::NotificationGate;
 
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Trigger {
+pub(crate) enum SoundSlot {
     FirstError,
     End,
+    Passed,
+    Failed,
 }
 
-impl Trigger {
+impl SoundSlot {
     fn title(self) -> P {
         match self {
             Self::FirstError => P::NotifyFirstError,
             Self::End => P::NotifyEnd,
+            Self::Passed => P::Passed,
+            Self::Failed => P::Failed,
         }
     }
 
-    fn settings(self, profile: &NotificationSettings) -> &EventSettings {
+    fn chosen(self, profile: &NotificationSettings) -> Option<&SoundChoice> {
         match self {
-            Self::FirstError => &profile.first_error,
-            Self::End => &profile.end,
+            Self::FirstError => Some(&profile.first_error.sound),
+            Self::End => Some(&profile.end.sound),
+            Self::Passed => profile.pass_sound.as_ref(),
+            Self::Failed => profile.fail_sound.as_ref(),
         }
+    }
+
+    fn set(self, profile: &mut NotificationSettings, choice: Option<SoundChoice>) {
+        match (self, choice) {
+            (Self::FirstError, Some(sound)) => profile.first_error.sound = sound,
+            (Self::End, Some(sound)) => profile.end.sound = sound,
+            (Self::Passed, sound) => profile.pass_sound = sound,
+            (Self::Failed, sound) => profile.fail_sound = sound,
+            (Self::FirstError | Self::End, None) => (),
+        }
+    }
+
+    fn preview(self, profile: &NotificationSettings) -> (&SoundChoice, Option<RunStatus>) {
+        // An interrupted run always uses the common end sound, even with both verdicts customized.
+        let status = match self {
+            Self::FirstError => return (&profile.first_error.sound, None),
+            Self::End => RunStatus::Interrupted,
+            Self::Passed => RunStatus::Passed,
+            Self::Failed => RunStatus::Failed,
+        };
+        (profile.end_sound(status), Some(status))
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
-    Sound,
-    Command,
+    Sound(SoundSlot),
+    FirstCommand,
+    EndCommand,
 }
 
-enum Change {
-    Sound(SoundChoice),
-    Command(Option<PathBuf>),
+impl Target {
+    fn path(self, profile: &NotificationSettings) -> Option<&Path> {
+        match self {
+            Self::Sound(slot) => match slot.chosen(profile) {
+                Some(SoundChoice::File(path)) => Some(path),
+                _ => None,
+            },
+            Self::FirstCommand => profile.first_error.command.as_deref(),
+            Self::EndCommand => profile.end.command.as_deref(),
+        }
+    }
+
+    fn set_file(self, profile: &mut NotificationSettings, path: Option<PathBuf>) {
+        match self {
+            Self::Sound(slot) => slot.set(profile, Some(path.map_or(SoundChoice::Off, SoundChoice::File))),
+            Self::FirstCommand => profile.first_error.command = path,
+            Self::EndCommand => profile.end.command = path,
+        }
+    }
 }
 
+#[derive(Clone)]
 pub(crate) enum Edit {
-    BuiltIn(Trigger),
-    TurnOff(Trigger, Target),
-    Browse(Trigger, Target),
-    Chosen(Trigger, Target, Result<Vec<PathBuf>, String>),
-    Play(Trigger),
+    Choose(SoundSlot, Option<SoundChoice>),
+    Clear(Target),
+    Browse(Target),
+    Chosen(Target, Result<Vec<PathBuf>, String>),
+    Play(SoundSlot),
     Played(Result<(), String>),
     Reset,
 }
@@ -91,8 +137,8 @@ pub(super) struct Page {
     pub(super) active: bool,
     profile: Option<NotificationSettings>,
     error: Option<String>,
-    picking: Option<(Trigger, Target)>,
-    playing: Option<Trigger>,
+    picking: Option<Target>,
+    playing: Option<SoundSlot>,
     gate: NotificationGate,
     running: bool,
     pending: PendingMaster,
@@ -158,17 +204,8 @@ impl Page {
         }
     }
 
-    fn save(&mut self, trigger: Trigger, change: Change) {
-        match NotificationSettings::update(|profile| {
-            let event = match trigger {
-                Trigger::FirstError => &mut profile.first_error,
-                Trigger::End => &mut profile.end,
-            };
-            match change {
-                Change::Sound(sound) => event.sound = sound,
-                Change::Command(path) => event.command = path,
-            }
-        }) {
+    fn save(&mut self, change: impl FnOnce(&mut NotificationSettings)) {
+        match NotificationSettings::update(change) {
             Ok(profile) => {
                 if !self.running && self.pending.value().is_none() {
                     self.gate.set_enabled(profile.enabled);
@@ -187,18 +224,18 @@ impl Page {
         let scope = language.text(if elevated { P::NotifyAdminProfile } else { P::NotifyAccountProfile });
         let mut rows = vec![(0u64, TextBlock::new().text(scope).text_wrapping(TextWrapping::Wrap).into())];
         if self.running {
-            rows.push((5, TextBlock::new().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap).into()));
+            rows.push((7, TextBlock::new().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap).into()));
         }
         if let Some(error) = &self.error {
             rows.push((1, selectable_dialog_text(error)));
         }
         if let Some(profile) = &self.profile {
-            for (i, trigger) in [Trigger::FirstError, Trigger::End].into_iter().enumerate() {
-                rows.push((2 + i as u64, self.event_controls(trigger, trigger.settings(profile), language, &on_edit)));
+            for (i, slot) in [SoundSlot::FirstError, SoundSlot::End, SoundSlot::Passed, SoundSlot::Failed].into_iter().enumerate() {
+                rows.push((2 + i as u64, self.controls(slot, profile, language, &on_edit)));
             }
         } else {
             rows.push((
-                4,
+                6,
                 Button::new()
                     .is_enabled(!self.running)
                     .on_click(move || {
@@ -212,9 +249,9 @@ impl Page {
             .content(StackPanel::new().spacing(12.).keyed_children(rows))
     }
 
-    fn event_controls(&self, trigger: Trigger, event: &EventSettings, language: Language, on_edit: &Callback<Edit>) -> View {
-        let title = language.text(trigger.title());
-        let action = |label: P, enabled: bool, edit: fn(Trigger) -> Edit| {
+    fn controls(&self, slot: SoundSlot, profile: &NotificationSettings, language: Language, on_edit: &Callback<Edit>) -> View {
+        let title = language.text(slot.title());
+        let action = |label: P, enabled: bool, edit: Edit| {
             let on_edit = on_edit.clone();
             let text = language.text(label);
             Button::new()
@@ -222,7 +259,7 @@ impl Page {
                 .automation_name(format!("{title} · {text}"))
                 .is_enabled(enabled && self.picking.is_none())
                 .on_click(move || {
-                    let _ = on_edit.call(edit(trigger));
+                    let _ = on_edit.call(edit.clone());
                 })
                 .content(TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap))
         };
@@ -232,51 +269,103 @@ impl Page {
                 .column_spacing(6.)
                 .children((left, Border::new().grid_column(1).content(right)))
         };
-        let off = language.text(P::NotifyOff);
-        let sound = match &event.sound {
-            SoundChoice::Off => off.into(),
-            SoundChoice::BuiltIn => language.text(P::NotifyBuiltIn).into(),
-            SoundChoice::File(path) => path.display().to_string(),
+        let chosen = slot.chosen(profile);
+        let mut modes = vec![Some(SoundChoice::BuiltIn), Some(SoundChoice::Off)];
+        if matches!(slot, SoundSlot::Passed | SoundSlot::Failed) {
+            modes.insert(0, None);
+        }
+        if let Some(file @ SoundChoice::File(_)) = chosen {
+            modes.push(Some(file.clone()));
+        }
+        let selected = modes.iter().position(|mode| mode.as_ref() == chosen).expect("the current sound choice is listed");
+        let labels = modes
+            .iter()
+            .map(|mode| match mode {
+                None => language.text(P::NotifyUseEndSound).to_owned(),
+                Some(SoundChoice::BuiltIn) => language.text(P::NotifyBuiltIn).to_owned(),
+                Some(SoundChoice::Off) => language.text(P::NotifyOff).to_owned(),
+                Some(SoundChoice::File(path)) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            })
+            .collect::<Vec<_>>();
+        let sound_label = if slot == SoundSlot::End { P::NotifyCommonEndSound } else { P::NotifySound };
+        let change = on_edit.clone();
+        let selector = ComboBox::new()
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .automation_name(format!("{title} · {}", language.text(sound_label)))
+            .is_enabled(self.picking.is_none())
+            .items_source(labels)
+            .selected_index(selected)
+            .on_selection_changed(move |index: Option<usize>| {
+                if let Some(index) = index
+                    && index != selected
+                    && let Some(mode) = modes.get(index)
+                {
+                    let _ = change.call(Edit::Choose(slot, mode.clone()));
+                }
+            });
+        let (effective, _) = slot.preview(profile);
+        let preview = if self.playing == Some(slot) {
+            P::NotifyPlaying
+        } else if slot == SoundSlot::End && *effective == SoundChoice::BuiltIn {
+            P::NotifyPlayStop
+        } else {
+            P::NotifyPlay
         };
-        let command = event.command.as_ref().map_or_else(|| off.to_owned(), |path| path.display().to_string());
-        let heading = TextBlock::new().font_size(17.).font_weight(FontWeight::SEMI_BOLD).text(title);
-        let label = |key: P, value: &str| selectable_dialog_text(&format!("{} · {value}", language.text(key)));
         let mut rows: Vec<(u64, View)> = vec![
-            (0, heading.into()),
-            (1, label(P::NotifySound, &sound)),
+            (0, TextBlock::new().font_size(17.).font_weight(FontWeight::SEMI_BOLD).text(title).into()),
             (
-                2,
+                1,
                 pair(
-                    action(P::NotifyBuiltIn, event.sound != SoundChoice::BuiltIn, Edit::BuiltIn),
-                    action(P::NotifyChooseSound, true, |t| Edit::Browse(t, Target::Sound)),
+                    TextBlock::new().text(language.text(sound_label)).vertical_alignment(VerticalAlignment::Center).into(),
+                    selector.into(),
                 ),
             ),
         ];
-        if event.sound != SoundChoice::Off {
-            let play = match (self.playing, trigger) {
-                (Some(active), _) if active == trigger => P::NotifyPlaying,
-                (_, Trigger::FirstError) => P::NotifyPlay,
-                (_, Trigger::End) if event.sound == SoundChoice::BuiltIn => P::NotifyPlayPass,
-                (_, Trigger::End) => P::NotifyPlay,
-            };
+        if let SoundChoice::File(path) = effective {
+            rows.push((2, selectable_dialog_text(&path.display().to_string())));
+        }
+        rows.push((
+            3,
+            pair(
+                action(P::NotifyChooseSound, true, Edit::Browse(Target::Sound(slot))),
+                action(preview, self.playing.is_none() && *effective != SoundChoice::Off, Edit::Play(slot)),
+            ),
+        ));
+        let command = match slot {
+            SoundSlot::FirstError => Some(Target::FirstCommand),
+            SoundSlot::End => Some(Target::EndCommand),
+            _ => None,
+        };
+        if let Some(command) = command {
+            let path = command.path(profile);
+            let name = path.map_or_else(|| language.text(P::NotifyOff).to_owned(), |p| p.display().to_string());
+            rows.push((4, selectable_dialog_text(&format!("{} · {name}", language.text(P::NotifyCommand)))));
             rows.push((
-                3,
+                5,
                 pair(
-                    action(P::NotifySoundOff, true, |t| Edit::TurnOff(t, Target::Sound)),
-                    action(play, self.playing.is_none(), Edit::Play),
+                    action(P::NotifyChooseCommand, true, Edit::Browse(command)),
+                    action(P::NotifyCommandOff, path.is_some(), Edit::Clear(command)),
                 ),
             ));
         }
-        rows.push((4, label(P::NotifyCommand, &command)));
-        rows.push((
-            5,
-            pair(
-                action(P::NotifyChooseCommand, true, |t| Edit::Browse(t, Target::Command)),
-                action(P::NotifyCommandOff, event.command.is_some(), |t| Edit::TurnOff(t, Target::Command)),
-            ),
-        ));
         StackPanel::new().spacing(5.).keyed_children(rows)
     }
+}
+
+fn picker_folder(previous: Option<&Path>, audio: bool) -> PathBuf {
+    if let Some(folder) = previous.and_then(Path::parent) {
+        return folder.to_owned();
+    }
+    if audio
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        let sounds = parent.join("sounds");
+        if sounds.is_dir() {
+            return sounds;
+        }
+    }
+    tmr::home::dir().to_owned()
 }
 
 impl Window {
@@ -293,8 +382,8 @@ impl Window {
                     page.error = Some(error);
                 }
             }
-            Edit::Chosen(trigger, target, result) => {
-                if page.picking != Some((trigger, target)) {
+            Edit::Chosen(target, result) => {
+                if page.picking != Some(target) {
                     return;
                 }
                 page.picking = None;
@@ -302,11 +391,7 @@ impl Window {
                     match result {
                         Ok(paths) => {
                             if let Some(path) = paths.into_iter().next() {
-                                let change = match target {
-                                    Target::Sound => Change::Sound(SoundChoice::File(path)),
-                                    Target::Command => Change::Command(Some(path)),
-                                };
-                                page.save(trigger, change);
+                                page.save(|profile| target.set_file(profile, Some(path)));
                             }
                         }
                         Err(error) => page.error = Some(error),
@@ -322,36 +407,31 @@ impl Window {
                 Err(error) => page.error = Some(error),
             },
             _ if !open || page.profile.is_none() || page.picking.is_some() => {}
-            Edit::BuiltIn(trigger) => page.save(trigger, Change::Sound(SoundChoice::BuiltIn)),
-            Edit::TurnOff(trigger, target) => page.save(trigger, match target {
-                Target::Sound => Change::Sound(SoundChoice::Off),
-                Target::Command => Change::Command(None),
-            }),
-            Edit::Browse(trigger, target) => {
-                let event = trigger.settings(page.profile.as_ref().expect("profile is loaded while editing"));
-                let (title, pattern, previous) = match target {
-                    Target::Sound => (P::NotifyChooseSound, AUDIO_PICKER_PATTERN, match &event.sound {
-                        SoundChoice::File(path) => Some(path),
-                        _ => None,
-                    }),
-                    Target::Command => (P::NotifyChooseCommand, "*.exe;*.ps1", event.command.as_ref()),
+            Edit::Choose(slot, sound) => page.save(|profile| slot.set(profile, sound)),
+            Edit::Clear(target) => page.save(|profile| target.set_file(profile, None)),
+            Edit::Browse(target) => {
+                let profile = page.profile.as_ref().expect("profile is loaded while editing");
+                let audio = matches!(target, Target::Sound(_));
+                let (title, filter, pattern) = if audio {
+                    (P::NotifyChooseSound, P::NotifyAudioFiles, AUDIO_PICKER_PATTERN)
+                } else {
+                    (P::NotifyChooseCommand, P::NotifyChooseCommand, "*.exe;*.ps1")
                 };
                 let title = self.language.text(title);
-                let folder = previous.and_then(|path| path.parent()).unwrap_or_else(|| tmr::home::dir()).to_owned();
-                let filter = if target == Target::Sound { self.language.text(P::NotifyAudioFiles) } else { title };
+                let filter = self.language.text(filter);
+                let folder = picker_folder(target.path(profile), audio);
                 let ask = Open { title, filter: (filter, pattern), folder, multiple: false };
-                page.picking = Some((trigger, target));
+                page.picking = Some(target);
                 let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::Notification(Edit::Chosen(trigger, target, dialogs::open(owner, ask))));
+                context.spawn_background(move |_| Message::Notification(Edit::Chosen(target, dialogs::open(owner, ask))));
             }
-            Edit::Play(trigger) if page.playing.is_none() => {
-                let sound = &trigger.settings(page.profile.as_ref().expect("profile is loaded while editing")).sound;
+            Edit::Play(slot) if page.playing.is_none() => {
+                let (sound, status) = slot.preview(page.profile.as_ref().expect("profile is loaded while editing"));
                 if *sound != SoundChoice::Off {
                     let sound = sound.clone();
-                    page.playing = Some(trigger);
+                    page.playing = Some(slot);
                     page.error = None;
                     context.spawn_background(move |_| {
-                        let status = (trigger == Trigger::End).then_some(RunStatus::Passed);
                         Message::Notification(Edit::Played(tmr::frontend::preview_notification_sound(sound, status)))
                     });
                 }
@@ -407,9 +487,29 @@ pub(super) fn settings_pages(
 
 #[cfg(test)]
 mod tests {
+    use tmr::notification_settings::EventSettings;
     use windows_reactor::test::{Command, PropertyId, PropertyValue, Pump, RecordingRuntime};
 
     use super::*;
+
+    #[test]
+    fn verdict_previews_use_the_matching_chime_or_file_and_keep_the_end_command() {
+        let mut profile = NotificationSettings::default();
+        let alarm = SoundChoice::File(r"C:\sounds\alarm.flac".into());
+        let cheer = SoundChoice::File(r"C:\sounds\cheer.m4a".into());
+        Target::EndCommand.set_file(&mut profile, Some(r"C:\hooks\done.exe".into()));
+        SoundSlot::End.set(&mut profile, Some(alarm.clone()));
+        assert_eq!(SoundSlot::Passed.preview(&profile), (&alarm, Some(RunStatus::Passed)));
+        SoundSlot::Passed.set(&mut profile, Some(cheer.clone()));
+        SoundSlot::Failed.set(&mut profile, Some(SoundChoice::Off));
+        assert_eq!(SoundSlot::Passed.preview(&profile), (&cheer, Some(RunStatus::Passed)));
+        assert_eq!(SoundSlot::Failed.preview(&profile), (&SoundChoice::Off, Some(RunStatus::Failed)));
+        assert_eq!(SoundSlot::End.preview(&profile), (&alarm, Some(RunStatus::Interrupted)));
+        SoundSlot::Failed.set(&mut profile, None);
+        assert_eq!(SoundSlot::Failed.preview(&profile), (&alarm, Some(RunStatus::Failed)));
+        assert_eq!(Target::EndCommand.path(&profile), Some(Path::new(r"C:\hooks\done.exe")));
+        assert_eq!(picker_folder(Target::Sound(SoundSlot::Passed).path(&profile), true), Path::new(r"C:\sounds"));
+    }
 
     #[test]
     fn flips_affect_the_run_immediately_and_the_last_one_survives_close_and_save_failure() {
@@ -478,8 +578,10 @@ mod tests {
                 command: Some(r"C:\Hooks\first.ps1".into()),
             },
             end: EventSettings { sound: SoundChoice::BuiltIn, command: None },
+            pass_sound: Some(SoundChoice::File(r"C:\TMR alerts\cheer.m4a".into())),
+            fail_sound: None,
         });
-        page.playing = Some(Trigger::End);
+        page.playing = Some(SoundSlot::Failed);
         pump.update_view(dialog(Language::English, Some(&page))).unwrap();
         page.profile = None;
         page.error = Some("The notification settings could not be read.".into());

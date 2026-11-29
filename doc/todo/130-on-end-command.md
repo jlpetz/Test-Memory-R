@@ -82,7 +82,8 @@ results save and writing the final engine log records. Both frontends take the s
 Windows job from the moment of process creation. A hung descendant counts toward the same 60-second deadline even if its parent exited.
 
 **Menu → Settings → Run notifications** and `tmr --notifications` edit the same two independent sound and command choices.
-A local recording that Windows can decode can replace either built-in sound. A custom end sound plays for every verdict.
+A local recording that Windows can decode can replace either built-in sound. A custom end sound is shared by all verdicts
+unless the profile sets a separate sound for a pass or failure. The end command still runs once for any verdict.
 Custom clips have a 60-second cap. Closing TMR allows up to 65 seconds total for outstanding actions. Preview in Settings plays
 only sound. Demo uses its own off/on state and built-in cues. A hard freeze or power loss prevents TMR from publishing
 an end event. The settings, CLI examples, script environment and profile rules are in the [user guide](../../dist/docs/guide.md#run-notifications).
@@ -97,6 +98,12 @@ Settings. Both operate on the active run immediately. During testing or calibrat
 work finishes. An orderly Stop saves the final choice. A crash or forced exit leaves the previous on-disk choice intact. In Demo both controls
 operate on the demo's own state, which starts off. Existing profiles keep their prior behavior when upgraded.
 
-The sound picker now offers **Select audio file**. Windows opened test recordings through `MediaSource.CreateFromStream`
-on Server 2025. Its media transcoder decoded 250 ms of FLAC and 255 ms of AAC in M4A to non-silent PCM.
-These checks use the media pipeline without an audio endpoint.
+The sound picker offers **Select audio file**. On Server 2025 Windows opened a temporary synthetic tone through
+`MediaSource.CreateFromStream`. Its media transcoder decoded 250 ms of FLAC (`tone.flac`) and 255 ms of AAC in M4A
+(`tone.m4a`) to non-silent PCM. A separate stream/track check transcoded `%WINDIR%\Media\Alarm01.wav` to each format.
+These checks used the media pipeline without an audio endpoint.
+
+The reference pack contains an original nine-second synthesized failure siren (FLAC) and 3.8 seconds of qubodup’s
+CC0 hackathon applause (AAC/M4A). Both are opt-in, and the same recordings and notices ship in the installer and
+the optional portable ZIP. See the [sample credits](../../dist/sounds/README.txt). Select the applause as the
+passed end sound to reserve it for a pass. A clean stop uses the common end sound and a stop after errors uses the failed sound.

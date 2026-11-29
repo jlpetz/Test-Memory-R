@@ -13,18 +13,24 @@ use windows::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, SECURITY_IDENTIFICATION, VOLUME_NAME_GUID,
 };
 
+use crate::frontend::RunStatus;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredProfile")]
 pub struct NotificationSettings {
     pub enabled: bool,
     pub first_error: EventSettings,
     pub end: EventSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_sound: Option<SoundChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_sound: Option<SoundChoice>,
 }
 
 impl Default for NotificationSettings {
     fn default() -> Self {
         let cue = EventSettings { sound: SoundChoice::BuiltIn, command: None };
-        Self { enabled: false, first_error: cue.clone(), end: cue }
+        Self { enabled: false, first_error: cue.clone(), end: cue, pass_sound: None, fail_sound: None }
     }
 }
 
@@ -36,6 +42,8 @@ struct StoredProfile {
     enabled: Option<bool>,
     first_error: EventSettings,
     end: EventSettings,
+    pass_sound: Option<SoundChoice>,
+    fail_sound: Option<SoundChoice>,
 }
 
 // A missing member is the old format. An explicit null is a damaged switch.
@@ -45,8 +53,8 @@ fn read_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
 
 impl From<StoredProfile> for NotificationSettings {
     fn from(stored: StoredProfile) -> Self {
-        let StoredProfile { enabled, first_error, end } = stored;
-        let mut profile = Self { enabled: false, first_error, end };
+        let StoredProfile { enabled, first_error, end, pass_sound, fail_sound } = stored;
+        let mut profile = Self { enabled: false, first_error, end, pass_sound, fail_sound };
         profile.enabled = enabled.unwrap_or_else(|| profile.has_actions());
         profile
     }
@@ -69,8 +77,26 @@ pub enum SoundChoice {
 }
 
 impl NotificationSettings {
+    /// The final engine verdict selects the sound, including a failure after the user requested Stop.
+    pub fn end_sound(&self, status: RunStatus) -> &SoundChoice {
+        match status {
+            RunStatus::Passed => self.pass_sound.as_ref(),
+            RunStatus::Failed => self.fail_sound.as_ref(),
+            RunStatus::NotRun | RunStatus::Interrupted => None,
+        }
+        .unwrap_or(&self.end.sound)
+    }
+
+    fn sounds(&self) -> [Option<&SoundChoice>; 4] {
+        [Some(&self.first_error.sound), Some(&self.end.sound), self.pass_sound.as_ref(), self.fail_sound.as_ref()]
+    }
+
+    pub(crate) fn has_sounds(&self) -> bool {
+        self.sounds().into_iter().flatten().any(|sound| *sound != SoundChoice::Off)
+    }
+
     pub fn has_actions(&self) -> bool {
-        self.first_error != EventSettings::default() || self.end != EventSettings::default()
+        self.has_sounds() || self.first_error.command.is_some() || self.end.command.is_some()
     }
 
     /// The current account's location, including its elevation boundary.
@@ -89,13 +115,13 @@ impl NotificationSettings {
         };
         let parse = || -> Result<Self, String> {
             let settings: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            for event in [&settings.first_error, &settings.end] {
-                if let SoundChoice::File(sound) = &event.sound {
+            for choice in settings.sounds().into_iter().flatten() {
+                if let SoundChoice::File(sound) = choice {
                     sound_path(sound)?;
                 }
-                if let Some(command) = &event.command {
-                    command_path(command)?;
-                }
+            }
+            for command in [&settings.first_error.command, &settings.end.command].into_iter().flatten() {
+                command_path(command)?;
             }
             Ok(settings)
         };
@@ -131,12 +157,14 @@ impl NotificationSettings {
 
     /// Verify newly selected targets at save. A missing older target must not prevent disabling or changing the other action.
     fn write(&self, path: &Path, before: &Self) -> Result<(), String> {
-        for (old, new) in [(&before.first_error, &self.first_error), (&before.end, &self.end)] {
-            if old.sound != new.sound
-                && let SoundChoice::File(sound) = &new.sound
+        for (old, new) in before.sounds().into_iter().zip(self.sounds()) {
+            if old != new
+                && let Some(SoundChoice::File(sound)) = new
             {
                 check_sound(sound)?;
             }
+        }
+        for (old, new) in [(&before.first_error, &self.first_error), (&before.end, &self.end)] {
             if old.command != new.command
                 && let Some(command) = &new.command
             {
@@ -282,6 +310,7 @@ mod tests {
             assert_eq!(profile.enabled, originally_on);
             assert_eq!(profile.has_actions(), originally_on);
             assert_eq!(profile.first_error.sound, SoundChoice::Off);
+            assert!(profile.pass_sound.is_none() && profile.fail_sound.is_none());
             let toggled = NotificationSettings { enabled: !originally_on, ..profile };
             let saved = serde_json::to_string(&toggled).unwrap();
             assert_eq!(serde_json::from_str::<NotificationSettings>(&saved).unwrap(), toggled);
@@ -293,6 +322,50 @@ mod tests {
         assert!(!fresh.enabled);
         assert!(fresh.has_actions());
         assert_eq!((fresh.first_error.sound, fresh.end.sound), (SoundChoice::BuiltIn, SoundChoice::BuiltIn));
+    }
+
+    #[test]
+    fn verdict_sounds_only_apply_to_the_matching_final_status() {
+        let cheer = SoundChoice::File(r"C:\Audio\applause.m4a".into());
+        let siren = SoundChoice::File(r"C:\Audio\siren.flac".into());
+        let mut profile = NotificationSettings {
+            first_error: EventSettings::default(),
+            end: EventSettings::default(),
+            pass_sound: Some(cheer.clone()),
+            ..Default::default()
+        };
+        assert!(!profile.enabled);
+        assert!(profile.has_sounds() && profile.has_actions());
+        assert_eq!(profile.end_sound(RunStatus::Passed), &cheer);
+        for status in [RunStatus::Failed, RunStatus::Interrupted, RunStatus::NotRun] {
+            assert_eq!(profile.end_sound(status), &SoundChoice::Off);
+        }
+        profile.fail_sound = Some(siren.clone());
+        profile.end.sound = SoundChoice::BuiltIn;
+        assert_eq!(profile.end_sound(RunStatus::Failed), &siren);
+        assert_eq!(profile.end_sound(RunStatus::Interrupted), &SoundChoice::BuiltIn);
+        assert_eq!(profile.end_sound(RunStatus::NotRun), &SoundChoice::BuiltIn);
+        profile.pass_sound = Some(SoundChoice::Off);
+        assert_eq!(profile.end_sound(RunStatus::Passed), &SoundChoice::Off);
+        profile.pass_sound = None;
+        assert_eq!(profile.end_sound(RunStatus::Passed), &SoundChoice::BuiltIn);
+    }
+
+    #[test]
+    fn overrides_validate_new_files_and_allow_disabling_a_missing_recording() {
+        let dir = TempDir::new("verdict-sound");
+        let profile = PathBuf::from(dir.file("notifications.json"));
+        let media = PathBuf::from(dir.file("cheer.m4a"));
+        let mut prefs = NotificationSettings { pass_sound: Some(SoundChoice::File(media.clone())), ..Default::default() };
+        assert!(prefs.write(&profile, &NotificationSettings::default()).is_err());
+        std::fs::write(&media, b"fixture").unwrap();
+        prefs.write(&profile, &NotificationSettings::default()).unwrap();
+        assert_eq!(NotificationSettings::read(&profile).unwrap(), prefs);
+        std::fs::remove_file(&media).unwrap();
+        NotificationSettings::update_at(&profile, |p| p.pass_sound = None).unwrap();
+        prefs.fail_sound = Some(SoundChoice::File(PathBuf::from("relative.flac")));
+        std::fs::write(&profile, serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert!(NotificationSettings::read(&profile).is_err());
     }
 
     #[test]

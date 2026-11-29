@@ -125,7 +125,7 @@ impl NotificationWorker {
 fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &NotificationGate) {
     thread::scope(|scope| {
         let (sounds, queue) = mpsc::channel::<(EventKind, SoundChoice, Option<Arc<crate::logfile::OpenLog>>, u64)>();
-        if settings.first_error.sound != SoundChoice::Off || settings.end.sound != SoundChoice::Off {
+        if settings.has_sounds() {
             let player = thread::Builder::new().name("tmr-notification-audio".into()).spawn_scoped(scope, move || {
                 for (kind, choice, log, epoch) in queue {
                     let status = match kind {
@@ -150,14 +150,14 @@ fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &N
                 continue;
             }
             let kind = event.kind;
-            let prefs = match kind {
-                EventKind::FirstError => &settings.first_error,
-                EventKind::End(..) => &settings.end,
+            let (sound, command) = match kind {
+                EventKind::FirstError => (&settings.first_error.sound, &settings.first_error.command),
+                EventKind::End(status, _) => (settings.end_sound(status), &settings.end.command),
             };
-            if prefs.sound != SoundChoice::Off {
-                let _ = sounds.send((kind, prefs.sound.clone(), event.log.clone(), epoch));
+            if *sound != SoundChoice::Off {
+                let _ = sounds.send((kind, sound.clone(), event.log.clone(), epoch));
             }
-            if let Some(target) = &prefs.command {
+            if let Some(target) = command {
                 let origin = event.log.clone();
                 let task =
                     thread::Builder::new().name(format!("tmr-notification-{}", kind.name())).spawn_scoped(
