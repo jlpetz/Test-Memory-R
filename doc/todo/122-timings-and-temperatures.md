@@ -83,9 +83,10 @@ whether TMR should offer to download and launch companion applications. The read
    default place. Taken when fresh (`readings.sampled_at` recent, `stale` false), else said and left out; never blocking. The snapshot
    goes into the results as it is, under its schema and version (TMR decodes nothing), with one line on the console and in the window:
    the speed, the primaries, the source. `--compare-results` names the timings two runs differ in.
-2. **Temperatures over the run.** LibreHardwareMonitor's `/data.json` every 2 s, on the progress timer, never in the hot loops: the
-   CPU's package (and each CCD) and each DIMM. A timeline in the results, each step's peak in its report, and the window's chart (TODO
-   64's item 1). Not running: one line, and the run goes on.
+2. **Temperatures over the run.** A background sensor poller reads LibreHardwareMonitor's `/data.json` every 2 s for the CPU package,
+   each CCD and each detected DIMM. Publish a timestamped snapshot that the recorder and window can read while a later poll is pending.
+   Keep the timeline in the run's `.live.jsonl` when enabled, each step's peak in its report, and the chart in the window (TODO 64's
+   item 1). If the source is unavailable, report it once and continue the test.
 3. **Errors with their times.** Today the results count a step's errors but don't time them (the log has the times). Each failed
    check's time, or at least a step's first and last, goes into the results, so the timeline lines heat up against errors.
 4. **The check.** One run with both apps: ZenTimings' and LibreHardwareMonitor's DIMM temperatures side by side, expected equal within
