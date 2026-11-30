@@ -59,42 +59,66 @@ and [Polars user guide](https://docs.pola.rs/).
 - Read from its app's web server (its options; port 8085 by default): `/data.json` (the sensor tree), `/metrics` (Prometheus),
   `/Sensor?action=Get&id=...`. It has an optional login; set it to listen on this PC only.
 
-## Contributor code to review first
+## PrimeBuild-pc's reader in PR 1, reviewed 2026-11-30
 
-Before implementing monitoring, review PrimeBuild-pc's code in TMR PR 1. TODO 122 owns both reading existing sources and deciding
-whether TMR should offer to download and launch companion applications. The reader can ship independently of that decision.
+| Part | What the contributor built | What to reuse |
+| --- | --- | --- |
+| Window and results | The first GUI searched display text for up to four temperatures. The revised shared reader saves an optional startup `external` block. Compare reports a change when both runs have different `CL-RCD-RP-RAS` strings from the first channel. Subsequent refreshes belong to the window. | The optional results field, compatibility with older results, and the existing comparison and display entry points. [Window patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295) · [Results patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/4b89f9495c4ab7fd5934bf856b42466051e66998) |
+| Acquisition | `TMR_TIMINGS` selects a file. The reader requires `stale=false` and an RFC 3339 `sampled_at` aged 0–30 s. Both inputs have a 1 MiB cap. The loopback HTTP read has a 200 ms deadline. It returns the warmest ZenTimings DIMM if available, otherwise the warmest matching LibreHardwareMonitor DIMM. The GUI refreshes in the background during runs and calibration, every 2 s with a nonempty line and every 15 s with an empty one. The runner separately calls both readers synchronously at startup. | The freshness check, bounded reads and retry cadence. Move acquisition into one engine-owned sensor thread and track each source's availability independently. [Reader and tests](https://github.com/jlpetz/Test-Memory-R/blob/35f6816f1fcc782a2d4b0b6e7701da45f8522c38/src/external.rs) · [Window refresh](https://github.com/jlpetz/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/crates/tmr-gui/src/window.rs#L324-L330) |
+| Companion setup | The GUI menu and `--get-readings` download pinned releases. The later patch verifies archive hashes, locks and stages installation, and refuses download or launch from an elevated TMR. `--launch` is explicit. A later invocation accepts an extracted executable by its presence. | Publish setup instructions with the reader. If managed setup is wanted, keep the archive checks and review how to verify an existing installation before launch. [Downloader](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/97a556ebdc2fc163c2f755143662acb559953a2b) · [Installation changes](https://github.com/jlpetz/Test-Memory-R/blob/35f6816f1fcc782a2d4b0b6e7701da45f8522c38/src/companions.rs) |
 
-1. Read `crates/tmr-gui/src/readings.rs` for the original window display from an existing ZenTimings snapshot and LibreHardwareMonitor's
-   local endpoint. [First commit, `daa18c2`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295)
-2. Follow the reader into `src/external.rs` and `src/results.rs` for the optional saved reading and the comparison of primary timings.
-   [Second commit, `4b89f94`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/4b89f9495c4ab7fd5934bf856b42466051e66998)
-3. Review `--get-readings`, the window menu, and optional `--launch` in `src/companions.rs`. Consider download and launch alongside
-   the later installation checks before deciding whether to offer either.
-   [Third commit, `97a556e`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/97a556ebdc2fc163c2f755143662acb559953a2b)
-4. Review `src/external.rs` and its tests for freshness, DIMM selection, and limits on response size and time. Review the changes to
-   `src/companions.rs` with the preceding item.
-   [Fifth commit, `35f6816`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/35f6816f1fcc782a2d4b0b6e7701da45f8522c38)
-5. Review `sample_if_due` in `crates/tmr-gui/src/window.rs`. It refreshes readings in the background during a run or calibration,
-   every two seconds with data and every fifteen seconds when a source has returned no readings. The guide describes the setup.
-   [Sixth commit, `bc320fc`](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/bc320fc1a3dcabfc3dc41812d9942c66e886edf1)
+Two captures in `../baselines/2026-11-05-timings/daddy-petz/` make a regression case. `baseline` and `zphyrdl-synced` both show
+`14-14-14-28` on both channels. DCT 0's `PHYRDL` went from 28 to 26 clocks, while DCT 1 stayed at 26. The PR's comparison
+reports no timing change. The baseline also contains four distinct DIMM readings, which a single maximum cannot recover.
 
-## The plan
+LibreHardwareMonitor v0.9.6, the PR's pinned release, formats temperature `RawValue` as text with a °C suffix. The PR handles a
+number or bare numeric text, including a decimal comma. Upstream also exposes DIMM resolution and thermal limits as `Temperature`.
+Select the live sensor by provider identity. In this release it is `/memory/dimm/<index>/temperature/0`. A user can rename a sensor,
+and the module index alone cannot identify its motherboard slot. Accept both the released Celsius string and the numeric raw value
+in newer source. [Tagged web server](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/Utilities/HttpServer.cs#L720-L749) · [Temperature formatting](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/SensorNode.cs#L39-L41) · [DIMM sensors and limits](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Memory/DimmMemory.cs#L18-L74) · [Current web server](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)
 
-1. **Timings into the results.** At the run's start, TMR reads ZenTimings' live snapshot: a setting naming the file, else ZenTimings'
-   default place. Taken when fresh (`readings.sampled_at` recent, `stale` false), else said and left out; never blocking. The snapshot
-   goes into the results as it is, under its schema and version (TMR decodes nothing), with one line on the console and in the window:
-   the speed, the primaries, the source. `--compare-results` names the timings two runs differ in.
-2. **Temperatures over the run.** A background sensor poller reads LibreHardwareMonitor's `/data.json` every 2 s for the CPU package,
-   each CCD and each detected DIMM. Publish a timestamped snapshot that the recorder and window can read while a later poll is pending.
-   Keep the timeline in the run's `.live.jsonl` when enabled, each step's peak in its report, and the chart in the window (TODO 64's
-   item 1). If the source is unavailable, report it once and continue the test.
-3. **Errors with their times.** Today the results count a step's errors but don't time them (the log has the times). Each failed
-   check's time, or at least a step's first and last, goes into the results, so the timeline lines heat up against errors.
-4. **The check.** One run with both apps: ZenTimings' and LibreHardwareMonitor's DIMM temperatures side by side, expected equal within
-   the sensor's resolution. If they aren't, ZenTimings' are kept too.
-5. **No new crate**: an HTTP GET over a local `TcpStream`, and `serde_json` for both files.
-6. **The results' timings block is source-neutral**: its source, version and schema, then the source's own data, so another source
-   (Intel's, below) fits later without a new format.
+## Recommended implementation
+
+1. **Save applied AMD timings first.** Read one Live Snapshot in the background at run start. Accept the configured JSON path or
+   `TMR_TIMINGS`, with discovery beside a known ZenTimings installation. Check the source schema, version, freshness and presence of
+   decoded timings. Store the source, version, capture time and complete source snapshot in the optional results block, respecting
+   the run's serial-number setting. Surface a single reason if a configured snapshot is unusable. Both frontends can show the data
+   rate in MT/s and the primaries. Compare decoded timing keys by DCT number and name, preserving source units and missing values.
+   Start the tests on schedule even when a source is slow. Intel can use the temperature reader independently.
+2. **Record individual temperatures.** Poll LibreHardwareMonitor's `/data.json` on loopback every 2 s for CPU package/Tctl/Tdie,
+   each exposed CCD and each DIMM's live temperature. On loss, mark the source unavailable once and retry every 15 s. Follow the
+   subscription pattern in `src/system_load.rs`. Keep sensor I/O independent of the Windows load sampler, workers, progress ticker
+   and disk writer. GUI, CLI and recorder consume the same published observations. A missing device produces a gap in its series.
+3. **Extend the existing JSONL.** Put the sensors already discovered in the header, each with source, provider `SensorId`, label and
+   unit (`°C`). If discovery finishes later or a DIMM appears mid-run, append its definition before its first reading. The existing
+   writer owns that ordering, the 64 KiB line limit, and the final drain before the `ended` sample. Split large catalogs and batches
+   across bounded records. Keep latest and paired retention, history-only runs and recovery of v1 and legacy rotating recordings.
+   The current `read_header` accepts exactly version 1, so update recovery and latest-file reuse together with a format bump.
+4. **Time the observation and the failure.** Give each sensor poll its own sequence, UTC observation time and milliseconds from the
+   same monotonic run origin as error detection. Carry a provider sample time when available. `/data.json` supplies no hardware
+   timestamp, and its DIMM reader can retain its previous value after a hardware read fails. With this endpoint, peaks and
+   percentiles describe the values TMR observed. Hardware sample age is unknown. Write each poll once. Preserve two equal readings
+   from distinct polls and expose missing polls or lost records by sequence.
+   [Web response fields](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/Utilities/HttpServer.cs#L720-L749) · [DIMM update path](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Memory/Sensors/SpdThermalSensor.cs#L12-L19)
+
+   Timestamp each failed test or seal check on its failure path before any rescan, including `rescan=off` and the cycle's final
+   seal. Keep WHEA events separate, with their Windows event time when available, observation time and corrected status. One check
+   can yield many bad words. The two-second progress counters and TODO 130's one-shot notification cannot date each check.
+   Send error marks to the same recorder without waiting. Preserve the first and last detection times and exact counts per step
+   and error class in results, including partial steps and cycle-level events. If the bounded queue fills, record how much detail
+   was lost. Attribute each observed peak to the step active at the reading's time and report how many readings covered that step.
+   These summaries still work with `live=off`.
+
+For “did errors start as a DIMM warmed up?”, match `run_id`, then show the preceding and following observations of **each** sensor
+with their actual time offsets from the first failure. Show gaps explicitly. The temperature trace establishes timing. Identifying
+a failing physical module requires separate evidence. The first hardware check is an owner-run comparison on daddy-petz or petz007
+of the same DIMM in both apps, accounting for sample time and resolution. Keep both source-labelled readings if they disagree beyond
+that resolution. Exercise the reader with duplicate display labels and a DIMM disappearing and reappearing in a four-DIMM fixture.
+The longer-run analyses and GUI chart follow once representative recordings exist.
+
+The reader fits `std::net::TcpStream` and the existing `serde_json` and `chrono` dependencies. The two product choices are whether
+to discover existing local sources automatically (recommended, with an off switch), and whether to offer companion installation or
+launch (recommend setup instructions and official links for the first release).
 
 ## For ZenTimings: to discuss with its maintainer (the owner, on its Discord)
 
