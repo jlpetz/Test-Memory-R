@@ -1,0 +1,198 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf, Prefix};
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW, SECURITY_IDENTIFICATION,
+};
+use windows::core::HSTRING;
+
+use super::{MAX_INPUT, Reading, label};
+use crate::run_context::RunDifference;
+
+const NAME: &str = "live_snapshot_device_config.json";
+
+pub(super) fn paths() -> (Vec<PathBuf>, bool) {
+    if let Some(path) = std::env::var_os("TMR_TIMINGS") {
+        return (vec![PathBuf::from(path)], true);
+    }
+    let dirs = ["ProgramFiles", "LOCALAPPDATA", "ProgramData"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
+    (std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings").join(NAME)).collect(), false)
+}
+
+pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
+    if !path.is_absolute()
+        || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        || path.components().any(|c| match c {
+            Component::ParentDir => true,
+            Component::Normal(name) => name.to_string_lossy().contains(':'),
+            _ => false,
+        })
+        || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
+        return Err("expected an absolute local .json file");
+    }
+    let parents: Vec<_> = path.ancestors().skip(1).collect();
+    let root = parents.last().ok_or("expected a local drive")?;
+    // SAFETY: the owned drive-root string lives through this call. 2, 3 and 6 are removable, fixed and RAM disks.
+    if !matches!(unsafe { GetDriveTypeW(&HSTRING::from(root.as_os_str())) }, 2 | 3 | 6) {
+        return Err("expected a local drive");
+    }
+    for parent in parents.into_iter().rev() {
+        let meta = parent.symlink_metadata().map_err(|_| "folder unavailable")?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err("snapshot folder is a reparse point");
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .security_qos_flags(SECURITY_IDENTIFICATION.0)
+        .open(path)
+        .map_err(|_| "file unavailable")?;
+    let meta = file.metadata().map_err(|_| "file unavailable")?;
+    if !crate::atomic_file::on_local_disk(&file)
+        || !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || meta.len() > MAX_INPUT as u64
+    {
+        return Err("expected a regular file of at most 1 MiB");
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes).map_err(|_| "file unreadable")?;
+    if bytes.len() > MAX_INPUT {
+        return Err("snapshot exceeds 1 MiB");
+    }
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(|_| "invalid JSON")
+}
+
+pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>) -> Result<i64, &'static str> {
+    if doc["schema"] != "zentimings.snapshot" || doc["schema_version"] != "1.0" {
+        return Err("unsupported ZenTimings snapshot schema");
+    }
+    let timestamp = if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
+        doc.get("generated_at")
+    } else if doc.pointer("/readings/stale").and_then(Value::as_bool) == Some(false) {
+        doc.pointer("/readings/sampled_at")
+    } else {
+        return Err("missing or stale readings");
+    };
+    let time =
+        timestamp.and_then(Value::as_str).and_then(|s| DateTime::parse_from_rfc3339(s).ok()).ok_or("invalid sample timestamp")?.to_utc();
+    if !(chrono::TimeDelta::zero()..=chrono::TimeDelta::seconds(30)).contains(&(now - time)) {
+        return Err("reading is stale or its timestamp is in the future");
+    }
+    Ok(time.timestamp_millis())
+}
+
+fn channels(doc: &Value) -> impl Iterator<Item = (u64, &serde_json::Map<String, Value>)> {
+    doc.pointer("/config/timings/per_dct").and_then(Value::as_array).into_iter().flatten().filter_map(|row| {
+        let timings = row["timings"].as_object()?;
+        (!timings.is_empty()).then_some((row["dct"].as_u64()?, timings))
+    })
+}
+
+pub(super) fn timing_line(doc: &Value) -> Result<String, &'static str> {
+    let mut channels = channels(doc);
+    let (dct, first) = channels.next().ok_or("no decoded channel timings in the snapshot")?;
+    let mut seen = BTreeSet::from([dct]);
+    if channels.any(|(dct, _)| !seen.insert(dct)) {
+        return Err("duplicate timing channel in snapshot");
+    }
+    let rate = first.get("Frequency").and_then(Value::as_f64).map(|v| format!(" {v:.0} MT/s")).unwrap_or_default();
+    let primaries = [first.get("CL"), first.get("RCDRD").or(first.get("RCD")), first.get("RP"), first.get("RAS")];
+    let primaries = primaries.map(|v| v.and_then(Value::as_u64));
+    let primary = match primaries {
+        [Some(cl), Some(rcd), Some(rp), Some(ras)] => format!(" {cl}-{rcd}-{rp}-{ras}"),
+        _ => String::new(),
+    };
+    Ok(format!("ZenTimings{rate} · DCT {dct}{primary}"))
+}
+
+/// Live Snapshot always omits serial numbers and raw dumps. Accepting a manual export with these sections would bypass TMR's sharing
+/// preferences, including when a `--serials` run is sanitized afterwards.
+pub(super) fn shareable(doc: &Value) -> bool {
+    fn private_data(value: &Value) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(private_data),
+            Value::Object(fields) => fields.iter().any(|(key, v)| {
+                let key = key.to_ascii_lowercase().replace('_', "");
+                (matches!(key.as_str(), "serialnumber" | "moduleserialnumber" | "rawspd" | "rawregisters" | "uuid" | "systemuuid")
+                    && !v.is_null()
+                    && v.as_str() != Some(""))
+                    || private_data(v)
+            }),
+            _ => false,
+        }
+    }
+    doc.pointer("/export/serial_numbers").and_then(Value::as_str) == Some("omitted")
+        && doc.pointer("/export/raw_dumps").and_then(Value::as_str) == Some("omitted")
+        && !private_data(doc)
+}
+
+pub(super) fn readings(doc: &Value) -> Vec<Reading> {
+    let mut out = Vec::new();
+    if let Some(power) = doc.pointer("/readings/power_table").and_then(Value::as_object) {
+        for (key, raw) in power {
+            if key.ends_with("_v")
+                && key.len() <= 64
+                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                && let Some(value) = raw.as_f64()
+            {
+                out.push(Reading::new(format!("power_table/{key}"), key.trim_end_matches("_v").to_ascii_uppercase(), "V", value));
+            }
+        }
+    }
+    for dimm in doc.pointer("/readings/dimm").and_then(Value::as_array).into_iter().flatten() {
+        let Some(index) = dimm["module_index"].as_u64() else { continue };
+        let slot = dimm["slot"].as_str().map(label).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#{index}"));
+        for (key, name, unit, scale) in [
+            ("dimm_temp_c", "DIMM", "°C", 1.0),
+            ("spd_hub_temp_c", "SPD hub", "°C", 1.0),
+            ("pmic_temp_c", "PMIC", "°C", 1.0),
+            ("vdd_mv", "VDD", "V", 0.001),
+            ("vddq_mv", "VDDQ", "V", 0.001),
+            ("vpp_mv", "VPP", "V", 0.001),
+        ] {
+            if let Some(value) = dimm[key].as_f64() {
+                out.push(Reading::new(format!("dimm/{index}/{key}"), format!("{slot} {name}"), unit, value * scale));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn differences(before: Option<&Value>, after: Option<&Value>) -> Vec<RunDifference> {
+    fn timings(doc: &Value) -> BTreeMap<(u64, &str), &Value> {
+        channels(doc).flat_map(|(dct, row)| row.iter().map(move |(k, v)| ((dct, k.as_str()), v))).collect()
+    }
+    let (Some(before), Some(after)) = (before, after) else {
+        let status = |doc: Option<&Value>| if doc.is_some() { "captured" } else { "unavailable" };
+        return if before.is_some() == after.is_some() {
+            vec![]
+        } else {
+            vec![RunDifference::new("ZenTimings", status(before), status(after), false)]
+        };
+    };
+    let (before, after) = (timings(before), timings(after));
+    let mut changes = Vec::new();
+    for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let (old, new) = (before.get(key), after.get(key));
+        let numeric = old.and_then(|v| v.as_f64()).zip(new.and_then(|v| v.as_f64()));
+        // Frequency is calculated from the live clock. The exported nanosecond conversions inherit its small measurement jitter.
+        let equivalent = numeric.is_some_and(|(a, b)| match key.1 {
+            "Frequency" => a.round() == b.round(),
+            k if k.ends_with("ns") => (a * 100.0).round() == (b * 100.0).round(),
+            _ => a == b,
+        });
+        if old != new && !equivalent {
+            let show = |v: Option<&&Value>| v.map_or_else(|| String::from("absent"), |v| v.to_string().chars().take(160).collect());
+            changes.push(RunDifference::new(&format!("ZenTimings DCT {} {}", key.0, label(key.1)), show(old), show(new), false));
+        }
+    }
+    changes
+}

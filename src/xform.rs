@@ -684,6 +684,7 @@ unsafe fn run<const X: usize>(
     }
     // SAFETY: AMX-INT8 (the caller's)
     if !unsafe { self_test() } {
+        crate::timeline::failed_check(true);
         log::error!(
             "{}: the matrix unit computed the built-in pattern set's checksum wrongly: a fault in the CPU, before any memory was tested",
             crate::error_context::found_by(TEST_NAME)

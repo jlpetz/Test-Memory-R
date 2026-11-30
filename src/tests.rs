@@ -3750,6 +3750,7 @@ impl Rescan {
 
     /// A rescan whose log lines start with `lead`; `count` puts it in the test's alarms (the seal's checks count apart, as seal errors).
     pub(crate) fn begin(ptr: *const u64, lead: String, count: bool) -> Self {
+        crate::timeline::failed_check(count);
         let reread = RESCANS.with(|c| {
             let mut n = c.get();
             n.alarms += u64::from(count);
@@ -3930,6 +3931,7 @@ fn alarm_record(found: u64, seen: u64, found_xor: u64) -> String {
 #[cold]
 #[inline(never)]
 pub(crate) fn unlocalised_as(lead: String, what: std::fmt::Arguments, seen: u64, count: bool) -> u64 {
+    crate::timeline::failed_check(count);
     RESCANS.with(|c| {
         let mut n = c.get();
         n.alarms += u64::from(count);

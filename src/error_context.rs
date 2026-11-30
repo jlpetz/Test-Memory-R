@@ -9,6 +9,7 @@ thread_local! {
 
 /// Set this thread's context, e.g. `step 7 (Test 12, Mem-SimpleV2-512_A), cycle 2, thread 3`.
 pub fn set(context: String) {
+    crate::timeline::enter_work();
     CONTEXT.with(|c| *c.borrow_mut() = context);
 }
 

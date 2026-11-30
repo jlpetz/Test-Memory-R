@@ -157,6 +157,7 @@ impl<'s> Worker<'s> {
     #[cold]
     #[inline(never)]
     fn bad_byte(&self, s: usize, want: u8, got: u8) {
+        crate::timeline::failed_check(true);
         let step = self.step;
         let (line, at) = step.place(self.me, s);
         let sharers = (0..step.threads()).filter(|t| t % step.group == self.me % step.group).count();

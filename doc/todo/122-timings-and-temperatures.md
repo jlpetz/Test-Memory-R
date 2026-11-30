@@ -77,7 +77,7 @@ Select the live sensor by provider identity. In this release it is `/memory/dimm
 and the module index alone cannot identify its motherboard slot. Accept both the released Celsius string and the numeric raw value
 in newer source. [Tagged web server](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/Utilities/HttpServer.cs#L720-L749) · [Temperature formatting](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/SensorNode.cs#L39-L41) · [DIMM sensors and limits](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Memory/DimmMemory.cs#L18-L74) · [Current web server](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)
 
-## Recommended implementation
+## Design reviewed before implementation
 
 1. **Save applied AMD timings first.** Read one Live Snapshot in the background at run start. Accept the configured JSON path or
    `TMR_TIMINGS`, with discovery beside a known ZenTimings installation. Check the source schema, version, freshness and presence of
@@ -116,9 +116,33 @@ of the same DIMM in both apps, accounting for sample time and resolution. Keep b
 that resolution. Exercise the reader with duplicate display labels and a DIMM disappearing and reappearing in a four-DIMM fixture.
 The longer-run analyses and GUI chart follow once representative recordings exist.
 
-The reader fits `std::net::TcpStream` and the existing `serde_json` and `chrono` dependencies. The two product choices are whether
-to discover existing local sources automatically (recommended, with an off switch), and whether to offer companion installation or
-launch (recommend setup instructions and official links for the first release).
+## First implementation, 2026-11-30
+
+The owner selected ZenTimings and LibreHardwareMonitor. TMR discovers either independently and uses its documented local data
+interface. The user guide covers portable installations, manual companion setup, and `TMR_SENSORS=off`. This keeps TMR usable as
+a standalone tester and leaves driver installation, permissions, lifecycle and compatibility with each companion. Another provider
+can supply the same source-labelled readings later if it demonstrates better coverage. The current integration uses `std`,
+`serde_json` and `chrono`, all already in TMR.
+
+The results contain the startup ZenTimings snapshot, per-sensor extrema and coverage, and check summaries. Compare shows the
+per-DCT timing changes alongside the measured step throughput and median latency differences. The 5700X and 8600G captures in
+`../baselines/2026-11-05-write-latency/zentimings/` exercise DDR4 and DDR5. On the 8600G, A1 and B1 both reported 1.365 V VDD,
+but VDDQ was 1.380 V on A1 and 1.365 V on B1. The reader keeps each rail and DIMM separate. A PMIC range such as `< 85 C`
+does not produce a numeric temperature. The AMD SVI rail filters follow the provider's sensor IDs. Intel core VIDs are voltage
+requests. [LibreHardwareMonitor AMD](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L118-L137) · [Intel](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs)
+
+One sampler reads the local files and HTTP endpoint. The progress ticker and test threads use cached state and perform no
+companion I/O. The v2 recorder starts with an empty sensor catalog, writes definitions as discovery finishes, and writes a
+multipart startup snapshot so a crash in the first long test can leave the applied timings in the flight record. It preserves
+separate clocks for observations, source samples and Windows events. Setup WHEA observations precede the suite clock.
+Repeated ZenTimings sample timestamps count once. Equal values from consecutive LibreHardwareMonitor polls remain distinct
+observations because the endpoint supplies no hardware sample timestamp.
+
+The source-tree tool `tools/first_error_readings.py` reads the recording in two passes. For each sensor it shows the closest
+readings before and after the first failed check, their offsets, and any missing observations at the bracketing polls.
+The long-recording percentile and chart work above
+awaits representative recordings. The first owner hardware check is a paired run on the 5700X and 8600G to verify slot
+identities, rails, sampling cadence under load and timing differences across a controlled BIOS change.
 
 ## For ZenTimings: to discuss with its maintainer (the owner, on its Discord)
 
@@ -147,9 +171,9 @@ In TMR's order of use:
 
 ## Intel
 
-- **No Intel ZenTimings.** Intel overclockers use board makers' closed tools (ASRock Timing Configurator, ASUS MemTweakIt) or closed
-  cross-vendor ones (HWiNFO, AIDA64, CPU-Z's primaries, Intel's XTU); GitHub has nothing open (every timing tool there is AMD's).
-  ZenTimings' issues have no Intel request (three mention Intel, none asks for it); its README and core are AMD's.
+- **ZenTimings covers AMD.** The first integration has no validated source of applied Intel timings. A future Intel provider would need
+  verified coverage of the controller generations and fields it claims. The existing LibreHardwareMonitor reader can operate on Intel
+  independently.
 - **The access exists.** PawnIO's official signed modules (namazso/PawnIO.Modules, LGPL-2.1) include `IntelMCHBAR` (the memory
   controller's registers), `IntelMSR`, `IntelPCHThermal`, `SmbusI801` and `SmbusPIIX4` (the DIMMs' sensors) and `AMDFamily17`. A small
   overlay, SolidSnake1765/rtss-overlay-preset (no licence, so not to copy; October 2026), reads Intel 6th-14th gen running timings with

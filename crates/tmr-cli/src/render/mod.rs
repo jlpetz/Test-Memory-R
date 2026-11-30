@@ -80,7 +80,17 @@ impl Frontend for CliFrontend {
             // The WHEA lines name the failing component, which is what tells a marginal DIMM from a marginal NIC. Once the console is held
             // this draws nothing and leaves them queued.
             let load = self.system.get().and_then(|system| system.latest()).map(|(_, load)| load).unwrap_or_default();
-            crate::console::draw_ticker(|| ticker::render(&snapshot, load, self.language), || progress.take_whea_descriptions())
+            crate::console::draw_ticker(
+                || {
+                    let mut text = ticker::render(&snapshot, load, self.language);
+                    for line in progress.hardware_lines() {
+                        text.push('\n');
+                        text.push_str(&line);
+                    }
+                    text
+                },
+                || progress.take_whea_descriptions(),
+            )
         });
     }
 

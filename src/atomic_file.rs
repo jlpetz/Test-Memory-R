@@ -229,6 +229,16 @@ fn handle(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
 }
 
+pub(crate) fn on_local_disk(file: &File) -> bool {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NAME_OPENED, FILE_TYPE_DISK, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileType, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
+    };
+    let mut prefix = [0u16; 1];
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_GUID.0);
+    // SAFETY: file owns the handle and the output buffer lives through the call. Network shares have no volume GUID path.
+    unsafe { GetFileType(handle(file)) == FILE_TYPE_DISK && GetFinalPathNameByHandleW(handle(file), &mut prefix, flags) != 0 }
+}
+
 /// The Win32 error a `windows` call failed with, as std's: HRESULT_FROM_WIN32 puts it in the low word under facility 7
 pub(crate) fn os_error(e: windows::core::Error) -> io::Error {
     let hr = e.code().0 as u32;

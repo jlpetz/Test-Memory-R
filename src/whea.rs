@@ -41,8 +41,8 @@
 //! *from* it. Event IDs are deliberately **not** used to classify: the ID→meaning mapping varies across Windows builds and platforms, so
 //! the ID is reported raw for lookup instead.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EVT_MAX_INSERTS_REACHED, ERROR_EVT_UNRESOLVED_PARAMETER_INSERT,
@@ -177,6 +177,7 @@ unsafe impl Send for Subscription {}
 
 /// One drained WHEA event, in the form we keep it.
 struct WheaRecord {
+    event_at_unix_ms: Option<i64>,
     event_id: u32,
     level: u32,
     corrected: bool,
@@ -216,6 +217,7 @@ fn level_name(level: u32) -> &'static str {
 /// log, wevtapi unavailable) the monitor stays inactive and every other method is a no-op returning zeros — WHEA monitoring is an addition
 /// to error detection, never a precondition for testing.
 pub struct WheaMonitor {
+    pub(crate) timeline: OnceLock<Arc<crate::timeline::Timeline>>,
     sub: Mutex<Option<Subscription>>,
     /// Both counts, updated and read together. Two atomics let a boundary see `total` already bumped and `corrected` not yet, so a
     /// corrected event was reported as uncorrected for that step.
@@ -239,6 +241,7 @@ impl WheaMonitor {
     /// Creates an inactive monitor. No Win32 calls happen until [`start`](Self::start).
     pub fn new() -> Self {
         Self {
+            timeline: OnceLock::new(),
             sub: Mutex::new(None),
             counts: Mutex::new(WheaCounts::default()),
             active: AtomicBool::new(false),
@@ -415,6 +418,9 @@ impl WheaMonitor {
 
     /// Folds one event into the counters and queues its description for the console + log.
     fn record(&self, record: WheaRecord) {
+        if let Some(timeline) = self.timeline.get() {
+            timeline.whea(record.corrected, record.event_at_unix_ms);
+        }
         let seq = {
             let mut counts = self.counts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             counts.total += 1;
@@ -547,7 +553,15 @@ fn read_record(event: EVT_HANDLE, metadata: Option<EVT_HANDLE>) -> WheaRecord {
         }
     }
 
-    WheaRecord { event_id, level, corrected: level >= 3, message }
+    WheaRecord { event_id, level, corrected: level >= 3, message, event_at_unix_ms: event_time(&xml) }
+}
+
+fn event_time(xml: &str) -> Option<i64> {
+    let tag = xml.split_once("<TimeCreated")?.1.split_once('>')?.0;
+    let value = tag.split_once("SystemTime=")?.1;
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let time = value[1..].split_once(quote)?.0;
+    Some(chrono::DateTime::parse_from_rfc3339(time).ok()?.timestamp_millis())
 }
 
 /// Renders an event as XML. Two-phase: probe for the size, then fill.
@@ -690,6 +704,15 @@ fn to_wide(text: &str) -> Vec<u16> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn windows_event_time_is_independent_of_when_tmr_drains_it() {
+        for quote in ['"', '\''] {
+            let xml = format!("<System><TimeCreated SystemTime={quote}1970-01-01T00:00:00.1234567Z{quote}/></System>");
+            assert_eq!(event_time(&xml), Some(123));
+        }
+        assert_eq!(event_time("<TimeCreated/>"), None);
+    }
+
     const SAMPLE: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>\
         <System><Provider Name='Microsoft-Windows-WHEA-Logger' Guid='{c26c4f3c}'/>\
         <EventID Qualifiers='0'>47</EventID><Version>0</Version><Level>3</Level>\
@@ -711,7 +734,7 @@ mod tests {
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| {
                 for _ in 0..2048 {
-                    monitor.record(WheaRecord { event_id: 47, level: 3, corrected: true, message: String::new() });
+                    monitor.record(WheaRecord { event_id: 47, level: 3, corrected: true, message: String::new(), event_at_unix_ms: None });
                 }
             });
             let mut previous = WheaCounts::default();

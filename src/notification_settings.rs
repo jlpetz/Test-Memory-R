@@ -9,8 +9,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_NAME_OPENED, FILE_SHARE_READ, FILE_TYPE_DISK, GETFINALPATHNAMEBYHANDLE_FLAGS,
-    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, SECURITY_IDENTIFICATION, VOLUME_NAME_GUID,
+    BY_HANDLE_FILE_INFORMATION, FILE_SHARE_READ, GetFileInformationByHandle, SECURITY_IDENTIFICATION,
 };
 
 use crate::frontend::RunStatus;
@@ -240,12 +239,7 @@ pub(crate) fn open_sound(path: &Path) -> Result<File, String> {
         .security_qos_flags(SECURITY_IDENTIFICATION.0)
         .open(path)
         .map_err(|e| format!("Couldn't open sound file {}: {e}", path.display()))?;
-    let handle = HANDLE(file.as_raw_handle());
-    let mut prefix = [0u16; 1];
-    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_GUID.0);
-    // SAFETY: file owns the handle and the output buffer lives through the call. Network shares have no volume GUID path.
-    let local_disk = unsafe { GetFileType(handle) == FILE_TYPE_DISK && GetFinalPathNameByHandleW(handle, &mut prefix, flags) != 0 };
-    if !local_disk || !file.metadata().is_ok_and(|m| m.is_file()) {
+    if !crate::atomic_file::on_local_disk(&file) || !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(format!("Notification sounds require a file on a local volume: {}", path.display()));
     }
     Ok(file)

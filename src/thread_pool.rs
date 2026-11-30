@@ -148,7 +148,7 @@ pub struct WorkerStart {
 impl ThreadPool {
     pub fn new(
         mut thread_blocks: HashMap<usize, Vec<AllocationBlock>>, pin_threads: bool, thread_priority: ThreadPriority, thread_count: usize,
-        cpu_list: Option<&[usize]>,
+        cpu_list: Option<&[usize]>, timeline: &Arc<crate::timeline::Timeline>,
     ) -> (Self, Receiver<WorkResult>) {
         let (result_sender, result_receiver) = channel();
         let mut senders = Vec::new();
@@ -178,8 +178,10 @@ impl ThreadPool {
             let result_sender = result_sender.clone();
             let live = Arc::clone(&live);
             let start_sender = start_sender.clone();
+            let timeline = Arc::clone(timeline);
 
             let handle = thread::spawn(move || {
+                crate::timeline::bind(timeline, thread_id);
                 // Pin thread to CPU once at creation
                 let pinned = pin_threads.then(|| crate::runner::pin_thread_to_cpu_with_config(thread_id, cpu_id, pin_threads));
                 match &pinned {

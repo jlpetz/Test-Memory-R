@@ -1182,6 +1182,7 @@ impl Window {
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let info = self.model.info_line();
+        let readings = self.model.progress().map(|p| p.hardware_lines()).unwrap_or_default();
         let top = Grid::new()
             .grid_row(0)
             .column_spacing(14.0)
@@ -1248,18 +1249,37 @@ impl Window {
             let about = format!("{time_left}\nThe suite's time limit: the cycle running when it is reached finishes");
             counts.push((1, text.grid_column(1).tooltip(about)));
         }
-        let left = Grid::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).row_spacing(2.0).rows([GridLength::Auto; 4]);
-        let left = left.children((
-            top,
-            Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts),
-            self.resource_meters(2, context),
-            TextBlock::new()
-                .text(info.clone())
-                .foreground(brush(p.text_secondary))
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .grid_row(3)
-                .tooltip(info),
-        ));
+        let mut rows = vec![
+            (0u32, top),
+            (1, Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts)),
+            (2, self.resource_meters(2, context)),
+            (
+                3,
+                TextBlock::new()
+                    .text(info.clone())
+                    .foreground(brush(p.text_secondary))
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .grid_row(3)
+                    .tooltip(info),
+            ),
+        ];
+        if !readings.is_empty() {
+            rows.push((
+                4,
+                TextBlock::new()
+                    .text(readings.join(" · "))
+                    .grid_row(4)
+                    .foreground(brush(p.text_secondary))
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .tooltip(readings.join("\n")),
+            ));
+        }
+        let left = Grid::new()
+            .grid_column(0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .row_spacing(2.0)
+            .rows(vec![GridLength::Auto; rows.len()])
+            .keyed_children(rows);
         Grid::new()
             .grid_row(row)
             .column_spacing(14.0)

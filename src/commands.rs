@@ -1283,8 +1283,9 @@ mod tests {
         assert!(comparison.text.contains("\nPlan Changes: none, the same 3 steps in both\n"), "{}", comparison.text);
         assert!(!comparison.text.contains("Per-Test Performance Changes"), "the steps are the table's: {}", comparison.text);
         assert_eq!(comparison.per_test.rows.len(), 3, "a row a step");
-        let unchanged = |row: &Vec<String>| row[2] == "+0.0 s" && row[6] == "+0" && row[7].is_empty();
+        let unchanged = |row: &Vec<String>| row[2] == "+0.0 s" && row[7] == "+0" && row[8].is_empty();
         assert!(comparison.per_test.rows.iter().all(unchanged), "{:?}", comparison.per_test.rows);
+        assert_eq!(comparison.per_test.rows.iter().map(|row| row[6].as_str()).collect::<Vec<_>>(), ["-", "+0.00", "-"]);
         let missing = compare_results("nowhere.json", fixture).expect_err("no such file");
         assert!(missing.starts_with("Test result file does not exist: nowhere.json"), "{missing}");
     }

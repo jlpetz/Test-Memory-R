@@ -14,6 +14,8 @@ pub struct ProgressTracker {
     suite: OnceLock<SuitePlan>,
     position: Mutex<Position>,
     finished: AtomicBool,
+    pub(crate) hardware: Mutex<crate::hardware::Cache>,
+    pub(crate) timeline: Arc<crate::timeline::Timeline>,
 
     // Hardware errors the OS saw that our verify reads cannot (DDR5 on-die ECC corrections, and any fault landing during a non-verifying
     // test like bandwidth/latency). Counted separately from the thread-reported errors because these are OS-reported. See whea.rs.
@@ -304,18 +306,33 @@ impl Default for ProgressTracker {
 
 impl ProgressTracker {
     pub fn new() -> Self {
+        let timeline = Arc::new(crate::timeline::Timeline::default());
+        let whea = crate::whea::WheaMonitor::new();
+        let _ = whea.timeline.set(Arc::clone(&timeline));
         Self {
+            hardware: Mutex::default(),
+            timeline,
             suite: OnceLock::new(),
             position: Mutex::new(Position { cycle: 0, cycle_start: Instant::now(), tests_done: 0, test: None, errors: 0, seal_errors: 0 }),
             finished: AtomicBool::new(false),
             // Inert until `whea.start()` is called by the runner — constructing a tracker must not have the side effect of opening an
             // event-log subscription.
-            whea: crate::whea::WheaMonitor::new(),
+            whea,
         }
     }
 
     fn position(&self) -> MutexGuard<'_, Position> {
         self.position.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The same cached readings for the window and console. Each line names its source.
+    pub fn hardware_lines(&self) -> Vec<String> {
+        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lines()
+    }
+
+    pub(crate) fn save_observations(&self, result: &mut crate::results::TestRunResult) {
+        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save(result);
+        result.failed_checks = self.timeline.summaries();
     }
 
     /// Start the suite clock. The progress line draws nothing until this is called, so Runtime is measured from the first test cycle — the
@@ -324,6 +341,7 @@ impl ProgressTracker {
         &self, start: Instant, cycle_limit: Option<u32>, time_limit: Option<Duration>, tests_per_cycle: u64, sealed: bool,
         workers: Arc<[TestProgress]>,
     ) {
+        self.timeline.begin(start);
         let _ = self.suite.set(SuitePlan { start, cycle_limit, time_limit, tests_per_cycle, sealed, workers });
     }
 
@@ -332,6 +350,7 @@ impl ProgressTracker {
         position.cycle = cycle_number;
         position.cycle_start = Instant::now();
         position.tests_done = 0;
+        self.timeline.enter(crate::timeline::Place { cycle: cycle_number, ..Default::default() });
     }
 
     /// `number` is the test's 1-based position in the cycle; `time_limit` is the test's own duration limit, if it has one; `publishes` is
@@ -339,6 +358,11 @@ impl ProgressTracker {
     /// only safe while they are idle.
     pub(crate) fn start_test(&self, number: usize, name: &str, start: Instant, time_limit: Option<Duration>, publishes: bool) {
         let mut position = self.position();
+        self.timeline.enter(crate::timeline::Place {
+            cycle: position.cycle,
+            step: Some(number as u64),
+            name: name.chars().take(96).collect(),
+        });
         if let Some(plan) = self.suite.get() {
             for slot in plan.workers.iter() {
                 slot.reset();
@@ -374,6 +398,7 @@ impl ProgressTracker {
     /// results.
     pub(crate) fn complete_test(&self, errors: u64, seal_errors: u64) {
         let mut position = self.position();
+        self.timeline.enter(crate::timeline::Place { cycle: position.cycle, ..Default::default() });
         position.tests_done += 1;
         position.errors += errors + seal_errors;
         position.seal_errors += seal_errors;

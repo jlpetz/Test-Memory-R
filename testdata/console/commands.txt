@@ -237,7 +237,7 @@ Overall Performance Changes:
 
 Per-Test Performance Changes:
   Step 1. Mem-StuckBit256_A - Duration: +0.0ms (+0.0%) =, Throughput: +0.0 MiB/s (+0.0%) =
-  Step 2. Lat-L1-Read - Duration: +0.0ms (+0.0%) =, Throughput: +0.0 MiB/s (+0.0%) =
+  Step 2. Lat-L1-Read - Duration: +0.0ms (+0.0%) =, Throughput: +0.0 MiB/s (+0.0%) =, Median latency: +0.00 ns
   Step 3. Mem-StuckBit256_A - Duration: +0.0ms (+0.0%) =, Throughput: +0.0 MiB/s (+0.0%) =
 
 ✅ Comparison completed successfully

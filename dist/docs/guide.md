@@ -262,8 +262,9 @@ A normal window close or completed session does not raise the notice. **Dismiss*
 the entry. The notice holds a saved **Start on open** preference so you can inspect the evidence.
 Press **Start** when ready. An explicit `--start` takes effect immediately. Demo runs in memory.
 
-**Live history.** During a recorded CLI or GUI test suite, TMR appends one JSON object every two
-seconds to a single file. The first line names the format (`tmr.live`), version, run ID, timestamped
+**Live history.** During a recorded CLI or GUI test suite, TMR appends a progress sample every two
+seconds to a single JSONL file. Sensor observations and failed checks have their own timestamps.
+The first line names the format (`tmr.live`), version, run ID, timestamped
 run name, frontend, sample interval and the fields and units used by the following rows.
 Each sample includes that run ID, a sequence number (`seq`), UTC time in Unix milliseconds,
 elapsed run time, cycle, step, work and error counts. The CLI, window gauges and recorder share one
@@ -297,16 +298,57 @@ To match a history to a log or result, check the header’s `run_id` in either l
 After a history-only run’s file is reused, recovery can still find older GUI logs. **Dismiss**
 acknowledges an older interruption you have already inspected.
 
-The file grows until the run ends. At one sample every two seconds, a day has about 43,200 samples.
-A background writer hands each complete line to Windows. If storage stalls and eight samples are
-already queued, the sampler skips the next sample. A gap in `seq` shows where that happened.
-At an orderly stop, TMR drains the queue, writes an `ended: true` sample and requests a disk sync.
+The file grows until the run ends. One day has about 43,200 progress samples plus any sensor and
+error records. A background writer hands each complete line to Windows. If its 256-event queue
+fills, a gap in the progress or provider sequence shows missed observations. At an orderly stop,
+TMR records dropped sensor polls and exact first and last detection times and counts for each
+affected step and error class. It drains the queue, writes an `ended: true` sample and requests a disk sync.
 A hard reset can lose recent cached writes. Recovery reads backwards to the latest complete,
 matching sample and can also read the earlier two-file format. To inspect or plot the run yourself,
 read the file in sequence and ignore an incomplete last line.
 
-The file contains the test names from your plan. The **Sanitize** commands process the log and
+The file contains the test names from your plan and any captured hardware snapshot and sensor labels. The **Sanitize** commands process the log and
 results. Review the JSONL file yourself before sharing it.
+
+## Memory timings, temperatures and voltages
+
+Both the GUI and CLI can read two optional companions. Start either one before testing. TMR reads
+their local outputs in the background. The programs and their hardware drivers are managed separately.
+
+| What you want | How to enable it |
+|---|---|
+| Applied AMD timings for each memory channel | Enable automatic refresh and **Live Snapshot** in ZenTimings. Include Timings. Set `TMR_TIMINGS` to the absolute path of its local `.json` file, or save `live_snapshot_device_config.json` in the `ZenTimings` folder under TMR home, `%ProgramFiles%`, `%LOCALAPPDATA%` or `%ProgramData%`. |
+| CPU and DIMM temperatures on AMD or Intel | Run LibreHardwareMonitor, enable CPU and memory monitoring, and enable its HTTP server. TMR reads `http://127.0.0.1:8085/data.json` without credentials. Use a local listening interface. Leave LibreHardwareMonitor running during the test. |
+| Voltages and additional DIMM sensors | Include Power Table and DIMM Telemetry in ZenTimings and leave Live Snapshot running. Supported systems expose CPU/SoC rails and DDR5 per-DIMM VDD, VDDQ, VPP and SPD-hub or PMIC temperature. LibreHardwareMonitor can also supply AMD core and SoC SVI readings. Coverage depends on the hardware. |
+
+The companion projects publish their software and setup instructions. [ZenTimings](https://github.com/irusanov/ZenTimings) · [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+
+For a portable ZenTimings installation, set the file path before starting TMR. For example, in PowerShell
+use `$env:TMR_TIMINGS = 'D:\Tools\ZenTimings\live_snapshot_device_config.json'`. To turn off both inputs for a run,
+use `$env:TMR_SENSORS = 'off'`. Remove that setting with `Remove-Item Env:TMR_SENSORS` to resume discovery.
+
+TMR captures applied timings once at suite startup from a fresh schema 1.0 snapshot with serial numbers and raw dumps omitted.
+Once timings appear in the window or console you can close ZenTimings if you only wanted timings. **Compare** shows changes
+by channel and field, including `PHYRDL`, `REFI` and `RFC`, alongside throughput and the change in median latency for steps that
+measured it. Intel runs can use LibreHardwareMonitor for sensors. Applied Intel timings are currently unavailable.
+
+Each sensor has a source, a provider ID and a unit (`°C` or `V`). A LibreHardwareMonitor DIMM index identifies a module in that
+provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot. TMR polls active sources
+about every two seconds, retries unavailable sources every 15 seconds and retains gaps. ZenTimings supplies a sample timestamp.
+LibreHardwareMonitor supplies the value visible at the time TMR asked. Brief voltage excursions between polls can go unobserved.
+
+Results include the observed minimum, maximum and count for each sensor, even with `live=off`. Each extreme carries its
+observation time, its active cycle and step, and the number of readings from that sensor in that step. The v2 flight
+recording adds a definition before each sensor's first reading and stores test, seal and WHEA failures as separate records.
+For WHEA it also retains the Windows event time when available. Setup WHEA records carry UTC time and a null suite time.
+
+To inspect an error, use `live-keep=paired` and run the following from the source checkout with Python 3.
+The report shows the observations on either side of the earliest recorded failure for every sensor, with their actual time
+offsets. It labels missing readings and incomplete recordings. Use the full trace to follow a DIMM's warm-up over several polls.
+
+```
+python tools/first_error_readings.py "D:\TMR\logs\TMR_2026-11-30_14-20-05.live.jsonl"
+```
 
 ## Reading a result
 

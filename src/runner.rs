@@ -1334,6 +1334,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         thread_priority,
         thread_count,
         runtime_config.cpu_list.as_deref(), // Pass the CPU list
+        &progress.timeline,
     );
     fe.event(
         Run::Workers(Box::new(crate::frontend::WorkersReport {
@@ -1407,6 +1408,10 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         &progress,
         fe.window_close_signal(),
     );
+    if history.is_none() {
+        progress.timeline.connect(None);
+    }
+    let sensors = crate::hardware::Monitor::start(&progress, monitor_priority);
 
     // The native patterns' seed and transfer width, once: with the seed (and the same layout) a run writes the same bytes again
     let (seed, beat, beat_source) = (crate::pattern::run_seed(), crate::pattern::transfer_beat(), crate::pattern::transfer_source());
@@ -1446,14 +1451,14 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         // Setup is over and the first cycle runs next: a file now, in progress with no cycle, so a run that crashes in its first cycle
         // (10 to 25 minutes with a TM5 config) leaves one too
         if cycle == 1 {
-            save_if_due(&test_run_result, SavePoint::Setup, &mut saves, suite_start, &progress.whea);
+            save_if_due(&test_run_result, SavePoint::Setup, &mut saves, suite_start, &progress);
         }
         progress.start_new_cycle(cycle);
         fe.event(Run::CycleStarted { cycle, limit: cycle_limit }.into());
 
         // Execute all tests in sequence for this cycle
         let end = execute_test_cycle(&cycle_ctx, cycle as u64);
-        after_cycle(&end, cycle, &test_run_result, &progress.whea, suite_start, &mut saves, fe.as_ref());
+        after_cycle(&end, cycle, &test_run_result, &progress, suite_start, &mut saves, fe.as_ref());
         if let Some(stop) = end.stop {
             break stop;
         }
@@ -1464,8 +1469,8 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     // Signal completion to the monitor thread
     progress.finish();
-    if let Some(history) = history {
-        history.finish();
+    if let Some(sensors) = sensors {
+        sensors.finish(&progress);
     }
 
     // Wait for the monitor thread to finish
@@ -1500,6 +1505,10 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     let whea_monitored = progress.whea.is_active();
     progress.whea.stop();
     let whea_totals = progress.whea.counts();
+    progress.save_observations(&mut test_run_result.lock().unwrap_or_else(PoisonError::into_inner));
+    if let Some(history) = history {
+        history.finish();
+    }
 
     // The monitor thread handed on everything it had seen before it exited, so anything that last drain turned up would otherwise be
     // counted but never described. Flush it here.
@@ -1632,6 +1641,10 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         } else {
             test_config.timing.duration_secs.map(|secs| Duration::from_secs(secs.into()))
         };
+        // Drain the between-step backlog before opening the new step's observation window. Windows can deliver a hardware event
+        // later than its event time, so attribution at a boundary is approximate. The run-wide count includes every event.
+        progress.whea.poll();
+        let whea_before = progress.whea.counts();
         progress.start_test(
             test_idx + 1,
             &step_label,
@@ -1640,12 +1653,6 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
             // Every test publishes through its TestRunner, the latency tests too (TODO 76)
             true,
         );
-
-        // Baseline for this test's WHEA attribution. Drain first so anything queued from the previous test is charged there, not here.
-        // Attribution is still approximate at a test boundary — the OS logs WHEA asynchronously (kernel → ETW → EventLog service) — but the
-        // run-level total below is exact regardless.
-        progress.whea.poll();
-        let whea_before = progress.whea.counts();
 
         // Execute test on all threads
         let step_context = format!("step {} ({}), cycle {}", test_idx + 1, step_label, cycle);
@@ -1695,6 +1702,7 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
                     seal_errors_for_test
                 );
                 progress.add_seal_errors(seal_errors_for_test);
+                progress.timeline.enter(crate::timeline::Place { cycle: cycle as u32, ..Default::default() });
                 // The step didn't run; its entry carries the seal check's errors
                 cycle_test_summaries.push(TestSummary {
                     step: test_idx + 1,
@@ -2149,6 +2157,7 @@ fn run_seal_stage(
         }
     }
     let duration = start.elapsed();
+    ctx.progress.timeline.enter(crate::timeline::Place { cycle: cycle as u32, ..Default::default() });
     ctx.fe.event(Run::SealStage { op, kernel: kernel.name(), bytes, errors, bits: bits.clone(), duration }.into());
     if errors > 0 {
         log::error!("The final seal check of cycle {cycle} found {errors} errors");
@@ -5355,10 +5364,10 @@ fn display_and_save_results(
 /// from then on still leaves the cycles saved so far; then the cycle's end is shown, a partial one too, `partial` as its results record it
 /// (TODO 29).
 fn after_cycle(
-    end: &CycleEnd, cycle: u32, test_run_result: &Mutex<TestRunResult>, whea: &crate::whea::WheaMonitor, suite_start: Instant,
+    end: &CycleEnd, cycle: u32, test_run_result: &Mutex<TestRunResult>, progress: &ProgressTracker, suite_start: Instant,
     saves: &mut SaveSchedule, fe: &dyn Frontend,
 ) {
-    save_if_due(test_run_result, SavePoint::Cycle { cycle, stopped: end.stop.is_some() }, saves, suite_start, whea);
+    save_if_due(test_run_result, SavePoint::Cycle { cycle, stopped: end.stop.is_some() }, saves, suite_start, progress);
     fe.event(Run::CycleFinished { cycle, partial: end.partial }.into());
 }
 
@@ -5420,11 +5429,10 @@ impl SaveSchedule {
 
 /// Saves the results at `point` when `saves` has a save due there (`save_in_progress`), and counts it
 fn save_if_due(
-    test_run_result: &Mutex<TestRunResult>, point: SavePoint, saves: &mut SaveSchedule, suite_start: Instant,
-    whea: &crate::whea::WheaMonitor,
+    test_run_result: &Mutex<TestRunResult>, point: SavePoint, saves: &mut SaveSchedule, suite_start: Instant, progress: &ProgressTracker,
 ) {
     if saves.due(point, Instant::now()) {
-        save_in_progress(test_run_result, point, suite_start.elapsed(), whea);
+        save_in_progress(test_run_result, point, suite_start.elapsed(), progress);
         saves.saved(point, Instant::now());
     }
 }
@@ -5432,7 +5440,7 @@ fn save_if_due(
 /// Saves the results so far, at `point` before the run's end (TODO 72): marked in progress, with no outcome or status yet, for the final
 /// save (`display_and_save_results`) to replace; at the end of setup, with no cycle. Silent, and never fatal: a failure is a warning, and
 /// the next save tries again.
-fn save_in_progress(test_run_result: &Mutex<TestRunResult>, point: SavePoint, elapsed: Duration, whea: &crate::whea::WheaMonitor) {
+fn save_in_progress(test_run_result: &Mutex<TestRunResult>, point: SavePoint, elapsed: Duration, progress: &ProgressTracker) {
     let Ok(mut result) = test_run_result.lock() else {
         log::warn!("Couldn't lock the results to save them {point}");
         return;
@@ -5442,8 +5450,9 @@ fn save_in_progress(test_run_result: &Mutex<TestRunResult>, point: SavePoint, el
         return;
     }
     // Every overall figure again, from the cycles so far
+    progress.save_observations(&mut result);
     result.finalize(elapsed);
-    result.set_whea_totals(whea.counts(), whea.is_active());
+    result.set_whea_totals(progress.whea.counts(), progress.whea.is_active());
     result.overall_stats.in_progress = true;
     if let Err(e) = result.save_atomic(&result.save_path()) {
         log::warn!("Failed to save the results {point}: {e}");
@@ -5717,7 +5726,8 @@ pub mod test_support {
             let progress = Arc::new(ProgressTracker::new());
             let test_run_result = Arc::new(Mutex::new(TestRunResult::new(Default::default())));
             let thread_totals = Arc::new(Mutex::new(HashMap::new()));
-            let (thread_pool, result_receiver) = ThreadPool::new(blocks, false, ThreadPriority::Normal, 2, Some(&[0, 0][..]));
+            let (thread_pool, result_receiver) =
+                ThreadPool::new(blocks, false, ThreadPriority::Normal, 2, Some(&[0, 0][..]), &progress.timeline);
             progress.begin_suite(Instant::now(), Some(1), None, steps.len() as u64, true, thread_pool.live_progress());
             progress.start_new_cycle(1);
             let ctx = CycleContext {
@@ -7735,19 +7745,19 @@ mod tests {
         result.metadata.filename = dir.file("run.json");
         let fe = Ends { path: result.metadata.filename.clone(), ends: Mutex::default() };
         let test_run_result = Mutex::new(result);
-        let whea = crate::whea::WheaMonitor::new();
+        let progress = ProgressTracker::new();
         let start = Instant::now();
         let mut saves = SaveSchedule::new(start);
         // The first cycle is saved; the second isn't due, so the last save stands
-        after_cycle(&end, 1, &test_run_result, &whea, start, &mut saves, &fe);
+        after_cycle(&end, 1, &test_run_result, &progress, start, &mut saves, &fe);
         let saved = saves.last;
         std::fs::remove_file(&fe.path).unwrap();
         let whole = CycleEnd { stop: None, partial: false };
-        after_cycle(&whole, 2, &test_run_result, &whea, start, &mut saves, &fe);
+        after_cycle(&whole, 2, &test_run_result, &progress, start, &mut saves, &fe);
         assert_eq!(saves.last, saved, "not due");
         // A cycle that stopped early is saved
         let stopped = CycleEnd { stop: Some(RunOutcome::Interrupted), partial: true };
-        after_cycle(&stopped, 3, &test_run_result, &whea, start, &mut saves, &fe);
+        after_cycle(&stopped, 3, &test_run_result, &progress, start, &mut saves, &fe);
         assert_eq!(*fe.ends.lock().unwrap(), [(1, false, true), (2, false, false), (3, true, true)]);
     }
 
@@ -7801,11 +7811,11 @@ mod tests {
         assert!(result.overall_stats.whea_total > 0, "the fixture saw a WHEA event");
         let test_run_result = Arc::new(Mutex::new(result));
         // Never started: no events, and not monitoring
-        let whea = crate::whea::WheaMonitor::new();
+        let progress = ProgressTracker::new();
 
         // Silent: it has no frontend to tell, and logs nothing but a failure
         let ((), records) = records_of(|| {
-            save_in_progress(&test_run_result, SavePoint::Cycle { cycle: 2, stopped: false }, Duration::from_secs(65), &whea)
+            save_in_progress(&test_run_result, SavePoint::Cycle { cycle: 2, stopped: false }, Duration::from_secs(65), &progress)
         });
         assert!(records.is_empty(), "a save between cycles is silent: {records:?}");
         let text = std::fs::read_to_string(&path).unwrap();
@@ -7892,7 +7902,7 @@ mod tests {
     fn a_results_file_from_the_end_of_setup_reads_everywhere() {
         let dir = crate::results::TempDir::new("setup-save");
         let path = dir.file("TMR_2026-11-02_14-03-07.json");
-        let whea = crate::whea::WheaMonitor::new();
+        let progress = ProgressTracker::new();
         let unsaved = |record: crate::results::Record| {
             let mut result = TestRunResult::new(Default::default());
             (result.metadata.filename, result.metadata.record) = (path.clone(), record);
@@ -7900,11 +7910,11 @@ mod tests {
             Mutex::new(result)
         };
 
-        save_in_progress(&unsaved(crate::results::Record::Off), SavePoint::Setup, Duration::ZERO, &whea);
+        save_in_progress(&unsaved(crate::results::Record::Off), SavePoint::Setup, Duration::ZERO, &progress);
         assert!(!std::path::Path::new(&path).exists(), "record=off: no file");
 
         let ((), records) =
-            records_of(|| save_in_progress(&unsaved(crate::results::Record::Full), SavePoint::Setup, Duration::ZERO, &whea));
+            records_of(|| save_in_progress(&unsaved(crate::results::Record::Full), SavePoint::Setup, Duration::ZERO, &progress));
         assert!(records.is_empty(), "silent: {records:?}");
         let saved = TestRunResult::load_from_file(&path).unwrap();
         let stats = &saved.overall_stats;

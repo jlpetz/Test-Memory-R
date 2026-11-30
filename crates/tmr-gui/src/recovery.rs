@@ -55,7 +55,7 @@ pub fn previous(logs: &Path, results: &Path) -> Option<Observation> {
         if let Some(id) = standalone_gui_id(&key) {
             let base = logs.join(&key).with_extension("").with_extension("log");
             let Some(sample) = tmr::live_history::latest(&base, id) else { continue };
-            if sample.ended {
+            if sample.ended || sample.window_closed {
                 return None;
             }
             return Some(Observation {

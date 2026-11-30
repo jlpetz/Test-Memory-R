@@ -1,4 +1,5 @@
 //! Append-only flight recording. The writer owns the file. Neither the ticker nor a test worker waits on it.
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -15,7 +16,7 @@ use crate::progress::{ProgressSnapshot, ProgressTracker};
 
 const PERIOD: Duration = Duration::from_secs(2);
 const FORMAT: &str = "tmr.live";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const READ_BLOCK: usize = 8192;
 // A malformed or interrupted line must never make the recovery window allocate the size of the recording.
 const MAX_RECORD: usize = 64 * 1024;
@@ -61,6 +62,11 @@ struct Header {
     history_only: bool,
     #[serde(skip_deserializing)]
     fields: serde_json::Value,
+    #[serde(default, skip_deserializing)]
+    records: serde_json::Value,
+    // Acquisition starts independently after the recorder. The writer introduces sensors as they are discovered.
+    #[serde(default)]
+    sensors: Vec<serde_json::Value>,
 }
 
 impl Header {
@@ -73,12 +79,27 @@ impl Header {
             run_stem: stem,
             source: if gui { "gui" } else { "cli" }.into(),
             history_only,
+            sensors: Vec::new(),
             fields: serde_json::json!({
-                "run_id":"identifier","seq":"sample number","ended":"boolean","at_unix_ms":"Unix ms UTC","run_ms":"ms",
+                "run_id":"identifier","seq":"sample number","ended":"boolean","window_closed":"boolean","at_unix_ms":"Unix ms UTC","run_ms":"ms",
                 "cycle":"cycle number","cycle_limit":"cycles","step":"step number","steps_per_cycle":"steps","name":"test name",
                 "step_ms":"ms","stage":"stage name","bytes":"bytes","recent_bytes_per_sec":"bytes/s",
                 "test_errors":"count","seal_errors":"count","whea_errors":"count","whea_corrected":"count",
                 "resources":{"at_unix_ms":"Unix ms UTC","cpu_percent":"%","available_bytes":"bytes","total_bytes":"bytes"}
+            }),
+            records: serde_json::json!({
+                "startup_timings":{"source":"ZenTimings","part":"one-based part","parts":"total parts",
+                    "json":"concatenate in part order and parse the original snapshot JSON"},
+                "sensor_definition": {"source":"provider","id":"provider sensor ID","label":"display name","unit":"°C or V"},
+                "sensor_poll": {"source":"provider","seq":"observation number within source","at_unix_ms":"Unix ms UTC observed",
+                    "run_ms":"ms from suite start","cycle":"cycle number","step":"step number (0 for seal stage)","name":"step name",
+                    "sampled_at_unix_ms":"Unix ms UTC from provider, null when unknown","available":"boolean",
+                    "part":"one-based part","parts":"parts in observation","readings":"[sensor ID, value in its defined unit]; absent IDs have no reading"},
+                "failed_check":{"class":"test, seal, whea_corrected or whea_uncorrected","run_ms":"ms from suite start, null during setup",
+                    "at_unix_ms":"Unix ms UTC observed","event_at_unix_ms":"Windows event Unix ms UTC when available","thread":"worker index or null",
+                    "cycle":"cycle number","step":"step number (0 for seal stage)","name":"step name"},
+                "lost_polls":"count of complete sensor observations dropped by the bounded queue",
+                "failed_check_summary":"per affected step and class: count, first_run_ms and last_run_ms (null during setup), first_at_unix_ms and last_at_unix_ms (Unix ms UTC), dropped_detail"
             }),
         }
     }
@@ -98,6 +119,8 @@ pub struct Sample {
     seq: u64,
     #[serde(default)]
     pub ended: bool,
+    #[serde(default)]
+    pub window_closed: bool,
     at_unix_ms: i64,
     run_ms: u64,
     cycle: u32,
@@ -130,6 +153,7 @@ impl Sample {
             run_id: id.into(),
             seq,
             ended: false,
+            window_closed: false,
             at_unix_ms: chrono::Utc::now().timestamp_millis(),
             run_ms: s.runtime.as_millis() as u64,
             cycle: s.cycle,
@@ -220,24 +244,100 @@ pub(crate) struct Recorder {
     writer: thread::JoinHandle<()>,
 }
 
+pub(crate) enum Event {
+    Progress(Box<Sample>),
+    Sensors(Arc<crate::hardware::Poll>),
+    Failure(crate::timeline::Failure),
+    TimingsReady,
+    SamplerStopped,
+}
+
+// The timeline keeps a sender for the life of the tracker. Wake the writer even if the sampler unwinds or its owner disappears.
+struct SamplerExit(mpsc::SyncSender<Event>);
+
+impl Drop for SamplerExit {
+    fn drop(&mut self) {
+        let _ = self.0.send(Event::SamplerStopped);
+    }
+}
+
+#[derive(Serialize)]
+struct Detail<'a, T> {
+    run_id: &'a str,
+    kind: &'static str,
+    #[serde(flatten)]
+    body: T,
+}
+
+type Catalog = BTreeMap<(&'static str, String), (String, &'static str)>;
+
+impl Recording {
+    fn detail(&mut self, run_id: &str, kind: &'static str, body: impl Serialize) -> io::Result<()> {
+        self.write(&Detail { run_id, kind, body })
+    }
+
+    fn timings(&mut self, run: &str, doc: &serde_json::Value) -> io::Result<()> {
+        let serialized = serde_json::to_string(doc)?;
+        let mut rest = serialized.as_str();
+        let mut chunks = Vec::new();
+        // Even six-byte JSON escapes leave space for the envelope. Keep valid UTF-8 on each line.
+        while !rest.is_empty() {
+            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(rest.len().min(8192)));
+            chunks.push(chunk);
+            rest = tail;
+        }
+        for (i, text) in chunks.iter().enumerate() {
+            self.detail(run, "startup_timings", serde_json::json!({"source":"ZenTimings","part":i+1,"parts":chunks.len(),"json":text}))?;
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self, run: &str, poll: &crate::hardware::Poll, catalog: &mut Catalog) -> io::Result<()> {
+        use serde_json::json;
+        for r in &poll.readings {
+            let key = (poll.source, r.id.clone());
+            if catalog.get(&key).is_none_or(|(label, unit)| *label != r.label || *unit != r.unit) {
+                self.detail(run, "sensor_definition", json!({"source":poll.source,"id":r.id,"label":r.label,"unit":r.unit}))?;
+                catalog.insert(key, (r.label.clone(), r.unit));
+            }
+        }
+        const CHUNK: usize = 64;
+        let parts = poll.readings.len().div_ceil(CHUNK).max(1);
+        for part in 0..parts {
+            let values: Vec<_> = poll.readings.iter().skip(part * CHUNK).take(CHUNK).map(|r| (&r.id, r.value)).collect();
+            self.detail(run, "sensor_poll", json!({"source":poll.source,"seq":poll.seq,"at_unix_ms":poll.time.at_unix_ms,
+                "run_ms":poll.time.run_ms,"cycle":poll.place.cycle,"step":poll.place.step,"name":poll.place.name,
+                "sampled_at_unix_ms":poll.sampled_at_unix_ms,"available":!poll.readings.is_empty(),"part":part+1,"parts":parts,"readings":values}))?;
+        }
+        Ok(())
+    }
+}
+
 /// Ordinary samples never wait for disk. A full queue leaves a gap in `seq`. The final sample may wait while the writer drains the queue.
 fn collect(
-    id: &str, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>, samples: mpsc::SyncSender<Sample>,
+    id: &str, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>, samples: mpsc::SyncSender<Event>,
 ) {
     let system = crate::system_load::SystemMonitor::subscribe();
     let mut seq = 0;
     let mut stopping = false;
+    let mut reported_close = false;
     loop {
         let next = Instant::now() + PERIOD;
         if let Some(snapshot) = progress.snapshot() {
             seq += 1;
             let mut sample = Sample::capture(id, seq, &snapshot, system.latest());
-            if stopping || closed.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                sample.ended = true;
-                let _ = samples.send(sample);
+            sample.window_closed = closed.is_some_and(|flag| flag.load(Ordering::Relaxed));
+            sample.ended = stopping;
+            if stopping {
+                let _ = samples.send(Event::Progress(Box::new(sample)));
                 return;
             }
-            if matches!(samples.try_send(sample), Err(mpsc::TrySendError::Disconnected(_))) {
+            if sample.window_closed && !reported_close {
+                reported_close = true;
+                if samples.send(Event::Progress(Box::new(sample))).is_err() {
+                    return;
+                }
+            } else if matches!(samples.try_send(Event::Progress(Box::new(sample))), Err(mpsc::TrySendError::Disconnected(_))) {
                 return;
             }
         }
@@ -275,21 +375,53 @@ impl Recorder {
             crate::logfile::path()
         };
         let (stop, stopped) = mpsc::channel();
+        let (samples, received) = mpsc::sync_channel(256);
+        let early = progress.timeline.connect(Some(samples.clone()));
+        let timeline = Arc::clone(&progress.timeline);
+        let document = Arc::clone(&progress.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).document);
         let write = move || -> io::Result<()> {
             if standalone {
                 crate::logfile::create_dir()?;
             }
             let mut recording = Recording::create(&log, &header, keep)?;
+            for failure in early {
+                recording.detail(&id, "failed_check", failure)?;
+            }
             thread::scope(|scope| -> io::Result<()> {
-                let (samples, received) = mpsc::sync_channel(8);
+                let sampler_id = id.clone();
                 thread::Builder::new().name("tmr-history-sampler".into()).spawn_scoped(scope, move || {
-                    collect(&id, &progress, window_closed, stopped, samples);
+                    let _exit = SamplerExit(samples.clone());
+                    collect(&sampler_id, &progress, window_closed, stopped, samples);
                 })?;
-                for sample in received {
-                    recording.write(&sample)?;
-                    if sample.ended {
-                        recording.file.sync_all()?;
-                        break;
+                let mut catalog = Catalog::new();
+                let mut synced_close = false;
+                let mut saved_timings = false;
+                for event in received {
+                    if !saved_timings && let Some(doc) = document.get() {
+                        recording.timings(&id, doc)?;
+                        saved_timings = true;
+                    }
+                    match event {
+                        Event::Progress(sample) => {
+                            if sample.ended {
+                                let lost = timeline.dropped_polls.load(Ordering::Relaxed);
+                                if lost > 0 {
+                                    recording.detail(&id, "lost_polls", serde_json::json!({"count":lost}))?;
+                                }
+                                for summary in timeline.summaries() {
+                                    recording.detail(&id, "failed_check_summary", summary)?;
+                                }
+                            }
+                            recording.write(&sample)?;
+                            if sample.ended || (sample.window_closed && !synced_close) {
+                                recording.file.sync_all()?;
+                                synced_close = true;
+                            }
+                        }
+                        Event::Sensors(poll) => recording.poll(&id, &poll, &mut catalog)?,
+                        Event::Failure(mark) => recording.detail(&id, "failed_check", mark)?,
+                        Event::TimingsReady => {}
+                        Event::SamplerStopped => break,
                     }
                 }
                 Ok(())
@@ -370,7 +502,7 @@ fn read_header(file: &File) -> Option<Header> {
     let mut bytes = Vec::new();
     BufReader::new(file.take(MAX_RECORD as u64)).read_until(b'\n', &mut bytes).ok()?;
     let header: Header = serde_json::from_slice(&bytes).ok()?;
-    (bytes.ends_with(b"\n") && header.format == FORMAT && header.version == VERSION).then_some(header)
+    (bytes.ends_with(b"\n") && header.format == FORMAT && matches!(header.version, 1 | VERSION)).then_some(header)
 }
 
 /// The fixed file's equivalent dated name lets the window order a history-only GUI run among its other runs.
@@ -425,7 +557,7 @@ mod tests {
             assert!(Instant::now() < deadline, "sampling blocked on the writer");
             thread::sleep(Duration::from_millis(1));
         }
-        let last = received.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Event::Progress(last) = received.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected progress") };
         assert!(last.ended && last.seq >= 2);
         worker.join().unwrap();
     }
@@ -443,6 +575,89 @@ mod tests {
         assert_eq!(header.fields["resources"]["available_bytes"], "bytes");
         assert_eq!(header.fields["recent_bytes_per_sec"], "bytes/s");
         assert_eq!(header.fields["resources"]["at_unix_ms"], "Unix ms UTC");
+    }
+
+    #[test]
+    fn window_close_is_recoverable_and_does_not_end_collection_before_the_final_drain() {
+        let tracker = tracker("read");
+        let (stop, stopped) = mpsc::channel();
+        let (samples, received) = mpsc::sync_channel(8);
+        let worker = thread::spawn(move || collect("run", &tracker, Some(&AtomicBool::new(true)), stopped, samples));
+        let next = || match received.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Progress(s) => s,
+            _ => panic!("expected progress"),
+        };
+        let close = next();
+        assert!(close.window_closed && !close.ended);
+        stop.send(()).unwrap();
+        let last = next();
+        assert!(last.window_closed && last.ended);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn large_startup_documents_and_sensor_polls_stay_in_bounded_lines_with_definitions_first() {
+        use serde_json::{Value, json};
+
+        use crate::hardware::{Poll, Reading};
+        use crate::timeline::{Place, Stamp};
+        let dir = TempDir::new("history-sensors");
+        let log = std::path::PathBuf::from(dir.file("test.log"));
+        let mut out = Recording::create(&log, &Header::new("r", "test".into(), false, false), Retention::Paired).unwrap();
+        let doc = json!({"test":"⚙\n\"".repeat(24000)});
+        out.timings("r", &doc).unwrap();
+        let poll = Poll {
+            source: "test",
+            seq: 3,
+            time: Stamp { run_ms: Some(10), at_unix_ms: 20 },
+            place: Place::default(),
+            sampled_at_unix_ms: None,
+            readings: (0..130).map(|i| Reading { id: i.to_string(), label: "Memory".into(), unit: "°C", value: 40.5 }).collect(),
+        };
+        let mut catalog = Catalog::new();
+        out.poll("r", &poll, &mut catalog).unwrap();
+        out.poll("r", &Poll { seq: 4, readings: vec![], ..poll }, &mut catalog).unwrap();
+        drop(out);
+        let mut joined = String::new();
+        let mut definitions = 0;
+        let mut counts = Vec::new();
+        for line in BufReader::new(File::open(log.with_extension("live.jsonl")).unwrap()).lines().skip(1) {
+            let line = line.unwrap();
+            assert!(line.len() < MAX_RECORD);
+            let row: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(row["run_id"], "r");
+            match row["kind"].as_str().unwrap() {
+                "startup_timings" => joined.push_str(row["json"].as_str().unwrap()),
+                "sensor_definition" => {
+                    assert!(counts.is_empty());
+                    definitions += 1;
+                }
+                "sensor_poll" => {
+                    assert_eq!(definitions, 130);
+                    counts.push(row["readings"].as_array().unwrap().len());
+                    assert_eq!(row["available"], row["seq"] == 3);
+                }
+                other => panic!("{other}"),
+            }
+        }
+        assert_eq!(serde_json::from_str::<Value>(&joined).unwrap(), doc);
+        assert_eq!(counts, [64, 64, 2, 0]);
+    }
+
+    #[test]
+    fn version_one_histories_recover_and_can_be_reused() {
+        let dir = TempDir::new("history-v1");
+        let log = std::path::PathBuf::from(dir.file("test.log"));
+        let path = log.with_file_name(LATEST_FILE);
+        let mut sample = serde_json::to_value(Sample::capture("old", 9, &tracker("read").snapshot().unwrap(), None)).unwrap();
+        sample.as_object_mut().unwrap().remove("window_closed");
+        std::fs::write(&path, format!("{}\n{sample}\n", r#"{"format":"tmr.live","version":1,"run_id":"old","sample_period_ms":2000}"#))
+            .unwrap();
+        let old = latest(&log, "old").unwrap();
+        assert_eq!(old.seq, 9);
+        assert!(!old.window_closed);
+        drop(Recording::create(&log, &Header::new("new", "test".into(), true, false), Retention::Latest).unwrap());
+        assert_eq!(read_header(&File::open(path).unwrap()).unwrap().version, 2);
     }
 
     #[test]

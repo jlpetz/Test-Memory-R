@@ -47,6 +47,12 @@ pub struct TestRunResult {
     /// What was actually allocated and executed (TODO #67). Required, and taken by `new()`, so a saved result can never be missing the
     /// context needed to interpret its own numbers.
     pub run_config: crate::run_context::RunConfigSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zen_timings: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sensors: crate::hardware::Sensors,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_checks: Vec<crate::timeline::FailureSummary>,
     pub cycles: Vec<CycleResult>,
     pub overall_stats: OverallStats,
 }
@@ -486,6 +492,8 @@ pub struct TestComparisonResult {
 /// How a step's averages changed from the baseline's (`TestComparisonResult::changes`)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepChanges {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_latency_diff_ns: Option<f64>,
     pub duration_diff_ms: i128,
     pub duration_diff_percent: f64,
     pub throughput_diff_mib_s: f64,
@@ -528,7 +536,7 @@ impl TestComparisonResult {
             }
         };
         format!(
-            "Duration: {}{:.1}ms ({:+.1}%) {}, Throughput: {:+.1} MiB/s ({:+.1}%) {}{}{}",
+            "Duration: {}{:.1}ms ({:+.1}%) {}, Throughput: {:+.1} MiB/s ({:+.1}%) {}{}{}{}",
             if changes.duration_diff_ms >= 0 { "+" } else { "" },
             changes.duration_diff_ms as f64,
             changes.duration_diff_percent,
@@ -536,6 +544,7 @@ impl TestComparisonResult {
             changes.throughput_diff_mib_s,
             changes.throughput_diff_percent,
             arrow(changes.throughput_diff_mib_s),
+            changes.median_latency_diff_ns.map(|d| format!(", Median latency: {d:+.2} ns")).unwrap_or_default(),
             if changes.errors_diff != 0 { format!(", Errors: {:+}", changes.errors_diff) } else { String::new() },
             if self.settings_differ { ", ⛔ settings differ" } else { "" }
         )
@@ -548,6 +557,7 @@ impl StepChanges {
         let duration_diff_ms = c.avg_duration_ms as i128 - b.avg_duration_ms as i128;
         let throughput_diff_mib_s = c.avg_throughput_mib_s - b.avg_throughput_mib_s;
         StepChanges {
+            median_latency_diff_ns: b.latency_p50_ns.zip(c.latency_p50_ns).map(|(old, new)| new - old),
             duration_diff_ms,
             duration_diff_percent: if b.avg_duration_ms > 0 { (duration_diff_ms as f64 / b.avg_duration_ms as f64) * 100.0 } else { 0.0 },
             throughput_diff_mib_s,
@@ -594,6 +604,9 @@ impl TestRunResult {
             // Detected here rather than via a setter, for the same reason as `run_config`.
             identity: crate::run_context::RunIdentity::detect(),
             run_config,
+            zen_timings: None,
+            sensors: Default::default(),
+            failed_checks: Vec::new(),
             cycles: Vec::new(),
             overall_stats: OverallStats {
                 in_progress: false,
@@ -1039,6 +1052,7 @@ impl TestComparison {
             run_differences.push(crate::run_context::RunDifference::new("Results file", was, is, figureless || cut));
         }
         run_differences.extend(crate::run_context::compare_identity(&baseline.identity, &current.identity));
+        run_differences.extend(crate::hardware::zen::differences(baseline.zen_timings.as_ref(), current.zen_timings.as_ref()));
         run_differences.extend(crate::run_context::compare_config(&baseline.run_config, &current.run_config));
 
         TestComparison {
@@ -1165,12 +1179,13 @@ impl TestComparison {
             .add_header("Time", ColumnAlignment::Right)
             .add_header("", ColumnAlignment::Right)
             .add_header("MiB/s", ColumnAlignment::Right)
-            .add_header("", ColumnAlignment::Right)
-            .add_header("Errors", ColumnAlignment::Right)
-            .add_header("", ColumnAlignment::Left);
+            .add_header("", ColumnAlignment::Right);
+        let latencies = self.per_test_comparisons.iter().any(|t| t.changes.as_ref().is_some_and(|c| c.median_latency_diff_ns.is_some()));
+        let table = if latencies { table.add_header("Median ns", ColumnAlignment::Right) } else { table };
+        let table = table.add_header("Errors", ColumnAlignment::Right).add_header("", ColumnAlignment::Left);
         self.per_test_comparisons.iter().fold(table, |table, test| {
             let (steps, labels) = (test.steps(), test.labels());
-            table.add_row(match &test.changes {
+            let mut row = match &test.changes {
                 Some(changes) => vec![
                     steps,
                     labels,
@@ -1185,7 +1200,12 @@ impl TestComparison {
                     let none = || "-".to_string();
                     vec![steps, labels, none(), String::new(), none(), String::new(), none(), test.not_run()]
                 }
-            })
+            };
+            if latencies {
+                let delta = test.changes.as_ref().and_then(|c| c.median_latency_diff_ns).map(|n| format!("{n:+.2}"));
+                row.insert(6, delta.unwrap_or_else(|| "-".into()));
+            }
+            table.add_row(row)
         })
     }
 

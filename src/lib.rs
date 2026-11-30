@@ -82,6 +82,7 @@ mod error_context; // where a worker is in the run, for its error lines (TODO 74
 mod exchange; // the page exchange: tiles that cross threads, CCDs and NUMA nodes, copied, inverted or rewritten (TODO 28)
 mod failing_bits; // which bit positions failed checks, from the verifies' cold path (TODO 97)
 mod formatting;
+mod hardware;
 mod latency_histogram; // TODO 105 (1): the latency tests' percentiles from a histogram a thread
 mod latency_tests; // Latency measurement tests
 mod latency_tests_v2; // v2 latency tests: Layout A/B reads + NT write saturation PoC
@@ -110,6 +111,7 @@ mod test_memory; // where a test's extent lies in a thread's blocks (TODO 76)
 mod test_scaffolding; // shared zero-cost bookkeeping for loop-owning v1 tests (TODO #19 Part A)
 mod tests;
 mod thread_pool;
+mod timeline;
 mod tsc; // TSC frequency detection (x86_64)
 mod whea; // WHEA hardware-error monitoring via the System event log (TODO #63) // which build this binary is: version, commit, compiler (TODO 72)
 mod windows_version; // Windows' version and build, as a run records it (TODO 123)
