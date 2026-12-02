@@ -66,12 +66,14 @@ fn zen_preserves_per_module_rails_and_spd_temperatures() {
     let doc = json!({"readings":{"power_table":{"fclk_mhz":2000,"vddcr_soc_v":1.2153,"vdd_misc_v":null},
         "dimm":[dimm(0,"A1",38.25,1380),dimm(1,"B1",39.25,1365)]}});
     let by_id: BTreeMap<_, _> = zen::readings(&doc).into_iter().map(|r| (r.id, (r.label, r.unit, r.value))).collect();
-    assert_eq!(by_id.len(), 9);
-    assert_eq!(by_id["dimm/1/spd_hub_temp_c"], ("B1 SPD hub".into(), "°C", 39.25));
+    assert_eq!(by_id.len(), 12);
+    assert_eq!(by_id["power_table/vdd_misc_v"].2, None);
+    assert_eq!(by_id["dimm/1/pmic_temp_c"].2, None);
+    assert_eq!(by_id["dimm/1/spd_hub_temp_c"], ("B1 SPD hub".into(), "°C", Some(39.25)));
     assert_eq!(by_id["dimm/0/vddq_mv"].1, "V");
-    assert!((by_id["dimm/0/vddq_mv"].2 - 1.380).abs() < 1e-10);
-    assert!((by_id["dimm/1/vddq_mv"].2 - 1.365).abs() < 1e-10);
-    assert_eq!(by_id["power_table/vddcr_soc_v"].2, 1.2153);
+    assert!((by_id["dimm/0/vddq_mv"].2.unwrap() - 1.380).abs() < 1e-10);
+    assert!((by_id["dimm/1/vddq_mv"].2.unwrap() - 1.365).abs() < 1e-10);
+    assert_eq!(by_id["power_table/vddcr_soc_v"].2, Some(1.2153));
 }
 
 fn source_tree() -> Vec<Reading> {
@@ -96,58 +98,21 @@ fn source_tree() -> Vec<Reading> {
 #[test]
 fn libre_filters_actual_readings_by_identity_and_normalizes_units() {
     let sensors = source_tree();
-    assert_eq!(sensors.len(), 8);
+    assert_eq!(sensors.len(), 9);
     for (n, sensor) in sensors[..4].iter().enumerate() {
         assert_eq!(sensor.id, format!("/memory/dimm/{n}/temperature/0"));
-        assert_eq!((sensor.unit, sensor.value), ("°C", 39.25));
+        assert_eq!((sensor.unit, sensor.value), ("°C", Some(39.25)));
     }
-    assert_eq!((sensors[7].unit, sensors[7].value), ("V", 1.19));
+    assert_eq!(sensors[4].value, None);
+    assert_eq!((sensors[8].unit, sensors[8].value), ("V", Some(1.19)));
     assert!(libre::parse(br#"{"error":"not a sensor tree"}"#).is_none());
 }
 
 #[test]
-fn missing_reappearing_and_ambiguous_ids_do_not_reuse_previous_readings() {
-    let progress = Arc::new(ProgressTracker::new());
-    progress.timeline.begin(Instant::now());
-    let (tx, rx) = mpsc::sync_channel(16);
-    progress.timeline.connect(Some(tx));
-    let mut ctx = Acquisition { progress: Arc::clone(&progress), coverage: Coverage::default() };
-    let mut src = Source::new(LIBRE);
-    let full = source_tree();
-    let id = &full[2].id;
-    src.publish(full.clone(), Some(10), &mut ctx);
-    let mut ambiguous = full.clone();
-    ambiguous.push(full[2].clone());
-    src.publish(ambiguous, None, &mut ctx);
-    src.publish(Vec::new(), None, &mut ctx);
-    src.publish(Vec::new(), None, &mut ctx);
-    src.publish(full.clone(), Some(30), &mut ctx);
-    let polls: Vec<_> = rx
-        .try_iter()
-        .map(|e| match e {
-            crate::live_history::Event::Sensors(p) => p,
-            _ => panic!("expected poll"),
-        })
-        .collect();
-    assert_eq!(polls.iter().map(|p| (p.seq, p.readings.len())).collect::<Vec<_>>(), [(1, 8), (2, 7), (3, 0), (4, 8)]);
-    assert!(polls[1].readings.iter().all(|r| r.id != *id));
-    let cache = progress.hardware.lock().unwrap();
-    let summary = &cache.sensors[LIBRE][id];
-    assert_eq!(summary.observations, 2);
-    assert_eq!(summary.min.readings_in_step, 2);
-    assert_eq!(summary.min.sampled_at_unix_ms, Some(10));
-    assert_eq!(cache.sensors[LIBRE][&full[1].id].observations, 3);
-}
-
-#[test]
-fn live_file_replacement_is_followed_and_a_repeated_export_counts_only_once() {
+fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_timings() {
     let dir = crate::results::TempDir::new("zen-poll");
     let path = PathBuf::from(dir.file("live.json"));
-    let mut file = ZenFile { paths: vec![path.clone()], explicit: false, sampled: None };
-    let progress = Arc::new(ProgressTracker::new());
-    progress.timeline.begin(Instant::now());
-    let mut ctx = Acquisition { progress: Arc::clone(&progress), coverage: Coverage::default() };
-    let mut src = Source::new(ZEN);
+    let mut file = ZenFile { paths: vec![path.clone()], explicit: false };
     let mut doc = am4();
     let now = Utc::now();
     let write = |doc: &Value| {
@@ -158,13 +123,20 @@ fn live_file_replacement_is_followed_and_a_repeated_export_counts_only_once() {
     doc["readings"]["sampled_at"] = json!((now - chrono::TimeDelta::seconds(2)).to_rfc3339());
     doc["readings"]["dimm"] = json!([{"module_index":0,"slot":"A1","dimm_temp_c":32.25}]);
     write(&doc);
-    file.poll(&mut ctx, &mut src, true);
-    file.poll(&mut ctx, &mut src, false);
+    let first = file.poll(true).unwrap();
+    assert!(first.fresh);
+    assert_eq!(first.timings.unwrap().1["config"]["timings"]["per_dct"][0]["timings"]["CL"], 14);
+    assert_eq!(file.poll(false).unwrap().sampled_at_unix_ms, first.sampled_at_unix_ms);
     doc["readings"]["sampled_at"] = json!(now.to_rfc3339());
     doc["config"]["timings"]["per_dct"][0]["timings"]["CL"] = json!(16);
     write(&doc);
-    file.poll(&mut ctx, &mut src, false);
-    let cache = progress.hardware.lock().unwrap();
-    assert_eq!(cache.document.get().unwrap()["config"]["timings"]["per_dct"][0]["timings"]["CL"], 14);
-    assert_eq!(cache.sensors[ZEN]["dimm/0/dimm_temp_c"].observations, 2);
+    let next = file.poll(false).unwrap();
+    assert!(next.timings.is_none());
+    assert!(next.sampled_at_unix_ms > first.sampled_at_unix_ms);
+    doc["readings"]["stale"] = json!(true);
+    write(&doc);
+    let stale = file.poll(true).unwrap();
+    assert!(!stale.fresh && stale.timings.is_none());
+    assert_eq!(stale.readings[0].id, "dimm/0/dimm_temp_c");
+    assert_eq!(stale.sampled_at_unix_ms, next.sampled_at_unix_ms);
 }

@@ -1399,6 +1399,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     // neither limit set the suite runs until Ctrl+C or an error halt, as the "Unlimited" in the banner says.
     let cycle_limit = suite_timing.global_cycles;
     let time_limit = suite_timing.global_duration_secs.map(|secs| Duration::from_secs(secs.into()));
+    let sensors = crate::hardware::Monitor::discover(&progress, monitor_priority);
     let suite_start = Instant::now();
     progress.begin_suite(suite_start, cycle_limit, time_limit, tests_per_cycle, seal_settings.on, thread_pool.live_progress());
     let history = crate::live_history::Recorder::start(
@@ -1407,11 +1408,8 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         live_keep.or(config.and_then(|c| c.system.live_keep)),
         &progress,
         fe.window_close_signal(),
+        sensors,
     );
-    if history.is_none() {
-        progress.timeline.connect(None);
-    }
-    let sensors = crate::hardware::Monitor::start(&progress, monitor_priority);
 
     // The native patterns' seed and transfer width, once: with the seed (and the same layout) a run writes the same bytes again
     let (seed, beat, beat_source) = (crate::pattern::run_seed(), crate::pattern::transfer_beat(), crate::pattern::transfer_source());
@@ -1469,9 +1467,6 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     // Signal completion to the monitor thread
     progress.finish();
-    if let Some(sensors) = sensors {
-        sensors.finish(&progress);
-    }
 
     // Wait for the monitor thread to finish
     if let Err(e) = monitor_handle.join() {
@@ -1505,10 +1500,10 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     let whea_monitored = progress.whea.is_active();
     progress.whea.stop();
     let whea_totals = progress.whea.counts();
-    progress.save_observations(&mut test_run_result.lock().unwrap_or_else(PoisonError::into_inner));
     if let Some(history) = history {
         history.finish();
     }
+    progress.save_observations(&mut test_run_result.lock().unwrap_or_else(PoisonError::into_inner));
 
     // The monitor thread handed on everything it had seen before it exited, so anything that last drain turned up would otherwise be
     // counted but never described. Flush it here.

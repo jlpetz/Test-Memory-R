@@ -262,14 +262,14 @@ A normal window close or completed session does not raise the notice. **Dismiss*
 the entry. The notice holds a saved **Start on open** preference so you can inspect the evidence.
 Press **Start** when ready. An explicit `--start` takes effect immediately. Demo runs in memory.
 
-**Live history.** During a recorded CLI or GUI test suite, TMR appends a progress sample every two
-seconds to a single JSONL file. Sensor observations and failed checks have their own timestamps.
-The first line names the format (`tmr.live`), version, run ID, timestamped
-run name, frontend, sample interval and the fields and units used by the following rows.
-Each sample includes that run ID, a sequence number (`seq`), UTC time in Unix milliseconds,
-elapsed run time, cycle, step, work and error counts. The CLI, window gauges and recorder share one
-background CPU and available-memory reading with its own timestamp. An unavailable reading is
-`null`. Setup and standalone calibration use the ordinary log.
+**Live history.** During a recorded CLI or GUI suite, TMR appends one `sample` row every two seconds
+to a single JSONL file. The first line is a `header` with the format (`tmr.live`), version,
+run ID, timestamped run name, frontend, interval and field units. In version 3 it also lists the
+sources, their discovery status, the ordered sensor columns and any captured startup timings.
+Each sample carries the run ID, sequence (`seq`), UTC and elapsed times, cycle, step, work,
+error counts, system load and one `values` array covering every registered sensor. The array
+has the same length and order throughout the run. A missing reading is JSON `null`. The CLI,
+window gauges and recorder share the same observations. Setup and standalone calibration use the ordinary log.
 
 | Run settings | Run log | Results | Live history |
 |---|---|---|---|
@@ -298,10 +298,10 @@ To match a history to a log or result, check the header’s `run_id` in either l
 After a history-only run’s file is reused, recovery can still find older GUI logs. **Dismiss**
 acknowledges an older interruption you have already inspected.
 
-The file grows until the run ends. One day has about 43,200 progress samples plus any sensor and
-error records. A background writer hands each complete line to Windows. If its 256-event queue
-fills, a gap in the progress or provider sequence shows missed observations. At an orderly stop,
-TMR records dropped sensor polls and exact first and last detection times and counts for each
+The file grows until the run ends. One day has about 43,200 samples plus any failed checks and their
+summaries. A background writer hands each complete line to Windows. If its 256-event queue
+fills, a gap in `seq` shows how many collector rows were dropped. At an orderly stop,
+TMR records dropped check detail and exact first and last detection times and counts for each
 affected step and error class. It drains the queue, writes an `ended: true` sample and requests a disk sync.
 A hard reset can lose recent cached writes. Recovery reads backwards to the latest complete,
 matching sample and can also read the earlier two-file format. To inspect or plot the run yourself,
@@ -333,14 +333,27 @@ by channel and field, including `PHYRDL`, `REFI` and `RFC`, alongside throughput
 measured it. Intel runs can use LibreHardwareMonitor for sensors. Applied Intel timings are currently unavailable.
 
 Each sensor has a source, a provider ID and a unit (`°C` or `V`). A LibreHardwareMonitor DIMM index identifies a module in that
-provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot. TMR polls active sources
-about every two seconds, retries unavailable sources every 15 seconds and retains gaps. ZenTimings supplies a sample timestamp.
-LibreHardwareMonitor supplies the value visible at the time TMR asked. Brief voltage excursions between polls can go unobserved.
+provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot.
+Before the first step, TMR gives the two readers a shared 500 ms discovery window. A sensor advertised with an empty value
+gets a column. A sensor or app first seen after discovery can join the next run. During the run a missing sensor keeps its slot
+and resumes there when it returns. TMR retries a disconnected registered source on the first tick after 15 seconds.
+
+`feeds` has one entry per source in header order. Its three numbers are TMR's elapsed and UTC milliseconds when it read that
+source, then the source's last known refresh in UTC milliseconds. If the read fails, the first two are `null`. A fresh read
+of an unchanged ZenTimings export advances the observation clock and leaves its sensor values `null` until its refresh time
+advances. LibreHardwareMonitor supplies no device refresh time. Two successful polls can therefore contain the same value,
+even if its sensor has frozen. Brief voltage excursions between polls can go unobserved.
 
 Results include the observed minimum, maximum and count for each sensor, even with `live=off`. Each extreme carries its
-observation time, its active cycle and step, and the number of readings from that sensor in that step. The v2 flight
-recording adds a definition before each sensor's first reading and stores test, seal and WHEA failures as separate records.
-For WHEA it also retains the Windows event time when available. Setup WHEA records carry UTC time and a null suite time.
+observation time, its active cycle and step, and the number of readings from that sensor in that step. The row's cycle and
+step describe progress at collection. If a source was read in another step, `feed_steps` gives its zero-based source index and
+actual cycle, step and name. Test, seal and WHEA failures have separate `failed_check` rows with their detection times.
+WHEA rows also retain the Windows event time when available. Setup observations carry UTC time and a null suite time.
+
+For a table in DuckDB or Polars, read the first object's `sensors` array once and look up the position of the desired source
+and sensor ID. Filter `kind = 'sample'` and select that position from `values`. Declare `values` as a list of floating-point
+numbers so an initially empty column can accept a later reading. Array positions start at one in DuckDB SQL and zero in Polars.
+TMR registers up to 2,048 sensors across all sources per run to keep each sample within its 64 KiB recovery limit.
 
 To inspect an error, use `live-keep=paired` and run the following from the source checkout with Python 3.
 The report shows the observations on either side of the earliest recorded failure for every sensor, with their actual time

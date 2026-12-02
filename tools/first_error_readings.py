@@ -24,8 +24,8 @@ def bracket(pair, obs):
         pair[1] = obs
 
 
-def records(file, run_id):
-    file.seek(0)
+def records(file, start, run_id):
+    file.seek(start)
     for line in iter(lambda: file.readline(65537), b""):
         if len(line) > 65536:
             raise ValueError("line exceeds the recording's 64 KiB limit")
@@ -36,24 +36,71 @@ def records(file, run_id):
             yield row
 
 
+class Poll(NamedTuple):
+    source: str
+    seq: int
+    utc: int
+    run_ms: Optional[int]
+    sampled: Optional[int]
+    complete: bool
+    values: dict
+
+
+def v2_polls(rows):
+    polls = (r for r in rows if r.get("kind") == "sensor_poll")
+    for (source, seq), group in itertools.groupby(polls, lambda r: (r["source"], r["seq"])):
+        head = next(group)
+        parts, values = set(), {}
+        for part in itertools.chain((head,), group):
+            parts.add(part["part"])
+            values.update(part["readings"])
+        complete = len(parts) == head["parts"] and min(parts) == 1 and max(parts) == head["parts"]
+        yield Poll(source, seq, head["at_unix_ms"], head["run_ms"], head["sampled_at_unix_ms"], complete, values)
+
+
+def v3_polls(rows, header):
+    columns = {source: [] for source in header["sources"]}
+    for i, sensor in enumerate(header["sensors"]):
+        columns[sensor["source"]].append((i, sensor["id"]))
+    for row in rows:
+        if row.get("kind") != "sample":
+            continue
+        values, clocks = row["values"], row["feeds"]
+        if len(values) != len(header["sensors"]) or len(clocks) != len(columns):
+            raise ValueError(f"sample {row['seq']} does not match the header's sensor or source count")
+        for source, (observed_ms, observed_utc, refresh) in zip(header["sources"], clocks):
+            # A missed source has no observation. Place its gap at the collector tick. A pre-suite observation has UTC only.
+            run_ms, utc = (row["run_ms"], row["at_unix_ms"]) if observed_utc is None else (observed_ms, observed_utc)
+            present = {sensor: values[i] for i, sensor in columns[source] if values[i] is not None}
+            yield Poll(source, row["seq"], utc, run_ms, refresh, True, present)
+
+
 def report(file):
-    header = json.loads(file.readline(65537))
-    if header.get("format") != "tmr.live" or header.get("version") != 2:
-        raise ValueError("this report requires a version 2 TMR flight recording")
+    header_line = file.readline(4 * 1024 * 1024 + 1)
+    if len(header_line) > 4 * 1024 * 1024 or not header_line.endswith(b"\n"):
+        raise ValueError("incomplete or oversized recording header")
+    header = json.loads(header_line)
+    version = header.get("version")
+    if header.get("format") != "tmr.live" or version not in (2, 3):
+        raise ValueError("this report requires a version 2 or 3 TMR flight recording")
+    start = file.tell()
     run_id = header["run_id"]
     first = first_key = None
-    catalog = {}
-    lost = dropped = 0
+    catalog = {(s["source"], s["id"]): (s["label"], s["unit"]) for s in header.get("sensors", [])}
+    lost = dropped = last_seq = 0
     ended = counts_only = False
-    for row in records(file, run_id):
+    for row in records(file, start, run_id):
         kind = row.get("kind")
         if kind == "sensor_definition":
             catalog[row["source"], row["id"]] = row["label"], row["unit"]
         elif kind == "lost_polls":
             lost += row["count"]
-        elif kind is None:
+        elif kind in (None, "sample"):
             ended |= row.get("ended", False)
             counts_only |= any(row.get(k, 0) for k in ("test_errors", "seal_errors", "whea_errors"))
+            if version == 3:
+                lost += max(0, row["seq"] - last_seq - 1)
+                last_seq = row["seq"]
         if kind == "failed_check_summary":
             dropped += row["dropped_detail"]
             run_ms, utc = row["first_run_ms"], row["first_at_unix_ms"]
@@ -69,7 +116,8 @@ def report(file):
 
     yield f"Run {run_id}" + ("" if ended else " (incomplete recording)")
     if lost or dropped:
-        yield f"Recorder dropped {lost} sensor polls and {dropped} individual check records."
+        unit = "collector tick" if version == 3 else "sensor poll"
+        yield f"Recorder dropped {lost} {unit}{'' if lost == 1 else 's'} and {dropped} individual check record{'' if dropped == 1 else 's'}."
     if first is None:
         yield "Error counts are present without a timestamped check." if counts_only else "No failed check was recorded."
         return
@@ -80,24 +128,20 @@ def report(file):
     if row.get("event_at_unix_ms") is not None:
         yield f"Windows event UTC Unix ms {row['event_at_unix_ms']}."
     if not catalog:
-        yield "No sensor definitions were recorded."
+        yield "No sensors were registered at startup." if version == 3 else "No sensor definitions were recorded."
         return
 
     nearby_polls, nearby_values, ordinals = {}, {}, {}
-    polls = (r for r in records(file, run_id) if r.get("kind") == "sensor_poll")
-    for (source, seq), group in itertools.groupby(polls, lambda r: (r["source"], r["seq"])):
-        head = next(group)
-        parts, values = set(), {}
-        for part in itertools.chain((head,), group):
-            parts.add(part["part"])
-            values.update(part["readings"])
-        complete = len(parts) == head["parts"] and min(parts) == 1 and max(parts) == head["parts"]
-        delta = head["at_unix_ms"] - first_utc if first_ms is None else head["run_ms"] - first_ms
+    rows = records(file, start, run_id)
+    polls = v3_polls(rows, header) if version == 3 else v2_polls(rows)
+    for poll in polls:
+        source = poll.source
+        delta = poll.utc - first_utc if first_ms is None or poll.run_ms is None else poll.run_ms - first_ms
         ordinals[source] = ordinals.get(source, 0) + 1
-        obs = Observation(delta, seq, ordinals[source], head["sampled_at_unix_ms"], complete)
+        obs = Observation(delta, poll.seq, ordinals[source], poll.sampled, poll.complete)
         bracket(nearby_polls.setdefault(source, [None, None]), obs)
-        if complete:
-            for sensor, value in values.items():
+        if poll.complete:
+            for sensor, value in poll.values.items():
                 bracket(nearby_values.setdefault((source, sensor), [None, None]), obs._replace(value=value))
 
     def describe(obs, unit):
@@ -119,7 +163,8 @@ def report(file):
         if before and after:
             lost_between = (after.seq - before.seq) - (after.ordinal - before.ordinal)
             if lost_between > 0:
-                gaps.append(f"{lost_between} missing poll" + ("s" if lost_between != 1 else ""))
+                period = "tick" if version == 3 else "poll"
+                gaps.append(f"{lost_between} missing {period}" + ("s" if lost_between != 1 else ""))
         gap = f" [{', '.join(gaps)}]" if gaps else ""
         yield f"{source} {name} [{sensor}]  {describe(before, unit)} -> {describe(after, unit)}{gap}"
 

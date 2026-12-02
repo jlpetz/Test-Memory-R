@@ -125,8 +125,8 @@ fn sensor(node: &Value) -> Option<Reading> {
             (raw.strip_suffix(unit).unwrap_or(raw), 1.0)
         };
         Some(number.trim().replace(',', ".").parse::<f64>().ok()? * scale)
-    })?;
+    });
     let device = if dimm { format!("DIMM #{device}") } else { format!("CPU #{device}") };
     let display = if name.is_empty() || name == device { device } else { format!("{device} {name}") };
-    value.is_finite().then(|| Reading::new(id.to_owned(), display, unit, value))
+    Some(Reading::new(id.to_owned(), display, unit, value))
 }

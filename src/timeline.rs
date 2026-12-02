@@ -103,7 +103,6 @@ pub(crate) struct Timeline {
     failed: Mutex<Vec<Arc<Window>>>,
     events: OnceLock<Option<mpsc::SyncSender<Event>>>,
     early: Mutex<Vec<Failure>>,
-    pub(crate) dropped_polls: AtomicU64,
 }
 
 impl Timeline {
@@ -142,19 +141,6 @@ impl Timeline {
         let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = self.events.set(sender);
         std::mem::take(&mut *early)
-    }
-
-    pub(crate) fn publish(&self, event: Event) {
-        if self.events.get().and_then(Option::as_ref).is_some_and(|tx| tx.try_send(event).is_err()) {
-            self.dropped_polls.fetch_add(1, Relaxed);
-        }
-    }
-
-    pub(crate) fn timings_ready(&self) {
-        if let Some(Some(tx)) = self.events.get() {
-            // A full queue already wakes the writer, which checks the published document on every event.
-            let _ = tx.try_send(Event::TimingsReady);
-        }
     }
 
     fn mark(&self, window: &Arc<Window>, class: FailureClass, thread: Option<usize>, event_at_unix_ms: Option<i64>, time: Moment) {
@@ -337,6 +323,5 @@ mod tests {
         let whea = row(FailureClass::WheaUncorrected);
         assert_eq!((whea.count, whea.dropped_detail), (2, 1));
         assert!(whea.place.step.is_none());
-        assert_eq!(timeline.dropped_polls.load(Relaxed), 0);
     }
 }

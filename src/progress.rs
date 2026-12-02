@@ -434,6 +434,10 @@ impl ProgressTracker {
         self.finished.store(true, Ordering::Relaxed);
     }
 
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Relaxed)
+    }
+
     /// Where the suite is now, or `None` before it has begun: one read of the position, under its lock, and of the workers' live figures.
     /// The running test's live errors are 0 once its results are in, as they are then in `finished_errors`.
     pub fn snapshot(&self) -> Option<ProgressSnapshot> {
@@ -547,7 +551,7 @@ pub(crate) fn monitor(
             crate::runner::request_halt();
         }
 
-        if progress.finished.load(Ordering::Relaxed) {
+        if progress.is_finished() {
             break;
         }
         fe.tick(&progress);

@@ -77,7 +77,7 @@ Select the live sensor by provider identity. In this release it is `/memory/dimm
 and the module index alone cannot identify its motherboard slot. Accept both the released Celsius string and the numeric raw value
 in newer source. [Tagged web server](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/Utilities/HttpServer.cs#L720-L749) · [Temperature formatting](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/SensorNode.cs#L39-L41) · [DIMM sensors and limits](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Memory/DimmMemory.cs#L18-L74) · [Current web server](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs)
 
-## Design reviewed before implementation
+## Initial design reviewed before v2
 
 1. **Save applied AMD timings first.** Read one Live Snapshot in the background at run start. Accept the configured JSON path or
    `TMR_TIMINGS`, with discovery beside a known ZenTimings installation. Check the source schema, version, freshness and presence of
@@ -161,8 +161,87 @@ every value. The header describes the record types. A separate definition introd
 These are byte counts from encoding representative rows every two seconds, without running TMR under load. The model kept
 the v2 progress fields, a 32-character run ID and the `Mem-SimpleV2-512_A` test name. The 144-temperature case uses 16 DIMM
 IDs and 128 per-core IDs to check scaling. Current CPU filters select package, die and CCD sensors. Totals exclude headers,
-definitions, the one-time timings snapshot and failures. Declaring sensor columns once would preserve each feed's timestamps
-and allow `null` for a missing value. A newly discovered sensor would need a column definition before its first reading.
+definitions, the one-time timings snapshot and failures.
+
+## Fixed sensor columns and one row per collector tick (v3, 2026-12-02)
+
+The owner chose a fixed catalog for each run. During setup two independent readers discover the enabled companions together,
+with a shared deadline of 500 ms before the suite clock starts. The collector registers each supported provider ID, including a
+reported sensor with a null value. Ambiguous duplicate IDs are omitted. A readable stale ZenTimings file can describe columns.
+Only a fresh, shareable snapshot supplies applied timings. A source that misses discovery has no sensor columns until the next
+run. `discovery` records the outcome for each source. TMR registers up to 2,048 sensors across sources to leave space for
+progress fields and long numeric values within its 64 KiB sample bound. A warning reports how many sensors exceeded that limit.
+
+The first line declares `sources`, ordered `sensors` with source, provider ID, label and unit, and `startup_timings` as the
+original snapshot object when available. The header has its own 4 MiB bound. In each `sample` row, `values[i]` belongs to
+`sensors[i]`. Missing, ambiguous, stale or unrefreshed readings remain `null`. A returning sensor resumes its original column.
+A new sensor can join on the next discovery. Registration and order cover the GUI, CLI and results even with recording off.
+
+One collector requests both sources on the same two-second tick. The I/O workers share a deadline so a stalled file cannot hold
+up the other feed. An expired request cannot publish into a later tick. The collector updates the cached display and extrema
+and sends the whole progress, system-load and sensor row to the existing bounded disk writer. Each feed has one TMR observation
+time (suite milliseconds and Unix UTC milliseconds) and one last known provider refresh (Unix UTC milliseconds, if available).
+ZenTimings' clock can advance less often than TMR's. LibreHardwareMonitor's clock is unknown. When a read crosses a step
+boundary, `feed_steps` gives the source's actual cycle and step. `failed_check` rows carry exact detection times between samples.
+An orderly end adds check summaries, then a final progress row. The error report reads v2 and v3. Recovery also accepts v1.
+
+For the same 144 one-decimal temperatures as the sizing check, with progress, populated resource fields and *two* source
+clocks, v3 encoded **18.4 MiB in eight hours and 55.2 MiB in 24 hours** (1,340 bytes per tick averaged over the day).
+This model walks 43,200 two-second ticks with a 32-character run ID, `Mem-SimpleV2-512_A`, CPU at 100%, a 64 GiB system
+and growing byte and time counters. It excludes the one-time header and any failures. The acquisition cadence and daily
+volume under test load still need the owner's hardware run.
+
+### Reading a DIMM column
+
+Each JSONL line is an object. Both engines need the header's position mapping to turn a `values` entry into a named sensor.
+Declaring the types avoids losing a sensor's first numeric value after a long initial gap. It also lets an error query
+request a `class` column when the first failure occurs hours into the run. A query covering several recordings must resolve the
+position separately for each run.
+
+This DuckDB query looks up a DIMM by provider ID and retains its gaps. `generate_subscripts` returns the one-based list position.
+
+```sql
+WITH stream AS (
+    SELECT * FROM read_ndjson('Live.jsonl', columns = {
+        kind: 'VARCHAR', run_ms: 'BIGINT', values: 'DOUBLE[]',
+        sensors: 'STRUCT(source VARCHAR, id VARCHAR, label VARCHAR, unit VARCHAR)[]'
+    })
+), catalog AS (
+    SELECT unnest(sensors) AS sensor, generate_subscripts(sensors, 1) AS pos
+    FROM stream WHERE kind = 'header'
+)
+SELECT t.run_ms, t.values[c.pos] AS dimm_c
+FROM stream AS t CROSS JOIN catalog AS c
+WHERE t.kind = 'sample' AND c.sensor.source = 'LibreHardwareMonitor'
+  AND c.sensor.id = '/memory/dimm/0/temperature/0'
+ORDER BY t.run_ms;
+```
+
+In Polars the position is zero-based. This example uses its Python binding and projects the fields needed for a trace.
+
+```python
+import json
+import polars as pl
+
+path = "Live.jsonl"
+with open(path, "rb") as f:
+    sensors = json.loads(f.readline())["sensors"]
+pos = next(i for i, s in enumerate(sensors)
+           if (s["source"], s["id"]) == ("LibreHardwareMonitor", "/memory/dimm/0/temperature/0"))
+schema = {"kind": pl.String, "run_ms": pl.Int64, "values": pl.List(pl.Float64)}
+trace = (pl.scan_ndjson(path, schema=schema)
+         .filter(pl.col("kind") == "sample")
+         .select("run_ms", pl.col("values").list.get(pos).alias("dimm_c"))
+         .collect())
+```
+
+DuckDB 2.0.1 and Polars 2.2.0 both read a recording from TMR's writer containing 144 sensors in one `values` list per tick.
+We chose 144 for the file-size comparison. Separate synthetic inputs exercised 2,048 and 4,096 sensors per tick. Each engine
+read every value, also expanded them into 2,048 and 4,096 individually named columns, and preserved `null`, `0.0` and `42.25`
+in the final sensor position across three samples. With the 8600G startup snapshot and 250 initially empty ticks, both engines
+also returned `0.0` then `42.25` in the chosen slot. The engines ran as standalone analysis tools.
+[DuckDB JSON input](https://duckdb.org/docs/stable/data/json/loading_json) ·
+[Polars JSON input in Rust and Python](https://docs.pola.rs/user-guide/io/json/)
 
 ## For ZenTimings: to discuss with its maintainer (the owner, on its Discord)
 

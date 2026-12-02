@@ -70,19 +70,23 @@ pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(|_| "invalid JSON")
 }
 
+pub(super) fn refresh_time(doc: &Value) -> Option<DateTime<Utc>> {
+    let timestamp = if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
+        doc.get("generated_at")
+    } else {
+        doc.pointer("/readings/sampled_at")
+    };
+    Some(DateTime::parse_from_rfc3339(timestamp?.as_str()?).ok()?.to_utc())
+}
+
 pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>) -> Result<i64, &'static str> {
     if doc["schema"] != "zentimings.snapshot" || doc["schema_version"] != "1.0" {
         return Err("unsupported ZenTimings snapshot schema");
     }
-    let timestamp = if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
-        doc.get("generated_at")
-    } else if doc.pointer("/readings/stale").and_then(Value::as_bool) == Some(false) {
-        doc.pointer("/readings/sampled_at")
-    } else {
+    if doc.get("readings").is_some() && doc.pointer("/readings/stale").and_then(Value::as_bool) != Some(false) {
         return Err("missing or stale readings");
-    };
-    let time =
-        timestamp.and_then(Value::as_str).and_then(|s| DateTime::parse_from_rfc3339(s).ok()).ok_or("invalid sample timestamp")?.to_utc();
+    }
+    let time = refresh_time(doc).ok_or("invalid sample timestamp")?;
     if !(chrono::TimeDelta::zero()..=chrono::TimeDelta::seconds(30)).contains(&(now - time)) {
         return Err("reading is stale or its timestamp is in the future");
     }
@@ -138,12 +142,8 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
     let mut out = Vec::new();
     if let Some(power) = doc.pointer("/readings/power_table").and_then(Value::as_object) {
         for (key, raw) in power {
-            if key.ends_with("_v")
-                && key.len() <= 64
-                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                && let Some(value) = raw.as_f64()
-            {
-                out.push(Reading::new(format!("power_table/{key}"), key.trim_end_matches("_v").to_ascii_uppercase(), "V", value));
+            if key.ends_with("_v") && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+                out.push(Reading::new(format!("power_table/{key}"), key.trim_end_matches("_v").to_ascii_uppercase(), "V", raw.as_f64()));
             }
         }
     }
@@ -158,8 +158,8 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
             ("vddq_mv", "VDDQ", "V", 0.001),
             ("vpp_mv", "VPP", "V", 0.001),
         ] {
-            if let Some(value) = dimm[key].as_f64() {
-                out.push(Reading::new(format!("dimm/{index}/{key}"), format!("{slot} {name}"), unit, value * scale));
+            if let Some(raw) = dimm.get(key) {
+                out.push(Reading::new(format!("dimm/{index}/{key}"), format!("{slot} {name}"), unit, raw.as_f64().map(|v| v * scale)));
             }
         }
     }

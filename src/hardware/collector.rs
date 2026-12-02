@@ -1,0 +1,417 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Coverage, FeedData, LIBRE, Poll, ZEN, ZenFile, libre};
+use crate::progress::ProgressTracker;
+use crate::runner::ThreadPriority;
+use crate::timeline::{Place, Stamp, Timeline};
+
+// Both readers get the same deadline. A blocked file read cannot hold up the HTTP reader, the tests or a subsequent tick.
+const DEADLINE: Duration = Duration::from_millis(500);
+const RETRY: Duration = Duration::from_secs(15);
+// Even 2048 longest round-trip f64 strings leave space for progress and both clocks in a 64 KiB sample.
+const MAX_COLUMNS: usize = 2048;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Column {
+    pub source: &'static str,
+    pub id: String,
+    pub label: String,
+    pub unit: &'static str,
+}
+
+/// One entry per source: TMR observation (suite ms and UTC ms), then the latest known provider refresh (UTC ms).
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct FeedTime(pub Option<u64>, pub Option<i64>, pub Option<i64>);
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Frame {
+    #[serde(default)]
+    pub feeds: Vec<FeedTime>,
+    #[serde(default)]
+    pub values: Vec<Option<f64>>,
+    #[serde(default)]
+    feed_steps: Vec<FeedStep>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct FeedStep {
+    feed: usize,
+    #[serde(flatten)]
+    place: Place,
+}
+
+impl Frame {
+    pub(crate) fn retain_step_changes(&mut self, cycle: u32, step: Option<u64>, name: &str) {
+        self.feed_steps.retain(|s| s.place.cycle != cycle || s.place.step != step || s.place.name != name);
+    }
+}
+
+struct Reply {
+    time: Stamp,
+    place: Place,
+    data: FeedData,
+}
+
+struct Request {
+    index: usize,
+    startup: bool,
+    deadline: Instant,
+    reply: mpsc::Sender<(usize, Option<Reply>)>,
+}
+
+struct Feed {
+    name: &'static str,
+    discovery: &'static str,
+    requests: Option<mpsc::SyncSender<Request>>,
+    retry_at: Instant,
+    columns: BTreeMap<String, usize>,
+    refresh: Option<i64>,
+    accepted_refresh: Option<i64>,
+    coverage: Coverage,
+}
+
+impl Feed {
+    fn start(
+        name: &'static str, timeline: Arc<Timeline>, priority: ThreadPriority,
+        mut poll: impl FnMut(bool) -> Option<FeedData> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Request>(1);
+        let worker = thread::Builder::new().name(format!("tmr-{name}")).spawn(move || {
+            if let Err(e) = priority.apply() {
+                log::debug!("{name} reader priority: {e}");
+            }
+            for req in rx {
+                if Instant::now() < req.deadline {
+                    let reply = poll(req.startup).map(|data| {
+                        let (time, place) = timeline.observation();
+                        Reply { time, place, data }
+                    });
+                    if Instant::now() <= req.deadline {
+                        let _ = req.reply.send((req.index, reply));
+                    }
+                }
+            }
+        });
+        // Dropping the request sender ends this worker. A late OS read owns no writer, cache or result handle.
+        let requests = match worker {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                log::warn!("Could not start {name} reader: {e}");
+                None
+            }
+        };
+        Self {
+            name,
+            discovery: "unavailable",
+            requests,
+            retry_at: Instant::now(),
+            columns: BTreeMap::new(),
+            refresh: None,
+            accepted_refresh: None,
+            coverage: Coverage::default(),
+        }
+    }
+
+    fn accept(
+        &mut self, index: usize, reply: Reply, startup: bool, catalog: &mut Vec<Column>, frame: &mut Frame, progress: &ProgressTracker,
+    ) {
+        let Reply { time, place, data } = reply;
+        let FeedData { mut readings, sampled_at_unix_ms, fresh, timings } = data;
+        // A repeated ID in one response cannot be attributed to either device. Preserve an already registered slot as null.
+        readings.sort_by(|a, b| a.id.cmp(&b.id));
+        let duplicates: BTreeSet<_> = readings.windows(2).filter(|pair| pair[0].id == pair[1].id).map(|pair| pair[0].id.clone()).collect();
+        readings.retain(|r| !duplicates.contains(&r.id));
+        if startup {
+            let room = MAX_COLUMNS - catalog.len();
+            if readings.len() > room {
+                log::warn!(target: crate::logfile::SHOWN_TARGET,
+                    "{} reported {} more sensors than fit in TMR's {MAX_COLUMNS}-sensor recording limit. Those sensors are omitted for this run.",
+                    self.name, readings.len() - room);
+            }
+            for r in readings.iter().take(room) {
+                self.columns.insert(r.id.clone(), catalog.len());
+                catalog.push(Column { source: self.name, id: r.id.clone(), label: r.label.clone(), unit: r.unit });
+            }
+            frame.values.resize(catalog.len(), None);
+            self.discovery = if !fresh {
+                "stale"
+            } else if self.columns.is_empty() {
+                "no_sensors"
+            } else {
+                "registered"
+            };
+        }
+        self.refresh = sampled_at_unix_ms.or(self.refresh);
+        frame.feeds[index] = FeedTime(time.run_ms, Some(time.at_unix_ms), self.refresh);
+        let repeated = sampled_at_unix_ms.zip(self.accepted_refresh).is_some_and(|(now, last)| now <= last);
+        if fresh && !repeated {
+            self.accepted_refresh = sampled_at_unix_ms;
+            readings.retain_mut(|r| {
+                if let Some(&col) = self.columns.get(&r.id)
+                    && r.unit == catalog[col].unit
+                {
+                    r.label.clone_from(&catalog[col].label);
+                    frame.values[col] = r.value;
+                    true
+                } else {
+                    false
+                }
+            });
+        } else {
+            readings.clear();
+        }
+        frame.feed_steps.push(FeedStep { feed: index, place: place.clone() });
+        let poll = Poll { source: self.name, time, place, sampled_at_unix_ms, readings };
+        let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((text, doc)) = timings {
+            cache.timings = text;
+            cache.document = Some(doc);
+        }
+        if poll.readings.iter().any(|r| r.value.is_some()) {
+            self.coverage.observe(&mut cache.sensors, &poll);
+        }
+        if !fresh || !repeated {
+            cache.update(&poll);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Monitor {
+    feeds: Vec<Feed>,
+    pub(crate) columns: Vec<Column>,
+    pub(crate) priority: ThreadPriority,
+    initial: Option<Frame>,
+}
+
+impl Monitor {
+    pub(crate) fn discover(progress: &ProgressTracker, priority: ThreadPriority) -> Self {
+        if std::env::var("TMR_SENSORS").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+            return Self { priority, ..Self::default() };
+        }
+        let mut zen = ZenFile::new();
+        let feeds = vec![
+            Feed::start(ZEN, progress.timeline.clone(), priority, move |startup| zen.poll(startup)),
+            Feed::start(LIBRE, progress.timeline.clone(), priority, |_| {
+                Some(FeedData { readings: libre::poll()?, sampled_at_unix_ms: None, fresh: true, timings: None })
+            }),
+        ];
+        Self::register(feeds, progress, priority)
+    }
+
+    fn register(feeds: Vec<Feed>, progress: &ProgressTracker, priority: ThreadPriority) -> Self {
+        let mut monitor = Self { feeds, priority, ..Self::default() };
+        let initial = monitor.capture(progress, true);
+        monitor.initial = Some(initial);
+        monitor
+    }
+
+    pub(crate) fn sources(&self) -> Vec<&'static str> {
+        self.feeds.iter().map(|f| f.name).collect()
+    }
+
+    pub(crate) fn discovery(&self) -> BTreeMap<&'static str, &'static str> {
+        self.feeds.iter().map(|f| (f.name, f.discovery)).collect()
+    }
+
+    pub(crate) fn sample(&mut self, progress: &ProgressTracker) -> Frame {
+        if let Some(first) = self.initial.take() {
+            return first;
+        }
+        if progress.is_finished() || self.columns.is_empty() {
+            return self.empty_frame();
+        }
+        self.capture(progress, false)
+    }
+
+    fn empty_frame(&self) -> Frame {
+        Frame {
+            feeds: self.feeds.iter().map(|f| FeedTime(None, None, f.refresh)).collect(),
+            values: vec![None; self.columns.len()],
+            feed_steps: Vec::new(),
+        }
+    }
+
+    fn capture(&mut self, progress: &ProgressTracker, startup: bool) -> Frame {
+        let now = Instant::now();
+        let deadline = now + DEADLINE;
+        let (send, receive) = mpsc::channel();
+        let mut attempted = vec![false; self.feeds.len()];
+        for (index, feed) in self.feeds.iter().enumerate() {
+            if let Some(requests) = &feed.requests
+                && now >= feed.retry_at
+            {
+                attempted[index] = true;
+                let _ = requests.try_send(Request { index, startup, deadline, reply: send.clone() });
+            }
+        }
+        drop(send);
+        let mut replies: Vec<_> = self.feeds.iter().map(|_| None).collect();
+        while let Ok((index, reply)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            replies[index] = Some(reply);
+        }
+        let mut frame = self.empty_frame();
+        // Registration follows source order even if the HTTP response beats the file read.
+        for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
+            if let Some(Some(reply)) = reply {
+                feed.accept(index, reply, startup, &mut self.columns, &mut frame, progress);
+            } else if attempted[index] {
+                if startup && reply.is_none() {
+                    feed.discovery = "timeout";
+                    log::warn!(target: crate::logfile::SHOWN_TARGET, "{} did not reply within the 500 ms discovery window. Its sensors will be checked again next run.", feed.name);
+                }
+                feed.retry_at = now + RETRY;
+                let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(line) = cache.sources.get_mut(feed.name) {
+                    *line = format!("{} · unavailable", feed.name);
+                }
+            }
+            if startup && feed.columns.is_empty() {
+                feed.requests = None;
+            }
+        }
+        frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware::Reading;
+
+    fn data(clock: Option<i64>, values: &[(&str, Option<f64>)]) -> FeedData {
+        let readings = values.iter().map(|(id, v)| Reading::new((*id).into(), "DIMM".into(), "°C", *v)).collect();
+        FeedData { readings, sampled_at_unix_ms: clock, fresh: true, timings: None }
+    }
+
+    #[test]
+    fn fixed_catalog_keeps_both_sources_in_one_tick_through_gaps_and_reconnection() {
+        let p = ProgressTracker::new();
+        let mut zen = [
+            Some(data(Some(10), &[("b", None), ("a", Some(38.25))])),
+            Some(data(Some(10), &[("a", Some(38.25)), ("b", Some(40.0))])),
+            None,
+            Some(data(Some(30), &[("b", Some(0.0)), ("new", Some(99.0)), ("a", Some(39.0)), ("a", Some(40.0))])),
+        ]
+        .into_iter();
+        let feeds = vec![
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| zen.next().unwrap()),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("a", Some(42.0))]))),
+        ];
+        let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal);
+        assert_eq!(monitor.sources(), [ZEN, LIBRE]);
+        assert_eq!(monitor.columns.iter().map(|c| (c.source, c.id.as_str())).collect::<Vec<_>>(), [(ZEN, "a"), (ZEN, "b"), (LIBRE, "a")]);
+        p.timeline.begin(Instant::now());
+        let mut first = monitor.sample(&p);
+        assert_eq!(first.values, [Some(38.25), None, Some(42.0)]);
+        assert!(first.feeds[0].0.is_none() && first.feeds[0].1.is_some());
+        first.retain_step_changes(1, Some(1), "Read");
+        assert_eq!(first.feed_steps.len(), 2); // Discovery was during setup, even if first progress is already in step 1.
+        let mut duplicate = monitor.sample(&p);
+        assert_eq!(duplicate.values, [None, None, Some(42.0)]);
+        assert!(duplicate.feeds[0].0.is_some() && duplicate.feeds[0].1.is_some());
+        assert_eq!(duplicate.feeds[0].2, Some(10));
+        assert!(duplicate.feeds[1].2.is_none());
+        duplicate.retain_step_changes(0, None, "");
+        assert!(duplicate.feed_steps.is_empty());
+        let missing = monitor.sample(&p);
+        assert_eq!(missing.values, [None, None, Some(42.0)]);
+        assert!(missing.feeds[0].1.is_none());
+        assert_eq!(missing.feeds[0].2, Some(10));
+        assert_eq!(monitor.sample(&p).values, missing.values); // Retry backoff.
+        monitor.feeds[0].retry_at = Instant::now();
+        assert_eq!(monitor.sample(&p).values, [None, Some(0.0), Some(42.0)]);
+        let cache = p.hardware.lock().unwrap();
+        assert_eq!(cache.sensors[ZEN]["a"].observations, 1);
+        assert_eq!(cache.sensors[ZEN]["b"].min.value, 0.0);
+        assert!(!cache.sensors[ZEN].contains_key("new"));
+        assert_eq!(cache.sensors[LIBRE]["a"].observations, 5);
+        drop(cache);
+        p.finish();
+        assert_eq!(monitor.sample(&p).values, [None; 3]);
+    }
+
+    #[test]
+    fn discovery_deadline_freezes_the_available_catalog_and_ignores_a_late_reply() {
+        let p = ProgressTracker::new();
+        let (release, blocked) = mpsc::channel();
+        let feeds = vec![
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| {
+                let _ = blocked.recv();
+                Some(data(Some(20), &[("late", Some(90.0))]))
+            }),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("dimm", Some(41.0))]))),
+            Feed::start("absent", p.timeline.clone(), ThreadPriority::Normal, |_| None),
+        ];
+        let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal);
+        let _ = release.send(());
+        assert_eq!(monitor.columns.len(), 1);
+        assert_eq!(monitor.discovery(), BTreeMap::from([(ZEN, "timeout"), (LIBRE, "registered"), ("absent", "unavailable")]));
+        for _ in 0..2 {
+            let row = monitor.sample(&p);
+            assert_eq!(row.values, [Some(41.0)]);
+            assert!(row.feeds[0].1.is_none() && row.feeds[1].1.is_some());
+        }
+    }
+
+    #[test]
+    fn the_recording_limit_counts_registered_sensors_across_sources() {
+        let p = ProgressTracker::new();
+        let feeds = vec![
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, |_| {
+                let readings = (0..MAX_COLUMNS - 1).map(|n| Reading::new(format!("sensor/{n}"), "DIMM".into(), "°C", None)).collect();
+                Some(FeedData { readings, sampled_at_unix_ms: None, fresh: true, timings: None })
+            }),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("a", Some(0.0)), ("b", Some(42.5))]))),
+        ];
+        let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal);
+        assert_eq!(monitor.columns.len(), MAX_COLUMNS);
+        let last = monitor.columns.last().unwrap();
+        assert_eq!((last.source, last.id.as_str()), (LIBRE, "a"));
+        let row = monitor.sample(&p);
+        assert_eq!(row.values.len(), MAX_COLUMNS);
+        assert_eq!(row.values[MAX_COLUMNS - 1], Some(0.0));
+    }
+
+    #[test]
+    fn recorder_and_live_off_update_the_same_sensor_summary() {
+        use crate::live_history::{LATEST_FILE, Recorder};
+        use crate::results::Record;
+
+        crate::test_support::test_home();
+        let path = crate::home::logs().join(LATEST_FILE);
+        for live in [false, true] {
+            let p = Arc::new(ProgressTracker::new());
+            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |startup| {
+                Some(data(None, &[("slot", Some(if startup { 40.0 } else { 42.0 }))]))
+            });
+            let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal);
+            p.begin_suite(Instant::now(), Some(1), None, 1, false, Arc::from([]));
+            p.start_new_cycle(1);
+            p.start_test(1, "Read", Instant::now(), None, true);
+            Recorder::start(Record::Off, Some(live), None, &p, None, monitor).unwrap().finish();
+            let cache = p.hardware.lock().unwrap();
+            let sensor = &cache.sensors[LIBRE]["slot"];
+            assert_eq!((sensor.min.value, sensor.max.value), (40.0, 42.0));
+            assert!(sensor.observations >= 2);
+            assert_eq!(path.is_file(), live);
+            if live {
+                let file = std::fs::read_to_string(&path).unwrap();
+                let rows: Vec<serde_json::Value> = file.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+                assert_eq!(rows[0]["discovery"][LIBRE], "registered");
+                assert_eq!(rows[0]["sensors"][0]["id"], "slot");
+                assert_eq!(rows[1]["values"][0], 40.0);
+                assert_eq!(rows[1]["feed_steps"][0]["cycle"], 0);
+                let last = rows.last().unwrap();
+                assert_eq!(last["ended"], true);
+                assert_eq!(last["values"][0], 42.0);
+                assert_eq!(last["feed_steps"], serde_json::json!([]));
+            }
+        }
+    }
+}

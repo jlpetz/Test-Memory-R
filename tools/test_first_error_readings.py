@@ -6,8 +6,8 @@ from first_error_readings import report
 
 
 class FirstErrorReadingsTest(unittest.TestCase):
-    def recording(self, *rows, torn=b""):
-        records = ({"format": "tmr.live", "version": 2}, *rows)
+    def recording(self, *rows, torn=b"", header=None):
+        records = ({"format": "tmr.live", "version": 2, **(header or {})}, *rows)
         return io.BytesIO(b"".join(json.dumps({"run_id": "test", **r}).encode() + b"\n" for r in records) + torn)
 
     def test_first_check_can_come_from_summary_and_missing_values_stay_missing(self):
@@ -57,3 +57,29 @@ class FirstErrorReadingsTest(unittest.TestCase):
         self.assertIn("Error counts are present without a timestamped check.", list(report(self.recording({"test_errors": 1}))))
         with self.assertRaisesRegex(ValueError, "version 2"):
             list(report(io.BytesIO(b'{"format":"tmr.live","version":1}\n')))
+
+    def test_fixed_catalog_uses_feed_times_and_nulls_with_one_row_for_both_sources(self):
+        header = dict(version=3, sources=["Zen", "LHM"], sensors=[
+            dict(source=src, id="a", label="DIMM A", unit="°C") for src in ("Zen", "LHM")],
+            startup_timings={"payload": "x" * 70000})
+        rows = self.recording(
+            dict(kind="sample", seq=1, run_ms=30, at_unix_ms=1030, values=[38, 40], feeds=[[None, 990, 980], [None, 995, None]]),
+            dict(kind="failed_check", **{"class": "seal"}, run_ms=100, at_unix_ms=1100),
+            dict(kind="sample", seq=2, run_ms=190, at_unix_ms=1190, values=[None, 40], feeds=[[180, 1180, 980], [170, 1170, None]]),
+            dict(kind="sample", seq=4, run_ms=4200, at_unix_ms=5200, values=[39, None], feeds=[[4190, 5190, 4900], [None, None, None]],
+                 ended=True), header=header)
+        text = "\n".join(report(rows))
+        self.assertIn("dropped 1 collector tick and", text)
+        self.assertIn("38 °C (-110 ms, source -120 ms) -> 39 °C (+4090 ms, source +3800 ms) [missing (+80 ms), 1 missing tick]", text)
+        self.assertIn("40 °C (-105 ms) -> 40 °C (+70 ms)", text)
+        self.assertNotIn("incomplete recording", text)
+
+    def test_v3_rejects_shifted_columns_and_ignores_an_incomplete_final_row(self):
+        header = dict(version=3, sources=["Zen"], sensors=[dict(source="Zen", id="a", label="A", unit="V")])
+        check = {"kind": "failed_check", "class": "test", "run_ms": 10, "at_unix_ms": 110}
+        row = dict(kind="sample", seq=1, values=[None], feeds=[[None, None, None]], at_unix_ms=100, run_ms=0)
+        text = "\n".join(report(self.recording(row, check, torn=b'{"kind":"sample"', header=header)))
+        self.assertIn("incomplete recording", text)
+        self.assertIn("missing (-10 ms) -> no poll", text)
+        with self.assertRaisesRegex(ValueError, "sensor or source count"):
+            list(report(self.recording({**row, "values": []}, check, header=header)))

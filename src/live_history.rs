@@ -12,14 +12,17 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
+use crate::hardware::{Column, Frame, Monitor};
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
 const PERIOD: Duration = Duration::from_secs(2);
 const FORMAT: &str = "tmr.live";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const READ_BLOCK: usize = 8192;
 // A malformed or interrupted line must never make the recovery window allocate the size of the recording.
 const MAX_RECORD: usize = 64 * 1024;
+// The one-time catalog and the compact startup snapshot (input up to 1 MiB) can be larger than a sample.
+const MAX_HEADER: usize = 4 * 1024 * 1024;
 
 pub const LATEST_FILE: &str = "Live.jsonl";
 
@@ -50,6 +53,8 @@ pub fn saved_preferences() -> (bool, Retention) {
 
 #[derive(Serialize, Deserialize)]
 struct Header {
+    #[serde(skip_deserializing)]
+    kind: &'static str,
     format: String,
     version: u32,
     run_id: String,
@@ -64,14 +69,20 @@ struct Header {
     fields: serde_json::Value,
     #[serde(default, skip_deserializing)]
     records: serde_json::Value,
-    // Acquisition starts independently after the recorder. The writer introduces sensors as they are discovered.
-    #[serde(default)]
-    sensors: Vec<serde_json::Value>,
+    #[serde(skip_deserializing)]
+    sources: Vec<&'static str>,
+    #[serde(skip_deserializing)]
+    discovery: BTreeMap<&'static str, &'static str>,
+    #[serde(skip_deserializing)]
+    sensors: Vec<Column>,
+    #[serde(skip_deserializing)]
+    startup_timings: Option<serde_json::Value>,
 }
 
 impl Header {
     fn new(id: &str, stem: String, gui: bool, history_only: bool) -> Self {
         Self {
+            kind: "header",
             format: FORMAT.into(),
             version: VERSION,
             run_id: id.into(),
@@ -79,26 +90,28 @@ impl Header {
             run_stem: stem,
             source: if gui { "gui" } else { "cli" }.into(),
             history_only,
+            sources: Vec::new(),
+            discovery: BTreeMap::new(),
             sensors: Vec::new(),
+            startup_timings: None,
             fields: serde_json::json!({
-                "run_id":"identifier","seq":"sample number","ended":"boolean","window_closed":"boolean","at_unix_ms":"Unix ms UTC","run_ms":"ms",
+                "kind":"sample","run_id":"identifier","seq":"sample number","ended":"boolean","window_closed":"boolean","at_unix_ms":"Unix ms UTC","run_ms":"ms",
                 "cycle":"cycle number","cycle_limit":"cycles","step":"step number","steps_per_cycle":"steps","name":"test name",
                 "step_ms":"ms","stage":"stage name","bytes":"bytes","recent_bytes_per_sec":"bytes/s",
                 "test_errors":"count","seal_errors":"count","whea_errors":"count","whea_corrected":"count",
-                "resources":{"at_unix_ms":"Unix ms UTC","cpu_percent":"%","available_bytes":"bytes","total_bytes":"bytes"}
+                "resources":{"at_unix_ms":"Unix ms UTC","cpu_percent":"%","available_bytes":"bytes","total_bytes":"bytes"},
+                "feeds":{"order":"sources","items":["observed_run_ms","observed_at_unix_ms","last_refresh_at_unix_ms"],
+                    "type":"nullable integer milliseconds","observed":"TMR time for this tick","last_refresh":"latest known provider refresh"},
+                "feed_steps":"feed (zero-based index in sources), cycle, step and name when the source observation differs from this row's progress",
+                "values":{"order":"sensors","item_type":"float64","nullable":true,"unit":"sensors[i].unit",
+                    "null":"no new numeric reading for this sensor this tick"}
             }),
             records: serde_json::json!({
-                "startup_timings":{"source":"ZenTimings","part":"one-based part","parts":"total parts",
-                    "json":"concatenate in part order and parse the original snapshot JSON"},
-                "sensor_definition": {"source":"provider","id":"provider sensor ID","label":"display name","unit":"°C or V"},
-                "sensor_poll": {"source":"provider","seq":"observation number within source","at_unix_ms":"Unix ms UTC observed",
-                    "run_ms":"ms from suite start","cycle":"cycle number","step":"step number (0 for seal stage)","name":"step name",
-                    "sampled_at_unix_ms":"Unix ms UTC from provider, null when unknown","available":"boolean",
-                    "part":"one-based part","parts":"parts in observation","readings":"[sensor ID, value in its defined unit]; absent IDs have no reading"},
+                "header":"sources and sensors set the run's column order. discovery records each source's startup status. startup_timings holds the optional ZenTimings snapshot",
+                "sample":"one collector tick. Gaps in seq indicate dropped ticks",
                 "failed_check":{"class":"test, seal, whea_corrected or whea_uncorrected","run_ms":"ms from suite start, null during setup",
                     "at_unix_ms":"Unix ms UTC observed","event_at_unix_ms":"Windows event Unix ms UTC when available","thread":"worker index or null",
                     "cycle":"cycle number","step":"step number (0 for seal stage)","name":"step name"},
-                "lost_polls":"count of complete sensor observations dropped by the bounded queue",
                 "failed_check_summary":"per affected step and class: count, first_run_ms and last_run_ms (null during setup), first_at_unix_ms and last_at_unix_ms (Unix ms UTC), dropped_detail"
             }),
         }
@@ -139,7 +152,21 @@ pub struct Sample {
     resources: Option<Resources>,
 }
 
+// GUI crash recovery needs only the progress fields. The writer adds the two catalog-indexed arrays on disk.
+#[derive(Serialize)]
+struct SampleRow<'a> {
+    kind: &'static str,
+    #[serde(flatten)]
+    progress: &'a Sample,
+    #[serde(flatten)]
+    hardware: &'a Frame,
+}
+
 impl Sample {
+    fn row<'a>(&'a self, hardware: &'a Frame) -> SampleRow<'a> {
+        SampleRow { kind: "sample", progress: self, hardware }
+    }
+
     fn capture(id: &str, seq: u64, s: &ProgressSnapshot, reading: Option<(i64, crate::system_load::SystemLoad)>) -> Self {
         let errors = s.errors();
         let test = s.test.as_ref();
@@ -212,7 +239,7 @@ impl Recording {
             Retention::Paired => paired()?,
         };
         let mut out = Self { file, line: Vec::with_capacity(1024) };
-        out.write(header)?;
+        out.write_bounded(header, MAX_HEADER)?;
         Ok(out)
     }
 
@@ -229,10 +256,14 @@ impl Recording {
     }
 
     fn write(&mut self, record: &impl Serialize) -> io::Result<()> {
+        self.write_bounded(record, MAX_RECORD)
+    }
+
+    fn write_bounded(&mut self, record: &impl Serialize, limit: usize) -> io::Result<()> {
         self.line.clear();
         serde_json::to_writer(&mut self.line, record)?;
         self.line.push(b'\n');
-        if self.line.len() > MAX_RECORD {
+        if self.line.len() > limit {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "live record exceeds its size bound"));
         }
         self.file.write_all(&self.line)
@@ -241,14 +272,13 @@ impl Recording {
 
 pub(crate) struct Recorder {
     stop: mpsc::Sender<()>,
-    writer: thread::JoinHandle<()>,
+    collector: thread::JoinHandle<()>,
+    writer: Option<thread::JoinHandle<()>>,
 }
 
 pub(crate) enum Event {
-    Progress(Box<Sample>),
-    Sensors(Arc<crate::hardware::Poll>),
+    Progress(Box<Sample>, Frame),
     Failure(crate::timeline::Failure),
-    TimingsReady,
     SamplerStopped,
 }
 
@@ -269,76 +299,41 @@ struct Detail<'a, T> {
     body: T,
 }
 
-type Catalog = BTreeMap<(&'static str, String), (String, &'static str)>;
-
 impl Recording {
     fn detail(&mut self, run_id: &str, kind: &'static str, body: impl Serialize) -> io::Result<()> {
         self.write(&Detail { run_id, kind, body })
-    }
-
-    fn timings(&mut self, run: &str, doc: &serde_json::Value) -> io::Result<()> {
-        let serialized = serde_json::to_string(doc)?;
-        let mut rest = serialized.as_str();
-        let mut chunks = Vec::new();
-        // Even six-byte JSON escapes leave space for the envelope. Keep valid UTF-8 on each line.
-        while !rest.is_empty() {
-            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(rest.len().min(8192)));
-            chunks.push(chunk);
-            rest = tail;
-        }
-        for (i, text) in chunks.iter().enumerate() {
-            self.detail(run, "startup_timings", serde_json::json!({"source":"ZenTimings","part":i+1,"parts":chunks.len(),"json":text}))?;
-        }
-        Ok(())
-    }
-
-    fn poll(&mut self, run: &str, poll: &crate::hardware::Poll, catalog: &mut Catalog) -> io::Result<()> {
-        use serde_json::json;
-        for r in &poll.readings {
-            let key = (poll.source, r.id.clone());
-            if catalog.get(&key).is_none_or(|(label, unit)| *label != r.label || *unit != r.unit) {
-                self.detail(run, "sensor_definition", json!({"source":poll.source,"id":r.id,"label":r.label,"unit":r.unit}))?;
-                catalog.insert(key, (r.label.clone(), r.unit));
-            }
-        }
-        const CHUNK: usize = 64;
-        let parts = poll.readings.len().div_ceil(CHUNK).max(1);
-        for part in 0..parts {
-            let values: Vec<_> = poll.readings.iter().skip(part * CHUNK).take(CHUNK).map(|r| (&r.id, r.value)).collect();
-            self.detail(run, "sensor_poll", json!({"source":poll.source,"seq":poll.seq,"at_unix_ms":poll.time.at_unix_ms,
-                "run_ms":poll.time.run_ms,"cycle":poll.place.cycle,"step":poll.place.step,"name":poll.place.name,
-                "sampled_at_unix_ms":poll.sampled_at_unix_ms,"available":!poll.readings.is_empty(),"part":part+1,"parts":parts,"readings":values}))?;
-        }
-        Ok(())
     }
 }
 
 /// Ordinary samples never wait for disk. A full queue leaves a gap in `seq`. The final sample may wait while the writer drains the queue.
 fn collect(
-    id: &str, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>, samples: mpsc::SyncSender<Event>,
+    id: &str, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>,
+    mut samples: Option<mpsc::SyncSender<Event>>, mut hardware: Monitor,
 ) {
-    let system = crate::system_load::SystemMonitor::subscribe();
+    if let Err(e) = hardware.priority.apply() {
+        log::debug!("Live collector priority: {e}");
+    }
+    let system = samples.as_ref().map(|_| crate::system_load::SystemMonitor::subscribe());
     let mut seq = 0;
     let mut stopping = false;
-    let mut reported_close = false;
     loop {
         let next = Instant::now() + PERIOD;
-        if let Some(snapshot) = progress.snapshot() {
+        let mut frame = hardware.sample(progress);
+        if let Some(tx) = &samples
+            && let Some(snapshot) = progress.snapshot()
+        {
             seq += 1;
-            let mut sample = Sample::capture(id, seq, &snapshot, system.latest());
+            let mut sample = Sample::capture(id, seq, &snapshot, system.as_ref().and_then(|s| s.latest()));
+            frame.retain_step_changes(sample.cycle, sample.step, &sample.name);
             sample.window_closed = closed.is_some_and(|flag| flag.load(Ordering::Relaxed));
             sample.ended = stopping;
+            let event = Event::Progress(Box::new(sample), frame);
             if stopping {
-                let _ = samples.send(Event::Progress(Box::new(sample)));
+                let _ = tx.send(event);
                 return;
             }
-            if sample.window_closed && !reported_close {
-                reported_close = true;
-                if samples.send(Event::Progress(Box::new(sample))).is_err() {
-                    return;
-                }
-            } else if matches!(samples.try_send(Event::Progress(Box::new(sample))), Err(mpsc::TrySendError::Disconnected(_))) {
-                return;
+            if matches!(tx.try_send(event), Err(mpsc::TrySendError::Disconnected(_))) {
+                samples = None;
             }
         }
         if stopping {
@@ -355,8 +350,35 @@ fn collect(
 impl Recorder {
     pub(crate) fn start(
         record: crate::results::Record, enabled: Option<bool>, keep: Option<Retention>, progress: &Arc<ProgressTracker>,
-        window_closed: Option<&'static AtomicBool>,
+        window_closed: Option<&'static AtomicBool>, hardware: Monitor,
     ) -> Option<Self> {
+        let writer = Self::writer(record, enabled, keep, progress, window_closed.is_some(), &hardware);
+        if writer.is_none() {
+            progress.timeline.connect(None);
+            if hardware.columns.is_empty() {
+                return None;
+            }
+        }
+        let (samples, writer) = writer.unzip();
+        let (stop, stopped) = mpsc::channel();
+        let progress = Arc::clone(progress);
+        let id = crate::run_context::run_id();
+        let exit = samples.clone().map(SamplerExit);
+        let collector = thread::Builder::new()
+            .name("tmr-history-sampler".into())
+            .spawn(move || {
+                let _exit = exit;
+                collect(&id, &progress, window_closed, stopped, samples, hardware);
+            })
+            .inspect_err(|e| log::warn!("Could not start the live collector: {e}"))
+            .ok()?;
+        Some(Self { stop, collector, writer })
+    }
+
+    fn writer(
+        record: crate::results::Record, enabled: Option<bool>, keep: Option<Retention>, progress: &Arc<ProgressTracker>, gui: bool,
+        hardware: &Monitor,
+    ) -> Option<(mpsc::SyncSender<Event>, thread::JoinHandle<()>)> {
         let standalone = record == crate::results::Record::Off;
         if (standalone && enabled != Some(true)) || (!standalone && !crate::logfile::is_open()) || enabled == Some(false) {
             return None;
@@ -366,19 +388,20 @@ impl Recorder {
             return None;
         }
         let keep = keep.unwrap_or(saved_keep);
-        let progress = Arc::clone(progress);
         let id = crate::run_context::run_id();
-        let header = Header::new(&id, crate::run_context::run_file_stem(), window_closed.is_some(), standalone);
+        let mut header = Header::new(&id, crate::run_context::run_file_stem(), gui, standalone);
+        header.sources = hardware.sources();
+        header.discovery = hardware.discovery();
+        header.sensors.clone_from(&hardware.columns);
+        header.startup_timings.clone_from(&progress.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).document);
         let log = if standalone {
             crate::home::logs().join(format!("{}.{id}.{}.log", header.run_stem, header.source))
         } else {
             crate::logfile::path()
         };
-        let (stop, stopped) = mpsc::channel();
         let (samples, received) = mpsc::sync_channel(256);
         let early = progress.timeline.connect(Some(samples.clone()));
         let timeline = Arc::clone(&progress.timeline);
-        let document = Arc::clone(&progress.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).document);
         let write = move || -> io::Result<()> {
             if standalone {
                 crate::logfile::create_dir()?;
@@ -387,52 +410,33 @@ impl Recorder {
             for failure in early {
                 recording.detail(&id, "failed_check", failure)?;
             }
-            thread::scope(|scope| -> io::Result<()> {
-                let sampler_id = id.clone();
-                thread::Builder::new().name("tmr-history-sampler".into()).spawn_scoped(scope, move || {
-                    let _exit = SamplerExit(samples.clone());
-                    collect(&sampler_id, &progress, window_closed, stopped, samples);
-                })?;
-                let mut catalog = Catalog::new();
-                let mut synced_close = false;
-                let mut saved_timings = false;
-                for event in received {
-                    if !saved_timings && let Some(doc) = document.get() {
-                        recording.timings(&id, doc)?;
-                        saved_timings = true;
-                    }
-                    match event {
-                        Event::Progress(sample) => {
-                            if sample.ended {
-                                let lost = timeline.dropped_polls.load(Ordering::Relaxed);
-                                if lost > 0 {
-                                    recording.detail(&id, "lost_polls", serde_json::json!({"count":lost}))?;
-                                }
-                                for summary in timeline.summaries() {
-                                    recording.detail(&id, "failed_check_summary", summary)?;
-                                }
-                            }
-                            recording.write(&sample)?;
-                            if sample.ended || (sample.window_closed && !synced_close) {
-                                recording.file.sync_all()?;
-                                synced_close = true;
+            let mut synced_close = false;
+            for event in received {
+                match event {
+                    Event::Progress(sample, frame) => {
+                        if sample.ended {
+                            for summary in timeline.summaries() {
+                                recording.detail(&id, "failed_check_summary", summary)?;
                             }
                         }
-                        Event::Sensors(poll) => recording.poll(&id, &poll, &mut catalog)?,
-                        Event::Failure(mark) => recording.detail(&id, "failed_check", mark)?,
-                        Event::TimingsReady => {}
-                        Event::SamplerStopped => break,
+                        recording.write(&sample.row(&frame))?;
+                        if sample.ended || (sample.window_closed && !synced_close) {
+                            recording.file.sync_all()?;
+                            synced_close = true;
+                        }
                     }
+                    Event::Failure(mark) => recording.detail(&id, "failed_check", mark)?,
+                    Event::SamplerStopped => break,
                 }
-                Ok(())
-            })
+            }
+            Ok(())
         };
         match thread::Builder::new().name("tmr-live-history".into()).spawn(move || {
             if let Err(e) = write() {
                 log::warn!("Live history stopped: {e}");
             }
         }) {
-            Ok(writer) => Some(Self { stop, writer }),
+            Ok(writer) => Some((samples, writer)),
             Err(e) => {
                 log::warn!("Could not start live history: {e}");
                 None
@@ -442,7 +446,10 @@ impl Recorder {
 
     pub(crate) fn finish(self) {
         let _ = self.stop.send(());
-        if self.writer.join().is_err() {
+        if self.collector.join().is_err() {
+            log::warn!("Live collector panicked");
+        }
+        if self.writer.is_some_and(|writer| writer.join().is_err()) {
             log::warn!("Live history writer panicked");
         }
     }
@@ -500,9 +507,9 @@ pub fn open_inactive(path: &Path) -> Option<File> {
 
 fn read_header(file: &File) -> Option<Header> {
     let mut bytes = Vec::new();
-    BufReader::new(file.take(MAX_RECORD as u64)).read_until(b'\n', &mut bytes).ok()?;
+    BufReader::new(file.take(MAX_HEADER as u64)).read_until(b'\n', &mut bytes).ok()?;
     let header: Header = serde_json::from_slice(&bytes).ok()?;
-    (bytes.ends_with(b"\n") && header.format == FORMAT && matches!(header.version, 1 | VERSION)).then_some(header)
+    (bytes.ends_with(b"\n") && header.format == FORMAT && (1..=VERSION).contains(&header.version)).then_some(header)
 }
 
 /// The fixed file's equivalent dated name lets the window order a history-only GUI run among its other runs.
@@ -551,13 +558,13 @@ mod tests {
         // Neither channel buffers. The stop rendezvous can succeed only after the sampler has tried publishing a tick.
         let (stop, stopped) = mpsc::sync_channel(0);
         let (samples, received) = mpsc::sync_channel(0);
-        let worker = thread::spawn(move || collect("run", &tracker, None, stopped, samples));
+        let worker = thread::spawn(move || collect("run", &tracker, None, stopped, Some(samples), Monitor::default()));
         let deadline = Instant::now() + Duration::from_secs(10);
         while let Err(mpsc::TrySendError::Full(())) = stop.try_send(()) {
             assert!(Instant::now() < deadline, "sampling blocked on the writer");
             thread::sleep(Duration::from_millis(1));
         }
-        let Event::Progress(last) = received.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected progress") };
+        let Event::Progress(last, _) = received.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected progress") };
         assert!(last.ended && last.seq >= 2);
         worker.join().unwrap();
     }
@@ -568,7 +575,7 @@ mod tests {
         let header = Header::new("run", "test".into(), false, false);
         let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
-        let sample = serde_json::to_value(sample).unwrap();
+        let sample = serde_json::to_value(sample.row(&Frame::default())).unwrap();
         let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
         assert_eq!(keys(&header.fields), keys(&sample));
         assert_eq!(keys(&header.fields["resources"]), keys(&sample["resources"]));
@@ -582,9 +589,10 @@ mod tests {
         let tracker = tracker("read");
         let (stop, stopped) = mpsc::channel();
         let (samples, received) = mpsc::sync_channel(8);
-        let worker = thread::spawn(move || collect("run", &tracker, Some(&AtomicBool::new(true)), stopped, samples));
+        let worker =
+            thread::spawn(move || collect("run", &tracker, Some(&AtomicBool::new(true)), stopped, Some(samples), Monitor::default()));
         let next = || match received.recv_timeout(Duration::from_secs(10)).unwrap() {
-            Event::Progress(s) => s,
+            Event::Progress(s, _) => s,
             _ => panic!("expected progress"),
         };
         let close = next();
@@ -596,68 +604,63 @@ mod tests {
     }
 
     #[test]
-    fn large_startup_documents_and_sensor_polls_stay_in_bounded_lines_with_definitions_first() {
+    fn large_startup_snapshot_and_144_sensors_have_one_header_and_one_row_per_tick() {
         use serde_json::{Value, json};
 
-        use crate::hardware::{Poll, Reading};
-        use crate::timeline::{Place, Stamp};
         let dir = TempDir::new("history-sensors");
         let log = std::path::PathBuf::from(dir.file("test.log"));
-        let mut out = Recording::create(&log, &Header::new("r", "test".into(), false, false), Retention::Paired).unwrap();
         let doc = json!({"test":"⚙\n\"".repeat(24000)});
-        out.timings("r", &doc).unwrap();
-        let poll = Poll {
-            source: "test",
-            seq: 3,
-            time: Stamp { run_ms: Some(10), at_unix_ms: 20 },
-            place: Place::default(),
-            sampled_at_unix_ms: None,
-            readings: (0..130).map(|i| Reading { id: i.to_string(), label: "Memory".into(), unit: "°C", value: 40.5 }).collect(),
-        };
-        let mut catalog = Catalog::new();
-        out.poll("r", &poll, &mut catalog).unwrap();
-        out.poll("r", &Poll { seq: 4, readings: vec![], ..poll }, &mut catalog).unwrap();
+        let mut header = Header::new("r", "test".into(), false, false);
+        header.sources = vec!["ZenTimings", "LibreHardwareMonitor"];
+        header.sensors = (0..144)
+            .map(|i| Column {
+                source: header.sources[usize::from(i >= 16)], id: format!("sensor/{i}"), label: "Memory".into(), unit: "°C"
+            })
+            .collect();
+        header.startup_timings = Some(doc.clone());
+        let mut out = Recording::create(&log, &header, Retention::Paired).unwrap();
+        let mut sample = Sample::capture("r", 1, &tracker("read").snapshot().unwrap(), None);
+        let mut frame: Frame =
+            serde_json::from_value(json!({"values":vec![Some(40.5);144],"feeds":[[10,1000,990],[11,1001,null]]})).unwrap();
+        out.write(&sample.row(&frame)).unwrap();
+        sample.seq += 1;
+        frame.values[1] = None;
+        out.write(&sample.row(&frame)).unwrap();
         drop(out);
-        let mut joined = String::new();
-        let mut definitions = 0;
-        let mut counts = Vec::new();
-        for line in BufReader::new(File::open(log.with_extension("live.jsonl")).unwrap()).lines().skip(1) {
-            let line = line.unwrap();
-            assert!(line.len() < MAX_RECORD);
-            let row: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(row["run_id"], "r");
-            match row["kind"].as_str().unwrap() {
-                "startup_timings" => joined.push_str(row["json"].as_str().unwrap()),
-                "sensor_definition" => {
-                    assert!(counts.is_empty());
-                    definitions += 1;
-                }
-                "sensor_poll" => {
-                    assert_eq!(definitions, 130);
-                    counts.push(row["readings"].as_array().unwrap().len());
-                    assert_eq!(row["available"], row["seq"] == 3);
-                }
-                other => panic!("{other}"),
-            }
-        }
-        assert_eq!(serde_json::from_str::<Value>(&joined).unwrap(), doc);
-        assert_eq!(counts, [64, 64, 2, 0]);
+        let rows: Vec<Value> = BufReader::new(File::open(log.with_extension("live.jsonl")).unwrap())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["kind"], "header");
+        assert_eq!(rows[0]["startup_timings"], doc);
+        assert_eq!(rows[0]["sensors"][16]["source"], "LibreHardwareMonitor");
+        assert_eq!(rows[1]["kind"], "sample");
+        assert_eq!(rows[1]["values"].as_array().unwrap().len(), 144);
+        assert_eq!(rows[2]["values"][1], Value::Null);
+        assert_eq!(rows[2]["feeds"][1], json!([11, 1001, null]));
+        assert!(serde_json::to_vec(&rows[1]).unwrap().len() < 1400);
+        assert_eq!(latest(&log, "r").unwrap().seq, 2);
     }
 
     #[test]
-    fn version_one_histories_recover_and_can_be_reused() {
+    fn version_one_and_two_histories_recover_and_can_be_reused() {
         let dir = TempDir::new("history-v1");
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let path = log.with_file_name(LATEST_FILE);
         let mut sample = serde_json::to_value(Sample::capture("old", 9, &tracker("read").snapshot().unwrap(), None)).unwrap();
-        sample.as_object_mut().unwrap().remove("window_closed");
-        std::fs::write(&path, format!("{}\n{sample}\n", r#"{"format":"tmr.live","version":1,"run_id":"old","sample_period_ms":2000}"#))
-            .unwrap();
-        let old = latest(&log, "old").unwrap();
-        assert_eq!(old.seq, 9);
-        assert!(!old.window_closed);
-        drop(Recording::create(&log, &Header::new("new", "test".into(), true, false), Retention::Latest).unwrap());
-        assert_eq!(read_header(&File::open(path).unwrap()).unwrap().version, 2);
+        for key in ["window_closed", "kind", "feeds", "values"] {
+            sample.as_object_mut().unwrap().remove(key);
+        }
+        for version in [1, 2] {
+            let header = serde_json::json!({"format":"tmr.live","version":version,"run_id":"old","sample_period_ms":2000});
+            std::fs::write(&path, format!("{header}\n{sample}\n")).unwrap();
+            let old = latest(&log, "old").unwrap();
+            assert_eq!(old.seq, 9);
+            assert!(!old.window_closed);
+            drop(Recording::create(&log, &Header::new("new", "test".into(), true, false), Retention::Latest).unwrap());
+            assert_eq!(read_header(&File::open(&path).unwrap()).unwrap().version, VERSION);
+        }
     }
 
     #[test]
@@ -670,7 +673,7 @@ mod tests {
         let start = |base: &Path, id, keep| {
             let header = Header::new(id, base.file_stem().unwrap().to_str().unwrap().into(), false, false);
             let mut out = Recording::create(base, &header, keep).unwrap();
-            out.write(&Sample::capture(id, 1, &snapshot, None)).unwrap();
+            out.write(&Sample::capture(id, 1, &snapshot, None).row(&Frame::default())).unwrap();
             out
         };
         let first = start(&log, "a", Retention::Latest);
@@ -698,14 +701,14 @@ mod tests {
         let mut sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), None);
         std::fs::write(&slot, "another application's data\n").unwrap();
         let mut out = Recording::create(&log, &header, Retention::Latest).unwrap();
-        out.write(&sample).unwrap();
+        out.write(&sample.row(&Frame::default())).unwrap();
         drop(out);
         assert_eq!(std::fs::read_to_string(&slot).unwrap(), "another application's data\n");
         std::fs::copy(&dated, &slot).unwrap();
         sample.seq = 2;
         sample.ended = true;
         let mut out = Recording::create(&log, &header, Retention::Latest).unwrap();
-        out.write(&sample).unwrap();
+        out.write(&sample.row(&Frame::default())).unwrap();
         drop(out);
         assert!(latest(&log, "run").unwrap().ended);
     }
@@ -721,7 +724,7 @@ mod tests {
         let mut sample = Sample::capture("run", 1, &tracker("read test").snapshot().unwrap(), None);
         for seq in 1..=5000 {
             sample.seq = seq;
-            out.write(&sample).unwrap();
+            out.write(&sample.row(&Frame::default())).unwrap();
         }
         // A corrupt over-sized line, then an incomplete JSON object, including several recovery block boundaries.
         out.file.write_all(&vec![b'x'; MAX_RECORD + READ_BLOCK]).unwrap();
@@ -765,17 +768,17 @@ mod tests {
         crate::logfile::create_dir().unwrap();
         let log = crate::logfile::path();
         let tracker = tracker("retention");
-        assert!(Recorder::start(Record::Full, None, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Full, None, None, &tracker, None, Monitor::default()).is_none());
         crate::logfile::open(&log).unwrap();
         let shared = log.with_file_name(LATEST_FILE);
         std::fs::write(&shared, "previous run").unwrap();
-        assert!(Recorder::start(Record::Off, None, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Off, None, None, &tracker, None, Monitor::default()).is_none());
         for record in [Record::Full, Record::Compact] {
-            assert!(Recorder::start(record, Some(false), None, &tracker, None).is_none());
+            assert!(Recorder::start(record, Some(false), None, &tracker, None, Monitor::default()).is_none());
         }
         assert!(!log.with_extension("live.jsonl").exists());
         assert_eq!(std::fs::read_to_string(&shared).unwrap(), "previous run");
-        let history = Recorder::start(Record::Compact, None, None, &tracker, None).unwrap();
+        let history = Recorder::start(Record::Compact, None, None, &tracker, None, Monitor::default()).unwrap();
         history.finish();
         crate::logfile::close();
         let id = crate::logfile::run_id_in(&log).unwrap().unwrap();
@@ -788,12 +791,14 @@ mod tests {
     fn explicitly_enabled_history_only_creates_one_file_without_a_log_or_results() {
         crate::test_support::test_home();
         let tracker = tracker("read test");
-        assert!(Recorder::start(Record::Off, None, None, &tracker, None).is_none());
+        assert!(Recorder::start(Record::Off, None, None, &tracker, None, Monitor::default()).is_none());
         let args = crate::params::parse_and_validate_args(&["record=off".into(), "live=ON".into()]).unwrap();
         assert!(crate::params::parse_and_validate_args(&["live=typo".into()]).is_err());
         assert!(crate::params::parse_and_validate_args(&["live-keep=Paired".into()]).is_ok());
         assert!(crate::params::parse_and_validate_args(&["live-keep=typo".into()]).is_err());
-        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), None, &tracker, None).unwrap().finish();
+        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), None, &tracker, None, Monitor::default())
+            .unwrap()
+            .finish();
         let mut files: Vec<_> = std::fs::read_dir(crate::home::logs()).unwrap().map(|e| e.unwrap().path()).collect();
         files.sort();
         assert_eq!(files.len(), 1);
