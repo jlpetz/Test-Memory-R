@@ -243,30 +243,79 @@ also returned `0.0` then `42.25` in the chosen slot. The engines ran as standalo
 [DuckDB JSON input](https://duckdb.org/docs/stable/data/json/loading_json) ·
 [Polars JSON input in Rust and Python](https://docs.pola.rs/user-guide/io/json/)
 
-## For ZenTimings: to discuss with its maintainer (the owner, on its Discord)
+## ZenTimings maintainer requests, refreshed 2026-12-02
 
-Facts behind them (its code, 2026-11-06): it runs as administrator (`requireAdministrator`), its autostart a logon task at the highest
-privileges, the supported way to start elevated without a prompt; it has no tray. The export and the Live Snapshot are one format, the
-default sections "what the main window shows" (System, Modules, Timings, AOD, APOB, BIOS controller, power table, DIMM telemetry), and
-opt-in ones: `Spd`, `Registers` (the raw dump), `Sensors` (the board's sensor chip and plugins, not the CPU's own temperature), `AsusWmi`.
-Decoded throughout but for the BIOS controller block, the structure's raw fields copied out.
+### Discord draft for Ivan
 
-In TMR's order of use:
-1. **One snapshot on demand**: a command line that takes one reading, writes the file and exits without the window
-   (`--snapshot <file>`, say), so TMR takes the timings at a run's start and nothing stays running. As it runs elevated, a way without a
-   prompt each time too (a task like its autostart's, which a tool can start).
-2. **A known place for the file**: today beside ZenTimings or a folder the user picks; a fixed default (`%ProgramData%\ZenTimings`, say)
-   or a documented pointer lets a tool find it without asking.
-3. **The schema as an interface**: whether `zentimings.snapshot` is meant for other tools, and its version bumped on a rename or a
-   removal, which TMR keys on.
-4. **The BIOS controller block decoded**, as the window shows it (ohms, RZQ), beside the raw codes.
-5. **Open a saved snapshot to view, and two side by side** with the differences marked. TMR keeps the snapshot as it is, so it can write
-   one back out for ZenTimings; ZenTimings needs to know nothing of TMR's format.
-6. **CPU temperature (PR 109) in the snapshot's readings** as well as the window: an AMD user could then run ZenTimings alone.
-7. **Intel**: whether he would want it in ZenTimings or a sibling, with PawnIO's `IntelMCHBAR` and Intel's datasheets; it needs testers,
-   as we have no Intel desktop.
-8. **Courtesy**: that TMR (open source, MIT/Apache) reads the snapshot and keeps it in its results, crediting ZenTimings; any
-   attribution he wants. Reading a file's data isn't using GPL code, so the licences don't meet.
+> Hi Ivan, I maintain Test Memory R, an open-source Windows memory stability tester. Thanks to you and b1zya for Live Snapshot.
+> We save the applied timings for each channel at run start, then line up DIMM temperatures and voltages with the first memory error.
+> The per-channel detail already pays off. In one DDR4 comparison, `PHYRDL` changed on just one channel while all four primary timings stayed the same.
+>
+> Would you consider an opt-in, read-only local feed from the running ZenTimings app? We need the full snapshot once. Every two seconds
+> after that we only need the latest `readings` from a completed refresh. A localhost HTTP endpoint serving those cached values would
+> work well for us. Clients could poll without triggering another hardware read or requiring a file write.
+>
+> The details that matter to us are a refresh timestamp or sequence, stable DIMM and rail IDs with units, and a way to tell when DIMM
+> discovery is ready. Then we can distinguish a sensor holding at 40 °C from a feed that stopped updating. Would HTTP fit your plans,
+> or would you prefer a Windows named pipe or a small readings-only file? We can use the same JSON fields with any of those.
+>
+> A one-shot JSON export would also help people who only want startup timings. If the CPU temperature work in PR 109 lands, could
+> Tctl/Tdie be included in `readings`? We credit ZenTimings as the source and would be happy to use your preferred attribution.
+> [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
+
+### What to ask for first
+
+1. **Let another app read ZenTimings' latest completed refresh.** LibreHardwareMonitor already serves current values on local HTTP.
+   ZenTimings' builder already constructs `zentimings.snapshot` from cached data. The live writer periodically replaces a file
+   containing the selected sections. Both the stable v142.713 and the v143.751 beta use this approach. The existing export and its
+   per-channel timings are what made the TMR integration possible. [Snapshot export PR](https://github.com/irusanov/ZenTimings/pull/107) ·
+   [Snapshot builder](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L19-L37) ·
+   [Live file writer](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/LiveSnapshot.cs#L199-L249)
+2. **Reuse the full snapshot at startup and just `readings` during a run.** An example would be `GET /v1/snapshot` for configuration
+   and discovery, and `GET /v1/readings` for subsequent ticks. Enable the interface explicitly, bind HTTP to loopback, and publish
+   the user's selected shareable sections with serials and raw dumps omitted. ZenTimings would publish one completed refresh for all
+   readers. A conditional GET could return `304` when the client already has that refresh. If used, the ETag should change on each new
+   refresh even when every temperature stays level, and a restart must be distinguishable from an unchanged sample. [HTTP conditional GET](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-none-match)
+3. **Document freshness, identity and discovery once.** Keep `readings.sampled_at` on the provider's clock. The beta emits whole
+   UTC seconds. Fractional seconds or a refresh sequence would distinguish successive updates within a second. A stable module ID
+   for the session, slot label where known, rail name, unit and nullable value let a client register its columns once. The beta
+   initializes SPD and DIMM telemetry in the background, so a discovery-ready indication would distinguish a warming-up provider
+   from a system with no supported DIMM sensors. Ask which schema changes are additive and which require a version bump.
+   [Timestamp format](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L237-L240) ·
+   [Beta release notes](https://github.com/irusanov/ZenTimings/releases/tag/v143.751)
+
+Across five saved 5700X and 8600G captures, the complete snapshot occupied **9.6–13.4 KiB** after compact JSON serialization.
+The existing `readings` object occupied **1.0–1.2 KiB** under the same encoding (UTF-8, no indentation). Those are payload sizes.
+They establish how much repeated data can be omitted. Runtime overhead under test load still needs measurement.
+
+With today's file TMR could watch for replacements and reuse its parsed snapshot between writes. This would save rereads on our
+side while leaving the rate of new observations tied to ZenTimings' file interval.
+Loopback HTTP is our first choice because ordinary scripts can query it and TMR already has a local HTTP reader. A user-scoped,
+local Windows named pipe can carry the same two responses without reserving a TCP port. Both consume the existing refresh cache.
+The smallest file-based improvement would be a discoverable readings-only export alongside the one-time full snapshot. It keeps
+atomic file replacement and still writes each refresh to disk. At one poll every two seconds, a latest-value response fits TMR's
+recorder even if ZenTimings refreshes faster. [Windows named pipes](https://learn.microsoft.com/en-us/dotnet/standard/io/pipe-operations)
+
+### Follow-ups from the original list
+
+- **Unattended timings and discovery.** Ask about a supported one-shot capture that writes a shareable JSON snapshot and exits.
+  This serves users who want timings once and then close ZenTimings. ZenTimings would own its usual elevation and driver lifecycle.
+  A documented way to discover the user-selected file or endpoint would help portable installations. Ivan has already pointed
+  library consumers to ZenStates-Core for memory configuration. A separate experimental one-shot CLI fork currently targets a
+  specific 9950X3D and motherboard. [Ivan's library answer](https://github.com/irusanov/ZenTimings/issues/44#issuecomment-3910632736) ·
+  [One-shot fork and supported platform](https://github.com/POEG1726/ZenTimings-Mod#what-the-mod-adds)
+- **Sensor coverage.** The existing export already gives us per-DIMM temperatures, per-DIMM VDD/VDDQ/VPP where supported and power-table
+  voltages. Ask if CPU Tctl/Tdie could appear in the exported readings when available. PR 109 proposes CPU/IOD temperatures in the UI
+  and is open as of this review. [CPU temperature PR](https://github.com/irusanov/ZenTimings/pull/109) ·
+  [DIMM telemetry](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L821-L879)
+- **Snapshot interpretation and comparison.** Keep the request for decoded DDR4 controller termination and drive-strength values
+  (ohms or RZQ) alongside the raw codes. A view that opens and compares two saved JSON snapshots is still of interest. The beta
+  already opens debug reports and TMR Compare already reports per-channel timing differences between runs.
+  [Controller export](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L681-L690) ·
+  [Debug report viewer](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/MainWindow.xaml.cs#L2627-L2640)
+- **Intel and credit.** Ask separately whether Intel timings fit the project or a sibling if hardware and maintainers become
+  available. TMR identifies ZenTimings as the source and can follow Ivan's preferred attribution. Keep the first conversation
+  focused on the read-only feed.
 
 ## Intel
 
