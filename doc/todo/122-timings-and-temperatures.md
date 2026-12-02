@@ -144,6 +144,26 @@ The long-recording percentile and chart work above
 awaits representative recordings. The first owner hardware check is a paired run on the 5700X and 8600G to verify slot
 identities, rails, sampling cadence under load and timing differences across a controlled BIOS change.
 
+### Recording size check, 2026-12-02
+
+The original 144-temperature estimate assumed that the header declared the sensor order. An array of 144 decimal values at
+one decimal place took 721 bytes, or 29.7 MiB/day at two-second intervals. Progress and resource fields brought that estimate
+to about 50 MiB/day. In v2 the writer batches a source's readings, up to 64 per line, but repeats the full sensor ID beside
+every value. The header describes the record types. A separate definition introduces each sensor when it appears.
+
+| Recurring uncompressed records | 8 hours (MiB) | 24 hours (MiB) |
+|---|---:|---:|
+| v2 progress and system resources alone | 6.8 | 20.5 |
+| v2 progress, 10 captured 8600G ZenTimings readings and 6 illustrative LibreHardwareMonitor readings | 21.2 | 63.6 |
+| v2 progress and 144 illustrative temperatures from one source | 90.2 | 270.8 |
+| Same 144 temperatures, modeled with declared column positions and a timed array per poll | 17.3 | 52.2 |
+
+These are byte counts from encoding representative rows every two seconds, without running TMR under load. The model kept
+the v2 progress fields, a 32-character run ID and the `Mem-SimpleV2-512_A` test name. The 144-temperature case uses 16 DIMM
+IDs and 128 per-core IDs to check scaling. Current CPU filters select package, die and CCD sensors. Totals exclude headers,
+definitions, the one-time timings snapshot and failures. Declaring sensor columns once would preserve each feed's timestamps
+and allow `null` for a missing value. A newly discovered sensor would need a column definition before its first reading.
+
 ## For ZenTimings: to discuss with its maintainer (the owner, on its Discord)
 
 Facts behind them (its code, 2026-11-06): it runs as administrator (`requireAdministrator`), its autostart a logon task at the highest
