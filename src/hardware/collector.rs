@@ -176,7 +176,7 @@ impl Feed {
             self.coverage.observe(&mut cache.sensors, &poll);
         }
         if !fresh || !repeated {
-            cache.update(&poll);
+            cache.update(poll.source, &poll.readings);
         }
     }
 }

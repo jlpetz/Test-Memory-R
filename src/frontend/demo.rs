@@ -68,6 +68,8 @@ pub struct Frame {
 
 impl Replay {
     pub fn opening() -> Vec<Event> {
+        let mut progress = ProgressTracker::new();
+        *progress.hardware.get_mut().expect("new demo tracker") = crate::hardware::Cache::demo();
         let mut events = vec![
             Setup::CpuCount { percent: 17, available: 6, threads: 1 }.into(),
             Setup::SystemInfo {
@@ -131,7 +133,7 @@ impl Replay {
                     notes: vec![],
                 })),
                 Run::SuiteStarted {
-                    progress: Arc::new(ProgressTracker::new()),
+                    progress: Arc::new(progress),
                     seed: 123,
                     transfer_bits: Some(32),
                     transfer_source: "demo".into(),

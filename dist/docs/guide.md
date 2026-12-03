@@ -168,8 +168,10 @@ The Memory report's 4 KB column says which kind a run took.
   The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
-- **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The three
-  steps replay quietly in 30 seconds by default. The speed menu offers 15, 30 or 60 seconds.
+- **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. Hover over
+  the hardware line in the header to see a fixed example of memory timings, CPU and DIMM temperatures
+  and DIMM voltage from the two companion feeds. The three steps replay quietly in 30 seconds by default.
+  The speed menu offers 15, 30 or 60 seconds.
   Turn on **Demo notifications** beside the CPU and free-memory gauges to replay the same demo with
   a Windows sound and a visible notice at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
   Volume mixer, including Remote Audio in a redirected desktop session. All six sample errors still appear

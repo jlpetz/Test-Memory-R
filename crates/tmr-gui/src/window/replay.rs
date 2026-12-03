@@ -186,6 +186,11 @@ mod tests {
         for event in Replay::opening() {
             demo_event(&mut model, event);
         }
+        assert_eq!(model.progress().unwrap().hardware_lines(), [
+            "ZenTimings 6000 MT/s · DCT 0 30-38-38-96",
+            "LibreHardwareMonitor · CPU #0 Core (Tctl/Tdie) 62.0 °C",
+            "ZenTimings · A2 SPD hub 43.5 °C · A2 VDD 1.350 V",
+        ]);
         let mut preview = Preview::default();
         let mut notices = Vec::new();
         for _ in 0..79 {

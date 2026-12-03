@@ -133,6 +133,20 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    /// A fixed example for the window's in-memory replay, decoded and formatted like a live observation.
+    pub(crate) fn demo() -> Self {
+        let snapshot = serde_json::json!({
+            "config": {"timings": {"per_dct": [{"dct": 0, "timings": {"Frequency": 6000, "CL": 30, "RCDRD": 38, "RP": 38, "RAS": 96}}]}},
+            "readings": {"dimm": [{"module_index": 0, "slot": "A2", "spd_hub_temp_c": 43.5, "vdd_mv": 1350}]}
+        });
+        let libre =
+            br#"{"Children":[{"SensorId":"/amdcpu/0/temperature/0","Text":"Core (Tctl/Tdie)","Type":"Temperature","RawValue":62}]}"#;
+        let mut cache = Self { timings: zen::timing_line(&snapshot).expect("demo channel timings"), ..Self::default() };
+        cache.update(ZEN, &zen::readings(&snapshot));
+        cache.update(LIBRE, &libre::parse(libre).expect("demo CPU reading"));
+        cache
+    }
+
     pub(crate) fn save(&self, result: &mut TestRunResult) {
         if result.zen_timings.is_none() {
             result.zen_timings.clone_from(&self.document);
@@ -144,21 +158,20 @@ impl Cache {
         std::iter::once(&self.timings).chain(self.sources.values()).filter(|s| !s.is_empty()).cloned().collect()
     }
 
-    fn update(&mut self, poll: &Poll) {
+    fn update(&mut self, source: &'static str, readings: &[Reading]) {
         // Keep unavailable sources silent until a user has actually seen readings from them.
-        let parts: Vec<_> = poll
-            .readings
+        let parts: Vec<_> = readings
             .iter()
             .filter_map(|r| {
                 let v = r.value?;
                 Some(if r.unit == "V" { format!("{} {v:.3} V", r.label) } else { format!("{} {v:.1} °C", r.label) })
             })
             .collect();
-        if parts.is_empty() && !self.sources.contains_key(poll.source) {
+        if parts.is_empty() && !self.sources.contains_key(source) {
             return;
         }
         let text = if parts.is_empty() { "unavailable".into() } else { parts.join(" · ") };
-        self.sources.insert(poll.source, format!("{} · {text}", poll.source));
+        self.sources.insert(source, format!("{source} · {text}"));
     }
 }
 
