@@ -200,10 +200,10 @@ impl Window {
             HistoryStatus::Finished | HistoryStatus::Off => ("○", palette.text_secondary),
         };
         StackPanel::new().orientation(Orientation::Horizontal).vertical_alignment(VerticalAlignment::Center).spacing(6.).children((
+            dot("REC", P::LiveHistory, glyph, color, if demo || idle { scope.clone() } else { self.tr(history).into() }),
             feed("ZT-T", P::ZenTimingsStart, view.timings, false),
             feed("ZT-S", P::ZenSensors, view.zen.status(now), true),
             feed("LHM", P::LibreSensors, view.libre.status(now), true),
-            dot("REC", P::LiveHistory, glyph, color, if demo || idle { scope.clone() } else { self.tr(history).into() }),
         ))
     }
 }
