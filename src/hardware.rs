@@ -1,15 +1,18 @@
 //! Read-only companion inputs. The collector publishes the same observations to progress, results and the flight recorder.
 mod collector;
+mod integrations;
 mod libre;
+mod temperatures;
 #[cfg(test)]
 mod tests;
 pub(crate) mod zen;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use chrono::Utc;
 pub(crate) use collector::{Column, Frame, Monitor};
+pub use integrations::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LiveFeed};
 use serde::{Deserialize, Serialize};
 
 use crate::results::TestRunResult;
@@ -29,12 +32,20 @@ pub(crate) struct Reading {
     pub label: String,
     pub unit: &'static str,
     pub value: Option<f64>,
+    temperature: Option<temperatures::Temperature>,
 }
 
 impl Reading {
     fn new(id: String, label: String, unit: &'static str, value: Option<f64>) -> Self {
-        Self { id, label, unit, value: value.filter(|v| v.is_finite()) }
+        Self { id, label, unit, value: value.filter(|v| v.is_finite()), temperature: None }
     }
+}
+
+// A repeated ID in one response cannot be attributed to either device. A registered column will remain null.
+fn remove_ambiguous(readings: &mut Vec<Reading>) {
+    readings.sort_by(|a, b| a.id.cmp(&b.id));
+    let duplicates: BTreeSet<_> = readings.windows(2).filter(|pair| pair[0].id == pair[1].id).map(|pair| pair[0].id.clone()).collect();
+    readings.retain(|r| !duplicates.contains(&r.id));
 }
 
 struct FeedData {
@@ -127,8 +138,8 @@ impl Coverage {
 #[derive(Default)]
 pub(crate) struct Cache {
     pub(crate) document: Option<serde_json::Value>,
+    pub(crate) view: HardwareView,
     sensors: Sensors,
-    timings: String,
     sources: BTreeMap<&'static str, String>,
 }
 
@@ -140,10 +151,16 @@ impl Cache {
             "readings": {"dimm": [{"module_index": 0, "slot": "A2", "spd_hub_temp_c": 43.5, "vdd_mv": 1350}]}
         });
         let libre =
-            br#"{"Children":[{"SensorId":"/amdcpu/0/temperature/0","Text":"Core (Tctl/Tdie)","Type":"Temperature","RawValue":62}]}"#;
-        let mut cache = Self { timings: zen::timing_line(&snapshot).expect("demo channel timings"), ..Self::default() };
-        cache.update(ZEN, &zen::readings(&snapshot));
-        cache.update(LIBRE, &libre::parse(libre).expect("demo CPU reading"));
+            br#"{"Children":[{"SensorId":"/amdcpu/0/temperature/2","Text":"Core (Tctl/Tdie)","Type":"Temperature","RawValue":62}]}"#;
+        let mut cache = Self::default();
+        cache.view.timing_line = zen::timing_line(&snapshot).expect("demo channel timings");
+        cache.view.timings = FeedStatus::Captured;
+        let zen = zen::readings(&snapshot);
+        let libre = libre::parse(libre).expect("demo CPU readings");
+        cache.view.zen = LiveFeed::demo(Companion::Zen, &zen);
+        cache.view.libre = LiveFeed::demo(Companion::Libre, &libre);
+        cache.update(ZEN, &zen);
+        cache.update(LIBRE, &libre);
         cache
     }
 
@@ -155,7 +172,7 @@ impl Cache {
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {
-        std::iter::once(&self.timings).chain(self.sources.values()).filter(|s| !s.is_empty()).cloned().collect()
+        std::iter::once(&self.view.timing_line).chain(self.sources.values()).filter(|s| !s.is_empty()).cloned().collect()
     }
 
     fn update(&mut self, source: &'static str, readings: &[Reading]) {
@@ -177,20 +194,28 @@ impl Cache {
 
 struct ZenFile {
     paths: Vec<PathBuf>,
+    timings: bool,
+    sensors: bool,
+    report: bool,
     explicit: bool,
 }
 
 impl ZenFile {
-    fn new() -> Self {
-        let (paths, explicit) = zen::paths();
-        Self { paths, explicit }
+    fn new(settings: &Integrations, report: bool) -> Self {
+        Self {
+            paths: zen::paths(settings.zen_file.as_deref()),
+            timings: settings.zen_timings,
+            sensors: settings.zen_sensors,
+            explicit: settings.zen_file.is_some(),
+            report,
+        }
     }
 
     fn poll(&mut self, startup: bool) -> Option<FeedData> {
         let mut reason = "file unavailable";
         let mut stale = None;
         for (index, path) in self.paths.iter().enumerate() {
-            let doc = match zen::read(path) {
+            let mut doc = match zen::read(path) {
                 Ok(doc) => doc,
                 Err(e) => {
                     reason = e;
@@ -203,7 +228,7 @@ impl ZenFile {
                     reason = e;
                     if stale.is_none() && doc["schema"] == "zentimings.snapshot" && doc["schema_version"] == "1.0" {
                         stale = Some((index, FeedData {
-                            readings: if startup { zen::readings(&doc) } else { Vec::new() },
+                            readings: if startup && self.sensors { zen::readings(&doc) } else { Vec::new() },
                             sampled_at_unix_ms: zen::refresh_time(&doc).map(|t| t.timestamp_millis()),
                             fresh: false,
                             timings: None,
@@ -216,16 +241,27 @@ impl ZenFile {
                 let selected = self.paths.swap_remove(index);
                 self.paths = vec![selected];
             }
-            let readings = zen::readings(&doc);
-            let timings = if startup {
+            let readings = if self.sensors { zen::readings(&doc) } else { Vec::new() };
+            let timings = if startup && self.timings {
                 match zen::timing_line(&doc) {
-                    Ok(text) if zen::shareable(&doc) => Some((text, doc)),
+                    Ok(text) if zen::shareable(&doc) => {
+                        if !self.sensors
+                            && let Some(fields) = doc.get_mut("readings").and_then(serde_json::Value::as_object_mut)
+                        {
+                            fields.retain(|key, _| matches!(key.as_str(), "sampled_at" | "stale"));
+                        }
+                        Some((text, doc))
+                    }
                     Ok(_) => {
-                        log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: use Live Snapshot with serial numbers and raw dumps omitted");
+                        if self.report {
+                            log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: use Live Snapshot with serial numbers and raw dumps omitted");
+                        }
                         None
                     }
                     Err(e) => {
-                        log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: {e}");
+                        if self.report {
+                            log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: {e}");
+                        }
                         None
                     }
                 }
@@ -234,7 +270,7 @@ impl ZenFile {
             };
             return Some(FeedData { readings, sampled_at_unix_ms: Some(sampled), fresh: true, timings });
         }
-        if startup && self.explicit {
+        if startup && self.report && self.explicit {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
         stale.map(|(index, data)| {

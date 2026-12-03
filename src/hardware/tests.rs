@@ -112,7 +112,7 @@ fn libre_filters_actual_readings_by_identity_and_normalizes_units() {
 fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_timings() {
     let dir = crate::results::TempDir::new("zen-poll");
     let path = PathBuf::from(dir.file("live.json"));
-    let mut file = ZenFile { paths: vec![path.clone()], explicit: false };
+    let mut file = ZenFile::new(&Integrations { zen_file: Some(path.clone()), ..Default::default() }, false);
     let mut doc = am4();
     let now = Utc::now();
     let write = |doc: &Value| {
@@ -139,4 +139,115 @@ fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_
     assert!(!stale.fresh && stale.timings.is_none());
     assert_eq!(stale.readings[0].id, "dimm/0/dimm_temp_c");
     assert_eq!(stale.sampled_at_unix_ms, next.sampled_at_unix_ms);
+}
+
+#[test]
+fn startup_timings_and_live_zen_readings_can_be_selected_independently() {
+    use std::time::Instant;
+
+    let dir = crate::results::TempDir::new("zen-integrations");
+    let path = PathBuf::from(dir.file("snapshot.json"));
+    let mut doc = am4();
+    doc["readings"]["sampled_at"] = json!(Utc::now().to_rfc3339());
+    doc["readings"]["dimm"] = json!([
+        {"module_index":0,"slot":"A2","spd_hub_temp_c":42,"dimm_temp_c":41,"pmic_temp_c":60,"vdd_mv":1350},
+        {"module_index":1,"slot":"B2","dimm_temp_c":null,"spd_hub_temp_c":43}
+    ]);
+    std::fs::write(&path, doc.to_string()).unwrap();
+    let mut settings = Integrations { zen_file: Some(path.clone()), zen_sensors: false, ..Default::default() };
+    let probe = |settings: &Integrations| Companion::Zen.preview(settings, HardwareView::waiting(settings));
+    let startup = ZenFile::new(&settings, false).poll(true).unwrap();
+    assert!(startup.readings.is_empty());
+    let kept = startup.timings.unwrap().1;
+    assert!(kept["readings"].get("dimm").is_none());
+    assert!(kept["readings"].get("sampled_at").is_some());
+    assert_eq!(kept["config"], doc["config"]);
+    let preview = probe(&settings);
+    assert_eq!((preview.timings, preview.zen.status(Instant::now())), (FeedStatus::Ready, FeedStatus::Off));
+    assert!(preview.timing_line.contains("14-14-14-28"));
+    settings.zen_timings = false;
+    settings.zen_sensors = true;
+    let sensors = ZenFile::new(&settings, false).poll(true).unwrap();
+    assert!(sensors.timings.is_none());
+    let preview = probe(&settings);
+    let now = Instant::now();
+    assert_eq!((preview.timings, preview.zen.status(now)), (FeedStatus::Off, FeedStatus::Receiving));
+    assert_eq!(preview.zen.temperatures(now), ["ZT DIMM A2 41.0 °C", "ZT DIMM B2 43.0 °C"]);
+    assert_eq!(preview.history, HistoryStatus::Off);
+    doc["readings"]["stale"] = json!(true);
+    std::fs::write(&path, doc.to_string()).unwrap();
+    assert_eq!(probe(&settings).zen.status(Instant::now()), FeedStatus::Delayed);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(probe(&settings).zen.status(Instant::now()), FeedStatus::Unavailable);
+    settings.auto_detect = false;
+    assert!(!Companion::Zen.enabled(&settings) && !Companion::Libre.enabled(&settings));
+    assert_eq!(probe(&settings).zen.status(Instant::now()), FeedStatus::Off);
+}
+
+#[test]
+fn a_live_zen_feed_expires_after_three_observed_intervals_or_the_snapshot_age_limit() {
+    use std::time::{Duration, Instant};
+
+    let mut view = HardwareView::waiting(&Integrations::default());
+    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":41}]}}));
+    let older = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":38}]}}));
+    let feed = &mut view.zen;
+    feed.receive(Companion::Zen, &readings, Some(1000), 1000);
+    let now = Instant::now();
+    assert_eq!(feed.status(now + Duration::from_secs(25)), FeedStatus::Receiving, "the first export interval is unknown");
+    feed.receive(Companion::Zen, &readings, Some(6000), 6000);
+    let now = Instant::now();
+    feed.receive(Companion::Zen, &older, Some(5000), 7000); // An older snapshot replaced the file.
+    feed.receive(Companion::Zen, &older, Some(6000), 16000); // A repeated clock cannot change the reading or its deadline.
+    assert_eq!(feed.temperatures(now + Duration::from_secs(14)), ["ZT DIMM A2 41.0 °C"]);
+    assert!(feed.temperatures(now + Duration::from_secs(15)).is_empty(), "three five-second refreshes elapsed");
+    feed.missing(FeedStatus::Unavailable);
+    feed.receive(Companion::Zen, &readings, Some(6000), 16000);
+    assert_eq!(feed.status(now), FeedStatus::Unavailable, "recovery needs a new snapshot");
+    feed.receive(Companion::Zen, &readings, Some(26000), 26000);
+    let now = Instant::now();
+    assert_eq!(feed.status(now + Duration::from_secs(21)), FeedStatus::Receiving, "a twenty-second export stays healthy");
+    assert_eq!(feed.status(now + Duration::from_secs(30)), FeedStatus::Delayed);
+}
+
+#[test]
+fn cpu_display_prefers_reported_core_metrics_and_uses_only_current_core_temperatures_as_a_fallback() {
+    let summary = |labels: &[(u32, &str, Option<f64>)]| {
+        let nodes: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, (device, name, v))| {
+                json!({
+                    "SensorId": format!("/intelcpu/{device}/temperature/{i}"), "Text": name, "Type": "Temperature", "RawValue": v
+                })
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&json!({"Children":nodes})).unwrap();
+        temperatures::summary(Companion::Libre, &libre::parse(&bytes).unwrap())
+    };
+    assert_eq!(
+        summary(&[
+            (0, "Core Average", Some(51.0)),
+            (0, "Core Max", Some(62.0)),
+            (0, "CPU Core #1", Some(59.0)),
+            (0, "CPU Package", Some(65.0)),
+            (0, "Distance to TjMax", Some(33.0)),
+        ]),
+        ["CPU core avg 51.0 °C", "CPU hotspot 62.0 °C"]
+    );
+    assert_eq!(
+        summary(&[
+            (0, "P-Core #1", Some(48.0)),
+            (0, "E-Core #2", Some(52.0)),
+            (0, "CPU Core #3", None),
+            (0, "P-Core #1 Distance to TjMax", Some(90.0)),
+            (1, "CPU Package", Some(61.0)),
+        ]),
+        ["CPU #0 core avg 50.0 °C", "CPU #0 hotspot 52.0 °C", "CPU #1 package 61.0 °C"]
+    );
+    assert_eq!(
+        summary(&[(0, "CCDs Average (Tdie)", Some(57.0)), (0, "CCDs Max (Tdie)", Some(64.0)), (0, "Core (Tctl/Tdie)", Some(69.0))]),
+        ["CPU CCD avg 57.0 °C", "CPU CCD max 64.0 °C"]
+    );
+    assert_eq!(summary(&[(0, "CCD1 (Tdie)", Some(56.0))]), ["CPU CCD1 56.0 °C"]);
 }

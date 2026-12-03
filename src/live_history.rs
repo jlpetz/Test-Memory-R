@@ -12,10 +12,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
-use crate::hardware::{Column, Frame, Monitor};
+use crate::hardware::{Column, Frame, HistoryStatus, Monitor};
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
-const PERIOD: Duration = Duration::from_secs(2);
 const FORMAT: &str = "tmr.live";
 const VERSION: u32 = 3;
 const READ_BLOCK: usize = 8192;
@@ -45,7 +44,7 @@ impl Retention {
 }
 
 pub fn saved_preferences() -> (bool, Retention) {
-    let saved = crate::home::existing_window_settings();
+    let saved = crate::home::run_window_settings();
     let enabled = saved.as_ref().and_then(|v| v.get("live_history")?.as_bool()).unwrap_or(true);
     let keep = saved.as_ref().and_then(|v| Retention::parse(v.get("live_keep")?.as_str()?)).unwrap_or_default();
     (enabled, keep)
@@ -80,13 +79,13 @@ struct Header {
 }
 
 impl Header {
-    fn new(id: &str, stem: String, gui: bool, history_only: bool) -> Self {
+    fn new(id: &str, stem: String, gui: bool, history_only: bool, period: Duration) -> Self {
         Self {
             kind: "header",
             format: FORMAT.into(),
             version: VERSION,
             run_id: id.into(),
-            sample_period_ms: PERIOD.as_millis() as u64,
+            sample_period_ms: period.as_millis() as u64,
             run_stem: stem,
             source: if gui { "gui" } else { "cli" }.into(),
             history_only,
@@ -317,7 +316,7 @@ fn collect(
     let mut seq = 0;
     let mut stopping = false;
     loop {
-        let next = Instant::now() + PERIOD;
+        let next = Instant::now() + hardware.settings.period();
         let mut frame = hardware.sample(progress);
         if let Some(tx) = &samples
             && let Some(snapshot) = progress.snapshot()
@@ -380,16 +379,21 @@ impl Recorder {
         hardware: &Monitor,
     ) -> Option<(mpsc::SyncSender<Event>, thread::JoinHandle<()>)> {
         let standalone = record == crate::results::Record::Off;
-        if (standalone && enabled != Some(true)) || (!standalone && !crate::logfile::is_open()) || enabled == Some(false) {
+        if (standalone && enabled != Some(true)) || enabled == Some(false) {
             return None;
         }
         let (saved_on, saved_keep) = saved_preferences();
         if !enabled.unwrap_or(saved_on) {
             return None;
         }
+        if !standalone && !crate::logfile::is_open() {
+            progress.set_history_status(HistoryStatus::Failed);
+            log::warn!("Could not start live history because the run log is unavailable");
+            return None;
+        }
         let keep = keep.unwrap_or(saved_keep);
         let id = crate::run_context::run_id();
-        let mut header = Header::new(&id, crate::run_context::run_file_stem(), gui, standalone);
+        let mut header = Header::new(&id, crate::run_context::run_file_stem(), gui, standalone, hardware.settings.period());
         header.sources = hardware.sources();
         header.discovery = hardware.discovery();
         header.sensors.clone_from(&hardware.columns);
@@ -401,21 +405,24 @@ impl Recorder {
         };
         let (samples, received) = mpsc::sync_channel(256);
         let early = progress.timeline.connect(Some(samples.clone()));
-        let timeline = Arc::clone(&progress.timeline);
+        let tracker = Arc::clone(progress);
+        progress.set_history_status(HistoryStatus::Opening);
         let write = move || -> io::Result<()> {
             if standalone {
                 crate::logfile::create_dir()?;
             }
             let mut recording = Recording::create(&log, &header, keep)?;
+            tracker.set_history_status(HistoryStatus::Writing);
             for failure in early {
                 recording.detail(&id, "failed_check", failure)?;
             }
             let mut synced_close = false;
+            let mut ended = false;
             for event in received {
                 match event {
                     Event::Progress(sample, frame) => {
                         if sample.ended {
-                            for summary in timeline.summaries() {
+                            for summary in tracker.timeline.summaries() {
                                 recording.detail(&id, "failed_check_summary", summary)?;
                             }
                         }
@@ -424,20 +431,25 @@ impl Recorder {
                             recording.file.sync_all()?;
                             synced_close = true;
                         }
+                        ended |= sample.ended;
                     }
                     Event::Failure(mark) => recording.detail(&id, "failed_check", mark)?,
                     Event::SamplerStopped => break,
                 }
             }
-            Ok(())
+            if ended { Ok(()) } else { Err(io::Error::other("collector stopped before the final sample")) }
         };
-        match thread::Builder::new().name("tmr-live-history".into()).spawn(move || {
-            if let Err(e) = write() {
+        let tracker = Arc::clone(progress);
+        match thread::Builder::new().name("tmr-live-history".into()).spawn(move || match write() {
+            Ok(()) => tracker.set_history_status(HistoryStatus::Finished),
+            Err(e) => {
+                tracker.set_history_status(HistoryStatus::Failed);
                 log::warn!("Live history stopped: {e}");
             }
         }) {
             Ok(writer) => Some((samples, writer)),
             Err(e) => {
+                progress.set_history_status(HistoryStatus::Failed);
                 log::warn!("Could not start live history: {e}");
                 None
             }
@@ -572,7 +584,7 @@ mod tests {
     #[test]
     fn header_describes_each_sample_field_and_resource_unit() {
         use std::collections::BTreeSet;
-        let header = Header::new("run", "test".into(), false, false);
+        let header = Header::new("run", "test".into(), false, false, Duration::from_secs(2));
         let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
         let sample = serde_json::to_value(sample.row(&Frame::default())).unwrap();
@@ -610,7 +622,7 @@ mod tests {
         let dir = TempDir::new("history-sensors");
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let doc = json!({"test":"⚙\n\"".repeat(24000)});
-        let mut header = Header::new("r", "test".into(), false, false);
+        let mut header = Header::new("r", "test".into(), false, false, Duration::from_secs(2));
         header.sources = vec!["ZenTimings", "LibreHardwareMonitor"];
         header.sensors = (0..144)
             .map(|i| Column {
@@ -658,7 +670,10 @@ mod tests {
             let old = latest(&log, "old").unwrap();
             assert_eq!(old.seq, 9);
             assert!(!old.window_closed);
-            drop(Recording::create(&log, &Header::new("new", "test".into(), true, false), Retention::Latest).unwrap());
+            drop(
+                Recording::create(&log, &Header::new("new", "test".into(), true, false, Duration::from_secs(2)), Retention::Latest)
+                    .unwrap(),
+            );
             assert_eq!(read_header(&File::open(&path).unwrap()).unwrap().version, VERSION);
         }
     }
@@ -671,7 +686,7 @@ mod tests {
         let shared = log.with_file_name(LATEST_FILE);
         let snapshot = tracker("Read").snapshot().unwrap();
         let start = |base: &Path, id, keep| {
-            let header = Header::new(id, base.file_stem().unwrap().to_str().unwrap().into(), false, false);
+            let header = Header::new(id, base.file_stem().unwrap().to_str().unwrap().into(), false, false, Duration::from_secs(2));
             let mut out = Recording::create(base, &header, keep).unwrap();
             out.write(&Sample::capture(id, 1, &snapshot, None).row(&Frame::default())).unwrap();
             out
@@ -697,7 +712,7 @@ mod tests {
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let slot = log.with_file_name(LATEST_FILE);
         let dated = log.with_extension("live.jsonl");
-        let header = Header::new("run", "test".into(), true, false);
+        let header = Header::new("run", "test".into(), true, false, Duration::from_secs(2));
         let mut sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), None);
         std::fs::write(&slot, "another application's data\n").unwrap();
         let mut out = Recording::create(&log, &header, Retention::Latest).unwrap();
@@ -718,7 +733,7 @@ mod tests {
         let dir = TempDir::new("history-append");
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let path = log.with_extension("live.jsonl");
-        let header = Header::new("run", "test".into(), false, false);
+        let header = Header::new("run", "test".into(), false, false, Duration::from_secs(2));
         let mut out = Recording::create(&log, &header, Retention::Paired).unwrap();
         assert!(Recording::create(&log, &header, Retention::Paired).is_err());
         let mut sample = Sample::capture("run", 1, &tracker("read test").snapshot().unwrap(), None);

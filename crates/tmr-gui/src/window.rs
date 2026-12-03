@@ -7,6 +7,7 @@ mod about;
 mod configuration;
 mod cpus;
 mod heatmap;
+mod integrations;
 mod notifications;
 pub(crate) use notifications::PendingMaster;
 mod replay;
@@ -140,6 +141,8 @@ pub(crate) enum Message {
     /// The Settings dialog (TODO 105): closed; its switches and the theme, each saved to window.json as it changes
     SettingsClosed,
     SettingsPage(Option<String>),
+    Integration(integrations::Edit),
+    IntegrationPreview(tmr::frontend::Companion, u64, Box<tmr::frontend::HardwareView>),
     Notification(notifications::Edit),
     StartOnOpen(bool),
     AllowAdmin(bool),
@@ -203,6 +206,8 @@ pub(crate) struct Window {
     about_copy_feedback: Option<P>,
     /// The Settings dialog is open
     settings_open: bool,
+    settings_page: P,
+    integration_preview: integrations::Preview,
     notifications: notifications::Page,
     launch_allows_admin: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
@@ -324,6 +329,7 @@ impl Window {
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>) {
         self.start_after_recovery_check = false;
+        self.integration_preview.preparing_next_run = false;
         self.config_open = false;
         // A run as a new process's first (TODO 109): the last run's settings, stamp and stop cleared, then a log file of its own
         tmr::session::reset_run();
@@ -587,7 +593,7 @@ impl Window {
                     }
                 }
                 self.settings_open = true;
-                if self.notifications.active && self.demo.is_none() {
+                if self.settings_page == P::RunNotifications && self.demo.is_none() {
                     self.notifications.reload();
                 }
                 None
@@ -684,6 +690,8 @@ impl Component for Window {
             about: false,
             about_copy_feedback: None,
             settings_open: false,
+            settings_page: P::GeneralSettings,
+            integration_preview: integrations::Preview::new(&settings.integrations),
             notifications: notifications::Page::load(pending_master.clone()),
             launch_allows_admin,
             admin_answer: None,
@@ -817,6 +825,7 @@ impl Component for Window {
             Message::ToggleConfig | Message::Preset(..) | Message::MemoryPercent(_) | Message::CpuSlider(..) => {}
             Message::LoadSample(sampler, sample) => {
                 self.load = sample;
+                self.check_integrations(context);
                 resources::sample(sampler, Duration::from_secs(3), context);
             }
             Message::WordBits(open) => self.word_bits_open = open,
@@ -1002,16 +1011,16 @@ impl Component for Window {
                 }
             }
             Message::SettingsPage(Some(label)) if self.settings_open => {
-                if label == self.tr(P::RunNotifications) && !self.notifications.active {
-                    self.notifications.active = true;
-                    if self.demo.is_none() {
+                if let Some(page) = [P::GeneralSettings, P::RunNotifications, P::Integrations].into_iter().find(|p| self.tr(*p) == label) {
+                    if page == P::RunNotifications && self.settings_page != page && self.demo.is_none() {
                         self.notifications.reload();
                     }
-                } else if label == self.tr(P::GeneralSettings) {
-                    self.notifications.active = false;
+                    self.settings_page = page;
                 }
             }
             Message::SettingsPage(_) => {}
+            Message::Integration(edit) => self.edit_integration(edit, context),
+            Message::IntegrationPreview(source, generation, view) => self.integration_preview.complete(source, generation, *view),
             Message::Notification(edit) => self.edit_notification(edit, context),
             Message::AdminAnswer(result) => {
                 if let Some(reply) = self.admin_answer.take() {
@@ -1182,7 +1191,8 @@ impl Window {
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let info = self.model.info_line();
-        let readings = self.model.progress().map(|p| p.hardware_lines()).unwrap_or_default();
+        let hardware = self.integration_view();
+        let now = std::time::Instant::now();
         let top = Grid::new()
             .grid_row(0)
             .column_spacing(14.0)
@@ -1250,7 +1260,7 @@ impl Window {
         let mut rows = vec![
             (0u32, top),
             (1, Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts)),
-            (2, self.resource_meters(2, context)),
+            (2, self.resource_meters(2, context, &hardware, now)),
             (
                 3,
                 TextBlock::new()
@@ -1261,15 +1271,21 @@ impl Window {
                     .tooltip(info),
             ),
         ];
-        if !readings.is_empty() {
+        if hardware.zen.status(now) != tmr::frontend::FeedStatus::Off || hardware.libre.status(now) != tmr::frontend::FeedStatus::Off {
+            let readings = if self.model.status.ended() && !self.previewing_integrations() {
+                Vec::new()
+            } else {
+                hardware.libre.temperatures(now).iter().chain(hardware.zen.temperatures(now)).cloned().collect::<Vec<_>>()
+            };
+            let text = if readings.is_empty() { "CPU —  ·  DIMMs —".into() } else { readings.join(" · ") };
             rows.push((
                 4,
                 TextBlock::new()
-                    .text(readings.join(" · "))
+                    .text(&text)
                     .grid_row(4)
                     .foreground(brush(p.text_secondary))
                     .text_trimming(TextTrimming::CharacterEllipsis)
-                    .tooltip(readings.join("\n")),
+                    .tooltip(if readings.is_empty() { text } else { readings.join("\n") }),
             ));
         }
         let left = Grid::new()
@@ -1803,7 +1819,9 @@ impl Window {
         if !open {
             return dialog.content(TextBlock::new());
         }
-        let content = if self.notifications.active {
+        let content = if self.settings_page == P::Integrations {
+            self.integration_settings(context)
+        } else if self.settings_page == P::RunNotifications {
             let controls = if self.demo.is_some() {
                 TextBlock::new().text(self.tr(P::NotifyDemoScope)).text_wrapping(TextWrapping::Wrap).into()
             } else {
@@ -1813,12 +1831,7 @@ impl Window {
         } else {
             self.general_preferences(context)
         };
-        dialog.content(notifications::settings_pages(
-            self.language,
-            self.notifications.active,
-            context.callback(Message::SettingsPage),
-            content,
-        ))
+        dialog.content(notifications::settings_pages(self.language, self.settings_page, context.callback(Message::SettingsPage), content))
     }
 
     fn general_preferences(&self, context: &ViewContext<Self>) -> View {

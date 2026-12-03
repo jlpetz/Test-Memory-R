@@ -1,0 +1,257 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{FeedData, Reading, ZenFile, libre, temperatures};
+
+/// The `integrations` section of the same window settings file that supplies CLI live-history preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Integrations {
+    pub auto_detect: bool,
+    pub zen_timings: bool,
+    pub zen_sensors: bool,
+    pub libre_sensors: bool,
+    pub zen_file: Option<PathBuf>,
+    pub sample_seconds: u64,
+}
+
+impl Default for Integrations {
+    fn default() -> Self {
+        Self { auto_detect: true, zen_timings: true, zen_sensors: true, libre_sensors: true, zen_file: None, sample_seconds: 2 }
+    }
+}
+
+impl Integrations {
+    pub const INTERVALS: [u64; 4] = [1, 2, 5, 10];
+
+    pub fn parse(value: &Value, problems: &mut Vec<String>) -> Self {
+        let mut settings = Self::default();
+        let Some(fields) = value.as_object() else {
+            problems.push("integrations must be an object".into());
+            return settings;
+        };
+        for (key, setting) in [
+            ("auto_detect", &mut settings.auto_detect),
+            ("zen_timings", &mut settings.zen_timings),
+            ("zen_sensors", &mut settings.zen_sensors),
+            ("libre_sensors", &mut settings.libre_sensors),
+        ] {
+            if let Some(value) = fields.get(key) {
+                if let Some(on) = value.as_bool() {
+                    *setting = on;
+                } else {
+                    problems.push(format!("integrations.{key} must be true or false"));
+                }
+            }
+        }
+        if let Some(value) = fields.get("sample_seconds") {
+            if let Some(seconds) = value.as_u64().filter(|n| Self::INTERVALS.contains(n)) {
+                settings.sample_seconds = seconds;
+            } else {
+                problems.push("integrations.sample_seconds must be 1, 2, 5 or 10".into());
+            }
+        }
+        if let Some(value) = fields.get("zen_file").filter(|v| !v.is_null()) {
+            if let Some(path) = value.as_str().filter(|s| !s.is_empty()) {
+                settings.zen_file = Some(path.into());
+            } else {
+                problems.push("integrations.zen_file must be a snapshot path or null".into());
+            }
+        }
+        settings
+    }
+
+    pub fn saved() -> Self {
+        let mut problems = Vec::new();
+        let settings = crate::home::run_window_settings()
+            .and_then(|file| file.get("integrations").map(|v| Self::parse(v, &mut problems)))
+            .unwrap_or_default();
+        for problem in problems {
+            log::warn!("{problem}");
+        }
+        settings
+    }
+
+    pub fn period(&self) -> Duration {
+        Duration::from_secs(self.sample_seconds)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FeedStatus {
+    #[default]
+    Off,
+    Waiting,
+    Unavailable,
+    Ready,
+    Captured,
+    Receiving,
+    Delayed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HistoryStatus {
+    #[default]
+    Off,
+    Opening,
+    Writing,
+    Finished,
+    Failed,
+}
+
+/// A live feed holds its last usable observation through an ordinary gap between provider refreshes.
+#[derive(Debug, Clone, Default)]
+pub struct LiveFeed {
+    state: FeedStatus,
+    grace: Duration,
+    poll_period: Duration,
+    last_refresh: Option<i64>,
+    expires: Option<Instant>,
+    temperatures: Vec<String>,
+}
+
+impl LiveFeed {
+    pub(super) fn demo(source: Companion, readings: &[Reading]) -> Self {
+        Self { state: FeedStatus::Receiving, temperatures: temperatures::summary(source, readings), ..Self::default() }
+    }
+
+    pub fn status(&self, now: Instant) -> FeedStatus {
+        if self.expires.is_some_and(|expiry| now >= expiry) { FeedStatus::Delayed } else { self.state }
+    }
+
+    pub fn temperatures(&self, now: Instant) -> &[String] {
+        if self.status(now) == FeedStatus::Receiving { &self.temperatures } else { &[] }
+    }
+
+    pub(super) fn missing(&mut self, state: FeedStatus) {
+        if self.state != FeedStatus::Off {
+            self.state = state;
+            self.temperatures.clear();
+            self.expires = None;
+        }
+    }
+
+    pub(super) fn receive(&mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64) {
+        if self.state == FeedStatus::Off {
+            return;
+        }
+        let mut age_ms = 0;
+        if let Some(clock) = refresh {
+            // Zen publishes its observation clock, but omits its file interval. Learn it from successive new snapshots.
+            if let Some(last) = self.last_refresh {
+                if clock <= last {
+                    return;
+                }
+                let interval = Duration::from_millis(clock.saturating_sub(last) as u64).max(self.poll_period);
+                self.grace = (interval * 3).min(super::zen::MAX_AGE);
+            }
+            self.last_refresh = Some(clock);
+            age_ms = observed_ms.saturating_sub(clock).max(0) as u64;
+        }
+        if readings.iter().all(|r| r.value.is_none()) {
+            self.missing(FeedStatus::Unavailable);
+            return;
+        }
+        self.expires = Some(Instant::now() + self.grace.saturating_sub(Duration::from_millis(age_ms)));
+        self.state = FeedStatus::Receiving;
+        self.temperatures = temperatures::summary(source, readings);
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HardwareView {
+    pub timings: FeedStatus,
+    pub timing_line: String,
+    pub zen: LiveFeed,
+    pub libre: LiveFeed,
+    pub history: HistoryStatus,
+}
+
+impl HardwareView {
+    pub fn waiting(settings: &Integrations) -> Self {
+        let state = |on| if settings.auto_detect && on { FeedStatus::Waiting } else { FeedStatus::Off };
+        Self {
+            timings: state(settings.zen_timings),
+            timing_line: String::new(),
+            // The snapshot has a provider clock but does not declare how often ZenTimings replaces the file.
+            zen: LiveFeed {
+                state: state(settings.zen_sensors),
+                grace: super::zen::MAX_AGE,
+                poll_period: settings.period(),
+                ..Default::default()
+            },
+            libre: LiveFeed { state: state(settings.libre_sensors), grace: settings.period() * 3, ..Default::default() },
+            history: HistoryStatus::Off,
+        }
+    }
+
+    pub(super) fn live_mut(&mut self, source: Companion) -> &mut LiveFeed {
+        match source {
+            Companion::Zen => &mut self.zen,
+            Companion::Libre => &mut self.libre,
+        }
+    }
+
+    pub fn unavailable(&mut self, source: Companion) {
+        if source == Companion::Zen && self.timings != FeedStatus::Off && self.timings != FeedStatus::Captured {
+            self.timings = FeedStatus::Unavailable;
+        }
+        self.live_mut(source).missing(FeedStatus::Unavailable);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Companion {
+    Zen,
+    Libre,
+}
+
+impl Companion {
+    pub fn enabled(self, settings: &Integrations) -> bool {
+        settings.auto_detect
+            && match self {
+                Self::Zen => settings.zen_timings || settings.zen_sensors,
+                Self::Libre => settings.libre_sensors,
+            }
+    }
+
+    /// Refresh this companion in an idle window's preview, on a background thread. Reset the view to `waiting` when settings change.
+    pub fn preview(self, settings: &Integrations, mut view: HardwareView) -> HardwareView {
+        if !self.enabled(settings) {
+            return HardwareView::waiting(settings);
+        }
+        let start = Instant::now();
+        let data = match self {
+            Self::Zen => ZenFile::new(settings, false).poll(true),
+            Self::Libre => libre::feed(),
+        };
+        if start.elapsed() > super::collector::DEADLINE {
+            view.unavailable(self);
+            return view;
+        }
+        if self == Self::Zen && settings.zen_timings {
+            view.timings = if let Some((line, _)) = data.as_ref().and_then(|d| d.timings.as_ref()) {
+                view.timing_line.clone_from(line);
+                FeedStatus::Ready
+            } else {
+                FeedStatus::Unavailable
+            };
+        }
+        let live = view.live_mut(self);
+        // The idle window checks on its three-second resource refresh. Its preview can legitimately be older than a one-second run tick.
+        live.poll_period = live.poll_period.max(Duration::from_secs(3));
+        live.grace = live.grace.max(Duration::from_secs(9));
+        match data {
+            Some(FeedData { mut readings, sampled_at_unix_ms, fresh: true, .. }) => {
+                super::remove_ambiguous(&mut readings);
+                live.receive(self, &readings, sampled_at_unix_ms, Utc::now().timestamp_millis());
+            }
+            Some(_) => live.missing(FeedStatus::Delayed),
+            None => live.missing(FeedStatus::Unavailable),
+        }
+        view
+    }
+}

@@ -186,11 +186,13 @@ mod tests {
         for event in Replay::opening() {
             demo_event(&mut model, event);
         }
-        assert_eq!(model.progress().unwrap().hardware_lines(), [
-            "ZenTimings 6000 MT/s · DCT 0 30-38-38-96",
-            "LibreHardwareMonitor · CPU #0 Core (Tctl/Tdie) 62.0 °C",
-            "ZenTimings · A2 SPD hub 43.5 °C · A2 VDD 1.350 V",
-        ]);
+        let feeds = model.progress().unwrap().hardware_view();
+        let now = std::time::Instant::now() + Duration::from_secs(60);
+        assert_eq!(feeds.timings, tmr::frontend::FeedStatus::Captured);
+        assert_eq!(feeds.timing_line, "ZenTimings 6000 MT/s · DCT 0 30-38-38-96");
+        assert_eq!(feeds.libre.temperatures(now), ["CPU Tctl/Tdie 62.0 °C"]);
+        assert_eq!(feeds.zen.temperatures(now), ["ZT DIMM A2 43.5 °C"]);
+        assert_eq!(feeds.history, tmr::frontend::HistoryStatus::Off);
         let mut preview = Preview::default();
         let mut notices = Vec::new();
         for _ in 0..79 {

@@ -33,6 +33,7 @@ pub use crate::ErrorMode;
 pub use crate::calibration::{CalibrationResults, Recheck, RecheckProbe};
 pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
+pub use crate::hardware::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations};
 pub mod demo;
 pub mod preflight;
 pub fn plan_names() -> impl Iterator<Item = &'static str> {

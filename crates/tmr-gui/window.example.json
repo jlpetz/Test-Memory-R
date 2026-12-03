@@ -14,6 +14,14 @@
   "language": "system",
   "live_history": true,
   "live_keep": "latest",
+  "integrations": {
+    "auto_detect": true,
+    "zen_timings": true,
+    "zen_sensors": true,
+    "libre_sensors": true,
+    "zen_file": null,
+    "sample_seconds": 2
+  },
   "check_updates_on_open": true,
   "chart": true,
   "meters": "both",

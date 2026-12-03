@@ -4,12 +4,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{MAX_INPUT, Reading, label};
+use super::temperatures::{CpuTemperature, Temperature};
+use super::{FeedData, MAX_INPUT, Reading, label};
 
 const TIMEOUT: Duration = Duration::from_millis(200);
 const HEADERS: usize = 8192;
 
-pub(super) fn poll() -> Option<Vec<Reading>> {
+pub(super) fn feed() -> Option<FeedData> {
+    Some(FeedData { readings: poll()?, sampled_at_unix_ms: None, fresh: true, timings: None })
+}
+
+fn poll() -> Option<Vec<Reading>> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 8085));
     let deadline = Instant::now() + TIMEOUT;
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).ok()?;
@@ -106,9 +111,14 @@ fn sensor(node: &Value) -> Option<Reading> {
         return None;
     }
     let lower = name.to_ascii_lowercase();
+    let cpu_temp = CpuTemperature::named(&lower);
     let unit = match (kind, node["Type"].as_str()?) {
         ("temperature", "Temperature") if dimm && index == 0 => "°C",
-        ("temperature", "Temperature") if !dimm && ["package", "tctl", "tdie", "ccd"].iter().any(|word| lower.contains(word)) => "°C",
+        ("temperature", "Temperature")
+            if !dimm && (cpu_temp.is_some() || ["package", "tctl", "tdie", "ccd"].iter().any(|word| lower.contains(word))) =>
+        {
+            "°C"
+        }
         // Amd17Cpu assigns voltage indices 0 and 1 to core and SoC SVI telemetry. Higher indices can be
         // per-core VIDs. IntelCpu reports MSR-derived voltage requests. A display rename cannot turn one into a measured rail.
         ("voltage", "Voltage") if hw == "amdcpu" && index <= 1 && lower.contains("svi") && !lower.contains("vid") => "V",
@@ -126,7 +136,15 @@ fn sensor(node: &Value) -> Option<Reading> {
         };
         Some(number.trim().replace(',', ".").parse::<f64>().ok()? * scale)
     });
-    let device = if dimm { format!("DIMM #{device}") } else { format!("CPU #{device}") };
-    let display = if name.is_empty() || name == device { device } else { format!("{device} {name}") };
-    Some(Reading::new(id.to_owned(), display, unit, value))
+    let prefix = if dimm { format!("DIMM #{device}") } else { format!("CPU #{device}") };
+    let display = if name.is_empty() || name == prefix { prefix } else { format!("{prefix} {name}") };
+    let mut reading = Reading::new(id.to_owned(), display, unit, value);
+    if unit == "°C" {
+        reading.temperature = if dimm {
+            Some(Temperature::Dimm { index: device.into(), label: format!("#{device}"), spd_hub: false })
+        } else {
+            cpu_temp.map(|metric| Temperature::Cpu(device, metric))
+        };
+    }
+    Some(reading)
 }

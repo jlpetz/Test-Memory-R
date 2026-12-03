@@ -79,19 +79,20 @@ fn make_folder(path: &Path) -> Result<(), String> {
     path.parent().map_or(Ok(()), |folder| fs::create_dir_all(folder).map_err(|e| format!("Couldn't make {} ({e})", folder.display())))
 }
 
-/// Hold this name across a calibration's reload, merge and save, including the first legacy import. The sidecar survives a crash;
-/// its exclusive Windows handle does not. In an old install whose executable directory takes no new files, lock one byte far past
-/// the end of the existing config and disallow renaming it while the legacy in-place update runs.
-pub(crate) fn lock(path: &Path) -> Result<fs::File, String> {
-    lock_file(path, path.parent() == Some(crate::home::dir()))
+/// Hold this name across a settings reload, merge and save, including the first legacy import. The sidecar survives a crash;
+/// its exclusive Windows handle does not. A legacy config, or an ordinary settings folder that takes no new files, uses a byte
+/// lock far past the existing config's end and disallows renaming it during the in-place update.
+pub fn lock(path: &Path) -> Result<fs::File, String> {
+    lock_file(path, path.parent() == Some(crate::home::dir()), !crate::home::protected_setting(path))
 }
 
 /// Account profile updates always use a sidecar, even when the ordinary home is itself LocalAppData\TMR.
 pub(crate) fn lock_sidecar(path: &Path) -> Result<fs::File, String> {
-    lock_file(path, false)
+    lock_file(path, false, false)
 }
 
-fn lock_file(path: &Path, legacy: bool) -> Result<fs::File, String> {
+fn lock_file(path: &Path, legacy: bool, allow_in_place: bool) -> Result<fs::File, String> {
+    use std::io::ErrorKind;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::time::{Duration, Instant};
@@ -100,16 +101,29 @@ fn lock_file(path: &Path, legacy: bool) -> Result<fs::File, String> {
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, LockFile};
     make_folder(path)?;
     let name = if legacy { path.to_owned() } else { path.with_added_extension("lock") };
+    let lock_existing = || -> std::io::Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(path)?;
+        // SAFETY: this handle remains open through the transaction; the byte at offset 2^32 is outside the settings data.
+        unsafe { LockFile(HANDLE(file.as_raw_handle()), 0, 1, 1, 0) }.map_err(atomic_file::os_error)?;
+        Ok(file)
+    };
     let acquire = || -> std::io::Result<fs::File> {
-        let mut opts = fs::OpenOptions::new();
-        opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
         if legacy {
-            let file = opts.share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0).open(&name)?;
-            // SAFETY: this handle remains open through the transaction; the byte at offset 2^32 is outside the settings data.
-            unsafe { LockFile(HANDLE(file.as_raw_handle()), 0, 1, 1, 0) }.map_err(atomic_file::os_error)?;
-            Ok(file)
-        } else {
-            opts.write(true).create(true).truncate(false).share_mode(0).open(&name)
+            return lock_existing();
+        }
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).share_mode(0);
+        match opts.write(true).create(true).truncate(false).open(&name) {
+            // An ordinary settings folder can allow edits to existing files but refuse creation of the lock sidecar.
+            Err(e) if allow_in_place && e.kind() == ErrorKind::PermissionDenied => match opts.write(false).create(false).open(&name) {
+                Err(missing) if missing.kind() == ErrorKind::NotFound => lock_existing(),
+                other => other,
+            },
+            other => other,
         }
     };
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -295,6 +309,7 @@ mod tests {
             fs::write(file, b"{}").unwrap();
         }
         let _locked = atomic_file::NoNewFiles::on(&folder);
+        let _held = lock(&path).unwrap();
         assert_eq!(save(&path, b"{\"saved\": 1}"), Ok(Written::InPlace));
         assert_eq!(
             (fs::read(&path).unwrap(), fs::read(backup_of(&path)).unwrap()),

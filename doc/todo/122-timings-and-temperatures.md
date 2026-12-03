@@ -119,7 +119,8 @@ The longer-run analyses and GUI chart follow once representative recordings exis
 ## First implementation, 2026-11-30
 
 The owner selected ZenTimings and LibreHardwareMonitor. TMR discovers either independently and uses its documented local data
-interface. The user guide covers portable installations, manual companion setup, and `TMR_SENSORS=off`. This keeps TMR usable as
+interface. The first implementation used environment variables for disabling discovery and choosing a portable snapshot.
+The shared Integrations settings below supersede those controls. This keeps TMR usable as
 a standalone tester and leaves driver installation, permissions, lifecycle and compatibility with each companion. Another provider
 can supply the same source-labelled readings later if it demonstrates better coverage. The current integration uses `std`,
 `serde_json` and `chrono`, all already in TMR.
@@ -177,7 +178,7 @@ original snapshot object when available. The header has its own 4 MiB bound. In 
 `sensors[i]`. Missing, ambiguous, stale or unrefreshed readings remain `null`. A returning sensor resumes its original column.
 A new sensor can join on the next discovery. Registration and order cover the GUI, CLI and results even with recording off.
 
-One collector requests both sources on the same two-second tick. The I/O workers share a deadline so a stalled file cannot hold
+One collector requests the enabled sources on the same tick, every two seconds by default. The I/O workers share a deadline so a stalled file cannot hold
 up the other feed. An expired request cannot publish into a later tick. The collector updates the cached display and extrema
 and sends the whole progress, system-load and sensor row to the existing bounded disk writer. Each feed has one TMR observation
 time (suite milliseconds and Unix UTC milliseconds) and one last known provider refresh (Unix UTC milliseconds, if available).
@@ -242,6 +243,28 @@ in the final sensor position across three samples. With the 8600G startup snapsh
 also returned `0.0` then `42.25` in the chosen slot. The engines ran as standalone analysis tools.
 [DuckDB JSON input](https://duckdb.org/docs/stable/data/json/loading_json) ·
 [Polars JSON input in Rust and Python](https://docs.pola.rs/user-guide/io/json/)
+
+## Shared integration settings and GUI feed status, 2026-12-03
+
+**Menu → Settings → Integrations** persists auto-detection, separate startup timings and live readings from ZenTimings,
+live LibreHardwareMonitor readings, an optional ZenTimings snapshot path and the sampling interval. Both frontends use the
+same `integrations` object as the window, including the per-account elevated settings file and legacy path and backup handling.
+An older settings file defaults to all three inputs enabled and two seconds. Turning off auto-detection preserves the switches.
+The selected 1, 2, 5 or 10 seconds applies to both run acquisition and JSONL rows. Each companion controls its own refresh.
+
+Before Start the GUI checks enabled sources on background threads, with one outstanding read per companion. The suite performs
+its own bounded discovery and freezes the catalog. A timing-only selection releases the ZenTimings reader after that capture.
+`ZT-T` shows readiness before the suite, then the result of capture and the primary timing line on hover. `ZT-S` and `LHM`
+follow usable data. Two distinct ZenTimings timestamps establish its observed export interval. A reading expires after three
+intervals at the slower of export and polling, capped at 30 seconds from the provider timestamp. The first reading uses the
+30-second bound. LHM has no provider clock and expires after three TMR intervals. A failed read clears the display immediately.
+`REC` follows the writer from opening, through writing the header and
+samples, to final sync or error. The two live dots return to hollow at suite end. The in-memory demo supplies simulated readings.
+
+The main window shows CPU core average and hottest core where reported or calculable from a poll. Ryzen CCD or die/control
+readings retain their own labels. Each DIMM keeps its provider identity. The recording retains the selected rails and timing
+snapshot. GUI, collector and writer tests cover missing, stale and repeated readings, settings persistence and failed recording.
+Hardware verification on the 5700X and 8600G and post-run plots remain follow-ups. [Setup and indicators](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) · [Intel core sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs#L304-L378) · [AMD CCD sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L298-L327)
 
 ## ZenTimings maintainer requests, refreshed 2026-12-02
 

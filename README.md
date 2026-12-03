@@ -254,7 +254,8 @@ memory module's part number and speed.
 **Live history.** Full and compact runs record progress, error counts, CPU use and available
 memory in `logs\Live.jsonl` by default. The next recorded run reuses it. Choose `live-keep=paired`
 to keep each run’s history alongside its log.
-`live=off` keeps just the ordinary log and results. [Recording and recovery settings](dist/docs/guide.md#release-checks-and-interrupted-runs)
+`live=off` keeps just the ordinary log and results. **Menu → Settings → Integrations** selects the optional ZenTimings and
+LibreHardwareMonitor inputs and the sampling interval for GUI and CLI runs. [Recording and recovery settings](dist/docs/guide.md#release-checks-and-interrupted-runs) · [Hardware integrations](dist/docs/guide.md#memory-timings-temperatures-and-voltages)
 
 **No results, no log.** `record=off` disables the results file, run log and live history. An explicit
 `record=off live=on` keeps just the history. The console still shows the run. `calibrate=off` also

@@ -168,9 +168,9 @@ The Memory report's 4 KB column says which kind a run took.
   The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
-- **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. Hover over
-  the hardware line in the header to see a fixed example of memory timings, CPU and DIMM temperatures
-  and DIMM voltage from the two companion feeds. The three steps replay quietly in 30 seconds by default.
+- **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The header shows
+  an example CPU temperature and DIMM A2 temperature. Hover over `ZT-T` for the captured timings, or over
+  `ZT-S`, `LHM` and `REC` for their simulated status. The three steps replay quietly in 30 seconds by default.
   The speed menu offers 15, 30 or 60 seconds.
   Turn on **Demo notifications** beside the CPU and free-memory gauges to replay the same demo with
   a Windows sound and a visible notice at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
@@ -264,8 +264,9 @@ A normal window close or completed session does not raise the notice. **Dismiss*
 the entry. The notice holds a saved **Start on open** preference so you can inspect the evidence.
 Press **Start** when ready. An explicit `--start` takes effect immediately. Demo runs in memory.
 
-**Live history.** During a recorded CLI or GUI suite, TMR appends one `sample` row every two seconds
-to a single JSONL file. The first line is a `header` with the format (`tmr.live`), version,
+**Live history.** During a recorded CLI or GUI suite, TMR appends one `sample` row per sampling interval
+to a single JSONL file. The default is two seconds. **Menu → Settings → Integrations** sets the interval for both
+frontends. The first line is a `header` with the format (`tmr.live`), version,
 run ID, timestamped run name, frontend, interval and field units. In version 3 it also lists the
 sources, their discovery status, the ordered sensor columns and any captured startup timings.
 Each sample carries the run ID, sequence (`seq`), UTC and elapsed times, cycle, step, work,
@@ -300,7 +301,7 @@ To match a history to a log or result, check the header’s `run_id` in either l
 After a history-only run’s file is reused, recovery can still find older GUI logs. **Dismiss**
 acknowledges an older interruption you have already inspected.
 
-The file grows until the run ends. One day has about 43,200 samples plus any failed checks and their
+The file grows until the run ends. At the default interval, one day has about 43,200 samples plus any failed checks and their
 summaries. A background writer hands each complete line to Windows. If its 256-event queue
 fills, a gap in `seq` shows how many collector rows were dropped. At an orderly stop,
 TMR records dropped check detail and exact first and last detection times and counts for each
@@ -314,23 +315,46 @@ results. Review the JSONL file yourself before sharing it.
 
 ## Memory timings, temperatures and voltages
 
-Both the GUI and CLI can read two optional companions. Start either one before testing. TMR reads
-their local outputs in the background. The programs and their hardware drivers are managed separately.
+Open **Menu → Settings → Integrations** before testing. **Auto-detect companions** enables the selected inputs.
+Turning it off stops all companion reads and remembers the three individual switches. All four switches default to on.
+The window saves each change immediately for the next GUI or CLI run in this TMR home's `settings\window.json`
+(`window-<SID>.json` for an elevated run). TMR reads the companions' local outputs in the background.
+For a CLI-only setup, set `"auto_detect": false` in that file's `"integrations"` object to turn off all three inputs.
+Set it back to `true` to resume discovery.
 
-| What you want | How to enable it |
+| TMR switch | Companion setup |
 |---|---|
-| Applied AMD timings for each memory channel | Enable automatic refresh and **Live Snapshot** in ZenTimings. Include Timings. Set `TMR_TIMINGS` to the absolute path of its local `.json` file, or save `live_snapshot_device_config.json` in the `ZenTimings` folder under TMR home, `%ProgramFiles%`, `%LOCALAPPDATA%` or `%ProgramData%`. |
-| CPU and DIMM temperatures on AMD or Intel | Run LibreHardwareMonitor, enable CPU and memory monitoring, and enable its HTTP server. TMR reads `http://127.0.0.1:8085/data.json` without credentials. Use a local listening interface. Leave LibreHardwareMonitor running during the test. |
-| Voltages and additional DIMM sensors | Include Power Table and DIMM Telemetry in ZenTimings and leave Live Snapshot running. Supported systems expose CPU/SoC rails and DDR5 per-DIMM VDD, VDDQ, VPP and SPD-hub or PMIC temperature. LibreHardwareMonitor can also supply AMD core and SoC SVI readings. Coverage depends on the hardware. |
+| **ZenTimings · timings at run start** (`ZT-T`) | Enable auto refresh and **Live Snapshot** in ZenTimings. Include Timings. TMR captures the applied AMD timings for each channel once at suite startup. When the tooltip says **Timings captured**, you can close ZenTimings if you only wanted timings. |
+| **ZenTimings · live temperatures and voltages** (`ZT-S`) | Include Power Table and DIMM Telemetry in Live Snapshot. Keep ZenTimings running and refreshing throughout the test. Depending on the hardware, the export includes CPU/SoC rails, DDR5 VDD/VDDQ/VPP per DIMM and DIMM, SPD hub or PMIC temperatures. |
+| **LibreHardwareMonitor · live temperatures and voltages** (`LHM`) | Enable CPU and memory monitoring and the HTTP server on loopback. Leave LibreHardwareMonitor running. TMR reads `http://127.0.0.1:8085/data.json` without credentials. It can read CPU and DIMM temperatures on Intel and AMD, and measured AMD core/SoC SVI rails where available. |
 
-The companion projects publish their software and setup instructions. [ZenTimings](https://github.com/irusanov/ZenTimings) · [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+Use **Choose** beside **ZenTimings snapshot file** for a portable installation or custom export name. **Use standard locations**
+looks for `ZenTimings\live_snapshot_device_config.json` under TMR home, `%ProgramFiles%`, `%LOCALAPPDATA%` and `%ProgramData%`.
+Start each companion you want before the suite begins. TMR leaves installation and driver management to the companion.
 
-For a portable ZenTimings installation, set the file path before starting TMR. For example, in PowerShell
-use `$env:TMR_TIMINGS = 'D:\Tools\ZenTimings\live_snapshot_device_config.json'`. To turn off both inputs for a run,
-use `$env:TMR_SENSORS = 'off'`. Remove that setting with `Remove-Item Env:TMR_SENSORS` to resume discovery.
+**TMR sensor and live history interval** sets one clock for polling and JSONL rows. Choose 1, 2 (default), 5 or 10 seconds.
+It also sets the history interval when all companions are off. To align the rates, set **Write at most every** in ZenTimings'
+Live Snapshot dialog and **Update Interval** in LibreHardwareMonitor. ZenTimings defaults to a five-second file interval and
+LibreHardwareMonitor to a one-second update. Each app publishes on its own clock. [ZenTimings Live Snapshot settings](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Windows/ExportDialog.xaml#L93-L104) · [LibreHardwareMonitor update intervals](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L362-L397)
 
-TMR captures applied timings once at suite startup from a fresh schema 1.0 snapshot with serial numbers and raw dumps omitted.
-Once timings appear in the window or console you can close ZenTimings if you only wanted timings. **Compare** shows changes
+The indicators beside **Notifications** show which feeds are working. Hover for the full name and status. Before starting, green
+confirms that TMR can read the source. During the run, green `ZT-T` confirms the one-time capture and its tooltip shows the applied
+rate and primary timings. Green `ZT-S` and `LHM` indicate usable live readings. A hollow circle means off or finished, a dotted circle
+means waiting, and a red crossed circle means unavailable or delayed. A failed read turns red immediately. The first ZenTimings
+reading stays current for up to 30 seconds from its source timestamp. After TMR sees two different timestamps, it allows three
+intervals at the slower of the observed export rate and TMR's polling rate, up to 30 seconds from the last source timestamp.
+LHM expires after three TMR polls without a usable response.
+Its HTTP feed has no device refresh timestamp, so a green light confirms the server returned usable readings.
+`REC` turns green when the JSONL writer opens the file and writes its header. Its tooltip distinguishes recording off, writing,
+finished and write failure. After a run, changing an integration previews the choices for the next run. Demo indicators are labelled as simulated.
+
+The temperature line shows the current CPU core average, hottest core and DIMM temperatures when exposed. TMR uses
+LibreHardwareMonitor's reported core average and maximum, or calculates them from the cores present in that poll. On CPUs exposing
+only CCD, die, package or control temperatures, the line names the measurement. A DIMM temperature takes precedence over its SPD hub
+reading within ZenTimings. When both companions report a DIMM, the source labels keep their slot identities separate. A lost feed's
+temperatures disappear. Enabled voltage readings and captured timings are available in recorded data.
+
+TMR accepts startup timings from a fresh schema 1.0 snapshot with serial numbers and raw dumps omitted. **Compare** shows changes
 by channel and field, including `PHYRDL`, `REFI` and `RFC`, alongside throughput and the change in median latency for steps that
 measured it. Intel runs can use LibreHardwareMonitor for sensors. Applied Intel timings are currently unavailable.
 

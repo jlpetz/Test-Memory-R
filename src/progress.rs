@@ -325,9 +325,18 @@ impl ProgressTracker {
         self.position.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The same cached readings for the window and console. Each line names its source.
+    /// The console's detailed readings. Each line names its source.
     pub fn hardware_lines(&self) -> Vec<String> {
         self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lines()
+    }
+
+    /// The window's feed indicators and current CPU and DIMM temperatures, published by the same collector.
+    pub fn hardware_view(&self) -> crate::frontend::HardwareView {
+        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).view.clone()
+    }
+
+    pub(crate) fn set_history_status(&self, status: crate::hardware::HistoryStatus) {
+        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).view.history = status;
     }
 
     pub(crate) fn save_observations(&self, result: &mut crate::results::TestRunResult) {

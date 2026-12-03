@@ -15,13 +15,14 @@ use super::{MAX_INPUT, Reading, label};
 use crate::run_context::RunDifference;
 
 const NAME: &str = "live_snapshot_device_config.json";
+pub(super) const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub(super) fn paths() -> (Vec<PathBuf>, bool) {
-    if let Some(path) = std::env::var_os("TMR_TIMINGS") {
-        return (vec![PathBuf::from(path)], true);
+pub(super) fn paths(selected: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(path) = selected {
+        return vec![path.to_owned()];
     }
     let dirs = ["ProgramFiles", "LOCALAPPDATA", "ProgramData"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
-    (std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings").join(NAME)).collect(), false)
+    std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings").join(NAME)).collect()
 }
 
 pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
@@ -87,7 +88,7 @@ pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>) -> Result<i64, &'stati
         return Err("missing or stale readings");
     }
     let time = refresh_time(doc).ok_or("invalid sample timestamp")?;
-    if !(chrono::TimeDelta::zero()..=chrono::TimeDelta::seconds(30)).contains(&(now - time)) {
+    if !(now - time).to_std().is_ok_and(|age| age <= MAX_AGE) {
         return Err("reading is stale or its timestamp is in the future");
     }
     Ok(time.timestamp_millis())
@@ -159,7 +160,13 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
             ("vpp_mv", "VPP", "V", 0.001),
         ] {
             if let Some(raw) = dimm.get(key) {
-                out.push(Reading::new(format!("dimm/{index}/{key}"), format!("{slot} {name}"), unit, raw.as_f64().map(|v| v * scale)));
+                let mut reading =
+                    Reading::new(format!("dimm/{index}/{key}"), format!("{slot} {name}"), unit, raw.as_f64().map(|v| v * scale));
+                if matches!(key, "dimm_temp_c" | "spd_hub_temp_c") {
+                    reading.temperature =
+                        Some(super::temperatures::Temperature::Dimm { index, label: slot.clone(), spd_hub: key == "spd_hub_temp_c" });
+                }
+                out.push(reading);
             }
         }
     }

@@ -119,25 +119,31 @@ impl Home {
         self.admin_sid.as_ref().map_or_else(|| "window.json".into(), |sid| format!("window-{sid}.json"))
     }
 
-    fn window_preferences(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
-        let path = self.path.join(crate::settings_file::FOLDER).join(self.window_settings_name());
+    fn window_preferences(&self, path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
         let read = |p: &Path| if self.admin_sid.is_some() { admin::read_setting(p) } else { std::fs::read(p) };
-        let bytes = match read(&path) {
+        let bytes = match read(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             other => other,
         };
         bytes
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .or_else(|| serde_json::from_slice(&read(&crate::settings_file::backup_of(&path)).ok()?).ok())
+            .or_else(|| serde_json::from_slice(&read(&crate::settings_file::backup_of(path)).ok()?).ok())
     }
+}
+
+/// Run preferences use the same settings path, legacy import and backup as the window.
+pub(crate) fn run_window_settings() -> Option<serde_json::Map<String, serde_json::Value>> {
+    let home = selected().ok()?;
+    home.window_preferences(&crate::settings_file::path(&home.window_settings_name()))
 }
 
 /// A presentation preference may be read before `initialize`, including by a bare help invocation.
 /// Reuse an initialized home or check existing directories. Never create, migrate or repair a file just to display help.
 pub(crate) fn existing_window_settings() -> Option<serde_json::Map<String, serde_json::Value>> {
+    let existing = |home: &Home| home.window_preferences(&home.path.join(crate::settings_file::FOLDER).join(home.window_settings_name()));
     if let Some(home) = HOME.get() {
-        return home.as_ref().ok()?.window_preferences();
+        return existing(home.as_ref().ok()?);
     }
     let home = if elevation().ok()? {
         Home {
@@ -147,7 +153,7 @@ pub(crate) fn existing_window_settings() -> Option<serde_json::Map<String, serde
     } else {
         Home { path: ordinary_home(), admin_sid: None }
     };
-    home.window_preferences()
+    existing(&home)
 }
 
 fn consent_path() -> Option<PathBuf> {

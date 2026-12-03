@@ -134,7 +134,6 @@ impl PendingMaster {
 
 #[derive(Default)]
 pub(super) struct Page {
-    pub(super) active: bool,
     profile: Option<NotificationSettings>,
     error: Option<String>,
     picking: Option<Target>,
@@ -370,7 +369,7 @@ fn picker_folder(previous: Option<&Path>, audio: bool) -> PathBuf {
 
 impl Window {
     pub(super) fn edit_notification(&mut self, edit: Edit, context: &ComponentContext<Self>) {
-        let open = self.settings_open && self.notifications.active && self.demo.is_none();
+        let open = self.settings_open && self.settings_page == P::RunNotifications && self.demo.is_none();
         let page = &mut self.notifications;
         match edit {
             Edit::Played(result) => {
@@ -473,14 +472,12 @@ pub(super) fn notification_page(master: View, controls: View) -> View {
     Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(8.).children((master, Border::new().grid_row(1).content(controls)))
 }
 
-/// Keep both tabs visible above the scrollable page, including in a short window.
-pub(super) fn settings_pages(
-    language: Language, notifications: bool, select: impl IntoPayloadCallback<Option<String>>, page: View,
-) -> View {
-    let items = [P::GeneralSettings, P::RunNotifications]
+/// Keep the tabs visible above the scrollable settings page.
+pub(super) fn settings_pages(language: Language, selected: P, select: impl IntoPayloadCallback<Option<String>>, page: View) -> View {
+    let items = [P::GeneralSettings, P::RunNotifications, P::Integrations]
         .into_iter()
         .enumerate()
-        .map(|(i, key)| (i as u64, View::from(SelectorBarItem::new().text(language.text(key)).is_selected((i == 1) == notifications))));
+        .map(|(i, key)| (i as u64, View::from(SelectorBarItem::new().text(language.text(key)).is_selected(key == selected))));
     let tabs = SelectorBar::new().on_selected_text_changed(select).collection_slot(SelectorBarSlot::Items, items);
     Grid::new().row_spacing(8.).rows([GridLength::Auto, GridLength::STAR]).children((tabs, Border::new().grid_row(1).content(page)))
 }
@@ -534,9 +531,16 @@ mod tests {
         for (width, enabled, demo) in [(720., false, None), (1200., true, None), (720., true, Some(false)), (1200., false, Some(true))] {
             page.set_master(enabled);
             let toggle = |compact| page.switch(Language::English, demo, compact, |_| {});
-            let meters = resources::meter_controls(0, TextBlock::new().text("CPU / Free").into(), toggle(true));
+            let meters = resources::meter_controls(
+                0,
+                width < 1040.,
+                TextBlock::new().text("CPU / Free").into(),
+                toggle(true),
+                TextBlock::new().text("LHM").into(),
+            );
             let content = notification_page(toggle(false), TextBlock::new().text("Actions").into());
-            let dialog = ContentDialog::new().is_open(true).content(settings_pages(Language::English, true, |_| {}, content));
+            let dialog =
+                ContentDialog::new().is_open(true).content(settings_pages(Language::English, P::RunNotifications, |_| {}, content));
             let mut runtime = RecordingRuntime::default();
             runtime.record_commands(true);
             let mut pump = Pump::new(runtime);
@@ -564,7 +568,7 @@ mod tests {
                 None => TextBlock::new().text("General preferences").into(),
                 Some(page) => page.content(language, true, Callback::new(|_| {})),
             };
-            let pages = settings_pages(language, page.is_some(), |_| {}, body);
+            let pages = settings_pages(language, if page.is_some() { P::RunNotifications } else { P::GeneralSettings }, |_| {}, body);
             Grid::new().children((ContentDialog::new().is_open(true).content(pages),))
         };
         let mut pump = Pump::new(RecordingRuntime::default());

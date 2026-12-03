@@ -132,6 +132,10 @@ pub enum Status {
 }
 
 impl Status {
+    pub(crate) fn ended(self) -> bool {
+        matches!(self, Self::Passed | Self::Failed | Self::Interrupted | Self::NotRun)
+    }
+
     pub fn phrase(self) -> tmr::language::Phrase {
         use tmr::language::Phrase as P;
         match self {

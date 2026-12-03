@@ -12,7 +12,9 @@ pub(super) fn sample(monitor: SystemMonitor, delay: Duration, context: &Componen
 }
 
 impl Window {
-    pub(super) fn resource_meters(&self, row: i32, context: &ViewContext<Self>) -> View {
+    pub(super) fn resource_meters(
+        &self, row: i32, context: &ViewContext<Self>, hardware: &tmr::frontend::HardwareView, now: std::time::Instant,
+    ) -> View {
         let mode = self.settings.meters;
         let next = (mode.index() + 1) % MeterDisplay::OPTIONS.len();
         let amount = self.load.available_gib().map(|n| format!(" ({n:.1} GiB)")).unwrap_or_default();
@@ -42,17 +44,22 @@ impl Window {
                 meter(self.tr(P::Available), self.load.available_percent(), mem, 144.0),
             )))
             .tooltip(about);
-        meter_controls(row, meters, self.notification_switch(context, true))
+        meter_controls(row, self.width < 1040., meters, self.notification_switch(context, true), self.integration_indicators(hardware, now))
     }
 }
 
-pub(super) fn meter_controls(row: i32, meters: View, master: View) -> View {
+pub(super) fn meter_controls(row: i32, compact: bool, meters: View, master: View, integrations: View) -> View {
+    let switches = StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((master, integrations));
     StackPanel::new()
         .grid_row(row)
-        .orientation(Orientation::Horizontal)
-        .spacing(6.)
+        .orientation(if compact { Orientation::Vertical } else { Orientation::Horizontal })
+        .spacing(if compact { 0. } else { 6. })
         .horizontal_alignment(HorizontalAlignment::Left)
-        .children((meters, Border::new().vertical_alignment(VerticalAlignment::Center).content(master)))
+        .children((meters, switches))
 }
 
 /// A fixed-size dial. Its eight arc segments stay put; a refresh only moves the needle.

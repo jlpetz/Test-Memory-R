@@ -30,6 +30,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use tmr::frontend::Integrations;
 use tmr::language::{Language, LanguagePreference};
 
 use crate::palette::Palettes;
@@ -82,6 +83,7 @@ pub struct Settings {
     pub language: LanguagePreference,
     pub live_history: bool,
     pub live_keep: tmr::live_history::Retention,
+    pub integrations: Integrations,
     pub language_windows: Option<Language>,
     pub auto_update: bool,
     pub dismissed_run: Option<String>,
@@ -111,6 +113,7 @@ impl Default for Settings {
             language: LanguagePreference::System,
             live_history: true,
             live_keep: tmr::live_history::Retention::Latest,
+            integrations: Integrations::default(),
             language_windows: None,
             auto_update: true,
             dismissed_run: None,
@@ -226,6 +229,7 @@ impl Settings {
                     None => problems.push(wrong("a supported language")),
                 },
                 "language_windows" => settings.language_windows = value.as_str().and_then(Language::parse),
+                "integrations" => settings.integrations = Integrations::parse(value, problems),
                 "live_keep" => match value.as_str().and_then(tmr::live_history::Retention::parse) {
                     Some(keep) => settings.live_keep = keep,
                     None => problems.push(wrong("latest or paired")),
@@ -294,6 +298,9 @@ impl Settings {
         file.insert("language".into(), Value::from(self.language.code()));
         file.insert("live_history".into(), Value::from(self.live_history));
         file.insert("live_keep".into(), serde_json::json!(self.live_keep));
+        let mut integrations = file.remove("integrations").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        integrations.extend(serde_json::json!(self.integrations).as_object().expect("integrations object").clone());
+        file.insert("integrations".into(), Value::Object(integrations));
         if let Some(seen) = self.language_windows {
             file.insert("language_windows".into(), Value::from(seen.code()));
         } else {
@@ -327,12 +334,48 @@ impl Settings {
         self.save_to(&path())
     }
 
+    /// Reload under the settings lock so two windows editing different integration switches keep both choices.
+    pub fn save_integrations(&mut self, next: Integrations) -> Result<(), String> {
+        let path = path();
+        let _held = tmr::settings_file::lock(&path)?;
+        let mut stored = Self::writable_copy(&path)?;
+        let previous = serde_json::json!(self.integrations);
+        let mut merged = serde_json::json!(stored.integrations);
+        for (key, value) in serde_json::json!(next).as_object().expect("integrations object") {
+            if previous[key] != *value {
+                merged[key] = value.clone();
+            }
+        }
+        stored.integrations = Integrations::parse(&merged, &mut Vec::new());
+        tmr::settings_file::save(&path, stored.text().as_bytes())?;
+        self.integrations = stored.integrations;
+        Ok(())
+    }
+
+    fn writable_copy(path: &Path) -> Result<Self, String> {
+        let (stored, _, problems) = Self::load_from(path);
+        if stored.unreadable { Err(problems.join("\n")) } else { Ok(stored) }
+    }
+
     /// `save`, to the settings file at `path`
     fn save_to(&self, path: &Path) -> Result<(), String> {
         if self.unreadable {
             return Ok(());
         }
-        tmr::settings_file::save(path, self.text().as_bytes()).map(drop)
+        let _held = tmr::settings_file::lock(path)?;
+        let file = match read(path) {
+            Ok(present) => present.unwrap_or_default(),
+            Err(why) => read(&tmr::settings_file::backup_of(path))?.ok_or(why)?,
+        };
+        let mut window = self.clone();
+        if let Some(section) = file.get("integrations") {
+            window.integrations = Integrations::parse(section, &mut Vec::new());
+            window.file.insert("integrations".into(), section.to_owned());
+        } else {
+            window.integrations = Integrations::default();
+            window.file.remove("integrations");
+        }
+        tmr::settings_file::save(path, window.text().as_bytes()).map(drop)
     }
 }
 
@@ -356,7 +399,10 @@ mod tests {
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
-             \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
+             \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
+             \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
+             \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
         )
@@ -420,6 +466,33 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::System);
         assert_eq!(Settings::load().0.language_windows, None);
+    }
+
+    #[test]
+    fn independent_windows_and_the_cli_keep_the_same_integration_choices() {
+        tmr::test_support::test_home();
+        let file = path();
+        let initial = br#"{"_note":"keep","integrations":{"future":42,"sample_seconds":0,"zen_sensors":false}}"#;
+        tmr::settings_file::save(&file, initial).unwrap();
+        let (mut first, _, problems) = Settings::load();
+        assert_eq!(problems, ["integrations.sample_seconds must be 1, 2, 5 or 10"]);
+        assert_eq!(first.integrations.sample_seconds, 2);
+        assert!(!first.integrations.zen_sensors);
+        let mut second = first.clone();
+        first.save_integrations(Integrations { zen_timings: false, ..first.integrations.clone() }).unwrap();
+        second.save_integrations(Integrations { sample_seconds: 5, auto_detect: false, ..second.integrations.clone() }).unwrap();
+        first.chart = false;
+        first.save().unwrap();
+        let both = Integrations { auto_detect: false, zen_timings: false, zen_sensors: false, sample_seconds: 5, ..Default::default() };
+        assert_eq!(Integrations::saved(), both);
+        assert_eq!(Settings::load().0.integrations, both);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["integrations"]["future"], 42);
+        assert_eq!(saved["_note"], "keep");
+        assert_eq!(saved["chart"], false);
+        tmr::atomic_file::write(&file, b"{bad").unwrap();
+        assert_eq!(Integrations::saved(), both, "the runner reads the same last good settings");
+        assert_eq!(std::fs::read(file).unwrap(), b"{bad");
     }
 
     /// The file's settings over the defaults, a bad one keeping its default and saying so; a save keeps what it doesn't own, the colours
