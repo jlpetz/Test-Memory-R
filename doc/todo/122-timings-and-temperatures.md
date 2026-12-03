@@ -8,13 +8,39 @@ chip on the module, read over the SMBus; a CPU's is in its registers (MSRs on In
 controller's registers. All of it takes kernel mode, and TMR runs in user mode with no driver of its own (CLAUDE.md, the settled
 decisions). Tools that ship a signed driver read it already; TMR takes it from them.
 
-## Decided (the owner, 2026-11-06)
+## Original scope (the owner, 2026-11-06)
 
 - **Timings from ZenTimings, once, at the run's start** (AMD). It isn't needed while the tests run.
 - **Temperatures from LibreHardwareMonitor, during the run**: the CPU's and each DIMM's, on Intel and AMD, the one extra app left
   running. ZenTimings' DIMM temperatures would duplicate it (the same sensor chip on the module), unless a check shows they differ.
-- **HWiNFO out**: its free version's shared memory is time-limited (12 hours, re-enabled by hand, as remembered; not verified, its site
-  refuses automated reads), which an unattended soak can't have. HWMonitor has no interface known to us.
+- The owner ruled out proprietary HWiNFO. We had no known integration for HWMonitor.
+
+## Provider decision and alternatives (2026-12-03)
+
+Keep **ZenTimings for applied AMD timings** and **LibreHardwareMonitor (LHM) for live CPU and DIMM sensors on AMD and Intel**.
+ZenTimings can also supply live DIMM temperatures and voltages independently. Our 5700X/DDR4 captures show a one-channel
+`PHYRDL` change with identical primaries. The 8600G/DDR5 captures distinguish the two DIMMs' VDDQ readings. ZenTimings already
+exports those distinctions. LHM supplies CPU temperatures and sensor IDs through its local HTTP server. Its SPD timings describe
+the module's profiles. Applied Intel timings remain open. [ZenTimings](https://github.com/irusanov/ZenTimings) · [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+
+Both projects have years of releases and usable Windows interfaces. Their maintainers handle registers, board quirks and driver
+updates. TMR owns the readers and recording. Users who want every reading must configure two companions and keep the live
+sources running. Bundling would reduce setup but give TMR responsibility for packaging and updating those components. We have no
+game-specific anti-cheat compatibility evidence for any of these combinations. The run works with either companion or neither.
+[ZenTimings releases](https://github.com/irusanov/ZenTimings/releases) · [LHM releases](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases) · [Companion setup](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
+
+| Candidate reviewed | What TMR could use | Gap and reason to revisit |
+| --- | --- | --- |
+| **CPU ZeeZ v1.1.0** (Rust, MIT or Apache-2.0) | The Windows CLI already exports a JSON report, lists sensor IDs with `-sensors`, and writes a one-second sensor CSV with `-log`. It reports CPU and DIMM temperatures and supported voltage rails through PawnIO. | The AMD reader counts active channels but decodes timings from the **first**. It includes `tREFI` and `tRFC`. Its released decoder has no `tPHYRDL` field. Its hardware reference is a 7900X. It also has a Windows Intel MCHBAR decoder for Skylake through Arrow Lake. Upstream reports build and CI coverage for Intel and is still seeking hardware verification. The sensor CLI and Intel timings are independent trial candidates. For an AMD timing replacement, look for a per-channel export that reproduces the 5700X change. [Project and CLI](https://github.com/joaoregis/cpuzeez/tree/v1.1.0#usage) · [AMD decoder](https://github.com/joaoregis/cpuzeez/blob/v1.1.0/src/chipset.rs#L412-L471) · [Intel coverage](https://github.com/joaoregis/cpuzeez/blob/v1.1.0/README.md#feature-coverage) |
+| **NWinfo v1.6.7** (Win32/C, Unlicense for NWinfo itself) | The JSON CLI can select its built-in `IMC`, `CPU`, `DIMM` and `ZEN` providers. The project documents DDR4/DDR5 thermal sensors and CPU voltages. It can also load LHM with additional DLLs. | Its exported controller timings are `tCL`, `tRCD`, `tRP`, `tRAS` and `tRC`. That leaves `tREFI`, `tRFC` and `tPHYRDL` unavailable through that interface. Its multi-year release history and working CLI make it worth testing for extra sensors or Intel primaries. Check the actual rails and sustained sampling cost on the target board. [Project](https://a1ive.github.io/nwinfo/) · [CLI and providers](https://a1ive.github.io/nwinfo/docs/) · [Exported timing fields](https://github.com/a1ive/nwinfo/blob/v1.6.7/libnw/sensor/imc.c#L805-L822) |
+| **Roch Viewer v1.1.2** (Rust, GPL-3.0) | Its AMD decoder really does expose `tPHYRDL`, `tREFI` and `tRFC` per channel. It also supports Intel LGA1700/1851 timings and reports temperatures and DDR5 PMIC rails on supported hardware. | The AMD profile accepts desktop Ryzen 9000 and experimental 7000. Both the AM4 **5700X** and Phoenix **8600G** are excluded. Windows has a manual text dump. The JSON `dump` command is compiled for Linux. Windows register reads use the separately supplied InpOutx64 driver, which upstream describes as unmaintained and persistent. A Windows export would make a useful Intel trial. Broader AMD support is a separate requirement for replacing ZenTimings. [Project and platforms](https://github.com/1xroch/Roch-Viewer/tree/v1.1.2) · [AMD platform check](https://github.com/1xroch/Roch-Viewer/blob/v1.1.2/crates/rochviewer/src/platform_profiles.rs#L70-L104) · [Decoded fields](https://github.com/1xroch/Roch-Viewer/blob/v1.1.2/crates/rochviewer/src/amd/timings.rs#L375-L404) · [CLI platform selection](https://github.com/1xroch/Roch-Viewer/blob/v1.1.2/crates/roch-viewer-app/src/main.rs#L23-L38) · [Windows driver and dump](https://github.com/1xroch/Roch-Viewer/blob/v1.1.2/docs/reference.md) |
+
+CPU ZeeZ and Roch Viewer both shipped Windows releases in November 2026. Their public repositories date from October and August
+2026 respectively. NWinfo's dates to 2021. On a future review, look for releases that address reported hardware or export issues
+and a maintainer-supported way to obtain readings unattended. A source that adds Intel timings or one useful rail can complement
+the current pair. To consider a full replacement, compare both channels on the 5700X and 8600G, identify each DIMM and measured
+rail, and check timestamps, gaps and polling cost through a run. Board sensors are a secondary interest. The owner prioritises
+CPU and DIMMs. Upstream interest in the missing features is unconfirmed. [CPU ZeeZ history](https://api.github.com/repos/joaoregis/cpuzeez) · [Roch Viewer history](https://api.github.com/repos/1xroch/Roch-Viewer) · [NWinfo history](https://api.github.com/repos/a1ive/nwinfo)
 
 ## Post-run analysis to evaluate with the temperature work
 
@@ -59,13 +85,33 @@ and [Polars user guide](https://docs.pola.rs/).
 - Read from its app's web server (its options; port 8085 by default): `/data.json` (the sensor tree), `/metrics` (Prometheus),
   `/Sensor?action=Get&id=...`. It has an optional login; set it to listen on this PC only.
 
-## PrimeBuild-pc's reader in PR 1, reviewed 2026-11-30
+## Gap analysis against contributor PR 1
 
-| Part | What the contributor built | What to reuse |
+The comparison covers PrimeBuild-pc's hardware-reading changes at PR head `bc320fc` and TMR's implementation through `774a980`.
+The contributor established that both companions can be consumed read-only, that a missing companion need not prevent a test,
+and that an optional startup reading belongs in results. TMR keeps those choices, ZenTimings' source-time freshness check and
+bounded loopback reads. The first GUI patch searched display text for up to four temperatures. The PR head used the narrower
+reader described below. [PR #1](https://github.com/jlpetz/Test-Memory-R/pull/1) · [First window patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295) · [PR head reader](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/src/external.rs)
+
+| Surface | Contributor PR | Current TMR and trade-off |
 | --- | --- | --- |
-| Window and results | The first GUI searched display text for up to four temperatures. The revised shared reader saves an optional startup `external` block. Compare reports a change when both runs have different `CL-RCD-RP-RAS` strings from the first channel. Subsequent refreshes belong to the window. | The optional results field, compatibility with older results, and the existing comparison and display entry points. [Window patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295) · [Results patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/4b89f9495c4ab7fd5934bf856b42466051e66998) |
-| Acquisition | `TMR_TIMINGS` selects a file. The reader requires `stale=false` and an RFC 3339 `sampled_at` aged 0–30 s. Both inputs have a 1 MiB cap. The loopback HTTP read has a 200 ms deadline. It returns the warmest ZenTimings DIMM if available, otherwise the warmest matching LibreHardwareMonitor DIMM. The GUI refreshes in the background during runs and calibration, every 2 s with a nonempty line and every 15 s with an empty one. The runner separately calls both readers synchronously at startup. | The freshness check, bounded reads and retry cadence. Move acquisition into one engine-owned sensor thread and track each source's availability independently. [Reader and tests](https://github.com/jlpetz/Test-Memory-R/blob/35f6816f1fcc782a2d4b0b6e7701da45f8522c38/src/external.rs) · [Window refresh](https://github.com/jlpetz/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/crates/tmr-gui/src/window.rs#L324-L330) |
-| Companion setup | The GUI menu and `--get-readings` download pinned releases. The later patch verifies archive hashes, locks and stages installation, and refuses download or launch from an elevated TMR. `--launch` is explicit. A later invocation accepts an extracted executable by its presence. | Publish setup instructions with the reader. If managed setup is wanted, keep the archive checks and review how to verify an existing installation before launch. [Downloader](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/97a556ebdc2fc163c2f755143662acb559953a2b) · [Installation changes](https://github.com/jlpetz/Test-Memory-R/blob/35f6816f1fcc782a2d4b0b6e7701da45f8522c38/src/companions.rs) |
+| Installation and controls | GUI download action and `--get-readings [--launch]` fetch pinned, hash-checked archives. Setup is staged and locked. Elevated TMR refuses to fetch or launch. `TMR_TIMINGS` selects the snapshot. | Users install and start companions themselves. **Settings → Integrations** saves discovery, three independent inputs, a snapshot path and interval for GUI and CLI. Existing PR installations can point **Choose** at the same file. The PR offered easier first setup. Its later launches trusted the presence of the extracted EXE. TMR avoids owning that installation and update path. [PR installer](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/src/companions.rs) · [TMR setup](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) |
+| Interface to the companions | ZenTimings Live Snapshot file plus LHM's `127.0.0.1:8085/data.json`, each capped at 1 MiB. The HTTP request has a 200 ms budget. The Zen file must report a fresh timestamp and `stale=false`. | Same file format and HTTP endpoint. TMR checks Zen's schema and accepts a startup timings snapshot only with serials and raw dumps omitted. LHM sensor IDs and units identify which values TMR can record. LHM supplies no device refresh timestamp, so a successful poll proves that the server answered. [TMR Zen reader](../../src/hardware/zen.rs) · [LHM reader](../../src/hardware/libre.rs) |
+| Timing and voltage coverage | The saved timings string holds first-channel `CL-RCD-RP-RAS`. The final reader takes the warmest Zen DIMM temperature, preferring each module's SPD hub reading, or falls back to LHM's maximum. **It does not read voltages or CPU temperatures.** | TMR captures all exported timing fields for each channel. It keeps separate source and module IDs for DIMM temperatures, CPU thermal sensors, supported AMD core/SoC rails and exported DIMM VDD/VDDQ/VPP. Both sources can report the same module. Provider labels preserve the evidence until physical slot identity is verified. [PR reader](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/src/external.rs#L24-L85) · [TMR sensor tests](../../src/hardware/tests.rs) |
+| Acquisition and GUI/CLI | The runner reads both sources sequentially for the startup result. The ordinary CLI ticker has no sensor display. The GUI separately reads in the background at launch and during tests or calibration, every 2 s with data or 15 s without. The GUI shows a short timing and temperature line. | Enabled readers get one shared 500 ms discovery window. During a suite an engine collector polls them concurrently, publishes cached observations for both frontends and queues rows for a separate disk writer. The GUI shows CPU/DIMM temperatures and `ZT-T`, `ZT-S`, `LHM`, `REC`. The interactive CLI displays cached source lines. The PR could pick up a companion started mid-test and refresh during standalone calibration. TMR freezes columns at startup, retries registered feeds, and scopes live recording to suites. [PR window](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/crates/tmr-gui/src/window.rs#L298-L337) · [TMR collector](../../src/hardware/collector.rs) · [CLI ticker](../../crates/tmr-cli/src/render/mod.rs) |
+| Results, comparison and analysis | Optional `external` contains `line`, `timings` and `dimm_c`. Compare checks the primary strings when both are present. One startup maximum and a last-known GUI line cannot reconstruct a sensor trace. | Results expose optional `zen_timings`, per-source `sensors` extrema and `failed_checks` summaries. Compare reports changes by channel and timing alongside step throughput and median latency where measured. With live history enabled, JSONL v3 registers sensor IDs and units in its header, then writes an ordered `values` array and feed clocks per tick. Missing samples stay `null`. Failed-check events between ticks let `tools/first_error_readings.py` bracket the first error. These records take more space and reader code. A voltage spike between two source refreshes can still go unobserved. [TMR results](../../src/results.rs) · [Recorder](../../src/live_history.rs) · [First-error reader](../../tools/first_error_readings.py) |
+
+The PR also showed its last saved sensor and timing line in the interrupted-run dialog. TMR's recovery dialog shows the last
+recorded test position and error counts. To inspect temperatures from an interrupted run, open its JSONL if recording was enabled.
+[PR recovery dialog](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/crates/tmr-gui/src/window.rs#L1657-L1673) · [TMR recovery](../../crates/tmr-gui/src/recovery.rs)
+
+**Compatibility and extension.** Older ordinary results still load when the new optional fields are absent. A tool written for the
+PR's `external.dimm_c` needs to select a source and sensor from the new results or recording. TMR does not convert the experimental
+`external` object, whose maximum carried no module ID. At the Rust API, the PR's `external_sample()` and `external_line()` did I/O
+on demand. TMR's run frontends use `ProgressTracker::hardware_view()` and `hardware_lines()` to read the cache. Sensor IDs, units,
+feed clocks and nullable values already generalise to another source. A third live provider needs an adapter, explicit source routing in the collector and temperature display,
+and an entry in the idle preview, settings and badges. The existing routing assumes every non-Zen source is LHM. An Intel timings
+provider also needs a provider-aware snapshot and comparison path alongside the current Zen-specific result. [PR exports](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/src/lib.rs#L60) · [TMR progress API](../../src/progress.rs) · [Provider registration](../../src/hardware/collector.rs)
 
 Two captures in `../baselines/2026-11-05-timings/daddy-petz/` make a regression case. `baseline` and `zphyrdl-synced` both show
 `14-14-14-28` on both channels. DCT 0's `PHYRDL` went from 28 to 26 clocks, while DCT 1 stayed at 26. The PR's comparison
@@ -349,7 +395,8 @@ recorder even if ZenTimings refreshes faster. [Windows named pipes](https://lear
   controller's registers), `IntelMSR`, `IntelPCHThermal`, `SmbusI801` and `SmbusPIIX4` (the DIMMs' sensors) and `AMDFamily17`. A small
   overlay, SolidSnake1765/rtss-overlay-preset (no licence, so not to copy; October 2026), reads Intel 6th-14th gen running timings with
   `IntelMCHBAR`, decoded from Intel's public datasheets (vol. 2: 337345, 636761, 767626).
-- **Routes**: Intel in ZenTimings as a contribution, asking the maintainer first (its Discussions), its name and core being AMD's; or
-  TMR reading it itself through PawnIO, which reopens the settled no-driver decision (its trigger: ring-0 observability through a
-  different driver), the owner's call. CPU-Z's command-line report (`-txt=`) is the fallback for the primaries.
-- **Blocked either way on an Intel desktop**: a VM shows no memory controller, and each generation decodes differently.
+- **Existing readers to try first.** CPU ZeeZ already has an unattended Windows report, NWinfo exports primary timings and Roch Viewer
+  decodes timings on recent Intel sockets. Their coverage and export gaps are in the [provider decision](#provider-decision-and-alternatives-2026-12-03).
+  Validate candidates against the same physical Intel desktop. The VM exposes no memory controller, and layouts vary by generation.
+- Earlier suggestions included asking the ZenTimings maintainer about an Intel contribution and using CPU-Z's `-txt=` report for
+  primaries. Reading MCHBAR from TMR through PawnIO would reopen the owner's decision to keep driver access in the companions.
