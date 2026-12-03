@@ -1,0 +1,72 @@
+# Connecting ZenTimings and LibreHardwareMonitor
+
+For crash recovery alone, leave **Menu → Settings → General → Record live history** on. Full and compact runs write test progress,
+error counts, CPU use and available memory every two seconds by default, even on a PC with no sensors. The first indicator beside
+**Notifications**, `REC`, turns green when TMR has written the JSONL header. [Recording locations, retention and recovery](guide.md#live-history)
+
+Add **ZenTimings** to capture the memory timings actually applied on AMD, or **LibreHardwareMonitor** for live CPU and DIMM
+temperatures on AMD and Intel. You can use either app or both. Install and start each one yourself. Each companion manages the
+driver and privileges its hardware needs. TMR reads the file or local web feed as your usual account.
+
+## Minimum versions
+
+| Reading | First compatible stable release | What TMR reads |
+|---|---|---|
+| ZenTimings applied AMD timings and available DDR5 sensors | **v140.665** | Live Snapshot JSON schema `1.0`, with timings per channel and supported SPD hub temperatures and DIMM rails. The interface first shipped in **v140.644 beta**. [Stable release](https://github.com/irusanov/ZenTimings/releases/tag/v140.665) · [First beta](https://github.com/irusanov/ZenTimings/releases/tag/v140.644) |
+| ZenTimings DDR4 DIMM temperatures | **v141.706** | Adds the module’s thermal sensor to the same file as `dimm_temp_c` when the DIMM has one. First available in **v141.703 beta**. [Stable release](https://github.com/irusanov/ZenTimings/releases/tag/v141.706) · [First beta](https://github.com/irusanov/ZenTimings/releases/tag/v141.703) · [DDR4 export](https://github.com/irusanov/ZenTimings/blob/v141.706/WPF/Export/SnapshotBuilder.cs#L886-L924) |
+| LibreHardwareMonitor CPU and DIMM sensors | **v0.9.5** | The Windows app’s `/data.json` supplies `SensorId`, `Type` and `RawValue`. v0.9.4 already had the endpoint but omitted `RawValue`. The loopback setting below varies by build. [v0.9.5 release](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.5) · [v0.9.5 JSON fields](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.5/LibreHardwareMonitor/Utilities/HttpServer.cs#L723-L739) · [v0.9.4 JSON fields](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.4/LibreHardwareMonitor/Utilities/HttpServer.cs#L611-L628) |
+
+These minimums come from the tagged source and releases. Which sensors produce a value depends on the CPU, board and DIMMs.
+
+## Set up ZenTimings on AMD
+
+1. Start ZenTimings and let its timings and sensors populate. Under **Tools → Options**, enable **Advanced mode** and **Auto refresh**.
+2. Open **File → Live snapshot file…**, enable the live file and choose **JSON**. Select **Timings, all channels** for startup
+   capture. For live readings, also select the power table and DIMM voltage and temperature sections. Save the settings.
+   [ZenTimings menus](https://github.com/irusanov/ZenTimings/blob/v140.665/WPF/MainWindow.xaml#L48-L63) · [Export options](https://github.com/irusanov/ZenTimings/blob/v141.706/WPF/Windows/ExportDialog.xaml.cs#L82-L105)
+3. In TMR, open **Menu → Settings → Integrations**. Enable the ZenTimings inputs you want. TMR looks for
+   `ZenTimings\live_snapshot_device_config.json` under TMR home, `%ProgramFiles%`, `%LOCALAPPDATA%` and `%ProgramData%`.
+   For a portable copy or another filename, use **Choose…** beside **ZenTimings snapshot file** and select the live `.json` file.
+4. Before **Start**, hover over `ZT-T` to check that TMR sees fresh timings. If you only want timings, turn off the ZenTimings
+   live input and close ZenTimings once the tooltip says the run captured them. For temperatures and voltages, keep it refreshing.
+
+## Set up LibreHardwareMonitor on AMD or Intel
+
+1. Start the LibreHardwareMonitor Windows app. Under **File → Hardware**, enable **CPU** and **RAM**. Look for a temperature
+   reading in the app’s sensor tree for each device you want to monitor. [LibreHardwareMonitor releases](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases)
+2. Open **Options → Remote Web Server → Interface / Port**. Choose `127.0.0.1` and port `8085` if your build offers it. In
+   v0.9.5 and v0.9.6, the address list can omit loopback. For a local-only listener on those systems, use an upstream Windows
+   Forms build containing PR #2579. `0.0.0.0` listens on all network interfaces. [Upstream loopback fix](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2579) · [Official builds](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor#nightly-builds)
+3. Switch on **Options → Remote Web Server → Run**. On the same PC, open `http://127.0.0.1:8085/data.json` in a browser.
+   TMR needs the JSON tree to open without a login. It connects only to that address and port. [Web server controls](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.Designer.cs#L968-L996)
+4. Enable **LibreHardwareMonitor · live temperatures and voltages** in TMR’s **Integrations** tab. Leave the app running.
+   A green `LHM` dot means TMR received usable readings. Available sensors include CPU and DIMM temperatures and measured AMD
+   core/SoC voltages. LHM supplies no device refresh timestamp, so the dot confirms the server response.
+
+## Check a run
+
+**Auto-detect companions** and all three inputs default to on. Turn off the master switch for a recorder-only setup.
+It remembers the individual selections. GUI and CLI use this TMR home’s `settings\window.json` (`window-<SID>.json` for
+an elevated run). For a CLI-only setup, set `"auto_detect": false` inside its `"integrations"` object to disable the readers.
+
+| Indicator beside Notifications | What to look for |
+|---|---|
+| `REC` | Green means the JSONL writer is active, including on a run with no sensors. Red means writing failed. Hover for details and check the run log. |
+| `ZT-T` | Green before the run means a fresh timing snapshot is ready. During the run it means timings were captured. Hover for the data rate and primary timings. |
+| `ZT-S` | Green means ZenTimings supplied live readings. If it turns red, check auto refresh and whether the selected file is updating. |
+| `LHM` | Green means the local server returned usable sensors. If it turns red, check the browser URL above and the readings in LHM itself. |
+
+A hollow dot means off or finished. A dotted circle means waiting. A red feed dot means missing or delayed data. Allow the
+companions to populate before starting the suite. TMR fixes sensor columns at startup. A registered sensor can drop out and
+return to its original column. A newly connected app or newly discovered sensor can join the next run. **Menu → Demo** shows
+simulated readings on a machine without sensors.
+
+**TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. ZenTimings
+normally writes at most once every five seconds. Its **Write at most every** setting and auto-refresh period both affect
+that rate. LHM’s **Options → Update Interval** defaults to one second. For a two-second feed, set the rates in each app
+as well as TMR. Polling faster cannot capture a voltage spike that the companion never sampled. [ZenTimings interval](https://github.com/irusanov/ZenTimings/blob/v140.665/WPF/Windows/ExportDialog.xaml#L93-L110) · [LHM interval](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L362-L397)
+
+The GUI shows the current CPU core average, hottest core and DIMM temperatures where available. With only die, CCD or package
+readings it names the measurement. These live values also work with recording off. To examine temperatures and voltages
+around the first error, keep a paired recording. To compare a timing change against throughput or measured latency, open the
+two results files in **Compare**. [Reading the hardware data and locating the first error](guide.md#memory-timings-temperatures-and-voltages)

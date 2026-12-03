@@ -16,6 +16,7 @@ while TMR runs**, as any memory test can: save your work and close other program
 
 - [Screenshots](#screenshots)
 - [Install and run](#install-and-run) · [User guide](dist/docs/guide.md) · [Test reference](dist/docs/tests/README.md)
+- [Flight recorder and optional sensors](#flight-recorder-and-optional-sensors)
 - [Key changes from TM5](#key-changes-from-tm5)
 - [Design tradeoffs](#design-tradeoffs)
 - [Supported Windows OSes](#supported-windows-oses)
@@ -84,6 +85,20 @@ tests; `--allow-admin` skips the question, as a run with no console to answer fr
 [user guide](dist/docs/guide.md#where-tmr-keeps-its-files) has the details. A
 results file describes the system it came from; see [Privacy](#privacy) below for what that includes
 and how to leave identifiers out before you post one.
+
+## Flight recorder and optional sensors
+
+On full and compact runs, TMR writes progress, error counts, CPU use and available memory to `logs\Live.jsonl` every
+two seconds by default. This works with TMR alone. After a crash, the last complete entry shows how far the test got.
+To keep a recording for each run, select **Menu → Settings → General → Keep a separate history for each run**, or use
+`live-keep=paired` on the CLI. The recorder and the Integrations tab were added after the published `v0.1.2` release.
+
+To see whether a DIMM warmed up before the first error, start the companion you want before pressing **Start**.
+**ZenTimings v140.665** or later can export applied AMD timings and available DDR5 temperatures and voltages. For DDR4
+DIMM temperatures from ZenTimings, use **v141.706** or later. **LibreHardwareMonitor v0.9.5** or later can supply CPU
+and DIMM temperatures on AMD or Intel. Enable ZenTimings’ live JSON file or LibreHardwareMonitor’s local web feed, then
+choose the inputs in **Menu → Settings → Integrations**. Beside **Notifications**, `REC` shows writing status first.
+The other dots show which feeds are working. [Connected apps and minimum versions](dist/docs/connected-apps.md) · [Recording and recovery](dist/docs/guide.md#live-history)
 
 ## Key changes from TM5
 
@@ -251,11 +266,8 @@ release or earlier, which kept them by default, as anonymous; a file that left t
 `--compare-results` tells two runs' machines apart by the CPU and its cache sizes, the BIOS, and each
 memory module's part number and speed.
 
-**Live history.** Full and compact runs record progress, error counts, CPU use and available
-memory in `logs\Live.jsonl` by default. The next recorded run reuses it. Choose `live-keep=paired`
-to keep each run’s history alongside its log.
-`live=off` keeps just the ordinary log and results. **Menu → Settings → Integrations** selects the optional ZenTimings and
-LibreHardwareMonitor inputs and the sampling interval for GUI and CLI runs. [Recording and recovery settings](dist/docs/guide.md#release-checks-and-interrupted-runs) · [Hardware integrations](dist/docs/guide.md#memory-timings-temperatures-and-voltages)
+**Sharing a flight recording.** The JSONL file can contain test names, sensor labels and a hardware snapshot. Review it
+before sharing. TMR’s **Sanitize** commands process the ordinary log and results. [Flight recorder and optional sensors](#flight-recorder-and-optional-sensors)
 
 **No results, no log.** `record=off` disables the results file, run log and live history. An explicit
 `record=off live=on` keeps just the history. The console still shows the run. `calibrate=off` also

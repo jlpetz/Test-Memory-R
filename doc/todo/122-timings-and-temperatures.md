@@ -82,8 +82,9 @@ and [Polars user guide](https://docs.pola.rs/).
 - DIMM temperatures, DDR4 and DDR5 (`Hardware/Memory`: `SpdThermalSensor`, over the SMBus through RAMSPDToolkit and PawnIO); Intel's
   and AMD's CPU temperatures.
 - Its "timings" are SPD's: the minimums the module advertises (`tAA`, `tRCD`, `tRP`), not the controller's. No use for an overclock.
-- Read from its app's web server (its options; port 8085 by default): `/data.json` (the sensor tree), `/metrics` (Prometheus),
-  `/Sensor?action=Get&id=...`. It has an optional login; set it to listen on this PC only.
+- TMR reads `/data.json` on `127.0.0.1:8085` without a login. Upstream added an explicit loopback-only listener option
+  after v0.9.6. The [connected apps guide](../../dist/docs/connected-apps.md#minimum-versions) records the first compatible
+  versions and how to configure the listener on a given build.
 
 ## Gap analysis against contributor PR 1
 
