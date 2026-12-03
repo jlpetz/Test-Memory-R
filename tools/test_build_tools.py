@@ -1,4 +1,4 @@
-"""Build provenance and archive checks; temporary ordinary files only, no compilation or installation."""
+"""Build provenance and archive checks, including a tiny offline Cargo fixture on Windows."""
 import json
 import os
 from pathlib import Path
@@ -93,10 +93,68 @@ class BuildToolsTests(unittest.TestCase):
             self.assertFalse(any("no-verify" in command for command in commands))
             self.assertFalse(any(command.startswith("cargo +nightly build ") for command in commands))
             text = workflow.read_text(encoding="utf-8")
-            self.assertIn("./tools/build_environment.ps1 -InstallSdk -GitHub", text)
+            self.assertIn("./tools/build_environment.ps1 -InstallSdk -InstallMsvc -GitHub", text)
             self.assertIn("python-version: '>=3.11 <4'", text)
             self.assertLess(text.index("uses: actions/setup-python@"), text.index("./tools/build_environment.ps1"))
             self.assertLess(text.index("./tools/build_environment.ps1"), text.index("run: python "))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows build environment")
+    def test_alternating_plain_and_pinned_builds_reuse_their_artifacts(self):
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "probe-app"\nversion = "0.0.0"\nedition = "2024"\n'
+            '[[bin]]\nname = "probe-app"\npath = "main.rs"\n[dependencies]\nprobe = { path = "probe" }\n'
+            '[profile.release]\ndebug = 1\n', encoding="utf-8")
+        # Distinguish the two finished EXEs even when Cargo skips every compiler invocation.
+        (self.root / "main.rs").write_text(
+            'fn main() { println!("{} {}", probe::VALUE, option_env!("TMR_NATIVE_BUILD_HASH").unwrap_or("plain")); }\n', encoding="utf-8")
+        for name in ("build.rs", "tmr.ico"):
+            shutil.copyfile(build_release.ROOT / "crates/tmr-app" / name, self.root / name)
+        probe = self.root / "probe"
+        probe.mkdir()
+        (probe / "Cargo.toml").write_text(
+            '[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2024"\n[lib]\npath = "lib.rs"\n', encoding="utf-8")
+        (probe / "lib.rs").write_text("pub const VALUE: u32 = 42;\n", encoding="utf-8")
+
+        plain = os.environ.copy()
+        for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "TMR_NATIVE_BUILD_HASH"):
+            plain.pop(key, None)  # CI itself starts in the selected environment.
+        pinned, native = build_release.native_environment()
+        pin = json.loads((build_release.ROOT / "tools/windows_sdk.json").read_text(encoding="utf-8"))
+        self.assertEqual((native["msvc_version"], native["linker"]["version"], native["linker"]["sha256"]),
+                         (pin["msvc"]["toolset_version"], pin["msvc"]["linker_version"], pin["msvc"]["linker_sha256"]))
+        hashes = {}
+        release = self.root / "target/release"
+        names = ("probe-app.exe", "probe_app.pdb")
+        for step, (mode, env) in enumerate((("plain", plain), ("pinned", pinned), ("plain", plain), ("pinned", pinned))):
+            with self.subTest(mode=mode, warm=mode in hashes):
+                env["CARGO_TARGET_DIR"] = str(self.root / "target")
+                command = ["cargo", "+nightly", "build", "--release", "--offline", "--message-format=json"]
+                snapshot = self.root / f"export-{step}"
+                if mode == "pinned":
+                    command.extend(["-Z", "unstable-options", "--artifact-dir", str(snapshot)])
+                result = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                events = (json.loads(line) for line in result.stdout.splitlines())
+                fresh = {e["target"]["name"]: e["fresh"] for e in events if e["reason"] == "compiler-artifact"}
+                self.assertEqual(fresh, dict.fromkeys(("build-script-build", "probe", "probe-app"), mode in hashes))
+                pair = tuple(build_release.sha256(release / name) for name in names)
+                self.assertEqual(hashes.setdefault(mode, pair), pair)
+                if mode == "pinned":
+                    self.assertEqual(tuple(build_release.sha256(snapshot / name) for name in names), pair)
+                if step == 2:
+                    self.assertEqual(tuple(build_release.sha256(self.root / "export-1" / name) for name in names), hashes["pinned"])
+        self.assertNotEqual(hashes["plain"], hashes["pinned"])
+        # link.exe on PATH resolves and can link this build script, but the recorded release requires the pinned absolute selection.
+        response = self.root / "flags.rsp"
+        response.write_text("-Clinker=link.exe\n", encoding="utf-8")
+        cases = [("-C\x1flinker=link.exe", "conflicting linker override"), (f"@{response}", "pass rustflags directly")]
+        for flags, expected_error in cases:
+            with self.subTest(flags=flags):
+                pinned["CARGO_ENCODED_RUSTFLAGS"] = flags
+                result = subprocess.run(["cargo", "+nightly", "build", "--release", "--offline"], cwd=self.root,
+                                        env=pinned, capture_output=True, text=True, encoding="utf-8")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected_error, result.stderr)
 
     def test_both_workflows_make_the_demo_configs_with_the_shared_tool(self):
         # release.yml stages them with it, and every push runs it, so a tag finds that step working

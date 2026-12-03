@@ -47,17 +47,25 @@ application does not require Python. GitHub Actions selects Python explicitly be
 this preserves the selected Python, MSVC and SDK search order. The build-tool checks exercise
 that export and, in CI, verify which Python, linker and resource compiler actually resolve.
 Nightly stays unpinned. `windows_sdk.json` selects SDK directory **10.0.28000.0**, servicing release
-**10.0.28000.2957**. CI installs that Microsoft-signed, SHA-256-checked installer when needed;
-local builds only check and select it. To install it locally, use `setup_dev.ps1`, or run
-`powershell -File tools/build_environment.ps1 -InstallSdk` elevated.
+**10.0.28000.2957**. It also pins MSVC **14.52.37025** and x64 `link.exe` **14.52.37029.0** by version and SHA-256.
+Both GitHub workflows and `setup_dev.ps1` can install missing tools from the fixed Microsoft installers after verifying
+their checksums and signatures. To install just these tools locally, run `powershell -File tools/build_environment.ps1 -InstallSdk -InstallMsvc`
+elevated. Ordinary builds of TMR use the tools already installed.
+
+The release builder passes the verified linker's full path to Cargo. Pass custom rustflags directly when recording a release
+so the build script can check the effective flags for a conflicting linker.
+`ci_local.py`, the release builder and GitHub Actions keep their compiled dependencies under `target/ci-build`.
+Plain `cargo build --release` keeps its usual cache. Switching between them reuses each cache once warm.
+Both put the finished executable and symbols in `target/release`. GitHub keys its cache on the nightly compiler, native pins and lockfile.
 
 The manifest records the checkout and lockfile hashes, exact Rust/Cargo versions, release
 settings, default app features, build overrides, selected MSVC linker and SDK, native library
 hashes, and EXE/PDB hashes. Native library entries identify key inputs, not a complete linker
 map. SDK selection is explicit through the Visual Studio environment and Cargo's linker.
 The bin build script watches the native-tool fingerprint so an SDK/linker update triggers a
-relink even with a warm Cargo cache. The wrapper refuses to label a build whose checkout changed
-during compilation. A failed build leaves no stale manifest.
+relink even with a warm Cargo cache. The wrapper hashes the EXE and PDB that Cargo exported for this invocation,
+checks them against `target/release`, and records the manifest there. A later plain build can replace that pair.
+The archive verifies both files against the manifest before accepting them.
 
 CI retains the manifest as an artifact; tagged releases also publish it beside the EXE/PDB,
 install it beside `tmr.exe`, and include it in `SHA256SUMS.txt`. The local archive checks the hashes before copying.
