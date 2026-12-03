@@ -490,8 +490,8 @@ pub struct Model {
     pub runtime: Duration,
     /// Under the runtime, while the suite runs to a time limit: `remaining 00:18:50`, then `limit reached, finishing cycle`
     pub time_left: Option<String>,
-    /// The run's errors and WHEA's, live, from the suite's start on
-    pub error_count: Option<ErrorCount>,
+    /// The header shows zero test, seal and WHEA errors until the first progress snapshot.
+    pub error_count: ErrorCount,
     /// Where the run is: the cycle, with its clock, as the ticker gives it (`cycle_line`), and before the suite and after it what the
     /// session is doing and how the run ended. The run's errors go beside it (TODO 109: the dynamic figures together, as the ticker's).
     pub position: String,
@@ -577,7 +577,7 @@ impl Model {
             status: Status::Ready,
             runtime: Duration::ZERO,
             time_left: None,
-            error_count: None,
+            error_count: ErrorCount::of(ErrorCounts { sealed: true, ..Default::default() }),
             position: "Ready".to_string(),
             test_position: None,
             live: None,
@@ -1165,7 +1165,7 @@ impl Model {
                 self.status = Status::of(status);
                 self.position = self.ended_line(outcome);
                 // The run's count holds, its last, beside the position line; no test runs and no time is left
-                self.error_count = Some(ErrorCount::of(errors));
+                self.error_count = ErrorCount::of(errors);
                 (self.time_left, self.live, self.test_position) = (None, None, None);
                 if matches!(outcome, RunOutcome::Completed | RunOutcome::TimeLimit) {
                     (self.bar.fraction, self.bar.percent) = (1.0, 100);
@@ -1189,7 +1189,7 @@ impl Model {
         };
         self.runtime = s.runtime;
         self.time_left = time_left(&s);
-        self.error_count = Some(ErrorCount::of(s.errors()));
+        self.error_count = ErrorCount::of(s.errors());
         (self.position, self.test_position) = (cycle_line(&s), test_line(&s));
         self.live = live(&s);
         self.bar = bar(&s);
@@ -1278,7 +1278,7 @@ impl Model {
             // Mid-suite, with no verdict (a panic, or the session's error): no test runs and no time is left, and the last error count
             // holds. The status is the one the engine's verdict would give the steps finished: Failed on an error, Interrupted after a
             // step, Not run before one.
-            self.status = if self.error_count.as_ref().is_some_and(|count| count.alarm) {
+            self.status = if self.error_count.alarm {
                 Status::Failed
             } else if self.rows.is_empty() {
                 Status::NotRun
@@ -1916,6 +1916,7 @@ mod tests {
     fn a_run_fills_the_rows_errors_and_verdict() {
         let mut m = model();
         assert_eq!((m.status, m.info_line().as_str()), (Status::Ready, ""));
+        assert_eq!((m.error_count.text.as_str(), m.error_count.alarm), ("0 errors (0 test + 0 seal + 0 WHEA)", false));
         m.start();
         assert_eq!(m.status, Status::Running);
 
@@ -1992,7 +1993,7 @@ mod tests {
         ]);
         assert_eq!(m.status, Status::Failed);
         assert_eq!(m.position, "Stopped · 2 cycles, the last stopped early, 3 steps", "its errors beside it");
-        assert_eq!(m.error_count.as_ref().map(|count| count.text.as_str()), Some("⚠️ 9 errors (3 test + 4 seal + 2 WHEA 1C/1UC)"));
+        assert_eq!(m.error_count.text, "⚠️ 9 errors (3 test + 4 seal + 2 WHEA 1C/1UC)");
 
         // The thread's end agrees, and changes nothing
         m.ended(Ok(ran(RunStatus::Failed)));
@@ -2583,7 +2584,7 @@ mod tests {
         );
         assert_eq!((m.bar.fraction, m.bar.percent), (1.0, 100));
         let ended = ErrorCount { text: "⚠️ 3 errors (3 test + 0 seal + 0 WHEA)".to_string(), alarm: true };
-        assert_eq!((m.error_count.as_ref(), m.live.as_ref()), (Some(&ended), None), "the run's count holds, and no test runs");
+        assert_eq!((&m.error_count, m.live.as_ref()), (&ended, None), "the run's count holds, and no test runs");
         let later = ProgressSnapshot { runtime: Duration::from_secs(500), time_limit: Some(Duration::from_secs(600)), ..snapshot(0) };
         m.tick(Some(later), Vec::new());
         assert_eq!((m.runtime, m.series.received, m.time_left.as_ref()), (Duration::from_secs(95), 4, None));
@@ -2936,7 +2937,7 @@ mod tests {
     struct Shown {
         runtime: String,
         time_left: Option<String>,
-        errors: Option<ErrorCount>,
+        errors: ErrorCount,
         position: String,
         live: Option<String>,
     }
@@ -2950,8 +2951,8 @@ mod tests {
         let position = std::iter::once(m.position).chain(m.test_position).collect::<Vec<_>>().join(" · ");
         let shown = Shown { runtime, time_left: m.time_left, errors: m.error_count, position, live: m.live };
         if let Some(case) = case {
-            let errors = shown.errors.as_ref().map(|count| &count.text);
-            let parts = [Some(&shown.runtime), shown.time_left.as_ref(), errors, Some(&shown.position), shown.live.as_ref()];
+            let parts =
+                [Some(&shown.runtime), shown.time_left.as_ref(), Some(&shown.errors.text), Some(&shown.position), shown.live.as_ref()];
             in_the_ticker(case, &parts.into_iter().flatten().map(String::as_str).collect::<Vec<_>>());
         }
         shown
@@ -2963,7 +2964,7 @@ mod tests {
     #[test]
     fn the_figures_are_the_tickers() {
         let some = |text: &str| Some(text.to_string());
-        let count = |text: &str, alarm| Some(ErrorCount { text: text.to_string(), alarm });
+        let count = |text: &str, alarm| ErrorCount { text: text.to_string(), alarm };
         assert_eq!(shown(ticker_snapshot(), Some("limits, a test on its own time limit, its figures in")), Shown {
             runtime: "00:41:10".to_string(),
             time_left: some("remaining 00:18:50"),
@@ -3047,7 +3048,7 @@ mod tests {
             m.ended(Err("the session's thread ended without a result: the log file has why".to_string()));
             assert_eq!((m.live, m.time_left), (None, None));
             assert_eq!(m.position, "The session ended mid-suite, with no verdict: the log file has why");
-            (m.status, m.error_count.map(|count| count.text).unwrap_or_default())
+            (m.status, m.error_count.text)
         };
         let clean = || vec![step(1, 1, 0, None, WheaCounts::default())];
         assert_eq!(mid_suite(clean(), 2), (Status::Failed, "⚠️ 2 errors (2 test + 0 seal + 0 WHEA)".to_string()));

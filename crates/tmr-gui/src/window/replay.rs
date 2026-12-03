@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(model.runtime.as_secs(), 60);
         assert_eq!(model.rows.len(), 3);
         assert!(model.system.is_some() && model.ram_bytes == Some(32 << 30));
-        assert_eq!(model.error_count.as_ref().unwrap().text, "⚠️ 6 errors (4 test + 1 seal + 1 WHEA 1C/0UC)");
+        assert_eq!(model.error_count.text, "⚠️ 6 errors (4 test + 1 seal + 1 WHEA 1C/0UC)");
         assert!(model.summary.is_some() && model.log.total() > 10 && model.results_path().is_none());
         let counts: Vec<_> = model.failing_bits.entries().iter().map(|b| (b.bit, b.checks, b.words_0to1)).collect();
         assert_eq!(counts, [(31, 4, 4), (47, 1, 1), (63, 1, 1)]);

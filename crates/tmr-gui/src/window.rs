@@ -1171,7 +1171,7 @@ impl Window {
         }
         match self.model.status {
             Status::Passed => p.success,
-            Status::Running if self.model.error_count.as_ref().is_some_and(|count| count.alarm) => p.critical,
+            Status::Running if self.model.error_count.alarm => p.critical,
             Status::Running => p.accent,
             Status::Failed => p.critical,
             Status::Ready | Status::Stopping | Status::Interrupted | Status::NotRun => p.neutral,
@@ -1232,14 +1232,12 @@ impl Window {
                     .tooltip(self.tr(P::RuntimeTip)),
             ));
         // The count stays visible on every tab. The tooltip keeps the full split on narrow windows.
-        let mut counts: Vec<(u64, View)> = Vec::new();
-        if let Some(count) = &self.model.error_count {
-            let (weight, colour) = if count.alarm { (FontWeight::SEMI_BOLD, p.error) } else { (FontWeight::NORMAL, p.text_secondary) };
-            let about =
-                format!("{}\nIncludes test, seal and hardware errors. WHEA reports C for corrected and UC for uncorrected.", count.text);
-            let text = TextBlock::new().text(count.text.clone()).font_weight(weight).foreground(brush(colour));
-            counts.push((0, text.text_trimming(TextTrimming::CharacterEllipsis).grid_column(0).tooltip(about)));
-        }
+        let count = &self.model.error_count;
+        let (weight, colour) = if count.alarm { (FontWeight::SEMI_BOLD, p.error) } else { (FontWeight::NORMAL, p.text_secondary) };
+        let about =
+            format!("{}\nIncludes test, seal and hardware errors. WHEA reports C for corrected and UC for uncorrected.", count.text);
+        let text = TextBlock::new().text(count.text.clone()).font_weight(weight).foreground(brush(colour));
+        let mut counts = vec![(0_u64, text.text_trimming(TextTrimming::CharacterEllipsis).grid_column(0).tooltip(about))];
         if let Some(time_left) = &self.model.time_left {
             let text = TextBlock::new()
                 .text(time_left.clone())
