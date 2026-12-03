@@ -30,6 +30,26 @@ fn main() {
     // The shared release builder hashes its selected linker and SDK. A native-tool update must
     // relink tmr.exe even when Cargo can reuse every Rust dependency.
     println!("cargo::rerun-if-env-changed=TMR_NATIVE_BUILD_HASH");
+    if std::env::var_os("TMR_NATIVE_BUILD_HASH").is_some() {
+        // Cargo passes user rustflags after its selected linker. The manifest must name the linker that actually ran.
+        let pinned = std::env::var("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER").expect("the release builder sets the pinned linker");
+        let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").expect("Cargo supplies the effective rustflags");
+        let mut flags = flags.split('\x1f');
+        // rustc expands response files after Cargo fingerprints these flags and launches the build script.
+        assert!(
+            !flags.clone().any(|flag| flag.starts_with('@')),
+            "pass rustflags directly for a recorded release so its linker selection can be verified"
+        );
+        while let Some(flag) = flags.next() {
+            let option = match flag {
+                "-C" | "--codegen" => flags.next(),
+                _ => flag.strip_prefix("-C").or_else(|| flag.strip_prefix("--codegen=")),
+            };
+            if let Some(linker) = option.and_then(|option| option.strip_prefix("linker=")) {
+                assert_eq!(linker, pinned, "remove the conflicting linker override from rustflags for the recorded release");
+            }
+        }
+    }
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     // What the link takes from here is written to OUT_DIR, never named in the source tree: cargo moves a reused build's OUT_DIR with it,
     // and doesn't rewrite a source path (a moved checkout, or a worktree that shared the target dir, whose files have since gone)

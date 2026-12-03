@@ -3,8 +3,8 @@
     python tools/build_release.py --locked
     python tools/build_release.py --describe   # inspect the environment, without building TMR
 
-No toolchain update, SDK install or TMR execution. build_environment.ps1 -InstallSdk provisions the
-SDK explicitly. Nightly stays rolling; its exact version is recorded. A manifest belongs to the EXE
+The builder only selects installed tools. build_environment.ps1 -InstallSdk -InstallMsvc provisions the
+pinned versions explicitly. Nightly stays rolling; its exact version is recorded. A manifest belongs to the EXE
 and PDB hashes it names, not every rebuild of the same commit.
 """
 import argparse
@@ -95,7 +95,7 @@ def describe(env, native, command):
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     # These change the build, unlike arbitrary process variables which can contain credentials.
     names = {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
-             "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL",
+             "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_INCREMENTAL",
              "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
              "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER",
              "TMR_NATIVE_BUILD_HASH"}
@@ -134,7 +134,8 @@ def verify_artifacts(directory, manifest):
 
 def archive_build(directory, archive):
     directory, archive = Path(directory), Path(archive)
-    manifest = json.loads((directory / MANIFEST_NAME).read_text(encoding="utf-8"))
+    manifest_bytes = (directory / MANIFEST_NAME).read_bytes()
+    manifest = json.loads(manifest_bytes)
     verify_artifacts(directory, manifest)
     source = manifest["source"]
     commit = source["commit"]
@@ -157,7 +158,7 @@ def archive_build(directory, archive):
         previous = json.loads(saved.read_text(encoding="utf-8"))
         verify_artifacts(destination, previous)
     else:
-        shutil.copy2(directory / MANIFEST_NAME, saved)
+        saved.write_bytes(manifest_bytes)
     return destination
 
 
@@ -169,21 +170,29 @@ def build(locked=False, describe_only=False):
         print(json.dumps(manifest, indent=2))
         return
     destination = ROOT / "target/release" / MANIFEST_NAME
+    destination.parent.mkdir(parents=True, exist_ok=True)
     destination.unlink(missing_ok=True)  # A failed build must not leave an old manifest claiming success.
-    subprocess.run(command, cwd=ROOT, env=env, check=True)
-    if source_state() != manifest["source"]:
-        raise RuntimeError("The checkout changed during compilation. No manifest was saved; build the settled inputs again.")
-    if output(manifest["rustc_version_command"], env) != manifest["rustc"]:
-        raise RuntimeError("Rust changed during compilation. No manifest was saved.")
-    _, native_after = native_environment()
-    if native_after != native:
-        raise RuntimeError("Native build tools changed during compilation. No manifest was saved.")
-    manifest["artifacts"] = {
-        name: {"sha256": sha256(destination.parent / name), "bytes": (destination.parent / name).stat().st_size}
-        for name in ("tmr.exe", "tmr.pdb")
-    }
-    manifest["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    destination.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    # Cargo exports this invocation's EXE/PDB while it holds its artifact lock. A plain build can replace the public pair afterwards.
+    with tempfile.TemporaryDirectory(prefix=".tmr-release-", dir=destination.parent) as tmp:
+        snapshot = Path(tmp)
+        manifest["command"] = [*command, "-Z", "unstable-options", "--artifact-dir", tmp]
+        subprocess.run(manifest["command"], cwd=ROOT, env=env, check=True)
+        if source_state() != manifest["source"]:
+            raise RuntimeError("The checkout changed during compilation. No manifest was saved; build the settled inputs again.")
+        if output(manifest["rustc_version_command"], env) != manifest["rustc"]:
+            raise RuntimeError("Rust changed during compilation. No manifest was saved.")
+        _, native_after = native_environment()
+        if native_after != native:
+            raise RuntimeError("Native build tools changed during compilation. No manifest was saved.")
+        manifest["artifacts"] = {
+            name: {"sha256": sha256(snapshot / name), "bytes": (snapshot / name).stat().st_size}
+            for name in ("tmr.exe", "tmr.pdb")
+        }
+        verify_artifacts(destination.parent, manifest)
+        manifest["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        record = snapshot / MANIFEST_NAME
+        record.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        record.replace(destination)
     print(f"Build manifest: {destination}")
 
 

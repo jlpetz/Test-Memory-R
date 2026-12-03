@@ -3,10 +3,9 @@
     Sets up a Windows machine to build, test and check TMR as CI does (doc/dev_setup.md).
 
 .DESCRIPTION
-    Installs only what is missing and leaves what is there: Git, the GitHub CLI, Python 3.11+, the C++ build tools (the linker and the
-    Windows SDK, from any Visual Studio 2022 or later with the C++ tools, else Build Tools 2026), rustup with the nightly (rustfmt,
-    clippy) as the default toolchain, and the cargo tools CI uses (cargo-nextest, cargo-audit, cargo-about). System packages come from
-    winget, the cargo tools from crates.io (--locked). -Check reports what is missing and changes nothing.
+    Installs missing Git, GitHub CLI, Python 3.11+, C++ Build Tools, Windows SDK, rustup nightly with rustfmt and clippy,
+    and CI's cargo-nextest, cargo-audit and cargo-about. MSVC and the SDK use the fixed Microsoft installers in windows_sdk.json.
+    Other system tools come from winget and Cargo tools from crates.io (--locked). -Check only reports missing tools.
 
 .PARAMETER Check
     Report only: list what is there and what is missing, install nothing. Exits 1 when something is missing.
@@ -63,13 +62,6 @@ function RefreshPath {
     $env:Path = "$machine;$user;$env:USERPROFILE\.cargo\bin"
 }
 
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-function CppTools {
-    if (-not (Test-Path $vswhere)) { return $null }
-    $name = & $vswhere -products '*' -version '[17.0,' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName
-    return ($name | Select-Object -First 1)
-}
-
 if (-not (Have 'winget')) {
     throw "winget isn't here: install App Installer (Windows Server: see doc/dev_setup.md), or install the tools by hand from that list"
 }
@@ -85,27 +77,12 @@ foreach ($tool in @(@('git', 'Git.Git'), @('gh', 'GitHub.cli'), @('python', 'Pyt
     Report $command $there $(if ($there) { (Get-Command $command).Source } else { "winget $id" })
 }
 
-# The linker and the Windows SDK: any Visual Studio 2022 or later with the C++ tools will do
-$cpp = CppTools
-if (-not $cpp -and -not $Check) {
-    WingetInstall 'Microsoft.VisualStudio.BuildTools' @('--override',
-        '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
-    $cpp = CppTools
-}
-Report 'C++ build tools' ([bool]$cpp) $(if ($cpp) { $cpp } else { 'winget Microsoft.VisualStudio.BuildTools, the C++ workload' })
-
-# CI and local release builds select one serviced SDK; the C++ workload alone may install another.
+# Use the same checks and fixed-version installers as both GitHub workflows.
 $sdk = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows_sdk.json') -Raw | ConvertFrom-Json
-$sdkRoot = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction SilentlyContinue
-$sdkRc = if ($sdkRoot) { Join-Path $sdkRoot "bin\$($sdk.directory_version)\x64\rc.exe" } else { '' }
-$sdkThere = $sdkRc -and (Test-Path -LiteralPath $sdkRc) -and
-    (Get-Item -LiteralPath $sdkRc).VersionInfo.FileVersion.Split(' ')[0] -eq $sdk.file_version
-if (-not $sdkThere -and -not $Check) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_environment.ps1') -InstallSdk
-    if ($LASTEXITCODE -ne 0) { throw 'The matching Windows SDK could not be installed.' }
-    $sdkThere = $true
-}
-Report 'Windows SDK' ([bool]$sdkThere) $sdk.file_version
+$nativeArgs = @()
+if (-not $Check) { $nativeArgs += '-InstallSdk', '-InstallMsvc' }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_environment.ps1') @nativeArgs
+Report 'CI native tools' ($LASTEXITCODE -eq 0) "MSVC $($sdk.msvc.toolset_version), linker $($sdk.msvc.linker_version), SDK $($sdk.file_version)"
 
 # rustup and the nightly, the default toolchain: CLAUDE.md's commands call plain cargo, and the engine needs nightly features
 if (-not (Have 'rustup') -and -not $Check) { WingetInstall 'Rustlang.Rustup' @(); RefreshPath }

@@ -284,3 +284,15 @@ setup's SHA-256 `8a5a6711...b3f0`, GitHub's digest and winget-pkgs' manifest agr
 The trigger: an `inno` release that raises `MAX_SUPPORTED_VERSION` past 7.0.x, and a Komac release
 on it. Then bump both pins together (their SHA-256s from winget-pkgs' manifest and Komac's
 SHA256SUMS), and the note beside the winget step.
+
+## Release toolchain and Cargo caches (2026-12-03)
+
+Switching between plain `cargo build --release` and the shared release builder replaced Cargo's dependency
+fingerprints in `target`. The builder supplies the absolute MSVC linker path, which Cargo fingerprints for
+every crate. Pinned builds now keep intermediates under `target/ci-build`. Both commands still publish
+`target/release/tmr.exe` and its PDB.
+
+The local release and the last successful hosted build used SDK `10.0.28000.2957`, MSVC `14.52.37025`
+and x64 `link.exe` `14.52.37029.0` with identical linker bytes. `tools/windows_sdk.json` now pins the
+toolset and linker alongside the SDK. Both workflows and the local release builder select that same
+toolchain. Rust nightly continues to roll. [GitHub build 46323373920](https://github.com/jlpetz/Test-Memory-R/actions/runs/46323373920)

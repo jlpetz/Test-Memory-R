@@ -31,7 +31,7 @@ jobs:
 
     - name: Select the Windows SDK and C++ tools
       shell: pwsh
-      run: ./tools/build_environment.ps1 -InstallSdk -GitHub
+      run: ./tools/build_environment.ps1 -InstallSdk -InstallMsvc -GitHub
 
     - name: Check the build tools
       run: python -B -m unittest discover -s tools -p test_build_tools.py
