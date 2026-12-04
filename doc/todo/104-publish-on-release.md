@@ -113,7 +113,7 @@ closed one: resubmit by hand, `--skip-pr-check`).
 ## Each release, in order (from 0.1.3; the owner, 2026-11-29)
 
 1. **The version bump and the release notes, one commit:** `[workspace.package] version` and the three `=` pins in
-   `[workspace.dependencies]`, `TMR_BLESS=1 cargo test --workspace` for the goldens' version lines, and
+   `[workspace.dependencies]`, `TMR_BLESS=1 cargo nextest run --workspace --all-targets` for the goldens' version lines, and
    `dist/release-notes/<version>.md`, the release page's text (what goes in it: `dist/release-notes/README.md`). The build-tool check
    (`ci_local.py --quick` and every CI run) fails while the version has no notes, so a bump without them is caught at the bump.
 2. `python tools/ci_local.py --release`, push, GitHub's CI green.

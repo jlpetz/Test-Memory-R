@@ -91,7 +91,7 @@ and how to leave identifiers out before you post one.
 On full and compact runs, TMR writes progress, error counts, CPU use and available memory to `logs\Live.jsonl` every
 two seconds by default. This works with TMR alone. After a crash, the last complete entry shows how far the test got.
 To keep a recording for each run, select **Menu → Settings → General → Keep a separate history for each run**, or use
-`live-keep=paired` on the CLI. The recorder and the Integrations tab were added after the published `v0.1.2` release.
+`live-keep=paired` on the CLI. The recorder and the Integrations tab are available from `v0.1.3`.
 
 To see whether a DIMM warmed up before the first error, start the companion you want before pressing **Start**.
 **ZenTimings v140.665** or later can export applied AMD timings and available DDR5 temperatures and voltages. For DDR4

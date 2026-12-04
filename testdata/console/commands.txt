@@ -1,5 +1,5 @@
 ## --version: Passed
-Test Memory R (TMR) version 0.1.2
+Test Memory R (TMR) version 0.1.3
 High-Performance Memory Testing Tool with TM5 Compatibility
 Three-Stage Memory Architecture with Comprehensive Testing
 ## --help: Passed
