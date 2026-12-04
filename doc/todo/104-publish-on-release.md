@@ -122,6 +122,22 @@ closed one: resubmit by hand, `--skip-pr-check`).
    "TMR <version>" and publishes the notes with GitHub's "Full Changelog" link after them.
 5. After it: crates.io and winget as in the 0.1.1 list above.
 
+## 0.1.4 signing and winget planning (2026-12-04)
+
+The first `Petz.TMR` submission, for 0.1.1, is open. Validation and the CLA passed. A moderator's review is outstanding.
+At 04:50 UTC on December 4, Microsoft's oldest-first search for review-ready **new packages** returned 5,055 open PRs.
+Of those, 2,279 were created before TMR (`2026-11-05T15:13:01Z`), putting it about 2,280th by age. To repeat the count, use the
+“New packages ready for moderator review” link in the moderation guide and add `created:<2026-11-05T15:13:01Z`. Moderators can
+review submissions in a different order. [TMR submission](https://github.com/microsoft/winget-pkgs/pull/471507) and
+[Microsoft's queue and policy](https://github.com/microsoft/winget-pkgs/blob/master/doc/Moderation.md#before-you-request-assistance).
+
+Proposed for 0.1.4: start SignPath onboarding in parallel with the GUI migration. The project has published the bare executable,
+installer and README privacy section. SignPath approval and credentials are still unverified. Once approved, sign and timestamp
+`tmr.exe`, record the signed executable's hash in the public build manifest, package that same executable, then sign and timestamp
+the installer. Verify both Authenticode signatures and generate `SHA256SUMS.txt` from the final downloads. Keep local build
+provenance distinguishable from signed download hashes. Track the first signed release independently of Microsoft's package review.
+[Foundation application](https://signpath.org/apply) and [certificate conditions](https://signpath.org/terms).
+
 ## Why
 
 - **crates.io** is for tracking and discovery, not installing: each page says where the app is (the

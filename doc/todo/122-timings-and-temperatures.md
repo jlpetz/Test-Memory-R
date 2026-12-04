@@ -161,7 +161,8 @@ with their actual time offsets from the first failure. Show gaps explicitly. The
 a failing physical module requires separate evidence. The first hardware check is an owner-run comparison on daddy-petz or petz007
 of the same DIMM in both apps, accounting for sample time and resolution. Keep both source-labelled readings if they disagree beyond
 that resolution. Exercise the reader with duplicate display labels and a DIMM disappearing and reappearing in a four-DIMM fixture.
-The longer-run analyses and GUI chart follow once representative recordings exist.
+The first GUI recording preview is proposed for 0.1.4. [TODO 140](140-flight-recorder-preview.md) covers opening a file and finding
+the first error in context. Longer-run analyses follow once representative recordings exist.
 
 ## First implementation, 2026-11-30
 

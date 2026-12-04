@@ -28,6 +28,16 @@ The Log tab shows the console's lines as text, and the console's tables line up 
 0.100.0 has no font family on TextBlock; its master has one (2026-10-31). The report panel needs none: it draws each table as a grid, a
 cell a value. The timer's font (TODO 7) comes with the same release.
 
-## Next
+## 0.1.4 migration (2026-12-04)
 
-On Reactor's next release: take the font for the Log tab (and the timer), and check 5272. Until then, the owner may add our case to it.
+The owner wants the GUI migration to be a main feature of 0.1.4. Microsoft published `windows-reactor` 0.101.0 on November 30.
+TMR 0.1.3 pins 0.100.0 for both the window and its tests. The new crate targets the installed Windows App Runtime 2.6.4.
+Update both pins, check the runtime bootstrap and download prompt against a clean desktop, and align the guide, installer text and
+winget runtime dependency with the verified requirement. [Microsoft release 101](https://github.com/microsoft/windows-rs/releases/tag/101)
+and [0.101.0 runtime documentation](https://docs.rs/windows-reactor/0.101.0/windows_reactor/).
+
+Port the existing window, dialogs and GUI test harness first. Exercise startup, demo, settings, the administrator and large-page
+dialogs, and stop/close while a run is active. Then restore the grant dialog's tooltips, set the Log and timer fonts, and implement
+follow-at-end. Upstream closed #5272 with `ScrollView` view observations, scroll requests and anchor ratios. Test that new lines
+stay in view at the bottom and that scrolling back holds the reader's place. The slider, compact layout and copying several Log
+lines remain tracked under TODO 135. [Upstream scrolling decision](https://github.com/microsoft/windows-rs/issues/5272).
