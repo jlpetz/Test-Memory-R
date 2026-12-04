@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tmr::commands::ResultsComparison;
 use tmr::frontend::{
@@ -558,8 +558,8 @@ pub struct Model {
     last_partial: bool,
     /// The run's errors and WHEA events the snapshots have shown, so a rise marks the chart
     errors_seen: u64,
-    /// The suite has ended, or the session did with no suite run: the snapshots are ignored
-    over: bool,
+    /// When the window learned the suite was over. Also bounds feed freshness if a session exits without a suite verdict.
+    ended_at: Option<Instant>,
     /// The session's thread has ended: Run again can start another (TODO 109)
     session_over: bool,
     /// The priority the window's thread takes (`window-priority=`): the selection's from setup's selection until the session ends,
@@ -615,7 +615,7 @@ impl Model {
             cycles_finished: 0,
             last_partial: false,
             errors_seen: 0,
-            over: false,
+            ended_at: None,
             session_over: false,
             window_priority: ThreadPriority::Normal,
             calibrating: false,
@@ -692,6 +692,10 @@ impl Model {
     /// The suite's progress, once it started
     pub fn progress(&self) -> Option<&Arc<ProgressTracker>> {
         self.progress.as_ref()
+    }
+
+    pub fn feed_time(&self, now: Instant) -> Instant {
+        self.ended_at.unwrap_or(now)
     }
 
     /// The system panel's memory line, once setup has detected the machine: the modules' total and count, and Windows' figure
@@ -1174,7 +1178,7 @@ impl Model {
                 if matches!(outcome, RunOutcome::Completed | RunOutcome::TimeLimit) {
                     (self.bar.fraction, self.bar.percent) = (1.0, 100);
                 }
-                self.over = true;
+                self.ended_at = Some(Instant::now());
             }
             // Its row opens itself: the run's verdict, the first thing to read when it ends
             Run::FinalSummary(report) => {
@@ -1188,7 +1192,7 @@ impl Model {
     /// The 500 ms clock: where the suite stands, if it has begun, and what WHEA reported since the last tick
     pub fn tick(&mut self, snapshot: Option<ProgressSnapshot>, whea: Vec<String>) {
         self.errors.extend(whea);
-        let Some(s) = snapshot.filter(|_| !self.over) else {
+        let Some(s) = snapshot.filter(|_| self.ended_at.is_none()) else {
             return;
         };
         self.runtime = s.runtime;
@@ -1275,7 +1279,7 @@ impl Model {
             }
             Ok(SessionEnd::Ran { .. }) => {}
         }
-        if self.over {
+        if self.ended_at.is_some() {
             return;
         }
         if self.progress.is_some() {
@@ -1296,7 +1300,7 @@ impl Model {
         }
         self.position = position.to_string();
         (self.time_left, self.live, self.test_position) = (None, None, None);
-        self.over = true;
+        self.ended_at = Some(Instant::now());
     }
 
     /// The position line when the suite has ended: how, and its cycles and steps. The run's errors are beside it (`error_count`).
@@ -3049,7 +3053,13 @@ mod tests {
             }
             m.tick(Some(ProgressSnapshot { live_errors, ..ticker_snapshot() }), Vec::new());
             assert!(m.live.is_some() && m.time_left.is_some());
+            let before = Instant::now();
+            let later = before + Duration::from_secs(60);
+            assert_eq!(m.feed_time(later), later);
             m.ended(Err("the session's thread ended without a result: the log file has why".to_string()));
+            let end = m.feed_time(later);
+            assert!(before <= end && end < later);
+            assert_eq!(m.feed_time(later + Duration::from_secs(60)), end);
             assert_eq!((m.live, m.time_left), (None, None));
             assert_eq!(m.position, "The session ended mid-suite, with no verdict: the log file has why");
             (m.status, m.error_count.text)

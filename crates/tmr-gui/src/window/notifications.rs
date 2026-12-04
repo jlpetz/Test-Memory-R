@@ -457,9 +457,10 @@ impl Page {
         let enabled = demo.is_some() || self.running || self.profile.is_some();
         let on = demo.unwrap_or_else(|| self.gate.enabled());
         if let Some(p) = compact {
-            let (glyph, color, state) = if on { ("●", p.success, P::ToggleOn) } else { ("○", p.text_secondary, P::NotifyOff) };
+            let (mark, color, state) =
+                if on { (resources::Dot::Solid, p.success, P::ToggleOn) } else { (resources::Dot::Hollow, p.text_secondary, P::NotifyOff) };
             let tip = format!("{label} · {}", language.text(state));
-            resources::dot(language.text(P::NotifyShort), glyph, color, tip, enabled.then(|| (on, change.into_payload_callback())))
+            resources::dot(language.text(P::NotifyShort), mark, color, tip, enabled.then(|| (on, change.into_payload_callback())))
         } else {
             switch_row(label, ToggleSwitch::new().is_enabled(enabled).is_on(on).on_toggled(change))
         }

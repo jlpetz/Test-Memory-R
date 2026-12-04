@@ -342,7 +342,8 @@ and resumes there when it returns. TMR retries a disconnected registered source 
 
 The first ZenTimings reading stays current for up to 30 seconds from its source timestamp. After two different timestamps,
 TMR allows three intervals at the slower of the observed export rate and polling rate, capped at 30 seconds. LHM expires
-after three TMR polls without a usable response. A failed read turns the live indicator red immediately.
+after three TMR polls without a usable response. A failed read turns the live indicator red immediately. When you stop or finish a
+run, the feed dots keep their final colours. Hover to see whether the last reading was fresh, unavailable or stale.
 
 `feeds` has one entry per source in header order. Its three numbers are TMR's elapsed and UTC milliseconds when it read that
 source, then the source's last known refresh in UTC milliseconds. If the read fails, the first two are `null`. A fresh read

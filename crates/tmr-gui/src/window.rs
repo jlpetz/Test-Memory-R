@@ -336,7 +336,8 @@ impl Window {
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>) {
         self.start_after_recovery_check = false;
-        self.integration_preview.preparing_next_run = false;
+        self.integration_preview.feeds_edited = false;
+        self.integration_preview.recorder_edited = false;
         self.config_open = false;
         // A run as a new process's first (TODO 109): the last run's settings, stamp and stop cleared, then a log file of its own
         tmr::session::reset_run();
@@ -797,12 +798,8 @@ impl Component for Window {
                     if self.settings_open { self.settings_page == P::GeneralSettings && self.settings_writable() } else { self.can_edit() };
                 if editable && on != self.settings.live_history {
                     match self.settings.set_live_history(on) {
-                        Ok(()) => {
-                            if self.demo.is_none() {
-                                self.integration_preview.preparing_next_run = self.model.session_over();
-                                self.check_integrations(context);
-                            }
-                        }
+                        Ok(()) if self.demo.is_none() => self.integration_preview.recorder_edited = self.model.session_over(),
+                        Ok(()) => {}
                         Err(error) => self.model.errors.push(format!("window.json: {error}")),
                     }
                 }
@@ -1207,8 +1204,7 @@ impl Window {
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let info = self.model.info_line();
-        let hardware = self.integration_view();
-        let now = std::time::Instant::now();
+        let (hardware, now) = self.integration_view();
         let top = Grid::new()
             .grid_row(0)
             .column_spacing(14.0)

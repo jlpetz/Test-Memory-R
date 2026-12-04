@@ -304,12 +304,15 @@ its own bounded discovery and freezes the catalog. A timing-only selection relea
 At the 720-DIP minimum width, `Notify` and `Rec` sit beside the gauges with `ZT-T`, `ZT-S` and `LHM` underneath.
 Between runs, `Rec` and the three feeds toggle their saved preferences. The feed toggles follow the auto-detection master.
 During a run, `Notify` can mute alerts and the other dots show the active session. `Rec` tracks the JSONL writer from opening
-through final sync or failure, even with no sensors. Its dotted circle before Start means recording is enabled for the next run.
+through final sync or failure, even with no sensors. A solid blue dot means armed or opening, a hollow grey ring means off, green
+means writing and red means the writer failed. The on and off marks have the same diameter.
 `ZT-T` shows readiness before the suite, then the result of capture and the primary timing line on hover. `ZT-S` and `LHM`
 follow usable data. Two distinct ZenTimings timestamps establish its observed export interval. A reading expires after three
 intervals at the slower of export and polling, capped at 30 seconds from the provider timestamp. The first reading uses the
 30-second bound. LHM has no provider clock and expires after three TMR intervals. A failed read clears the display immediately.
-With live history off, the GUI can still show CPU and DIMM temperatures. The two live feed dots return to hollow at suite end.
+With live history off, the GUI can still show CPU and DIMM temperatures. At Stop or completion the live feed dots retain their
+status at suite end. Fresh feeds stay green, unavailable or stale feeds stay red, and disabled feeds stay hollow. The tooltip
+describes that final observation. Time spent in cleanup or viewing the result does not age a finished reading.
 The in-memory demo supplies simulated readings.
 
 The main window shows CPU core average and hottest core where reported or calculable from a poll. Ryzen CCD or die/control

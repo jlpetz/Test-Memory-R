@@ -335,6 +335,9 @@ mod tests {
         assert_eq!(view.zen.status(now), FeedStatus::Receiving);
         assert_eq!(view.zen.status(now + Duration::from_secs(30)), FeedStatus::Delayed);
         assert_eq!(view.libre.status(now + Duration::from_secs(6)), FeedStatus::Delayed);
+        let ended = view.at_end(now + Duration::from_secs(6));
+        let later = now + Duration::from_secs(60);
+        assert_eq!((ended.zen.status(later), ended.libre.status(later)), (FeedStatus::Receiving, FeedStatus::Delayed));
         duplicate.retain_step_changes(0, None, "");
         assert!(duplicate.feed_steps.is_empty());
         let missing = monitor.sample(&p);
@@ -354,6 +357,14 @@ mod tests {
         drop(cache);
         p.finish();
         assert_eq!(monitor.sample(&p).values, [None; 3]);
+        // A late reply from a poll already in flight and time spent on the results screen cannot change the final feed dot.
+        // The independent writer can still report a failed sync.
+        p.hardware.lock().unwrap().view.unavailable(Companion::Libre);
+        p.set_history_status(crate::hardware::HistoryStatus::Failed);
+        p.finish();
+        let final_view = p.hardware_view();
+        assert_eq!(final_view.libre.status(Instant::now() + Duration::from_secs(60)), FeedStatus::Receiving);
+        assert_eq!(final_view.history, crate::hardware::HistoryStatus::Failed);
     }
 
     #[test]

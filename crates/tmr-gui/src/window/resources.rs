@@ -9,14 +9,44 @@ const CONTROLS_GAP: f64 = 6.;
 const FEED_ROW_WIDTH: f64 = 168.;
 pub(super) const CONTROLS_WIDTH: f64 = METER_WIDTH + CONTROLS_GAP + FEED_ROW_WIDTH;
 
-/// The glyph reports activity or health. A click toggles the saved preference, even when an enabled feed is red.
-pub(super) fn dot(label: &str, glyph: &str, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
-    let content = TextBlock::new().text(format!("{glyph} {label}")).font_size(12.).foreground(brush(color));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Dot {
+    Hollow,
+    Solid,
+    Waiting,
+    Fault,
+}
+
+/// The mark reports activity or health. A click toggles the saved preference, even when an enabled feed is red.
+pub(super) fn dot(label: &str, mark: Dot, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
+    let icon: View = match mark {
+        Dot::Hollow | Dot::Solid => Ellipse::new()
+            .width(8.)
+            .height(8.)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .stroke(brush(color))
+            .stroke_thickness(1.)
+            .fill_optional((mark == Dot::Solid).then(|| brush(color)))
+            .into(),
+        Dot::Waiting | Dot::Fault => TextBlock::new()
+            .text(if mark == Dot::Waiting { "◌" } else { "⊗" })
+            .font_size(12.)
+            .foreground(brush(color))
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .into(),
+    };
+    // WinUI's subtle button supplies 11/5/11/6 DIPs of padding. Use the same inset for an editable and a read-only dot.
+    let margin = if toggle.is_some() { Thickness::new(-8., -3., -8., -4.) } else { Thickness::xy(4., 3.) };
+    let content = Grid::new()
+        .columns([GridLength::Pixel(12.), GridLength::Auto])
+        .column_spacing(3.)
+        .margin(margin)
+        .children((icon, TextBlock::new().grid_column(1).text(label).font_size(12.).foreground(brush(color)).automation_name(&tip)));
     let Some((on, change)) = toggle else {
         // A read-only status still shows its full health colour and tooltip during a run or demo.
-        return content.margin(Thickness::xy(4., 3.)).automation_name(&tip).tooltip(tip);
+        return content.tooltip(tip);
     };
-    // WinUI's subtle button adds 11/5/11/6 DIPs of padding. Leave the same inset as the read-only dot, including the focus border.
     Button::new()
         .style(ButtonStyle::Subtle)
         .min_width(0.)
@@ -25,7 +55,7 @@ pub(super) fn dot(label: &str, glyph: &str, color: Color, tip: String, toggle: O
             let _ = change.call(!on);
         })
         .automation_name(&tip)
-        .content(content.margin(Thickness::new(-8., -3., -8., -4.)))
+        .content(content)
         .tooltip(tip)
 }
 
@@ -110,13 +140,42 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use windows_reactor::test::{Command, EventId, EventPayload, Pump, QueuedEvent, RecordingRuntime};
+    use windows_reactor::test::{Command, EventId, EventPayload, PropertyId, PropertyValue, Pump, QueuedEvent, RecordingRuntime};
 
     use super::*;
 
     #[test]
+    fn toggling_rec_clears_and_refills_the_same_eight_dip_circle() {
+        let rec = |on| {
+            let (mark, color) = if on { (Dot::Solid, Palette::LIGHT.accent) } else { (Dot::Hollow, Palette::LIGHT.text_secondary) };
+            dot("Rec", mark, color, "Flight recorder".into(), Some((on, Callback::new(|_| {}))))
+        };
+        let mut runtime = RecordingRuntime::default();
+        runtime.record_commands(true);
+        let mut pump = Pump::new(runtime);
+        pump.mount_view(rec(true)).unwrap();
+        let circle = pump
+            .runtime()
+            .commands()
+            .iter()
+            .flatten()
+            .find_map(|cmd| match cmd {
+                Command::SetProperty { node, property: PropertyId::EllipseFill, .. } => Some(*node),
+                _ => None,
+            })
+            .expect("filled recorder circle");
+        for on in [false, true] {
+            pump.update_view(rec(on)).unwrap();
+            let node = pump.runtime().node(circle).unwrap();
+            assert_eq!(node.property(PropertyId::Width), Some(&PropertyValue::F64(8.)));
+            assert_eq!(node.property(PropertyId::Height), Some(&PropertyValue::F64(8.)));
+            assert_eq!(node.property(PropertyId::EllipseFill), on.then(|| PropertyValue::Brush(brush(Palette::LIGHT.accent))).as_ref());
+        }
+    }
+
+    #[test]
     fn a_red_feed_click_disables_the_preference_and_a_read_only_dot_has_no_action() {
-        for (glyph, preference) in [("⊗", Some(true)), ("○", Some(false)), ("⊗", None)] {
+        for (mark, preference) in [(Dot::Fault, Some(true)), (Dot::Hollow, Some(false)), (Dot::Fault, None)] {
             let clicked = Rc::new(Cell::new(None));
             let toggle = preference.map(|on| {
                 let clicked = clicked.clone();
@@ -125,7 +184,7 @@ mod tests {
             let mut runtime = RecordingRuntime::default();
             runtime.record_commands(true);
             let mut pump = Pump::new(runtime);
-            pump.mount_view(dot("LHM", glyph, Palette::LIGHT.error, "LibreHardwareMonitor".into(), toggle)).unwrap();
+            pump.mount_view(dot("LHM", mark, Palette::LIGHT.error, "LibreHardwareMonitor".into(), toggle)).unwrap();
             let click = pump.runtime().commands().iter().flatten().find_map(|cmd| match *cmd {
                 Command::SubscribeEvent { node, event: EventId::ButtonClick, revision } => {
                     Some(QueuedEvent::new(node, EventId::ButtonClick, revision, EventPayload::Unit))

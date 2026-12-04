@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
@@ -13,7 +13,7 @@ pub struct ProgressTracker {
     // What the suite was asked to do, fixed by `begin_suite`.
     suite: OnceLock<SuitePlan>,
     position: Mutex<Position>,
-    finished: AtomicBool,
+    final_feeds: OnceLock<crate::hardware::HardwareView>,
     pub(crate) hardware: Mutex<crate::hardware::Cache>,
     pub(crate) timeline: Arc<crate::timeline::Timeline>,
 
@@ -314,7 +314,7 @@ impl ProgressTracker {
             timeline,
             suite: OnceLock::new(),
             position: Mutex::new(Position { cycle: 0, cycle_start: Instant::now(), tests_done: 0, test: None, errors: 0, seal_errors: 0 }),
-            finished: AtomicBool::new(false),
+            final_feeds: OnceLock::new(),
             // Inert until `whea.start()` is called by the runner — constructing a tracker must not have the side effect of opening an
             // event-log subscription.
             whea,
@@ -332,7 +332,11 @@ impl ProgressTracker {
 
     /// The window's feed indicators and current CPU and DIMM temperatures, published by the same collector.
     pub fn hardware_view(&self) -> crate::frontend::HardwareView {
-        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).view.clone()
+        let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut view = self.final_feeds.get().unwrap_or(&cache.view).clone();
+        // The writer may still finish syncing or report a failure after sensor sampling has ended.
+        view.history = cache.view.history;
+        view
     }
 
     pub(crate) fn set_history_status(&self, status: crate::hardware::HistoryStatus) {
@@ -440,11 +444,14 @@ impl ProgressTracker {
     /// The suite is over: the monitor thread makes its frontend's last call (`ticks_done`) and exits. There is no final ticker line,
     /// because the final summary reports the same figures.
     pub(crate) fn finish(&self) {
-        self.finished.store(true, Ordering::Relaxed);
+        self.final_feeds.get_or_init(|| {
+            let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.view.at_end(Instant::now())
+        });
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Relaxed)
+        self.final_feeds.get().is_some()
     }
 
     /// Where the suite is now, or `None` before it has begun: one read of the position, under its lock, and of the workers' live figures.

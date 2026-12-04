@@ -55,14 +55,17 @@ During a run the dots report its actual recording and feed status. Hover for det
 
 | Header control | What to look for |
 |---|---|
-| `Rec` | A dotted circle before Start means recording is enabled for the next run. Green means the JSONL writer is active, including on a run with no sensors. Red means writing failed. |
+| `Rec` | A solid blue dot means recording is enabled for the next run or the file is opening. A hollow grey ring means off. The dot turns green while the JSONL writer is active and red if writing fails. |
 | `ZT-T` | Green before the run means a fresh timing snapshot is ready. During the run it means timings were captured. Hover for the data rate and primary timings. |
 | `ZT-S` | Green means ZenTimings supplied live readings. If it turns red, check auto refresh and whether the selected file is updating. |
 | `LHM` | Green means the local server returned usable sensors. If it turns red, check the browser URL above and the readings in LHM itself. |
 
-A hollow dot means off or finished. A dotted circle means waiting. A red feed dot means missing or delayed data. Allow the
-companions to populate before starting the suite. TMR fixes sensor columns at startup. A registered sensor can drop out and
-return to its original column. A newly connected app or newly discovered sensor can join the next run. **Menu → Demo** shows
+A dotted feed circle means waiting for discovery. A red feed dot means missing or delayed data. At Stop or completion, **ZT-S** and **LHM**
+keep their status at the end of the run. Green means readings were fresh then, red means they were unavailable or stale, and a disabled
+feed stays hollow. Hover for the reason. You can toggle **Rec** for the next run and still inspect both final feed indicators.
+
+Allow the companions to populate before starting the suite. TMR fixes sensor columns at startup. A registered sensor can drop out
+and return to its original column. A newly connected app or newly discovered sensor can join the next run. **Menu → Demo** shows
 simulated readings on a machine without sensors.
 
 **TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. ZenTimings

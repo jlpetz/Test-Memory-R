@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations};
 
+use super::resources::Dot;
 use super::*;
 
 pub(crate) enum Edit {
@@ -25,12 +26,19 @@ pub(super) struct Preview {
     view: HardwareView,
     checks: [Check; 2],
     generation: u64,
-    pub(super) preparing_next_run: bool,
+    pub(super) feeds_edited: bool,
+    pub(super) recorder_edited: bool,
 }
 
 impl Preview {
     pub(super) fn new(settings: &Integrations) -> Self {
-        Self { view: HardwareView::waiting(settings), checks: Default::default(), generation: 0, preparing_next_run: false }
+        Self {
+            view: HardwareView::waiting(settings),
+            checks: Default::default(),
+            generation: 0,
+            feeds_edited: false,
+            recorder_edited: false,
+        }
     }
 
     fn reset(&mut self, settings: &Integrations) {
@@ -59,7 +67,7 @@ impl Preview {
 
 impl Window {
     pub(super) fn previewing_integrations(&self) -> bool {
-        self.can_edit() && (self.model.status == Status::Ready || self.integration_preview.preparing_next_run)
+        self.can_edit() && (self.model.status == Status::Ready || self.integration_preview.feeds_edited)
     }
 
     pub(super) fn check_integrations(&mut self, context: &ComponentContext<Self>) {
@@ -91,13 +99,14 @@ impl Window {
         }
     }
 
-    pub(super) fn integration_view(&self) -> HardwareView {
+    pub(super) fn integration_view(&self) -> (HardwareView, Instant) {
+        let now = Instant::now();
         if self.previewing_integrations() {
-            self.integration_preview.view.clone()
+            (self.integration_preview.view.clone(), now)
         } else if let Some(progress) = self.model.progress() {
-            progress.hardware_view()
+            (progress.hardware_view(), self.model.feed_time(now))
         } else {
-            HardwareView::waiting(&self.settings.integrations)
+            (HardwareView::waiting(&self.settings.integrations), now)
         }
     }
 
@@ -141,7 +150,7 @@ impl Window {
             match self.settings.save_integrations(next) {
                 Ok(()) => {
                     self.integration_preview.reset(&self.settings.integrations);
-                    self.integration_preview.preparing_next_run = self.model.session_over();
+                    self.integration_preview.feeds_edited = self.model.session_over();
                     self.check_integrations(context);
                 }
                 Err(error) => self.model.errors.push(error),
@@ -175,18 +184,7 @@ impl Window {
         let editable = self.can_edit();
         let settings = &self.settings.integrations;
         let feed = |short, name, state, on, edit: fn(bool) -> Edit| {
-            let live = name != P::ZenTimingsStart;
-            let (glyph, color, detail) = match state {
-                FeedStatus::Off => ("○", palette.text_secondary, P::NotifyOff),
-                _ if live && finished => ("○", palette.text_secondary, P::FeedEnded),
-                FeedStatus::Waiting if finished => ("○", palette.text_secondary, P::FeedEnded),
-                FeedStatus::Waiting => ("◌", palette.text_secondary, P::FeedWaiting),
-                FeedStatus::Unavailable => ("⊗", palette.error, P::FeedUnavailable),
-                FeedStatus::Delayed => ("⊗", palette.error, P::FeedDelayed),
-                FeedStatus::Ready => ("●", palette.success, P::FeedReady),
-                FeedStatus::Captured => ("●", palette.success, P::FeedCaptured),
-                FeedStatus::Receiving => ("●", palette.success, P::FeedReceiving),
-            };
+            let (mark, color, detail) = feed_dot(state, finished, palette);
             let mut tip = format!("{}\n{}", self.tr(name), self.tr(detail));
             if matches!(state, FeedStatus::Ready | FeedStatus::Captured) && !view.timing_line.is_empty() {
                 tip.push('\n');
@@ -204,19 +202,15 @@ impl Window {
                 tip.push_str(&format!("\n{} · {}", self.tr(P::AutoDetect), self.tr(P::NotifyOff)));
             }
             let toggle = (editable && settings.auto_detect).then(|| (on, context.callback(move |value| Message::Integration(edit(value)))));
-            resources::dot(short, glyph, color, tip, toggle)
+            resources::dot(short, mark, color, tip, toggle)
         };
         let record = self.settings.live_history;
-        let (glyph, color) = match view.history {
-            _ if idle && record => ("◌", palette.text_secondary),
-            HistoryStatus::Writing => ("●", palette.success),
-            HistoryStatus::Failed => ("⊗", palette.error),
-            HistoryStatus::Opening => ("◌", palette.text_secondary),
-            HistoryStatus::Finished | HistoryStatus::Off => ("○", palette.text_secondary),
-        };
+        let setting_only = !demo && (self.model.progress().is_none() || self.integration_preview.recorder_edited);
+        let armed = !demo && record && (editable || setting_only || view.history == HistoryStatus::Finished);
+        let (mark, color) = recorder_dot(if setting_only { HistoryStatus::Off } else { view.history }, armed, palette);
         let mut tip = if demo {
             format!("{}\n{}", self.tr(P::Simulated), self.tr(history))
-        } else if idle {
+        } else if idle || setting_only {
             self.tr(P::FeedPreview).into()
         } else {
             self.tr(history).into()
@@ -226,7 +220,7 @@ impl Window {
         }
         let rec = resources::dot(
             "Rec",
-            glyph,
+            mark,
             color,
             format!("{}\n{tip}", self.tr(P::LiveHistory)),
             editable.then(|| (record, context.callback(Message::LiveHistory))),
@@ -237,6 +231,29 @@ impl Window {
             feed("LHM", P::LibreSensors, view.libre.status(now), settings.libre_sensors, Edit::Libre),
         ));
         (rec, feeds)
+    }
+}
+
+fn recorder_dot(history: HistoryStatus, armed: bool, palette: &Palette) -> (Dot, Color) {
+    match history {
+        HistoryStatus::Writing => (Dot::Solid, palette.success),
+        HistoryStatus::Failed => (Dot::Fault, palette.error),
+        HistoryStatus::Opening => (Dot::Solid, palette.accent),
+        HistoryStatus::Off | HistoryStatus::Finished if armed => (Dot::Solid, palette.accent),
+        HistoryStatus::Off | HistoryStatus::Finished => (Dot::Hollow, palette.text_secondary),
+    }
+}
+
+fn feed_dot(state: FeedStatus, finished: bool, palette: &Palette) -> (Dot, Color, P) {
+    match state {
+        FeedStatus::Off => (Dot::Hollow, palette.text_secondary, P::NotifyOff),
+        FeedStatus::Waiting if finished => (Dot::Fault, palette.error, P::FeedLastUnavailable),
+        FeedStatus::Waiting => (Dot::Waiting, palette.text_secondary, P::FeedWaiting),
+        FeedStatus::Unavailable => (Dot::Fault, palette.error, if finished { P::FeedLastUnavailable } else { P::FeedUnavailable }),
+        FeedStatus::Delayed => (Dot::Fault, palette.error, if finished { P::FeedLastDelayed } else { P::FeedDelayed }),
+        FeedStatus::Receiving => (Dot::Solid, palette.success, if finished { P::FeedLastReceiving } else { P::FeedReceiving }),
+        FeedStatus::Ready => (Dot::Solid, palette.success, P::FeedReady),
+        FeedStatus::Captured => (Dot::Solid, palette.success, P::FeedCaptured),
     }
 }
 
@@ -293,6 +310,37 @@ mod tests {
     use windows_reactor::test::{Command, PropertyId, PropertyValue, Pump, RecordingRuntime};
 
     use super::*;
+
+    #[test]
+    fn recorder_shows_the_saved_switch_between_runs_and_actual_writer_activity_during_a_run() {
+        for p in [&Palette::LIGHT, &Palette::DARK] {
+            for history in [HistoryStatus::Off, HistoryStatus::Finished] {
+                assert_eq!(recorder_dot(history, true, p), (Dot::Solid, p.accent));
+                assert_eq!(recorder_dot(history, false, p), (Dot::Hollow, p.text_secondary));
+            }
+            for armed in [false, true] {
+                assert_eq!(recorder_dot(HistoryStatus::Opening, armed, p), (Dot::Solid, p.accent));
+                assert_eq!(recorder_dot(HistoryStatus::Writing, armed, p), (Dot::Solid, p.success));
+                assert_eq!(recorder_dot(HistoryStatus::Failed, armed, p), (Dot::Fault, p.error));
+            }
+        }
+    }
+
+    #[test]
+    fn stopping_preserves_feed_health_and_explains_when_it_was_observed() {
+        let p = &Palette::LIGHT;
+        for (state, mark, color, live, ended) in [
+            (FeedStatus::Receiving, Dot::Solid, p.success, P::FeedReceiving, P::FeedLastReceiving),
+            (FeedStatus::Unavailable, Dot::Fault, p.error, P::FeedUnavailable, P::FeedLastUnavailable),
+            (FeedStatus::Delayed, Dot::Fault, p.error, P::FeedDelayed, P::FeedLastDelayed),
+            (FeedStatus::Off, Dot::Hollow, p.text_secondary, P::NotifyOff, P::NotifyOff),
+        ] {
+            assert_eq!(feed_dot(state, false, p), (mark, color, live));
+            assert_eq!(feed_dot(state, true, p), (mark, color, ended));
+        }
+        assert_eq!(feed_dot(FeedStatus::Waiting, false, p), (Dot::Waiting, p.text_secondary, P::FeedWaiting));
+        assert_eq!(feed_dot(FeedStatus::Waiting, true, p), (Dot::Fault, p.error, P::FeedLastUnavailable));
+    }
 
     #[test]
     fn integrations_dialog_keeps_individual_selections_when_auto_detection_is_off() {

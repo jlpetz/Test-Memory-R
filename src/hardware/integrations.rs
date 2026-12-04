@@ -171,6 +171,16 @@ pub struct HardwareView {
 }
 
 impl HardwareView {
+    /// Save the last published readings at suite end, including a feed that had already expired.
+    pub(crate) fn at_end(&self, now: Instant) -> Self {
+        let mut view = self.clone();
+        for feed in [&mut view.zen, &mut view.libre] {
+            feed.state = feed.status(now);
+            feed.expires = None;
+        }
+        view
+    }
+
     pub fn waiting(settings: &Integrations) -> Self {
         let state = |on| if settings.auto_detect && on { FeedStatus::Waiting } else { FeedStatus::Off };
         Self {
