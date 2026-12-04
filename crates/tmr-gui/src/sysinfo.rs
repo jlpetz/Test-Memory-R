@@ -9,6 +9,7 @@ use tmr::frontend::{CacheInfo, CpuInfo, MemoryModule, SystemInfoReport};
 /// The machine under test, as the system panel takes it.
 pub struct Machine {
     pub cpu: String,
+    pub vendor: String,
     pub physical_cores: usize,
     pub logical_cpus: usize,
     /// Per core: L1 data, L1 instruction and L2; the L3, one instance's (shared by the cores of a CCD, or of the whole CPU); and the cache
@@ -31,6 +32,7 @@ impl Machine {
     pub fn from_hardware(cpu: &CpuInfo, cache: &CacheInfo, memory_modules: Vec<MemoryModule>) -> Self {
         Machine {
             cpu: cpu.brand.clone(),
+            vendor: cpu.vendor.clone(),
             physical_cores: cpu.physical_cores,
             logical_cpus: cpu.logical_cores,
             l1_data: cache.per_core_l1d as usize,
@@ -74,6 +76,8 @@ pub struct MemoryLine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemPanel {
     pub cpu: String,
+    cpu_make: String,
+    cpu_model: String,
     /// The CPU line's tooltip: its cores and logical CPUs
     pub cpu_detail: String,
     pub cache_line: String,
@@ -88,6 +92,10 @@ pub struct SystemPanel {
 }
 
 impl SystemPanel {
+    pub fn cpu_lines(&self) -> (&str, &str) {
+        if self.cpu_model.is_empty() { ("", self.cpu.trim()) } else { (&self.cpu_make, &self.cpu_model) }
+    }
+
     pub fn idle_report(&self, ram_bytes: Option<u64>) -> Vec<crate::report::Block> {
         use crate::report::Block;
         let memory = self.memory_line(ram_bytes);
@@ -110,8 +118,19 @@ impl SystemPanel {
             Some(kind) if types.iter().all(|t| t == kind) => format!(" {kind}"),
             _ => String::new(),
         };
+        let make = match machine.vendor.as_str() {
+            "AuthenticAMD" => "AMD",
+            "GenuineIntel" => "Intel",
+            "Unknown" => "",
+            vendor => vendor,
+        };
+        // Some CPUID brand strings put the generation before the vendor, as in `13th Gen Intel(R) Core(TM) ...`.
+        let model: Vec<_> =
+            machine.cpu.split_whitespace().filter(|word| word.trim_end_matches("(R)").trim_end_matches('®') != make).collect();
         SystemPanel {
             cpu: machine.cpu.clone(),
+            cpu_make: make.into(),
+            cpu_model: model.join(" "),
             cpu_detail: format!("{}\n{} cores, {} logical CPUs", machine.cpu, machine.physical_cores, machine.logical_cpus),
             cache_line: cache_line(machine),
             cache_detail: cache_detail(machine),
@@ -157,7 +176,7 @@ impl SystemPanel {
     }
 }
 
-/// `L1 48 KiB · L2 1 MiB per core · L3 32 MiB`; a level not found is left out
+/// L1 data and L2 per core, followed by shared L3. A level not found is left out.
 fn cache_line(m: &Machine) -> String {
     let per_core: Vec<String> = [("L1", m.l1_data), ("L2", m.l2)]
         .into_iter()
@@ -166,7 +185,7 @@ fn cache_line(m: &Machine) -> String {
         .collect();
     let mut line = per_core.join(" · ");
     if !line.is_empty() {
-        line.push_str(" per core");
+        line.push_str("/core");
     }
     if m.l3 > 0 {
         if !line.is_empty() {
@@ -248,6 +267,7 @@ mod tests {
     fn machine(modules: Vec<MemoryModule>) -> Machine {
         Machine {
             cpu: "AMD Ryzen 5 8600G w/ Radeon 760M Graphics".to_string(),
+            vendor: "AuthenticAMD".into(),
             physical_cores: 6,
             logical_cpus: 12,
             l1_data: 32 << 10,
@@ -291,7 +311,8 @@ mod tests {
             ..module("DIMM_B2", 32)
         };
         let mut panel = SystemPanel::of(&machine(vec![module("DIMM_A2", 32), fast]));
-        assert_eq!(panel.cache_line, "L1 32 KiB · L2 1 MiB per core · L3 16 MiB");
+        assert_eq!(panel.cpu_lines(), ("AMD", "Ryzen 5 8600G w/ Radeon 760M Graphics"));
+        assert_eq!(panel.cache_line, "L1 32 KiB · L2 1 MiB/core · L3 16 MiB");
         assert_eq!(
             panel.cache_detail,
             "L1 data: 32 KiB per core\nL1 instruction: 32 KiB per core\nL2: 1 MiB per core\nL3: 16 MiB, shared\n64-byte lines\nfrom raw_cpuid leaf 4"
@@ -347,6 +368,20 @@ mod tests {
         assert_eq!((memory.total.as_deref(), memory.dimms.as_str()), (Some("32 GiB DDR5"), "1 DIMM"));
         let a2 = shown("DIMM_A2", "32 GiB · 6000 MT/s · G.Skill F5-6000J3040G32G");
         assert_eq!((panel.chosen(), panel.choosable()), (Some(&a2), false));
+    }
+
+    #[test]
+    fn cpu_heading_uses_the_vendor_without_losing_model_or_graphics_details() {
+        for (vendor, brand, expected) in [
+            ("AuthenticAMD", "AMD Ryzen 5 8500G w/ Radeon 740M Graphics", ("AMD", "Ryzen 5 8500G w/ Radeon 740M Graphics")),
+            ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C", ("Intel", "Xeon(R) Platinum 8370C")),
+            ("GenuineIntel", "13th Gen Intel(R) Core(TM) i7-13700K", ("Intel", "13th Gen Core(TM) i7-13700K")),
+            ("Unknown", "Virtual CPU", ("", "Virtual CPU")),
+        ] {
+            let panel = SystemPanel::of(&Machine { vendor: vendor.into(), cpu: brand.into(), ..machine(Vec::new()) });
+            assert_eq!(panel.cpu_lines(), expected);
+            assert_eq!(panel.cpu_detail.lines().next(), Some(brand));
+        }
     }
 
     /// A VM's: modules SMBIOS says little about, named by their place, or none at all, when the total is Windows'

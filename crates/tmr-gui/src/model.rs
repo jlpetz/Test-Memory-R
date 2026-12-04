@@ -2100,7 +2100,7 @@ mod tests {
         let system = m.system.as_ref().expect("the system panel");
         assert_eq!(
             (system.cpu.as_str(), system.cache_line.as_str()),
-            ("AMD Ryzen 5 8600G w/ Radeon 760M Graphics", "L1 32 KiB · L2 1 MiB per core · L3 16 MiB")
+            ("AMD Ryzen 5 8600G w/ Radeon 760M Graphics", "L1 32 KiB · L2 1 MiB/core · L3 16 MiB")
         );
         let memory = m.memory_line().expect("the memory line");
         assert_eq!((memory.total.as_deref(), memory.dimms.as_str()), (Some("48 GiB DDR5"), "2 DIMMs"));

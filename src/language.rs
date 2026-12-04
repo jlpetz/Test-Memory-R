@@ -95,6 +95,8 @@ phrases! {
     HistoryFinished,
     HistoryFailed,
     NotificationMaster,
+    NotifyShort,
+    ToggleOn,
     NotifyDemoScope,
     NotifyRunning,
     NotifyAudioFiles,

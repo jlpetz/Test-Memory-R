@@ -301,7 +301,10 @@ The selected 1, 2, 5 or 10 seconds applies to both run acquisition and JSONL row
 
 Before Start the GUI checks enabled sources on background threads, with one outstanding read per companion. The suite performs
 its own bounded discovery and freezes the catalog. A timing-only selection releases the ZenTimings reader after that capture.
-`REC` comes first beside Notifications. It tracks the JSONL writer from opening through final sync or failure, even with no sensors.
+At the 720-DIP minimum width, `Notify` and `Rec` sit beside the gauges with `ZT-T`, `ZT-S` and `LHM` underneath.
+Between runs, `Rec` and the three feeds toggle their saved preferences. The feed toggles follow the auto-detection master.
+During a run, `Notify` can mute alerts and the other dots show the active session. `Rec` tracks the JSONL writer from opening
+through final sync or failure, even with no sensors. Its dotted circle before Start means recording is enabled for the next run.
 `ZT-T` shows readiness before the suite, then the result of capture and the primary timing line on hover. `ZT-S` and `LHM`
 follow usable data. Two distinct ZenTimings timestamps establish its observed export interval. A reading expires after three
 intervals at the slower of export and polling, capped at 30 seconds from the provider timestamp. The first reading uses the

@@ -97,8 +97,8 @@ To see whether a DIMM warmed up before the first error, start the companion you 
 **ZenTimings v140.665** or later can export applied AMD timings and available DDR5 temperatures and voltages. For DDR4
 DIMM temperatures from ZenTimings, use **v141.706** or later. **LibreHardwareMonitor v0.9.5** or later can supply CPU
 and DIMM temperatures on AMD or Intel. Enable ZenTimings’ live JSON file or LibreHardwareMonitor’s local web feed, then
-choose the inputs in **Menu → Settings → Integrations**. Beside **Notifications**, `REC` shows writing status first.
-The other dots show which feeds are working. [Connected apps and minimum versions](dist/docs/connected-apps.md) · [Recording and recovery](dist/docs/guide.md#live-history)
+choose the inputs in **Menu → Settings → Integrations** or click their dots below **Notify** and **Rec** in the header.
+**Rec** enables the flight recorder for the next run and turns green while writing. [Connected apps and minimum versions](dist/docs/connected-apps.md) · [Recording and recovery](dist/docs/guide.md#live-history)
 
 ## Key changes from TM5
 

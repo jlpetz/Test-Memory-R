@@ -334,6 +334,19 @@ impl Settings {
         self.save_to(&path())
     }
 
+    /// Both recorder controls persist just this preference. Another window's later placement save must preserve it.
+    pub fn set_live_history(&mut self, on: bool) -> Result<(), String> {
+        if self.live_history != on {
+            let path = path();
+            let _held = tmr::settings_file::lock(&path)?;
+            let mut stored = Self::writable_copy(&path)?;
+            stored.live_history = on;
+            tmr::settings_file::save(&path, stored.text().as_bytes())?;
+            self.live_history = on;
+        }
+        Ok(())
+    }
+
     /// Reload under the settings lock so two windows editing different integration switches keep both choices.
     pub fn save_integrations(&mut self, next: Integrations) -> Result<(), String> {
         let path = path();
@@ -368,6 +381,9 @@ impl Settings {
             Err(why) => read(&tmr::settings_file::backup_of(path))?.ok_or(why)?,
         };
         let mut window = self.clone();
+        if let Some(on) = file.get("live_history").and_then(Value::as_bool) {
+            window.live_history = on;
+        }
         if let Some(section) = file.get("integrations") {
             window.integrations = Integrations::parse(section, &mut Vec::new());
             window.file.insert("integrations".into(), section.to_owned());
@@ -479,6 +495,7 @@ mod tests {
         assert_eq!(first.integrations.sample_seconds, 2);
         assert!(!first.integrations.zen_sensors);
         let mut second = first.clone();
+        second.set_live_history(false).unwrap();
         first.save_integrations(Integrations { zen_timings: false, ..first.integrations.clone() }).unwrap();
         second.save_integrations(Integrations { sample_seconds: 5, auto_detect: false, ..second.integrations.clone() }).unwrap();
         first.chart = false;
@@ -490,6 +507,7 @@ mod tests {
         assert_eq!(saved["integrations"]["future"], 42);
         assert_eq!(saved["_note"], "keep");
         assert_eq!(saved["chart"], false);
+        assert!(!tmr::live_history::saved_preferences().0, "a placement or chart save in another window preserves the recorder switch");
         tmr::atomic_file::write(&file, b"{bad").unwrap();
         assert_eq!(Integrations::saved(), both, "the runner reads the same last good settings");
         assert_eq!(std::fs::read(file).unwrap(), b"{bad");

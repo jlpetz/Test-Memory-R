@@ -102,7 +102,9 @@ impl Window {
     }
 
     pub(super) fn edit_integration(&mut self, edit: Edit, context: &ComponentContext<Self>) {
-        if !self.settings_open || self.settings_page != P::Integrations || !self.can_edit() {
+        let in_dialog = self.settings_open && self.settings_page == P::Integrations;
+        let header_switch = !self.settings_open && matches!(edit, Edit::Timings(_) | Edit::Zen(_) | Edit::Libre(_));
+        if !self.can_edit() || !(in_dialog || header_switch) {
             return;
         }
         let current = &self.settings.integrations;
@@ -151,7 +153,7 @@ impl Window {
         settings_content(self.language, &self.settings.integrations, self.can_edit(), context.callback(Message::Integration))
     }
 
-    pub(super) fn integration_indicators(&self, view: &HardwareView, now: Instant) -> View {
+    pub(super) fn integration_indicators(&self, context: &ViewContext<Self>, view: &HardwareView, now: Instant) -> (View, View) {
         let palette = self.palette();
         let demo = self.demo.is_some();
         let idle = self.previewing_integrations();
@@ -170,11 +172,10 @@ impl Window {
         } else {
             format!("{} · {}", self.tr(P::LiveHistory), self.tr(history))
         };
-        let dot = |short, name: P, glyph, color, detail: String| {
-            let tip = format!("{}\n{detail}", self.tr(name));
-            TextBlock::new().text(format!("{glyph} {short}")).font_size(12.).foreground(brush(color)).automation_name(&tip).tooltip(tip)
-        };
-        let feed = |short, name, state, live| {
+        let editable = self.can_edit();
+        let settings = &self.settings.integrations;
+        let feed = |short, name, state, on, edit: fn(bool) -> Edit| {
+            let live = name != P::ZenTimingsStart;
             let (glyph, color, detail) = match state {
                 FeedStatus::Off => ("○", palette.text_secondary, P::NotifyOff),
                 _ if live && finished => ("○", palette.text_secondary, P::FeedEnded),
@@ -186,25 +187,56 @@ impl Window {
                 FeedStatus::Captured => ("●", palette.success, P::FeedCaptured),
                 FeedStatus::Receiving => ("●", palette.success, P::FeedReceiving),
             };
-            let mut tip = self.tr(detail).to_owned();
+            let mut tip = format!("{}\n{}", self.tr(name), self.tr(detail));
             if matches!(state, FeedStatus::Ready | FeedStatus::Captured) && !view.timing_line.is_empty() {
                 tip.push('\n');
                 tip.push_str(&view.timing_line);
             }
-            dot(short, name, glyph, color, format!("{tip}\n{scope}"))
+            tip.push_str(&format!("\n{scope}"));
+            if editable {
+                tip.push_str(&format!(
+                    "\n{} · {}",
+                    self.tr(P::NextRun),
+                    self.tr(if settings.auto_detect && on { P::ToggleOn } else { P::NotifyOff })
+                ));
+            }
+            if editable && !settings.auto_detect {
+                tip.push_str(&format!("\n{} · {}", self.tr(P::AutoDetect), self.tr(P::NotifyOff)));
+            }
+            let toggle = (editable && settings.auto_detect).then(|| (on, context.callback(move |value| Message::Integration(edit(value)))));
+            resources::dot(short, glyph, color, tip, toggle)
         };
+        let record = self.settings.live_history;
         let (glyph, color) = match view.history {
+            _ if idle && record => ("◌", palette.text_secondary),
             HistoryStatus::Writing => ("●", palette.success),
             HistoryStatus::Failed => ("⊗", palette.error),
             HistoryStatus::Opening => ("◌", palette.text_secondary),
             HistoryStatus::Finished | HistoryStatus::Off => ("○", palette.text_secondary),
         };
-        StackPanel::new().orientation(Orientation::Horizontal).vertical_alignment(VerticalAlignment::Center).spacing(6.).children((
-            dot("REC", P::LiveHistory, glyph, color, if demo || idle { scope.clone() } else { self.tr(history).into() }),
-            feed("ZT-T", P::ZenTimingsStart, view.timings, false),
-            feed("ZT-S", P::ZenSensors, view.zen.status(now), true),
-            feed("LHM", P::LibreSensors, view.libre.status(now), true),
-        ))
+        let mut tip = if demo {
+            format!("{}\n{}", self.tr(P::Simulated), self.tr(history))
+        } else if idle {
+            self.tr(P::FeedPreview).into()
+        } else {
+            self.tr(history).into()
+        };
+        if editable {
+            tip.push_str(&format!("\n{} · {}", self.tr(P::NextRun), self.tr(if record { P::ToggleOn } else { P::NotifyOff })));
+        }
+        let rec = resources::dot(
+            "Rec",
+            glyph,
+            color,
+            format!("{}\n{tip}", self.tr(P::LiveHistory)),
+            editable.then(|| (record, context.callback(Message::LiveHistory))),
+        );
+        let feeds = StackPanel::new().orientation(Orientation::Horizontal).spacing(2.).children((
+            feed("ZT-T", P::ZenTimingsStart, view.timings, settings.zen_timings, Edit::Timings),
+            feed("ZT-S", P::ZenSensors, view.zen.status(now), settings.zen_sensors, Edit::Zen),
+            feed("LHM", P::LibreSensors, view.libre.status(now), settings.libre_sensors, Edit::Libre),
+        ));
+        (rec, feeds)
     }
 }
 

@@ -32,6 +32,7 @@ use crate::settings::{Settings, Theme};
 use crate::{Feed, GuiFrontend, chart, recovery, update};
 
 const PAGE_MARGIN_X: f64 = 20.0;
+const HEADER_COLUMN_GAP: f64 = 14.0;
 const CARD_PADDING_X: f64 = 16.0;
 /// egui's look: a tall, fully rounded bar with the percentage inside.
 const PROGRESS_HEIGHT: f64 = 22.0;
@@ -42,6 +43,12 @@ const TICK: Duration = Duration::from_millis(500);
 const SHOWN: usize = crate::model::REPORTS_KEPT;
 /// The log lines the Log tab draws, the newest, in their order (TODO 109)
 const LOG_SHOWN: usize = 1_000;
+
+fn system_panel_width(window: f64) -> f64 {
+    let header = window - 2. * PAGE_MARGIN_X;
+    let beside_controls = header - resources::CONTROLS_WIDTH - 2. * HEADER_COLUMN_GAP - 1.; // divider
+    (header * 0.45).min(beside_controls).max(0.)
+}
 
 /// The title bar's icon (TODO 7), the exe's own (`main`'s, crates/tmr-app/tmr.ico for tmr.exe). WinUI's AppWindow takes an icon only as an
 /// .ico file's path, so it is written once to the temp directory; `None` when it can't be, and the window keeps Windows' default.
@@ -786,9 +793,18 @@ impl Component for Window {
                 }
             }
             Message::LiveHistory(on) => {
-                if self.settings_open && self.settings_writable() && on != self.settings.live_history {
-                    self.settings.live_history = on;
-                    self.settings_pending = true;
+                let editable =
+                    if self.settings_open { self.settings_page == P::GeneralSettings && self.settings_writable() } else { self.can_edit() };
+                if editable && on != self.settings.live_history {
+                    match self.settings.set_live_history(on) {
+                        Ok(()) => {
+                            if self.demo.is_none() {
+                                self.integration_preview.preparing_next_run = self.model.session_over();
+                                self.check_integrations(context);
+                            }
+                        }
+                        Err(error) => self.model.errors.push(format!("window.json: {error}")),
+                    }
                 }
             }
             Message::CheckVersion => self.check_version(context),
@@ -1296,7 +1312,7 @@ impl Window {
             .keyed_children(rows);
         Grid::new()
             .grid_row(row)
-            .column_spacing(14.0)
+            .column_spacing(HEADER_COLUMN_GAP)
             .columns([
                 GridLength::STAR, // title, errors, info line
                 GridLength::Auto, // divider
@@ -1307,14 +1323,13 @@ impl Window {
                 Border::new().grid_column(1).width(1.0).margin(Thickness::xy(0.0, 4.0)).background(brush(p.chart_grid)),
                 Border::new()
                     .grid_column(2)
-                    .max_width((self.width - 2.0 * PAGE_MARGIN_X) * 0.45)
+                    .max_width(system_panel_width(self.width))
                     .vertical_alignment(VerticalAlignment::Center)
                     .content(self.system_info(context)),
             ))
     }
 
-    /// Four lines, every one right-justified: the CPU, the caches, the memory's total and its DIMMs, and the DIMM selector with the chosen
-    /// DIMM's details. Detection starts when the window opens; a session or demo supplies its own report.
+    /// The CPU make and model, caches, memory total and DIMM selector. Detection starts when the window opens.
     fn system_info(&self, context: &ViewContext<Self>) -> View {
         let p = self.palette();
         let (Some(s), Some(memory)) = (&self.model.system, self.model.memory_line()) else {
@@ -1327,20 +1342,35 @@ impl Window {
         let secondary =
             |text: String| TextBlock::new().text(text).foreground(brush(p.text_secondary)).vertical_alignment(VerticalAlignment::Center);
         let line = || StackPanel::new().orientation(Orientation::Horizontal).horizontal_alignment(HorizontalAlignment::Right).spacing(6.0);
+        let (make, model) = s.cpu_lines();
+        let mut cpu: Vec<(u64, View)> = Vec::new();
+        if !make.is_empty() {
+            cpu.push((0u64, secondary(make.to_owned()).font_size(12.).horizontal_alignment(HorizontalAlignment::Right).into()));
+        }
+        cpu.push((
+            1,
+            TextBlock::new()
+                .text(model)
+                .font_size(13.)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(brush(p.text_primary))
+                .text_wrapping(TextWrapping::Wrap)
+                .max_lines(2)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .into(),
+        ));
         let mut lines: Vec<(u64, View)> = vec![
+            (0, StackPanel::new().horizontal_alignment(HorizontalAlignment::Right).keyed_children(cpu).tooltip(s.cpu_detail.clone())),
             (
-                0,
-                TextBlock::new()
-                    .text(s.cpu.clone())
-                    .font_size(13.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(brush(p.text_primary))
-                    .max_width(380.0)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
+                1,
+                secondary(s.cache_line.clone())
+                    .font_size(12.)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .max_lines(2)
                     .horizontal_alignment(HorizontalAlignment::Right)
-                    .tooltip(s.cpu_detail.clone()),
+                    .tooltip(s.cache_detail.clone()),
             ),
-            (1, secondary(s.cache_line.clone()).horizontal_alignment(HorizontalAlignment::Right).tooltip(s.cache_detail.clone())),
         ];
         let count = |dimms: String| secondary(dimms).tooltip("The memory modules SMBIOS lists");
         let memory_line = match memory.total {
@@ -1374,7 +1404,14 @@ impl Window {
             };
             let details =
                 secondary(dimm.details.clone()).max_width(280.0).text_trimming(TextTrimming::CharacterEllipsis).tooltip(dimm.choice());
-            lines.push((3, line().children((selector, details))));
+            lines.push((
+                3,
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(6.)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .children((selector, Border::new().grid_column(1).content(details))),
+            ));
         }
         StackPanel::new().spacing(2.0).horizontal_alignment(HorizontalAlignment::Right).keyed_children(lines)
     }
@@ -2418,6 +2455,16 @@ mod tests {
     use windows_reactor::*;
 
     use super::largest_png;
+
+    #[test]
+    fn minimum_window_reserves_both_control_rows_beside_the_gauges() {
+        for width in [720., 760., 850., 1040., 1200.] {
+            let inner = width - 2. * super::PAGE_MARGIN_X;
+            let system = super::system_panel_width(width);
+            assert!(system > 0. && system <= inner * 0.45);
+            assert!(inner - 2. * super::HEADER_COLUMN_GAP - 1. - system >= super::resources::CONTROLS_WIDTH);
+        }
+    }
 
     #[test]
     fn translated_commands_and_tabs_remain_distinguishable() {

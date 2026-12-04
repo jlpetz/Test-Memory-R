@@ -1,8 +1,8 @@
 # Connecting ZenTimings and LibreHardwareMonitor
 
 For crash recovery alone, leave **Menu → Settings → General → Record live history** on. Full and compact runs write test progress,
-error counts, CPU use and available memory every two seconds by default, even on a PC with no sensors. The first indicator beside
-**Notifications**, `REC`, turns green when TMR has written the JSONL header. [Recording locations, retention and recovery](guide.md#live-history)
+error counts, CPU use and available memory every two seconds by default, even on a PC with no sensors. **Rec** beside **Notify**
+turns green when TMR has written the JSONL header. [Recording locations, retention and recovery](guide.md#live-history)
 
 Add **ZenTimings** to capture the memory timings actually applied on AMD, or **LibreHardwareMonitor** for live CPU and DIMM
 temperatures on AMD and Intel. You can use either app or both. Install and start each one yourself. Each companion manages the
@@ -49,9 +49,13 @@ These minimums come from the tagged source and releases. Which sensors produce a
 It remembers the individual selections. GUI and CLI use this TMR home’s `settings\window.json` (`window-<SID>.json` for
 an elevated run). For a CLI-only setup, set `"auto_detect": false` inside its `"integrations"` object to disable the readers.
 
-| Indicator beside Notifications | What to look for |
+Between runs, click **Rec** to change the recording preference. With auto-detection on, click **ZT-T**, **ZT-S** or **LHM** just
+below it to change that input and refresh its preview. Each click updates the same preference as Settings.
+During a run the dots report its actual recording and feed status. Hover for details.
+
+| Header control | What to look for |
 |---|---|
-| `REC` | Green means the JSONL writer is active, including on a run with no sensors. Red means writing failed. Hover for details and check the run log. |
+| `Rec` | A dotted circle before Start means recording is enabled for the next run. Green means the JSONL writer is active, including on a run with no sensors. Red means writing failed. |
 | `ZT-T` | Green before the run means a fresh timing snapshot is ready. During the run it means timings were captured. Hover for the data rate and primary timings. |
 | `ZT-S` | Green means ZenTimings supplied live readings. If it turns red, check auto refresh and whether the selected file is updating. |
 | `LHM` | Green means the local server returned usable sensors. If it turns red, check the browser URL above and the readings in LHM itself. |

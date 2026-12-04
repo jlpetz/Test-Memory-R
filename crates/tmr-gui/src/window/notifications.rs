@@ -445,25 +445,23 @@ impl Window {
         self.notifications.switch(
             self.language,
             demo.map(replay::Demo::notifications_enabled),
-            compact,
+            compact.then(|| self.palette()),
             context.callback(move |on| Message::NotificationMaster(scope, on)),
         )
     }
 }
 
 impl Page {
-    fn switch(&self, language: Language, demo: Option<bool>, compact: bool, change: impl IntoPayloadCallback<bool>) -> View {
+    fn switch(&self, language: Language, demo: Option<bool>, compact: Option<&Palette>, change: impl IntoPayloadCallback<bool>) -> View {
         let label = language.text(if demo.is_some() { P::DemoNotifications } else { P::NotificationMaster });
-        let switch = ToggleSwitch::new()
-            .is_enabled(demo.is_some() || self.running || self.profile.is_some())
-            .is_on(demo.unwrap_or_else(|| self.gate.enabled()))
-            .on_toggled(change);
-        if compact {
-            StackPanel::new()
-                .max_width(108.)
-                .children((TextBlock::new().text(label).font_size(12.).text_wrapping(TextWrapping::Wrap), switch.automation_name(label)))
+        let enabled = demo.is_some() || self.running || self.profile.is_some();
+        let on = demo.unwrap_or_else(|| self.gate.enabled());
+        if let Some(p) = compact {
+            let (glyph, color, state) = if on { ("●", p.success, P::ToggleOn) } else { ("○", p.text_secondary, P::NotifyOff) };
+            let tip = format!("{label} · {}", language.text(state));
+            resources::dot(language.text(P::NotifyShort), glyph, color, tip, enabled.then(|| (on, change.into_payload_callback())))
         } else {
-            switch_row(label, switch)
+            switch_row(label, ToggleSwitch::new().is_enabled(enabled).is_on(on).on_toggled(change))
         }
     }
 }
@@ -485,7 +483,7 @@ pub(super) fn settings_pages(language: Language, selected: P, select: impl IntoP
 #[cfg(test)]
 mod tests {
     use tmr::notification_settings::EventSettings;
-    use windows_reactor::test::{Command, PropertyId, PropertyValue, Pump, RecordingRuntime};
+    use windows_reactor::test::{Command, EventId, EventPayload, PropertyId, PropertyValue, Pump, QueuedEvent, RecordingRuntime};
 
     use super::*;
 
@@ -530,12 +528,16 @@ mod tests {
         let mut page = Page { profile: Some(NotificationSettings::default()), running: true, ..Default::default() };
         for (width, enabled, demo) in [(720., false, None), (1200., true, None), (720., true, Some(false)), (1200., false, Some(true))] {
             page.set_master(enabled);
-            let toggle = |compact| page.switch(Language::English, demo, compact, |_| {});
+            let clicked = std::rc::Rc::new(std::cell::Cell::new(None));
+            let toggle = |compact: bool| {
+                let clicked = clicked.clone();
+                page.switch(Language::English, demo, compact.then_some(&Palette::LIGHT), move |on| clicked.set(Some(on)))
+            };
             let meters = resources::meter_controls(
                 0,
-                width < 1040.,
                 TextBlock::new().text("CPU / Free").into(),
                 toggle(true),
+                TextBlock::new().text("Rec").into(),
                 TextBlock::new().text("LHM").into(),
             );
             let content = notification_page(toggle(false), TextBlock::new().text("Actions").into());
@@ -545,17 +547,22 @@ mod tests {
             runtime.record_commands(true);
             let mut pump = Pump::new(runtime);
             pump.mount_view(Grid::new().width(width).children((meters, dialog))).unwrap();
-            let switches: Vec<_> = pump
-                .runtime()
-                .commands()
-                .iter()
-                .flatten()
-                .filter_map(|command| match command {
-                    Command::SetProperty { property: PropertyId::ToggleSwitchIsOn, value: PropertyValue::Bool(on), .. } => Some(*on),
+            let on = demo.unwrap_or(enabled);
+            let mut commands = pump.runtime().commands().iter().flatten();
+            assert!(commands.clone().any(|cmd| matches!(cmd, Command::SetProperty {
+                property: PropertyId::ToggleSwitchIsOn, value: PropertyValue::Bool(value), ..
+            } if *value == on)));
+            let click = commands
+                .find_map(|cmd| match *cmd {
+                    Command::SubscribeEvent { node, event: EventId::ButtonClick, revision } => {
+                        Some(QueuedEvent::new(node, EventId::ButtonClick, revision, EventPayload::Unit))
+                    }
                     _ => None,
                 })
-                .collect();
-            assert_eq!(switches, [demo.unwrap_or(enabled); 2]);
+                .expect("clickable Notify dot");
+            pump.queue_event(click);
+            pump.dispatch_events().unwrap();
+            assert_eq!(clicked.get(), Some(!on));
             assert_eq!(page.gate.enabled(), enabled);
         }
     }

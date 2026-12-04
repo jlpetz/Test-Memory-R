@@ -3,6 +3,32 @@ use tmr::system_load::SystemMonitor;
 use super::*;
 use crate::settings::MeterDisplay;
 
+// DIPs at the 720-wide minimum: 232 for both meters (including the button padding), 6 between groups and up to 168 for the feeds.
+const METER_WIDTH: f64 = 232.;
+const CONTROLS_GAP: f64 = 6.;
+const FEED_ROW_WIDTH: f64 = 168.;
+pub(super) const CONTROLS_WIDTH: f64 = METER_WIDTH + CONTROLS_GAP + FEED_ROW_WIDTH;
+
+/// The glyph reports activity or health. A click toggles the saved preference, even when an enabled feed is red.
+pub(super) fn dot(label: &str, glyph: &str, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
+    let content = TextBlock::new().text(format!("{glyph} {label}")).font_size(12.).foreground(brush(color));
+    let Some((on, change)) = toggle else {
+        // A read-only status still shows its full health colour and tooltip during a run or demo.
+        return content.margin(Thickness::xy(4., 3.)).automation_name(&tip).tooltip(tip);
+    };
+    // WinUI's subtle button adds 11/5/11/6 DIPs of padding. Leave the same inset as the read-only dot, including the focus border.
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .min_width(0.)
+        .min_height(0.)
+        .on_click(move || {
+            let _ = change.call(!on);
+        })
+        .automation_name(&tip)
+        .content(content.margin(Thickness::new(-8., -3., -8., -4.)))
+        .tooltip(tip)
+}
+
 pub(super) fn sample(monitor: SystemMonitor, delay: Duration, context: &ComponentContext<Window>) {
     context.spawn_background(move |_| {
         std::thread::sleep(delay);
@@ -36,28 +62,30 @@ impl Window {
         };
         let meters = Button::new()
             .style(ButtonStyle::Subtle)
+            .width(METER_WIDTH)
+            .vertical_alignment(VerticalAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name(&about)
             .on_click(context.callback(move |()| Message::Meters(Some(next))))
-            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(12.0).children((
+            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
                 meter("CPU", self.load.cpu_percent, cpu, 58.0),
                 meter(self.tr(P::Available), self.load.available_percent(), mem, 144.0),
             )))
             .tooltip(about);
-        meter_controls(row, self.width < 1040., meters, self.notification_switch(context, true), self.integration_indicators(hardware, now))
+        let (rec, feeds) = self.integration_indicators(context, hardware, now);
+        meter_controls(row, meters, self.notification_switch(context, true), rec, feeds)
     }
 }
 
-pub(super) fn meter_controls(row: i32, compact: bool, meters: View, master: View, integrations: View) -> View {
+pub(super) fn meter_controls(row: i32, meters: View, notify: View, rec: View, feeds: View) -> View {
     let switches = StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(8.)
         .vertical_alignment(VerticalAlignment::Center)
-        .children((master, integrations));
+        .spacing(2.)
+        .children((StackPanel::new().orientation(Orientation::Horizontal).spacing(2.).children((notify, rec)), feeds));
     StackPanel::new()
         .grid_row(row)
-        .orientation(if compact { Orientation::Vertical } else { Orientation::Horizontal })
-        .spacing(if compact { 0. } else { 6. })
+        .orientation(Orientation::Horizontal)
+        .spacing(CONTROLS_GAP)
         .horizontal_alignment(HorizontalAlignment::Left)
         .children((meters, switches))
 }
@@ -75,4 +103,41 @@ fn dial(value: Option<u8>, p: &Palette) -> View {
         parts.push((8, line((15., 15.), point(f64::from(value) / 100., 12.), p.accent)));
     }
     Canvas::new().width(30.0).height(17.0).horizontal_alignment(HorizontalAlignment::Center).keyed_children(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use windows_reactor::test::{Command, EventId, EventPayload, Pump, QueuedEvent, RecordingRuntime};
+
+    use super::*;
+
+    #[test]
+    fn a_red_feed_click_disables_the_preference_and_a_read_only_dot_has_no_action() {
+        for (glyph, preference) in [("⊗", Some(true)), ("○", Some(false)), ("⊗", None)] {
+            let clicked = Rc::new(Cell::new(None));
+            let toggle = preference.map(|on| {
+                let clicked = clicked.clone();
+                (on, Callback::new(move |value| clicked.set(Some(value))))
+            });
+            let mut runtime = RecordingRuntime::default();
+            runtime.record_commands(true);
+            let mut pump = Pump::new(runtime);
+            pump.mount_view(dot("LHM", glyph, Palette::LIGHT.error, "LibreHardwareMonitor".into(), toggle)).unwrap();
+            let click = pump.runtime().commands().iter().flatten().find_map(|cmd| match *cmd {
+                Command::SubscribeEvent { node, event: EventId::ButtonClick, revision } => {
+                    Some(QueuedEvent::new(node, EventId::ButtonClick, revision, EventPayload::Unit))
+                }
+                _ => None,
+            });
+            assert_eq!(click.is_some(), preference.is_some());
+            if let Some(event) = click {
+                pump.queue_event(event);
+                pump.dispatch_events().unwrap();
+            }
+            assert_eq!(clicked.get(), preference.map(|on| !on));
+        }
+    }
 }
