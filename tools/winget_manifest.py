@@ -2,8 +2,7 @@
 release's URLs, its installer's SHA-256 (the release's SHA256SUMS.txt) and its date (the release's), into
 target/winget/manifests/p/Petz/TMR/<version>/, then `winget validate` on it.
 
-For Petz.TMR's first version in winget-pkgs, which is submitted by hand. Later versions are release.yml's (Komac's `update`, from the
-version before), so this is used once:
+For Petz.TMR's first submission or preparing a manifest locally. Later releases normally use Komac's `update` in release.yml.
 
     python tools/winget_manifest.py 0.1.1
 """
@@ -49,6 +48,11 @@ def main():
         # Every version the template names is BASE's: PackageVersion, the release's URLs (download/v0.1.0, blob/v0.1.0, tag/v0.1.0) and
         # the Apps & Features name
         text = text.replace(base_sha, sha.upper()).replace(BASE, version)
+        if file.name == "Petz.TMR.installer.yaml" and tuple(map(int, version.split("."))) >= (0, 1, 4):
+            runtime = "PackageIdentifier: Microsoft.WindowsAppRuntime.2\n    MinimumVersion: "
+            if text.count(runtime + "2.4.0\n") != 1:
+                sys.exit(f"expected the reviewed Windows App Runtime dependency in {file}")
+            text = text.replace(runtime + "2.4.0\n", runtime + "2.6.4\n")
         text = re.sub(r"ReleaseDate: \S+", f"ReleaseDate: {release['published_at'][:10]}", text)
         (out / file.name).write_text(text, encoding="utf-8", newline="\n")
         print(out / file.name)

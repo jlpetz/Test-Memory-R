@@ -58,88 +58,79 @@ impl Plot {
     }
 }
 
-// Keys for the Canvas children. Segments are keyed by position (an update moves coordinates); marks by sample number (a mark keeps its
-// native element while it scrolls left).
-const KEY_GRID: u64 = 1000;
-const KEY_Y_LABEL: u64 = 2000;
-const KEY_X_LABEL: u64 = 3000;
-const KEY_MARK_LINE: u64 = 1 << 40;
-const KEY_MARK_DOT: u64 = 1 << 41;
-const KEY_STAGE_LINE: u64 = 1 << 42;
-const KEY_STAGE_LABEL: u64 = 1 << 43;
-const KEY_LONE: u64 = 1 << 44;
 /// A reading with a gap on each side has no segment, so it is drawn as a dash this wide
 const LONE: f64 = 6.0;
 
-/// The chart, `width` wide: one Line per segment, kept by position key, so an update only changes coordinates. Nothing renders between
-/// updates.
+/// Each Canvas retains its shapes by position. The separate layers keep an arriving error or stage from shifting the series' segments.
 pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
     let plot = Plot::new(width, HEIGHT, series.axis_top());
-    let mut children: Vec<(u64, View)> = Vec::with_capacity(SAMPLES + 32);
+    let mut axes: Vec<View> = Vec::with_capacity(15);
 
     for k in 0..5u64 {
         let value = plot.y_max * k as f64 / 4.0;
         let y = plot.y(value);
-        children.push((
-            KEY_GRID + k,
-            Line::new().x1(plot.left).y1(y).x2(plot.right()).y2(y).stroke(brush(p.chart_grid)).stroke_thickness(1.0).into(),
-        ));
-        // Canvas does not align, and TextBlock has no TextAlignment in reactor 0.100.0, so a fixed-width Grid right-aligns the label.
-        children.push((
-            KEY_Y_LABEL + k,
-            Grid::new().width(LEFT - 6.0).canvas_left(0.0).canvas_top(y - 8.0).children((TextBlock::new()
+        axes.push(Line::new().x1(plot.left).y1(y).x2(plot.right()).y2(y).stroke(brush(p.chart_grid)).stroke_thickness(1.0).into());
+        axes.push(
+            TextBlock::new()
+                .width(LEFT - 6.0)
+                .canvas_left(0.0)
+                .canvas_top(y - 8.0)
                 .text(axis_label(value))
                 .font_size(11.0)
                 .foreground(brush(p.text_secondary))
-                .horizontal_alignment(HorizontalAlignment::Right),)),
-        ));
+                .text_alignment(TextAlignment::Right)
+                .into(),
+        );
     }
 
     let last = X_TICKS.len() - 1;
     for (k, &(ago, label)) in X_TICKS.iter().enumerate() {
         let x = plot.x_ago(ago);
         let (left, align) = match k {
-            0 => (x, HorizontalAlignment::Left),
-            k if k == last => (x - 60.0, HorizontalAlignment::Right),
-            _ => (x - 30.0, HorizontalAlignment::Center),
+            0 => (x, TextAlignment::Left),
+            k if k == last => (x - 60.0, TextAlignment::Right),
+            _ => (x - 30.0, TextAlignment::Center),
         };
-        children.push((
-            KEY_X_LABEL + k as u64,
-            Grid::new().width(60.0).canvas_left(left).canvas_top(plot.bottom() + 4.0).children((TextBlock::new()
+        axes.push(
+            TextBlock::new()
+                .width(60.0)
+                .canvas_left(left)
+                .canvas_top(plot.bottom() + 4.0)
                 .text(label)
                 .font_size(11.0)
                 .foreground(brush(p.text_secondary))
-                .horizontal_alignment(align),)),
-        ));
+                .text_alignment(align)
+                .into(),
+        );
     }
 
     // Where each stage began: a thin line, and its label at the top, in the room to the next line, under everything else
-    let stages: Vec<(u64, f64, &str)> = series.stages().map(|(sample, ago, label)| (sample, plot.x_samples_ago(ago), label)).collect();
-    for (k, &(sample, x, label)) in stages.iter().enumerate() {
-        children.push((
-            KEY_STAGE_LINE + sample,
-            Line::new().x1(x).y1(plot.top).x2(x).y2(plot.bottom()).stroke(brush(p.text_secondary)).stroke_thickness(1.0).into(),
-        ));
-        let room = stages.get(k + 1).map_or(plot.right(), |&(_, next, _)| next) - x - 6.0;
+    let stages: Vec<(f64, &str)> = series.stages().map(|(_, ago, label)| (plot.x_samples_ago(ago), label)).collect();
+    let mut stage_shapes: Vec<View> = Vec::new();
+    for (k, &(x, label)) in stages.iter().enumerate() {
+        stage_shapes
+            .push(Line::new().x1(x).y1(plot.top).x2(x).y2(plot.bottom()).stroke(brush(p.text_secondary)).stroke_thickness(1.0).into());
+        let room = stages.get(k + 1).map_or(plot.right(), |&(next, _)| next) - x - 6.0;
         if room >= LABEL_MIN {
-            children.push((
-                KEY_STAGE_LABEL + sample,
-                Grid::new().width(room).canvas_left(x + 3.0).canvas_top(plot.top).children((TextBlock::new()
+            stage_shapes.push(
+                TextBlock::new()
+                    .width(room)
+                    .canvas_left(x + 3.0)
+                    .canvas_top(plot.top)
                     .text(label)
                     .font_size(11.0)
                     .foreground(brush(p.text_secondary))
-                    .text_trimming(TextTrimming::CharacterEllipsis),)),
-            ));
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .into(),
+            );
         }
     }
 
     // Error marks, under the series line so the line stays readable across them.
-    for (sample, ago, _) in series.marks() {
+    let mut marks: Vec<View> = Vec::new();
+    for (_, ago, _) in series.marks() {
         let x = plot.x_samples_ago(ago);
-        children.push((
-            KEY_MARK_LINE + sample,
-            Line::new().x1(x).y1(plot.top).x2(x).y2(plot.bottom()).stroke(brush(p.error)).stroke_thickness(1.5).into(),
-        ));
+        marks.push(Line::new().x1(x).y1(plot.top).x2(x).y2(plot.bottom()).stroke(brush(p.error)).stroke_thickness(1.5).into());
     }
 
     // The samples, newest at the right edge: a segment between two that have figures, the colour of the later one's, and a gap where one
@@ -147,13 +138,11 @@ pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
     let n = series.samples.len();
     let samples: Vec<(f64, Sample)> = series.samples.iter().enumerate().map(|(i, &s)| (plot.x_samples_ago(n - 1 - i), s)).collect();
     let colour = |s: Sample| if matches!(s, Sample::Seal(_) | Sample::SealedPass(_)) { p.chart_seal } else { p.accent };
-    for (j, pair) in samples.windows(2).enumerate() {
+    let mut segments: Vec<View> = Vec::with_capacity(n);
+    for pair in samples.windows(2) {
         let ((x1, from), (x2, to)) = (pair[0], pair[1]);
         let (Some(v1), Some(v2)) = (from.value(), to.value()) else { continue };
-        children.push((
-            j as u64,
-            Line::new().x1(x1).y1(plot.y(v1)).x2(x2).y2(plot.y(v2)).stroke(brush(colour(to))).stroke_thickness(2.0).into(),
-        ));
+        segments.push(Line::new().x1(x1).y1(plot.y(v1)).x2(x2).y2(plot.y(v2)).stroke(brush(colour(to))).stroke_thickness(2.0).into());
     }
     // A reading alone between gaps (a test that published once, TODO 109), as a dash: it has no segment to show it
     for (j, &(x, sample)) in samples.iter().enumerate() {
@@ -163,25 +152,29 @@ pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
             && alone(Some(j + 1))
         {
             let y = plot.y(v);
-            children.push((
-                KEY_LONE + j as u64,
+            segments.push(
                 Line::new().x1(x - LONE / 2.0).y1(y).x2(x + LONE / 2.0).y2(y).stroke(brush(colour(sample))).stroke_thickness(2.0).into(),
-            ));
+            );
         }
     }
 
-    // The temperature series' segments would go here, keyed in their own range, coloured by a palette key of their own, scaled to a
-    // right-hand axis.
-
     // A dot on the series at each mark, over the line; none in a gap
-    for (sample, ago, value) in series.marks() {
+    let mut dots: Vec<View> = Vec::new();
+    for (_, ago, value) in series.marks() {
         let Some(value) = value else { continue };
         let (x, y) = (plot.x_samples_ago(ago), plot.y(value));
-        children.push((
-            KEY_MARK_DOT + sample,
-            Ellipse::new().fill(brush(p.error)).width(DOT).height(DOT).canvas_left(x - DOT / 2.0).canvas_top(y - DOT / 2.0).into(),
-        ));
+        dots.push(Ellipse::new().fill(brush(p.error)).width(DOT).height(DOT).canvas_left(x - DOT / 2.0).canvas_top(y - DOT / 2.0).into());
     }
 
-    Canvas::new().width(width).height(HEIGHT).keyed_children(children)
+    Grid::new()
+        .width(width)
+        .height(HEIGHT)
+        .children((
+            Canvas::new().children(axes),
+            Canvas::new().children(stage_shapes),
+            Canvas::new().children(marks),
+            Canvas::new().children(segments),
+            Canvas::new().children(dots),
+        ))
+        .into()
 }

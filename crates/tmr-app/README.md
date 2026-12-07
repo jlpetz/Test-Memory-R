@@ -26,7 +26,7 @@ cargo +nightly install test-memory-r --locked
 
 That needs nightly Rust and Microsoft's C++ build tools. Running TMR needs the Visual C++
 Redistributable (2015 or later, x64), and for the window, Windows 11 or Server 2025 and the Windows
-App Runtime 2.4 or later. An ordinary run keeps its files beside `tmr.exe` (`.cargo\bin` for
+App Runtime 2 (x64, version 2.6.4 or later). An ordinary run keeps its files beside `tmr.exe` (`.cargo\bin` for
 `cargo install`), or in `TMR_HOME`. An administrator run defaults to `%ProgramFiles%\TMR Admin`.
 It accepts an absolute `TMR_HOME` under administrator control.
 

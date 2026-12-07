@@ -132,10 +132,11 @@ impl Window {
 
     pub(super) fn demo_controls(&self, context: &ViewContext<Self>) -> View {
         let demo = self.demo.as_ref().expect("controls are shown in the demo");
-        let items = SPEEDS.iter().enumerate().map(|(i, (label, _))| MenuItem::item(i, *label));
-        Button::new()
-            .content(format!("{} · {}× ▾", self.tr(P::DemoSpeed), demo.speed))
-            .menu(Menu::new(items, context.callback(Message::DemoSpeed)))
+        let items = SPEEDS.iter().map(|(label, _)| MenuItem::item(*label, *label));
+        Button::new().content(format!("{} · {}× ▾", self.tr(P::DemoSpeed), demo.speed)).menu(Menu::new(
+            items,
+            context.callback(|key: Key| Message::DemoSpeed(key.as_str().expect("speed menu uses text keys").into())),
+        ))
     }
 }
 

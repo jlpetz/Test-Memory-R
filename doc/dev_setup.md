@@ -27,7 +27,7 @@ python tools\ci_local.py                                              # CI's che
 | rustup, the nightly with rustfmt and clippy, as the default toolchain | the engine uses nightly features (`portable_simd`, the CLFLUSHOPT and AMX intrinsics); the nightly isn't pinned (CLAUDE.md), so CI builds with each new one | winget `Rustlang.Rustup` |
 | cargo-nextest, cargo-audit | CI's tests (a process a test) and its advisory check | `cargo install --locked` |
 | cargo-about | release.yml's third-party notices | `cargo install --locked` |
-| Optional, `-Window`: the Windows App Runtime 2 | running the window (not building it) | winget `Microsoft.WindowsAppRuntime.2` |
+| Optional, `-Window`: Windows App Runtime 2, x64 version 2.6.4 or later | running the window | winget `Microsoft.WindowsAppRuntime.2` |
 | Optional, `-Installer`: Inno Setup 7, at 7.1.0 | building `dist\tmr.iss`, as release.yml pins it | winget `JRSoftware.InnoSetup.7` |
 | Optional, `-Debugger`: WinDbg | crash dumps | winget `Microsoft.WinDbg` |
 
@@ -50,6 +50,18 @@ Windows Server 2022 doesn't ship winget: install App Installer first, or the lis
   "$env:ProgramFiles\TMR Dev"` keeps a development build's elevated runs apart. Such a run asks
   before it tests; `--allow-admin` skips the question (the user guide, "Where TMR keeps its files").
 - **Large pages:** `tmr.exe --setup-large-pages` from an elevated prompt once, then sign out and back in.
+
+## Testing the window
+
+On an interactive x64 Windows desktop, install the optional `-Window` tools, then run both native tests serially.
+
+```powershell
+cargo test -p test-memory-r-gui --lib window::ui_fixture::desktop_ -- --ignored --test-threads=1 --nocapture
+```
+
+Windows UI Automation operates the production window in a disposable TMR home and a second window with scripted measurements.
+The tests exercise the menu, tabs, demo chart, dialogs, controls and log scrolling. They run in Windows Nightly CI as a separate
+step. The ordinary local `nextest` suite works on a machine without the Windows App Runtime.
 
 ## Build outputs and published crates
 

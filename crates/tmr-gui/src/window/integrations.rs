@@ -230,7 +230,7 @@ impl Window {
             feed("ZT-S", P::ZenSensors, view.zen.status(now), settings.zen_sensors, Edit::Zen),
             feed("LHM", P::LibreSensors, view.libre.status(now), settings.libre_sensors, Edit::Libre),
         ));
-        (rec, feeds)
+        (rec, feeds.into())
     }
 }
 
@@ -264,7 +264,7 @@ fn settings_content(language: Language, settings: &Integrations, editable: bool,
         switch_row(
             tr(key),
             ToggleSwitch::new().is_on(on).is_enabled(enabled).on_toggled(move |value| {
-                let _ = edit.call(change(value));
+                edit.call(change(value));
             }),
         )
     };
@@ -275,7 +275,7 @@ fn settings_content(language: Language, settings: &Integrations, editable: bool,
         Button::new()
             .is_enabled(enabled)
             .on_click(move || {
-                let _ = edit.call(change());
+                edit.call(change());
             })
             .content(tr(key))
     };
@@ -299,16 +299,19 @@ fn settings_content(language: Language, settings: &Integrations, editable: bool,
         buttons,
         TextBlock::new().text(tr(P::IntegrationInterval)).text_wrapping(TextWrapping::Wrap),
         period.on_selection_changed(move |i| {
-            let _ = edit.call(Edit::Interval(i));
+            edit.call(Edit::Interval(i));
         }),
     ));
-    ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls)
+    ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls).into()
+}
+
+#[cfg(test)]
+pub(super) fn fixture_controls(settings: &Integrations, edit: Callback<Edit>) -> View {
+    settings_content(Language::English, settings, true, edit)
 }
 
 #[cfg(test)]
 mod tests {
-    use windows_reactor::test::{Command, PropertyId, PropertyValue, Pump, RecordingRuntime};
-
     use super::*;
 
     #[test]
@@ -340,31 +343,5 @@ mod tests {
         }
         assert_eq!(feed_dot(FeedStatus::Waiting, false, p), (Dot::Waiting, p.text_secondary, P::FeedWaiting));
         assert_eq!(feed_dot(FeedStatus::Waiting, true, p), (Dot::Fault, p.error, P::FeedLastUnavailable));
-    }
-
-    #[test]
-    fn integrations_dialog_keeps_individual_selections_when_auto_detection_is_off() {
-        let mut runtime = RecordingRuntime::default();
-        runtime.record_commands(true);
-        let mut pump = Pump::new(runtime);
-        let settings = Integrations { auto_detect: false, zen_sensors: false, sample_seconds: 5, ..Default::default() };
-        let dialog = |settings: &Integrations| {
-            let page = settings_content(Language::English, settings, true, Callback::new(|_| {}));
-            let tabs = notifications::settings_pages(Language::English, P::Integrations, |_| {}, page);
-            ContentDialog::new().is_open(true).content(tabs)
-        };
-        pump.mount_view(dialog(&settings)).unwrap();
-        let on: Vec<_> = pump
-            .runtime()
-            .commands()
-            .iter()
-            .flatten()
-            .filter_map(|command| match command {
-                Command::SetProperty { property: PropertyId::ToggleSwitchIsOn, value: PropertyValue::Bool(on), .. } => Some(*on),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(on, [false, true, false, true]);
-        pump.update_view(dialog(&Integrations { auto_detect: true, ..settings })).unwrap();
     }
 }

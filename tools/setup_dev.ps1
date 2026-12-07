@@ -10,7 +10,7 @@
 .PARAMETER Check
     Report only: list what is there and what is missing, install nothing. Exits 1 when something is missing.
 .PARAMETER Window
-    Also the Windows App Runtime 2, which the window needs to run (not to build).
+    Also Windows App Runtime 2, x64 version 2.6.4 or later, for running the window.
 .PARAMETER Installer
     Also Inno Setup 7.1.0, the version release.yml pins, to build dist\tmr.iss.
 .PARAMETER Debugger
@@ -53,6 +53,13 @@ function WingetInstall([string]$id, [string[]]$extra) {
         '--disable-interactivity') + $extra
     & winget @wingetArgs
     if ($LASTEXITCODE -ne 0) { throw "winget couldn't install $id (exit $LASTEXITCODE)" }
+}
+
+# Reactor resolves the framework registered to the current account for the x64 TMR process.
+function WindowRuntimeVersion {
+    Get-AppxPackage -Name Microsoft.WindowsAppRuntime.2 |
+        Where-Object { $_.Architecture -eq 'X64' } |
+        ForEach-Object { [version]$_.Version } | Sort-Object -Descending | Select-Object -First 1
 }
 
 # A new install's folders aren't on this session's PATH yet: add the usual ones
@@ -111,8 +118,18 @@ foreach ($tool in @(@('nextest', 'cargo-nextest'), @('audit', 'cargo-audit'), @(
 }
 
 if ($Window -or $Installer -or $Debugger) { Write-Host 'Asked for:' }
+if ($Window) {
+    $runtimeId = 'Microsoft.WindowsAppRuntime.2'
+    $minimum = [version]'2.6.4'
+    $installed = WindowRuntimeVersion
+    if ($installed -lt $minimum -and -not $Check) {
+        WingetInstall $runtimeId @('--architecture', 'x64')
+        $installed = WindowRuntimeVersion
+    }
+    $detail = if ($installed) { "installed $installed" } else { "winget $runtimeId" }
+    Report "Windows App Runtime 2 x64 >= $minimum" ($installed -ge $minimum) $detail
+}
 $optional = @()
-if ($Window) { $optional += , @('Windows App Runtime 2', 'Microsoft.WindowsAppRuntime.2', @()) }
 if ($Installer) { $optional += , @('Inno Setup 7 (release.yml pins 7.1.0)', 'JRSoftware.InnoSetup.7', @('--version', '7.1.0')) }
 if ($Debugger) { $optional += , @('WinDbg', 'Microsoft.WinDbg', @()) }
 foreach ($package in $optional) {

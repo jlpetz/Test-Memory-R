@@ -17,25 +17,30 @@ pub(super) enum Dot {
     Fault,
 }
 
-/// The mark reports activity or health. A click toggles the saved preference, even when an enabled feed is red.
-pub(super) fn dot(label: &str, mark: Dot, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
-    let icon: View = match mark {
-        Dot::Hollow | Dot::Solid => Ellipse::new()
-            .width(8.)
-            .height(8.)
-            .horizontal_alignment(HorizontalAlignment::Center)
-            .vertical_alignment(VerticalAlignment::Center)
-            .stroke(brush(color))
-            .stroke_thickness(1.)
-            .fill_optional((mark == Dot::Solid).then(|| brush(color)))
-            .into(),
+fn dot_icon(mark: Dot, color: Color) -> View {
+    match mark {
+        Dot::Hollow | Dot::Solid => {
+            let circle = Ellipse::new()
+                .width(8.)
+                .height(8.)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center)
+                .stroke(brush(color))
+                .stroke_thickness(1.);
+            if mark == Dot::Solid { circle.fill(brush(color)) } else { circle }.into()
+        }
         Dot::Waiting | Dot::Fault => TextBlock::new()
             .text(if mark == Dot::Waiting { "◌" } else { "⊗" })
             .font_size(12.)
             .foreground(brush(color))
             .horizontal_alignment(HorizontalAlignment::Center)
             .into(),
-    };
+    }
+}
+
+/// The mark reports activity or health. A click toggles the saved preference, even when an enabled feed is red.
+pub(super) fn dot(label: &str, mark: Dot, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
+    let icon = dot_icon(mark, color);
     // WinUI's subtle button supplies 11/5/11/6 DIPs of padding. Use the same inset for an editable and a read-only dot.
     let margin = if toggle.is_some() { Thickness::new(-8., -3., -8., -4.) } else { Thickness::xy(4., 3.) };
     let content = Grid::new()
@@ -52,7 +57,7 @@ pub(super) fn dot(label: &str, mark: Dot, color: Color, tip: String, toggle: Opt
         .min_width(0.)
         .min_height(0.)
         .on_click(move || {
-            let _ = change.call(!on);
+            change.call(!on);
         })
         .automation_name(&tip)
         .content(content)
@@ -118,6 +123,7 @@ pub(super) fn meter_controls(row: i32, meters: View, notify: View, rec: View, fe
         .spacing(CONTROLS_GAP)
         .horizontal_alignment(HorizontalAlignment::Left)
         .children((meters, switches))
+        .into()
 }
 
 /// A fixed-size dial. Its eight arc segments stay put; a refresh only moves the needle.
@@ -127,76 +133,29 @@ fn dial(value: Option<u8>, p: &Palette) -> View {
         (15.0 + radius * a.cos(), 15.0 - radius * a.sin())
     };
     let line = |(x1, y1), (x2, y2), color| Line::new().x1(x1).y1(y1).x2(x2).y2(y2).stroke(brush(color)).stroke_thickness(2.0).into();
-    let mut parts: Vec<(u64, View)> =
-        (0..8).map(|i| (i, line(point(i as f64 / 8., 13.), point((i + 1) as f64 / 8., 13.), p.text_secondary))).collect();
+    let mut parts: Vec<View> =
+        (0..8).map(|i| line(point(f64::from(i) / 8., 13.), point(f64::from(i + 1) / 8., 13.), p.text_secondary)).collect();
     if let Some(value) = value {
-        parts.push((8, line((15., 15.), point(f64::from(value) / 100., 12.), p.accent)));
+        parts.push(line((15., 15.), point(f64::from(value) / 100., 12.), p.accent));
     }
-    Canvas::new().width(30.0).height(17.0).horizontal_alignment(HorizontalAlignment::Center).keyed_children(parts)
+    Canvas::new().width(30.0).height(17.0).horizontal_alignment(HorizontalAlignment::Center).children(parts).into()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use windows_reactor::test::{Command, EventId, EventPayload, PropertyId, PropertyValue, Pump, QueuedEvent, RecordingRuntime};
-
     use super::*;
 
     #[test]
-    fn toggling_rec_clears_and_refills_the_same_eight_dip_circle() {
-        let rec = |on| {
-            let (mark, color) = if on { (Dot::Solid, Palette::LIGHT.accent) } else { (Dot::Hollow, Palette::LIGHT.text_secondary) };
-            dot("Rec", mark, color, "Flight recorder".into(), Some((on, Callback::new(|_| {}))))
-        };
-        let mut runtime = RecordingRuntime::default();
-        runtime.record_commands(true);
-        let mut pump = Pump::new(runtime);
-        pump.mount_view(rec(true)).unwrap();
-        let circle = pump
-            .runtime()
-            .commands()
-            .iter()
-            .flatten()
-            .find_map(|cmd| match cmd {
-                Command::SetProperty { node, property: PropertyId::EllipseFill, .. } => Some(*node),
-                _ => None,
-            })
-            .expect("filled recorder circle");
-        for on in [false, true] {
-            pump.update_view(rec(on)).unwrap();
-            let node = pump.runtime().node(circle).unwrap();
-            assert_eq!(node.property(PropertyId::Width), Some(&PropertyValue::F64(8.)));
-            assert_eq!(node.property(PropertyId::Height), Some(&PropertyValue::F64(8.)));
-            assert_eq!(node.property(PropertyId::EllipseFill), on.then(|| PropertyValue::Brush(brush(Palette::LIGHT.accent))).as_ref());
-        }
-    }
-
-    #[test]
-    fn a_red_feed_click_disables_the_preference_and_a_read_only_dot_has_no_action() {
-        for (mark, preference) in [(Dot::Fault, Some(true)), (Dot::Hollow, Some(false)), (Dot::Fault, None)] {
-            let clicked = Rc::new(Cell::new(None));
-            let toggle = preference.map(|on| {
-                let clicked = clicked.clone();
-                (on, Callback::new(move |value| clicked.set(Some(value))))
-            });
-            let mut runtime = RecordingRuntime::default();
-            runtime.record_commands(true);
-            let mut pump = Pump::new(runtime);
-            pump.mount_view(dot("LHM", mark, Palette::LIGHT.error, "LibreHardwareMonitor".into(), toggle)).unwrap();
-            let click = pump.runtime().commands().iter().flatten().find_map(|cmd| match *cmd {
-                Command::SubscribeEvent { node, event: EventId::ButtonClick, revision } => {
-                    Some(QueuedEvent::new(node, EventId::ButtonClick, revision, EventPayload::Unit))
-                }
-                _ => None,
-            });
-            assert_eq!(click.is_some(), preference.is_some());
-            if let Some(event) = click {
-                pump.queue_event(event);
-                pump.dispatch_events().unwrap();
-            }
-            assert_eq!(clicked.get(), preference.map(|on| !on));
-        }
+    fn changing_rec_only_changes_the_fill_of_the_eight_dip_circle() {
+        let color = Palette::LIGHT.accent;
+        let circle = Ellipse::new()
+            .width(8.)
+            .height(8.)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .stroke(brush(color))
+            .stroke_thickness(1.);
+        assert_eq!(dot_icon(Dot::Hollow, color), View::from(circle.clone()));
+        assert_eq!(dot_icon(Dot::Solid, color), View::from(circle.fill(brush(color))));
     }
 }

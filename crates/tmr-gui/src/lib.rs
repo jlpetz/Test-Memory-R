@@ -9,7 +9,7 @@
 //! suite's progress and the log's lines as it does (`window::listen`). `model.rs` turns what it brings into what the window shows, and
 //! `window.rs` draws it.
 //!
-//! Where the window runs (the README's table): Windows build 22000 or later, with the Windows App Runtime 2.4 or later installed.
+//! The window requires Windows build 22000 or later and the x64 Windows App Runtime 2.6.4 or later on the 2.x line.
 //! - Below 22000 (Server 2022 is 20348) Reactor's bootstrap call doesn't exist, so tmr.exe never opens the window there: a double-click
 //!   runs the CLI, and `--gui` says why and runs nothing (exit 2) (`FIRST_GUI_BUILD` and `Launch::refused` in crates/tmr-app's
 //!   `launch.rs`; the delay-load in its `build.rs` is what lets the exe start there at all).
@@ -169,8 +169,8 @@ fn exit_status(result: &Result<SessionEnd, String>) -> RunStatus {
     }
 }
 
-/// The window has closed. Reactor 0.100.0 can't keep it open, so a session still running is stopped as Stop stops it, and has `CLOSE_GRACE`
-/// to end its step and save its results; the cycles it finished are in the results file already. After that it ends with the process.
+/// Once the window closes, a running session gets the same stop request as the Stop button and `CLOSE_GRACE` to save its results.
+/// Completed cycles are already in the results file.
 fn end_session(session: JoinHandle<()>) -> bool {
     if !session.is_finished() {
         tmr::request_stop();
@@ -198,7 +198,7 @@ pub struct Closed {
 
 /// Opens the window, to run `args` (the command line, its exe's name first, less `--gui`), and returns when it closes and the session has
 /// ended (`end_session`), with the exit status and the window's error, if it had one (`closed`). `icon` is the exe's icon, an .ico file's
-/// bytes, for the title bar. The window needs the Windows App Runtime 2.4 or later, which Reactor offers to download when it is missing.
+/// bytes, for the title bar. Reactor offers to download the x64 Windows App Runtime when its required version is missing.
 pub fn main(mut args: Vec<String>, icon: &'static [u8]) -> Closed {
     if let Err(e) = tmr::home::initialize() {
         return Closed { exit_code: RunStatus::NotRun.exit_code(), error: Some(e) };

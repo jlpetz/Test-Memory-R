@@ -243,3 +243,4 @@ jobs:
         if ($LASTEXITCODE -ne 0) { throw "komac sync-fork failed" }
         & $komac update Petz.TMR --version $version --urls $url --submit
         if ($LASTEXITCODE -ne 0) { throw "komac update failed" }
+        "Review the winget PR before merge. Microsoft.WindowsAppRuntime.2 must have MinimumVersion 2.6.4 for TMR $version. Komac inherits this field from the previous catalog version." >> $env:GITHUB_STEP_SUMMARY

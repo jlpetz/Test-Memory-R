@@ -1,0 +1,335 @@
+//! A real WinUI window for the desktop UI Automation test. All data and callbacks are local to this test process.
+
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use tmr::frontend::Integrations;
+use tmr::language::{Language, LanguagePreference, Phrase as P};
+use windows_reactor::*;
+
+use super::{about, heatmap, integrations, notifications, resources};
+use crate::model::Lines;
+use crate::palette::Palette;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    General,
+    Feeds,
+    Alerts,
+    About,
+    Grant,
+    Bits,
+    Sanitize,
+    Summary,
+    Log,
+}
+
+enum Msg {
+    Open(Page),
+    Close,
+    Next,
+    Rec(bool),
+    Feed(bool),
+    Notify(bool),
+    Demo,
+    Edit(integrations::Edit),
+    Copy(String),
+    Grant(Option<usize>),
+    Quit,
+}
+
+struct Fixture {
+    page: Option<Page>,
+    step: usize,
+    settings: crate::settings::Settings,
+    feeds: Integrations,
+    rec: bool,
+    notify: bool,
+    demo: Option<bool>,
+    chosen: Option<usize>,
+    copied: Option<String>,
+    scroll: super::log_view::LogScroll,
+    lines: Lines,
+}
+
+impl Fixture {
+    fn append(&mut self, count: usize) {
+        for _ in 0..count {
+            self.lines.push(format!("Fixture row {:04}", self.lines.total()));
+        }
+    }
+
+    fn dialog_body(&self, ctx: &ViewContext<Self>) -> View {
+        let lang = Language::English;
+        match self.page {
+            Some(Page::General) => {
+                let lang = self.settings.language.resolve(Some(lang));
+                let general = super::settings_content(
+                    (&self.settings, lang),
+                    |_: bool| {},
+                    |_: bool| {},
+                    true,
+                    |_: bool| {},
+                    |_: Option<usize>| {},
+                    |_: Option<usize>| {},
+                );
+                let history = super::history_controls(lang, &self.settings, true, |_: bool| {}, |_: bool| {});
+                super::preference_panel(
+                    (lang, self.settings.language, Language::English),
+                    self.settings.auto_update,
+                    false,
+                    StackPanel::new().children((general, history)).into(),
+                    |_: Option<usize>| {},
+                    |_: bool| {},
+                    || {},
+                )
+            }
+            Some(Page::Feeds) => notifications::settings_pages(
+                lang,
+                P::Integrations,
+                |_: Option<std::rc::Rc<str>>| {},
+                integrations::fixture_controls(&self.feeds, ctx.callback(Msg::Edit)),
+            ),
+            Some(Page::Alerts) => {
+                let master = notifications::fixture_control(self.notify, self.demo, false, ctx.callback(Msg::Notify));
+                notifications::settings_pages(
+                    lang,
+                    P::RunNotifications,
+                    |_: Option<std::rc::Rc<str>>| {},
+                    notifications::notification_page(master, notifications::fixture_actions(self.step)),
+                )
+            }
+            Some(Page::About) => about::content(lang, self.copied.as_ref().map(|_| P::BuildInfoCopied), ctx.callback(Msg::Copy)),
+            Some(Page::Grant) => {
+                let mut words = crate::model::grant_dialog_for_tests();
+                words.chosen = self.chosen;
+                super::dialog_content(TextBlock::new().text(&words.text), &words, ctx.callback(Msg::Grant))
+            }
+            Some(Page::Bits) => {
+                let bits = if self.step == 0 {
+                    Default::default()
+                } else {
+                    serde_json::from_value(serde_json::json!([{"bit":31,"checks":4,"words_0to1":4,"words_1to0":0}])).unwrap()
+                };
+                heatmap::bit_details(&bits, lang)
+            }
+            Some(Page::Sanitize) => super::selectable_dialog_text(
+                ["Sanitized pair\r\nresults.json\r\ntest.log", "Sanitized single\r\ntest.log", "Nothing was written"][self.step.min(2)],
+            ),
+            Some(Page::Summary) => {
+                let report = crate::report::Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new());
+                StackPanel::new().spacing(6.).keyed_children(super::block_views(&report.blocks, 0, &Palette::LIGHT)).into()
+            }
+            Some(Page::Log) | None => Grid::new().into(),
+        }
+    }
+}
+
+impl Component for Fixture {
+    type Input = ();
+    type Message = Msg;
+
+    fn create(_: &(), _: &ComponentContext<Self>) -> Self {
+        let mut fixture = Self {
+            page: None,
+            step: 0,
+            settings: Default::default(),
+            feeds: Integrations { auto_detect: false, zen_sensors: false, sample_seconds: 5, ..Default::default() },
+            rec: true,
+            notify: true,
+            demo: None,
+            chosen: Some(0),
+            copied: None,
+            scroll: Default::default(),
+            lines: Lines::new(super::LOG_SHOWN),
+        };
+        fixture.append(super::LOG_SHOWN - 40);
+        fixture
+    }
+
+    fn update(&mut self, msg: Msg, ctx: &ComponentContext<Self>) {
+        match msg {
+            Msg::Open(page) => {
+                self.page = Some(page);
+                self.step = 0;
+            }
+            Msg::Close => self.page = None,
+            Msg::Next if self.page == Some(Page::Log) => self.append(20),
+            Msg::Next => {
+                self.step += 1;
+                if self.page == Some(Page::General) {
+                    self.settings.start_on_open = true;
+                    self.settings.keep_serials = true;
+                    self.settings.live_history = false;
+                    self.settings.language = LanguagePreference::Fixed(Language::Spanish);
+                }
+            }
+            Msg::Rec(on) => self.rec = on,
+            Msg::Feed(on) => self.feeds.libre_sensors = on,
+            Msg::Notify(on) => {
+                if self.demo.is_some() {
+                    self.demo = Some(on);
+                } else {
+                    self.notify = on;
+                }
+            }
+            Msg::Demo => self.demo = self.demo.is_none().then_some(false),
+            Msg::Edit(edit) => match edit {
+                integrations::Edit::Detect(on) => self.feeds.auto_detect = on,
+                integrations::Edit::Timings(on) => self.feeds.zen_timings = on,
+                integrations::Edit::Zen(on) => self.feeds.zen_sensors = on,
+                integrations::Edit::Libre(on) => self.feeds.libre_sensors = on,
+                integrations::Edit::Interval(Some(i)) => self.feeds.sample_seconds = Integrations::INTERVALS[i],
+                _ => {}
+            },
+            Msg::Grant(i) => self.chosen = i,
+            Msg::Copy(text) => self.copied = Some(text),
+            Msg::Quit => {
+                assert!(ctx.close_window(), "the fixture window is still open");
+            }
+        }
+    }
+
+    fn view(&self, _: &(), ctx: &mut ViewContext<Self>) -> View {
+        ctx.window_visuals(WindowVisuals::new().client_size(820., 580.));
+        let pages = [
+            ("General", Page::General),
+            ("Feeds", Page::Feeds),
+            ("Alerts", Page::Alerts),
+            ("About", Page::About),
+            ("Grant", Page::Grant),
+            ("Bits", Page::Bits),
+            ("Sanitize", Page::Sanitize),
+            ("Summary", Page::Summary),
+            ("Log", Page::Log),
+        ];
+        let nav = StackPanel::new().orientation(Orientation::Horizontal).keyed_children(pages.map(|(name, page)| {
+            keyed(name, Button::new().content(name).automation_id(format!("test-{name}")).on_click(ctx.callback(move |()| Msg::Open(page))))
+        }));
+        let demo = self.demo.is_some();
+        let rec = resources::dot(
+            "Rec",
+            if self.rec { resources::Dot::Solid } else { resources::Dot::Hollow },
+            Palette::LIGHT.accent,
+            format!("Recorder {}", self.rec),
+            (!demo).then(|| (self.rec, ctx.callback(Msg::Rec))),
+        );
+        let feed = resources::dot(
+            "LHM",
+            resources::Dot::Fault,
+            Palette::LIGHT.error,
+            format!("Libre {}", self.feeds.libre_sensors),
+            (!demo).then(|| (self.feeds.libre_sensors, ctx.callback(Msg::Feed))),
+        );
+        let controls = StackPanel::new().grid_row(1).orientation(Orientation::Horizontal).children((
+            notifications::fixture_control(self.notify, self.demo, true, ctx.callback(Msg::Notify)),
+            rec,
+            feed,
+            Button::new().content("Demo").automation_id("test-demo").on_click(ctx.callback(|()| Msg::Demo)),
+            Button::new().content("Append").automation_id("test-append").on_click(ctx.callback(|()| Msg::Next)),
+            Button::new().content("Quit").automation_id("test-quit").on_click(ctx.callback(|()| Msg::Quit)),
+            TextBlock::new().automation_id("test-total").text(self.lines.total().to_string()),
+        ));
+        let log = self.page == Some(Page::Log);
+        let panel = if log { self.scroll.view(ctx, &self.lines, &Palette::LIGHT) } else { Grid::new().into() };
+        let receipt = match self.page {
+            Some(Page::About) => self.copied.clone().unwrap_or_default(),
+            Some(Page::Grant) => format!("Chosen {:?}", self.chosen),
+            _ => self.step.to_string(),
+        };
+        let tools = StackPanel::new().orientation(Orientation::Horizontal).children((
+            Button::new().content("Next sample").automation_id("test-next").on_click(ctx.callback(|()| Msg::Next)),
+            TextBlock::new().automation_id("test-receipt").text(receipt).max_width(230.).max_height(24.),
+        ));
+        let body = Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((tools, Border::new().grid_row(1).content(self.dialog_body(ctx))));
+        let dialog = ContentDialog::new()
+            .is_open(self.page.is_some() && !log)
+            .title("Fixture")
+            .close_button_text("Close fixture")
+            .on_closed(ctx.callback(|_: ContentDialogResult| Msg::Close))
+            .content(body);
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .children((nav, controls, Border::new().grid_row(2).content(panel), Grid::new().width(0.).height(0.).content_dialog(dialog)))
+            .into()
+    }
+}
+
+/// Both processes are reaped on assertion failure, including a hung synchronous UI Automation call.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_controls() {
+    if std::env::var_os(CHILD).is_some() {
+        App::run_component::<Fixture>(()).unwrap();
+        return;
+    }
+    drive_window("window::ui_fixture::desktop_controls", &[]);
+}
+
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_main_window() {
+    if std::env::var_os(CHILD).is_some() {
+        // Select disposable storage before Window::create loads any preferences, including the elevated per-account settings.
+        tmr::test_support::test_home();
+        let mut settings = crate::settings::Settings::default();
+        settings.save_integrations(Integrations { auto_detect: false, ..Default::default() }).unwrap();
+        let args = vec!["tmr-ui-test".into(), "--no-update-check".into()];
+        App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
+        return;
+    }
+    drive_window("window::ui_fixture::desktop_main_window", &["-ProductionRoot"]);
+}
+
+const CHILD: &str = "TMR_TEST_REACTOR_WINDOW";
+
+fn drive_window(test: &str, driver_args: &[&str]) {
+    let mut fixture = Process(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .unwrap(),
+    );
+    let mut driver = Process(
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-MTA", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test_reactor_ui.ps1"))
+            .arg("-FixturePid")
+            .arg(fixture.0.id().to_string())
+            .args(driver_args)
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(150);
+    loop {
+        if let Some(status) = driver.0.try_wait().unwrap() {
+            assert!(status.success(), "Windows UI Automation failed: {status}");
+            break;
+        }
+        if let Some(status) = fixture.0.try_wait().unwrap() {
+            assert!(status.success(), "WinUI test process failed: {status}");
+        }
+        assert!(Instant::now() < deadline, "Windows UI Automation timed out");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    while fixture.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "WinUI fixture did not close");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(fixture.0.wait().unwrap().success());
+}

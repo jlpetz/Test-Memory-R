@@ -326,7 +326,10 @@ Not a check: the manifest for the version Petz.TMR enters winget-pkgs with, subm
 version, the release's URLs, the installer's SHA-256 from the release's `SHA256SUMS.txt` and the
 release's date, into `target/winget/manifests/p/Petz/TMR/<version>/`, then runs `winget validate`.
 Given 0.1.0 it writes `dist/winget/`'s files back unchanged (checked 2026-10-28); a version with no
-release yet stops. Later versions are release.yml's (Komac's `update`, from the one before).
+release yet stops. For 0.1.4 and later the generated installer manifest requires Windows App Runtime 2.6.4.
+The release workflow normally submits a Komac update from the preceding catalog version. See the
+[release checklist](../doc/todo/104-publish-on-release.md#each-release-in-order-from-013-the-owner-2026-11-29)
+when the preceding manifest still requires 2.4.0.
 
 ```
 python tools/winget_manifest.py 0.1.1

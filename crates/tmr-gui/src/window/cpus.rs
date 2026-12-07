@@ -1,6 +1,6 @@
 use tmr::frontend::preflight::{CpuInventory, CpuPreview, CpuSettings};
 
-use super::configuration::{INHERIT, edit, setting};
+use super::configuration::{edit, setting};
 use super::*;
 use crate::model::args_of;
 
@@ -192,10 +192,6 @@ impl Window {
         let cpu_type = display("cputype", settings.map(|s| s.cpu_type.as_str()));
         let cpus = display("cpus", settings.map(|s| s.cpus.as_str()));
         let skip = display("skip-cores", settings.map(CpuSettings::skip));
-        let menu = |label: String, choices: &[&str], callback: Callback<String>| {
-            let items = std::iter::once(&INHERIT).chain(choices).enumerate().map(|(i, v)| MenuItem::item(i, *v));
-            Button::new().is_enabled(self.can_edit()).content(format!("{label} ▾")).menu(Menu::new(items, callback))
-        };
         let pair = |left: View, right: View| {
             Grid::new()
                 .columns([GridLength::Pixel(145.), GridLength::STAR])
@@ -223,7 +219,7 @@ impl Window {
             _ => ("Reading CPU settings…".into(), String::new()),
         };
         let heading = pair(
-            menu(format!("CPU: {cpu_type}"), &["cores", "threads"], context.callback(|v| Message::Preset("cputype", v))),
+            self.preset_menu(context, "cputype", format!("CPU: {cpu_type}"), &["cores", "threads"]),
             TextBlock::new()
                 .text(caption)
                 .foreground(brush(if setup.problem.is_some() { self.palette().error } else { self.palette().text_secondary }))
@@ -257,10 +253,7 @@ impl Window {
         } else {
             slider(SliderKind::Workers, "Worker count", cpus.parse().ok(), 1, setup.max_workers)
         };
-        let workers = pair(
-            menu(format!("{}: {cpus}", self.tr(P::Workers)), &[SHARE, COUNT], context.callback(|v| Message::Preset("cpus", v))),
-            worker_slider,
-        );
+        let workers = pair(self.preset_menu(context, "cpus", format!("{}: {cpus}", self.tr(P::Workers)), &[SHARE, COUNT]), worker_slider);
         let host = setup.inventory();
         let last = host.and_then(|i| i.cores().checked_sub(1));
         let reserve_menu: &[&str] = if last.is_some_and(|n| n > 0) { &["0", SKIP_COUNT, SKIP_ID] } else { &["0", SKIP_COUNT] };
@@ -274,8 +267,8 @@ impl Window {
                 slider(SliderKind::Skip, "Physical cores to reserve", skip.parse().ok(), 0, last),
             ),
         };
-        let reserve = pair(menu(label, reserve_menu, context.callback(|v| Message::Preset("skip-cores", v))), control);
-        StackPanel::new().spacing(4.).children((heading, workers, reserve))
+        let reserve = pair(self.preset_menu(context, "skip-cores", label, reserve_menu), control);
+        StackPanel::new().spacing(4.).children((heading, workers, reserve)).into()
     }
 }
 

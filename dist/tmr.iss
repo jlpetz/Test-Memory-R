@@ -92,7 +92,7 @@ Name: "{autodesktop}\TMR"; Filename: "{app}\tmr.exe"; WorkingDir: "{app}"; Tasks
 Filename: "{app}\tmr.exe"; Description: "Open TMR"; Flags: nowait postinstall skipifsilent unchecked runasoriginaluser
 
 [Messages]
-FinishedLabel=TMR is installed. Ordinary runs keep their files beside tmr.exe. Administrator runs use a separate protected folder.%n%nIts window needs the Windows App Runtime 2.4 or later, which TMR offers to download when it is missing; its console runs without it.
+FinishedLabel=TMR is installed. Ordinary runs keep their files beside tmr.exe. Administrator runs use a separate protected folder.%n%nThe window needs Windows App Runtime 2 (x64, version 2.6.4 or later). If the runtime is missing or too old, TMR offers to open Microsoft's download page. The console runs without it.
 
 [Code]
 const

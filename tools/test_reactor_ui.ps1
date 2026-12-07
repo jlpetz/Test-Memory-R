@@ -1,0 +1,302 @@
+# Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
+param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$element = [System.Windows.Automation.AutomationElement]
+$scope = [System.Windows.Automation.TreeScope]::Descendants
+$type = [System.Windows.Automation.ControlType]
+$dot = " $([char]0x00b7) "
+
+function Wait-For($why, [scriptblock]$read) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $observed = & $read
+            if ($observed) { return $observed }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # The component can replace an element between FindFirst and the following pattern read.
+        }
+        Start-Sleep -Milliseconds 75
+    } while ($timer.Elapsed.TotalSeconds -lt 12)
+    if ($window) {
+        $window.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 55 | ForEach-Object {
+            $c = $_.Current
+            Write-Host "$($c.ControlType.ProgrammaticName) [$($c.AutomationId)] $($c.Name)"
+        }
+    }
+    throw "Timed out waiting for $why"
+}
+
+function Condition($property, $value) {
+    [System.Windows.Automation.PropertyCondition]::new($property, $value)
+}
+function Find($property, $value, $control = $null, $root = $window) {
+    $condition = Condition $property $value
+    if ($control) {
+        $condition = [System.Windows.Automation.AndCondition]::new($condition, (Condition $element::ControlTypeProperty $control))
+    }
+    $root.FindFirst($scope, $condition)
+}
+function Id($value) {
+    Wait-For "automation ID '$value'" { Find $element::AutomationIdProperty $value }
+}
+function Named($value, $control = $null) {
+    Wait-For "name '$value'" { Find $element::NameProperty $value $control }
+}
+function Click($node) {
+    $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Open-Page($name) {
+    Click (Id "test-$name")
+    if ($name -ne 'Log') { $null = Named 'Close fixture' $type::Button }
+}
+function Close-Page {
+    Click (Named 'Close fixture' $type::Button)
+    $null = Wait-For 'dialog to close' { -not (Find $element::NameProperty 'Close fixture' $type::Button) }
+}
+function Assert-Toggle($name, [bool]$on, [bool]$enabled) {
+    $null = Wait-For "'$name' toggle on=$on enabled=$enabled" {
+        $nodes = $window.FindAll($scope, (Condition $element::NameProperty $name))
+        foreach ($node in $nodes) {
+            $pattern = $null
+            if ($node.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+                if (($pattern.Current.ToggleState -eq 'On') -eq $on -and $node.Current.IsEnabled -eq $enabled) { return $true }
+            }
+        }
+        return $false
+    }
+}
+function Toggle($name) {
+    $nodes = $window.FindAll($scope, (Condition $element::NameProperty $name))
+    foreach ($node in $nodes) {
+        $pattern = $null
+        if ($node.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Toggle()
+            return
+        }
+    }
+    throw "No Toggle pattern for '$name'"
+}
+function Text-Matching($regex, $root = $window) {
+    Wait-For "text matching '$regex'" {
+        foreach ($node in $root.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text))) {
+            if ($node.Current.Name -match $regex) { return $node }
+        }
+    }
+}
+function Text-Value($node) {
+    $pattern = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    return (($pattern.DocumentRange.GetText(-1) -replace '\r\n?', "`n").TrimEnd())
+}
+
+$desktop = $element::RootElement
+$pidCondition = Condition $element::ProcessIdProperty $FixturePid
+if ($ProductionRoot) {
+    $window = Wait-For 'TMR main window with its menu' {
+        foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+            if (Find $element::NameProperty 'Menu' $type::Button $candidate) { return $candidate }
+        }
+    }
+    function Choose-MainMenu($label) {
+        Click (Named 'Menu' $type::Button)
+        $item = Wait-For "main menu item '$label'" {
+            foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                $found = Find $element::NameProperty $label $type::MenuItem $top
+                if ($found) { return $found }
+            }
+        }
+        Click $item
+    }
+    function Close-MainDialog {
+        Click (Id 'CloseButton')
+        $null = Wait-For 'main dialog to close' { -not (Find $element::AutomationIdProperty 'CloseButton') }
+    }
+    function Select-MainTab($name) {
+        $selection = Wait-For "selectable '$name' tab" {
+            foreach ($node in $window.FindAll($scope, (Condition $element::NameProperty $name))) {
+                $pattern = $null
+                if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { return $pattern }
+            }
+        }
+        $selection.Select()
+    }
+    $null = Named 'Start' $type::Button
+    Choose-MainMenu 'Settings'
+    Assert-Toggle 'Record live history' $true $true
+    Close-MainDialog
+    Choose-MainMenu 'About TMR'
+    $null = Named 'Copy version/build info' $type::Button
+    Close-MainDialog
+    Choose-MainMenu 'Settings'
+    $null = Named 'Language' $type::ComboBox
+    Close-MainDialog
+    Select-MainTab 'Log'
+    $null = Text-Matching '^Log .+ \d+ lines?'
+    Select-MainTab 'Compare'
+    $null = Named 'Swap' $type::Button
+    Select-MainTab 'Run'
+    $null = Text-Matching '^Results .+ Steps:'
+    Choose-MainMenu 'Demo'
+    $null = Named 'Exit demo' $type::Button
+    $null = Text-Matching '^Throughput .+60 s .+ [\d,]+'
+    Click (Named 'Exit demo' $type::Button)
+    $null = Named 'Start' $type::Button
+    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    return
+}
+$window = Wait-For "fixture window in process $FixturePid" {
+    foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+        if ($candidate.FindFirst($scope, (Condition $element::AutomationIdProperty 'test-General'))) { return $candidate }
+    }
+}
+
+# The fault mark still toggles the saved preference. Demo owns its own notification switch and makes the other dots read-only.
+Click (Named 'Recorder true' $type::Button)
+$null = Named 'Recorder false' $type::Button
+Click (Named 'Libre true' $type::Button)
+Click (Named 'Libre false' $type::Button)
+Click (Named "Notifications${dot}On" $type::Button)
+$null = Named "Notifications${dot}Off" $type::Button
+Click (Id 'test-demo')
+Click (Named "Demo notifications${dot}Off" $type::Button)
+$null = Named "Demo notifications${dot}On" $type::Button
+if (Find $element::NameProperty 'Recorder false' $type::Button) { throw 'Recorder is editable during demo' }
+if (Find $element::NameProperty 'Libre true' $type::Button) { throw 'Libre is editable during demo' }
+Open-Page Alerts
+Assert-Toggle 'Demo notifications' $true $true
+Close-Page
+Click (Id 'test-demo')
+$null = Named "Notifications${dot}Off" $type::Button
+
+Open-Page Alerts
+Assert-Toggle 'Notifications' $false $true
+Toggle 'Notifications'
+Assert-Toggle 'Notifications' $true $true
+$null = Named "First error${dot}Sound" $type::ComboBox
+$null = Named "End of run${dot}Play stop chime" $type::Button
+Click (Id 'test-next')
+$null = Named 'C:\TMR alerts\alarm.mp3' $type::Text
+$null = Named "Command${dot}C:\Hooks\first.ps1" $type::Text
+$playing = Named "Failed${dot}Playing$([char]0x2026)" $type::Button
+if ($playing.Current.IsEnabled) { throw 'The playing sound still offers Play' }
+Click (Id 'test-next')
+$null = Named 'Fixture settings error' $type::Text
+Close-Page
+$null = Named "Notifications${dot}On" $type::Button
+
+Open-Page Feeds
+$auto = 'Auto-detect companions'
+$timings = "ZenTimings${dot}timings at run start"
+$zen = "ZenTimings${dot}live temperatures and voltages"
+$libre = "LibreHardwareMonitor${dot}live temperatures and voltages"
+Assert-Toggle $auto $false $true
+Assert-Toggle $timings $true $false
+Assert-Toggle $zen $false $false
+Assert-Toggle $libre $true $false
+Toggle $auto
+Assert-Toggle $zen $false $true
+Toggle $zen
+Assert-Toggle $zen $true $true
+$null = Named 'TMR sensor and live history interval' $type::ComboBox
+Close-Page
+
+Open-Page General
+Assert-Toggle 'Record live history' $true $true
+Click (Id 'test-next')
+Assert-Toggle 'Guardar el historial en vivo' $false $true
+$null = Named 'Idioma' $type::ComboBox
+Close-Page
+
+Open-Page About
+$report = Text-Matching '(?s)Version .+Licence:'
+$details = Text-Value $report
+$textPattern = $report.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+if ($textPattern.SupportedTextSelection -eq 'None') { throw 'About build details cannot be selected' }
+$textPattern.DocumentRange.Select()
+Click (Named 'Copy version/build info' $type::Button)
+$null = Named 'Copied to clipboard' $type::Text
+$copied = ((Id 'test-receipt').Current.Name -replace '\r\n?', "`n").TrimEnd()
+if ($copied -ne "Test Memory R (TMR)`n$details") { throw 'About Copy payload differs from the selectable build details' }
+Close-Page
+
+Open-Page Grant
+$item = Named 'Everyone' $type::Text
+$tree = [System.Windows.Automation.TreeWalker]::RawViewWalker
+while ($item -and $item.Current.ControlType -ne $type::ListItem) { $item = $tree.GetParent($item) }
+if (!$item) { throw 'No selectable row contains the Everyone grant target' }
+$selection = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+$selection.Select()
+$null = Named 'Chosen Some(3)' $type::Text
+$null = Named 'Name' $type::Text
+Close-Page
+
+Open-Page Bits
+$null = Text-Matching '^No word bits reported'
+Click (Id 'test-next')
+$null = Named '31' $type::Text
+$null = Named '4' $type::Text
+Close-Page
+
+Open-Page Sanitize
+foreach ($prefix in 'Sanitized pair', 'Sanitized single', 'Nothing was written') {
+    if ($prefix -ne 'Sanitized pair') { Click (Id 'test-next') }
+    $node = Text-Matching "^$prefix"
+    if ((Text-Value $node) -notlike "$prefix*") { throw "Missing selectable output '$prefix'" }
+}
+Close-Page
+
+Open-Page Summary
+$null = Text-Matching '^Cache & Memory:'
+$null = Named 'Final Test Summary - Overview' $type::Text
+Close-Page
+
+function Log-Pattern {
+    # WinUI exposes ScrollView's templated ScrollPresenter through UIA; the outer declaration has no automation peer.
+    (Id 'PART_ScrollPresenter').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+}
+function At-Bottom {
+    (Log-Pattern).Current.VerticalScrollPercent -gt 99.9
+}
+function Visible-LogRow($name) {
+    $node = Find $element::NameProperty $name $type::Text (Id 'PART_ScrollPresenter')
+    return $node -and !$node.Current.IsOffscreen -and $node.Current.BoundingRectangle.Height -gt 0
+}
+Open-Page Log
+$null = Wait-For 'Log tab to open at the latest entry' { (At-Bottom) -and (Visible-LogRow 'Fixture row 0959') }
+Click (Id 'test-append')
+$null = Wait-For 'log to follow an ordinary append' { (At-Bottom) -and (Visible-LogRow 'Fixture row 0979') }
+$null = Wait-For 'log to scroll to the middle' {
+    $pattern = Log-Pattern
+    if ([Math]::Abs($pattern.Current.VerticalScrollPercent - 50) -lt 0.5 -and (Visible-LogRow 'Fixture row 0490')) { return $true }
+    $pattern.SetScrollPercent(-1, 50)
+    return $false
+}
+$holder = Id 'PART_ScrollPresenter'
+$rect = $holder.Current.BoundingRectangle
+# Pick a complete row near the vertical center so the test is independent of DPI and Windows' text scaling.
+$anchor = Wait-For 'a visible log line near the center' {
+    $visibleText = [System.Windows.Automation.AndCondition]::new(
+        (Condition $element::IsOffscreenProperty $false), (Condition $element::ControlTypeProperty $type::Text))
+    $rows = $holder.FindAll($scope, $visibleText)
+    foreach ($row in $rows) {
+        $bounds = $row.Current.BoundingRectangle
+        if (!$row.Current.IsOffscreen -and $bounds.Height -gt 0 -and $row.Current.Name -match '^Fixture row \d+$' -and $bounds.Top -ge $rect.Top + $rect.Height * 0.4 -and
+            $bounds.Bottom -lt $rect.Top + $rect.Height * 0.6) { return $row }
+    }
+}
+$name = $anchor.Current.Name
+$top = $anchor.Current.BoundingRectangle.Top
+foreach ($total in '1000','1020') {
+    Click (Id 'test-append')
+    $null = Wait-For "'$name' to keep its position as total reaches $total" {
+        $row = Find $element::NameProperty $name $type::Text $holder
+        (Id 'test-total').Current.Name -eq $total -and $row -and [Math]::Abs($row.Current.BoundingRectangle.Top - $top) -le 2.0
+    }
+}
+Open-Page About
+Close-Page
+Open-Page Log
+$null = Wait-For 'reopened Log tab to return to latest entry' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1019') }
+Click (Id 'test-append')
+$null = Wait-For 'log to follow across a 20-row rollover' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1039') }
+Click (Id 'test-quit')

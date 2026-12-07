@@ -120,7 +120,11 @@ closed one: resubmit by hand, `--skip-pr-check`).
 3. The owner's hand checks for the release (TODO 104's entry lists the current ones).
 4. Tag `v<version>`. release.yml refuses a tag that isn't the version, or has no notes, before it builds; it titles the release
    "TMR <version>" and publishes the notes with GitHub's "Full Changelog" link after them.
-5. After it: crates.io and winget as in the 0.1.1 list above.
+5. After it: crates.io and winget as in the 0.1.1 list above. Starting with TMR 0.1.4, check the
+   installer manifest in the winget PR before merge. For `Microsoft.WindowsAppRuntime.2`, set
+   `MinimumVersion: 2.6.4` if Komac copied `2.4.0` from the previous catalog entry. Later PRs inherit
+   the corrected minimum once that entry merges. `python tools/winget_manifest.py <version>` applies
+   the minimum when generating a local submission.
 
 ## 0.1.4 signing and winget planning (2026-12-04)
 

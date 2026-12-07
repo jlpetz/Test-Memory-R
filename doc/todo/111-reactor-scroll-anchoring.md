@@ -41,3 +41,16 @@ dialogs, and stop/close while a run is active. Then restore the grant dialog's t
 follow-at-end. Upstream closed #5272 with `ScrollView` view observations, scroll requests and anchor ratios. Test that new lines
 stay in view at the bottom and that scrolling back holds the reader's place. The slider, compact layout and copying several Log
 lines remain tracked under TODO 135. [Upstream scrolling decision](https://github.com/microsoft/windows-rs/issues/5272).
+
+## Port and native verification (2026-12-07)
+
+Reactor 0.101 removed `test::Pump`. The GUI uses its typed collection keys, native `ContentDialog` attachments and menu callbacks.
+The Log opens at the latest row, follows while the reader is at the bottom, and preserves the visible line as the oldest of its
+1,000 displayed rows expire. The Log and timer use Consolas. Grant candidates have a tooltip with the full account name.
+
+The Windows UI Automation tests use the Windows-provided client. One exercises the production window with a disposable home,
+including Menu, Settings, About, tab changes and the simulated demo chart. A second supplies known data to production controls.
+It verifies toggles, report text, grant selection and scroll position through both ordinary growth and capped rollover.
+The tests passed on x64 Windows App Runtime 2.7.0.0. The setup script checks for x64 2.6.4 or later in the 2.x family.
+On a clean desktop, verify the missing-runtime download prompt. The release checklist covers the winget catalog transition.
+[Running the desktop tests](../dev_setup.md#testing-the-window) · [Microsoft's Reactor test suite](https://github.com/microsoft/windows-rs/blob/101/crates/tests/libs/reactor/readme.md).

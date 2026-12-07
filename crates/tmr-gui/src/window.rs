@@ -8,6 +8,7 @@ mod configuration;
 mod cpus;
 mod heatmap;
 mod integrations;
+mod log_view;
 mod notifications;
 pub(crate) use notifications::PendingMaster;
 mod replay;
@@ -215,6 +216,7 @@ pub(crate) struct Window {
     settings_open: bool,
     settings_page: P,
     integration_preview: integrations::Preview,
+    log_scroll: log_view::LogScroll,
     notifications: notifications::Page,
     launch_allows_admin: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
@@ -270,7 +272,7 @@ const RUN_BUTTON: f64 = 112.0;
 pub(crate) const START: &str = "--start";
 
 /// Waits on a thread-pool thread for the feed, up to `TICK`, then returns everything queued as one message, with where the suite stands
-/// then and the lines logged. A wait that brought nothing returns as well: that is the window's clock, as Reactor 0.100.0 has no timer.
+/// then and the lines logged. An empty wait still advances the window's clock.
 /// Re-armed from `update` after each delivery, so there is one waiter at a time, and the feeds travel with it. Each wait sets its pool
 /// thread to the window's `priority`, and leaves it there (TODO 7): with a worker on every logical CPU, a pool thread at Normal waits for
 /// Windows' starvation boost before it even starts the task, and the window's figures froze for 6-10 s at a time while its own thread
@@ -700,6 +702,7 @@ impl Component for Window {
             settings_open: false,
             settings_page: P::GeneralSettings,
             integration_preview: integrations::Preview::new(&settings.integrations),
+            log_scroll: log_view::LogScroll::default(),
             notifications: notifications::Page::load(pending_master.clone()),
             launch_allows_admin,
             admin_answer: None,
@@ -1042,7 +1045,7 @@ impl Component for Window {
                     let _ = reply.send(yes);
                     if !yes {
                         crate::session_ended(&Err("Administrator run declined".into()));
-                        let _ = context.window().request_close();
+                        let _ = context.close_window();
                     }
                 }
             }
@@ -1110,7 +1113,7 @@ impl Component for Window {
             Theme::Dark => WindowTheme::Dark,
         };
         let visuals = WindowVisuals::new()
-            .backdrop(WindowBackdrop::Mica)
+            .backdrop(SystemBackdrop::Mica)
             .theme(theme)
             .client_size(width, height)
             .constraints(WindowConstraints { min_width: Some(720.0), min_height: Some(680.0), ..Default::default() });
@@ -1125,22 +1128,29 @@ impl Component for Window {
         let tabs = offer_row + i32::from(self.language_offer().is_some());
         let mut rows = vec![GridLength::Auto; tabs as usize + 1];
         rows.push(GridLength::STAR);
-        Grid::new().margin(Thickness::new(PAGE_MARGIN_X, 14.0, PAGE_MARGIN_X, 16.0)).row_spacing(12.0).rows(rows).children((
-            self.header(0, context),
-            self.command_bar(1, context),
-            self.recovery_note(2, context),
-            self.language_note(offer_row, context),
-            self.tab_bar(tabs, context),
-            self.tab_view(tabs + 1, context),
-            self.large_page_dialog(context),
-            self.broad_dialog(context),
-            self.admin_dialog(context),
-            self.calibration_dialog(context),
-            self.about_dialog(context),
-            self.settings_dialog(context),
-            self.sanitized_dialog(context),
-            self.word_bits_dialog(context),
-        ))
+        // A dialog attaches to one persistent visual. Its empty host takes no room when the dialog is closed.
+        let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
+        Grid::new()
+            .margin(Thickness::new(PAGE_MARGIN_X, 14.0, PAGE_MARGIN_X, 16.0))
+            .row_spacing(12.0)
+            .rows(rows)
+            .children((
+                self.header(0, context),
+                self.command_bar(1, context),
+                self.recovery_note(2, context),
+                self.language_note(offer_row, context),
+                self.tab_bar(tabs, context),
+                self.tab_view(tabs + 1, context),
+                dialog_host(self.large_page_dialog(context)),
+                dialog_host(self.broad_dialog(context)),
+                dialog_host(self.admin_dialog(context)),
+                dialog_host(self.calibration_dialog(context)),
+                dialog_host(self.about_dialog(context)),
+                dialog_host(self.settings_dialog(context)),
+                dialog_host(self.sanitized_dialog(context)),
+                dialog_host(self.word_bits_dialog(context)),
+            ))
+            .into()
     }
 }
 
@@ -1153,7 +1163,11 @@ impl Window {
             Button::new().on_click(context.callback(|()| Message::Language(Some(0)))).content(self.language.follow_windows(current)),
             Button::new().on_click(context.callback(|()| Message::KeepLanguage)).content(self.language.keep_language(self.language)),
         ));
-        StackPanel::new().grid_row(row).spacing(3.).children((TextBlock::new().text(self.language.windows_changed(current)), buttons))
+        StackPanel::new()
+            .grid_row(row)
+            .spacing(3.)
+            .children((TextBlock::new().text(self.language.windows_changed(current)), buttons))
+            .into()
     }
 
     fn recovery_note(&self, row: i32, context: &ViewContext<Self>) -> View {
@@ -1183,6 +1197,7 @@ impl Window {
             .grid_row(row)
             .spacing(3.)
             .children((TextBlock::new().text(&line).text_trimming(TextTrimming::CharacterEllipsis).tooltip(line), buttons))
+            .into()
     }
 
     /// Green is a completed pass. A running test changes from the accent to the error colour as soon as a count arrives.
@@ -1241,16 +1256,14 @@ impl Window {
                             .font_weight(FontWeight::SEMI_BOLD)
                             .foreground(brush(p.on_status)),
                     ),
-                // The runtime keeps reactor's default font: 0.100.0's TextBlock has no font family; the next release adds it (owner's note
-                // 6).
                 TextBlock::new()
                     .text(self.model.runtime_line())
+                    .font_family(log_view::FONT)
                     .font_size(20.0)
                     .font_weight(FontWeight::SEMI_LIGHT)
                     .foreground(brush(p.text_primary))
                     .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(2)
-                    // A tooltip wraps its target: the target's grid placement goes first
                     .tooltip(self.tr(P::RuntimeTip)),
             ));
         // The count stays visible on every tab. The tooltip keeps the full split on narrow windows.
@@ -1259,7 +1272,7 @@ impl Window {
         let about =
             format!("{}\nIncludes test, seal and hardware errors. WHEA reports C for corrected and UC for uncorrected.", count.text);
         let text = TextBlock::new().text(count.text.clone()).font_weight(weight).foreground(brush(colour));
-        let mut counts = vec![(0_u64, text.text_trimming(TextTrimming::CharacterEllipsis).grid_column(0).tooltip(about))];
+        let mut counts = vec![keyed(0_u64, text.text_trimming(TextTrimming::CharacterEllipsis).grid_column(0).tooltip(about))];
         if let Some(time_left) = &self.model.time_left {
             let text = TextBlock::new()
                 .text(time_left.clone())
@@ -1267,14 +1280,14 @@ impl Window {
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .horizontal_alignment(HorizontalAlignment::Right);
             let about = format!("{time_left}\nThe suite's time limit: the cycle running when it is reached finishes");
-            counts.push((1, text.grid_column(1).tooltip(about)));
+            counts.push(keyed(1u64, text.grid_column(1).tooltip(about)));
         }
         let mut rows = vec![
-            (0u32, top),
-            (1, Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts)),
-            (2, self.resource_meters(2, context, &hardware, now)),
-            (
-                3,
+            keyed(0u32, top),
+            keyed(1u64, Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts)),
+            keyed(2u64, self.resource_meters(2, context, &hardware, now)),
+            keyed(
+                3u64,
                 TextBlock::new()
                     .text(info.clone())
                     .foreground(brush(p.text_secondary))
@@ -1290,8 +1303,8 @@ impl Window {
                 hardware.libre.temperatures(now).iter().chain(hardware.zen.temperatures(now)).cloned().collect::<Vec<_>>()
             };
             let text = if readings.is_empty() { "CPU —  ·  DIMMs —".into() } else { readings.join(" · ") };
-            rows.push((
-                4,
+            rows.push(keyed(
+                4u64,
                 TextBlock::new()
                     .text(&text)
                     .grid_row(4)
@@ -1323,6 +1336,7 @@ impl Window {
                     .vertical_alignment(VerticalAlignment::Center)
                     .content(self.system_info(context)),
             ))
+            .into()
     }
 
     /// The CPU make and model, caches, memory total and DIMM selector. Detection starts when the window opens.
@@ -1339,12 +1353,12 @@ impl Window {
             |text: String| TextBlock::new().text(text).foreground(brush(p.text_secondary)).vertical_alignment(VerticalAlignment::Center);
         let line = || StackPanel::new().orientation(Orientation::Horizontal).horizontal_alignment(HorizontalAlignment::Right).spacing(6.0);
         let (make, model) = s.cpu_lines();
-        let mut cpu: Vec<(u64, View)> = Vec::new();
+        let mut cpu: Vec<KeyedView> = Vec::new();
         if !make.is_empty() {
-            cpu.push((0u64, secondary(make.to_owned()).font_size(12.).horizontal_alignment(HorizontalAlignment::Right).into()));
+            cpu.push(keyed(0u64, secondary(make.to_owned()).font_size(12.).horizontal_alignment(HorizontalAlignment::Right)));
         }
-        cpu.push((
-            1,
+        cpu.push(keyed(
+            1u64,
             TextBlock::new()
                 .text(model)
                 .font_size(13.)
@@ -1353,13 +1367,15 @@ impl Window {
                 .text_wrapping(TextWrapping::Wrap)
                 .max_lines(2)
                 .text_trimming(TextTrimming::CharacterEllipsis)
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .into(),
+                .horizontal_alignment(HorizontalAlignment::Right),
         ));
-        let mut lines: Vec<(u64, View)> = vec![
-            (0, StackPanel::new().horizontal_alignment(HorizontalAlignment::Right).keyed_children(cpu).tooltip(s.cpu_detail.clone())),
-            (
-                1,
+        let mut lines: Vec<KeyedView> = vec![
+            keyed(
+                0u64,
+                StackPanel::new().horizontal_alignment(HorizontalAlignment::Right).keyed_children(cpu).tooltip(s.cpu_detail.clone()),
+            ),
+            keyed(
+                1u64,
                 secondary(s.cache_line.clone())
                     .font_size(12.)
                     .text_wrapping(TextWrapping::Wrap)
@@ -1373,7 +1389,7 @@ impl Window {
             Some(total) => line().children((secondary(total).tooltip(memory.about), secondary("·".to_string()), count(memory.dimms))),
             None => line().children((count(memory.dimms),)),
         };
-        lines.push((2, memory_line));
+        lines.push(keyed(2u64, memory_line));
         if let Some(dimm) = s.chosen() {
             // Both cut short past a width, so a long locator or part number leaves the header's left side its room; the tooltip has it all
             let name = TextBlock::new()
@@ -1382,26 +1398,27 @@ impl Window {
                 .max_width(120.0)
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .vertical_alignment(VerticalAlignment::Center);
-            // A menu of the DIMMs, each with its details, on a subtle Button with a ▾: DropDownButton takes a menu too, but 0.100.0
-            // gives it no subtle style, and its border would make the line taller than text. The negative margin cancels the button's
-            // padding for the same reason, and keeps the line's spacing to the details. With one DIMM there is nothing to choose: its name
-            // alone. The menu gives back the item chosen by its label, which the DIMMs' names keep apart (`sysinfo::named_apart`).
+            // The subtle button and negative margin keep the selector the same height as the details beside it.
+            // sysinfo::named_apart gives each module a unique name, so its full label can also identify its menu item.
             let selector: View = if s.choosable() {
-                let choices = s.dimms.iter().enumerate().map(|(i, dimm)| MenuItem::item(i, dimm.choice()));
+                let choices = s.dimms.iter().map(|dimm| {
+                    let label = dimm.choice();
+                    MenuItem::item(label.clone(), label)
+                });
                 let chevron = TextBlock::new().text("▾").foreground(brush(p.text_primary)).vertical_alignment(VerticalAlignment::Center);
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .margin(Thickness::new(0.0, -5.0, -11.0, -6.0))
                     .vertical_alignment(VerticalAlignment::Center)
                     .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(4.0).children((name, chevron)))
-                    .menu(Menu::new(choices, context.callback(Message::Dimm)))
+                    .menu(Menu::new(choices, context.callback(|key: Key| Message::Dimm(key.as_str().unwrap_or_default().to_owned()))))
             } else {
                 name.into()
             };
             let details =
                 secondary(dimm.details.clone()).max_width(280.0).text_trimming(TextTrimming::CharacterEllipsis).tooltip(dimm.choice());
-            lines.push((
-                3,
+            lines.push(keyed(
+                3u64,
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR])
                     .column_spacing(6.)
@@ -1409,7 +1426,7 @@ impl Window {
                     .children((selector, Border::new().grid_column(1).content(details))),
             ));
         }
-        StackPanel::new().spacing(2.0).horizontal_alignment(HorizontalAlignment::Right).keyed_children(lines)
+        StackPanel::new().spacing(2.0).horizontal_alignment(HorizontalAlignment::Right).keyed_children(lines).into()
     }
 
     /// Where the run is, as the console's ticker has it, its two lines together (TODO 109): the cycle, the run's errors beside it, in the
@@ -1421,15 +1438,15 @@ impl Window {
         let paused = matches!(self.model.status, Status::Stopping | Status::Interrupted);
         let line = |left: TextBlock, about: String, right: Option<View>| -> View {
             let left = left.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center);
-            let mut parts: Vec<(u64, View)> = vec![(0, left.grid_column(0).tooltip(about))];
+            let mut parts: Vec<KeyedView> = vec![keyed(0u64, left.grid_column(0).tooltip(about))];
             let columns = match right {
                 Some(right) => {
-                    parts.push((1, right));
+                    parts.push(keyed(1u64, right));
                     vec![GridLength::Auto, GridLength::STAR]
                 }
                 None => vec![GridLength::STAR],
             };
-            Grid::new().column_spacing(16.0).columns(columns).keyed_children(parts)
+            Grid::new().column_spacing(16.0).columns(columns).keyed_children(parts).into()
         };
         let right = |text: TextBlock, about: String| -> View {
             let text = text.text_trimming(TextTrimming::CharacterEllipsis).horizontal_alignment(HorizontalAlignment::Right);
@@ -1438,38 +1455,39 @@ impl Window {
         let position = if self.model.position == "Ready" { self.tr(P::Ready).to_owned() } else { self.model.position.clone() };
         let cycle =
             TextBlock::new().text(position.clone()).font_size(16.0).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.text_primary));
-        let mut lines: Vec<(u64, View)> = vec![(0, line(cycle, position.clone(), None))];
+        let mut lines: Vec<KeyedView> = vec![keyed(0u64, line(cycle, position.clone(), None))];
         if let Some(test) = &self.model.test_position {
             let figures = self
                 .model
                 .live
                 .as_ref()
                 .map(|live| right(TextBlock::new().text(live.clone()).foreground(brush(p.text_secondary)), live.clone()));
-            lines.push((1, line(TextBlock::new().text(test.clone()).foreground(brush(p.text_primary)), test.clone(), figures)));
+            lines.push(keyed(1u64, line(TextBlock::new().text(test.clone()).foreground(brush(p.text_primary)), test.clone(), figures)));
         }
-        lines.push((2, progress_bar(&self.model.bar, paused, self.width - 2.0 * PAGE_MARGIN_X, p)));
-        StackPanel::new().grid_row(row).spacing(6.0).keyed_children(lines)
+        lines.push(keyed(2u64, progress_bar(&self.model.bar, paused, self.width - 2.0 * PAGE_MARGIN_X, p)));
+        StackPanel::new().grid_row(row).spacing(6.0).keyed_children(lines).into()
     }
 
     /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
     fn command_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
         let takes = self.can_edit();
-        let item = |on: bool, key: usize, phrase: P| {
-            if on { MenuItem::item(key, self.tr(phrase)) } else { MenuItem::disabled(key, self.tr(phrase)) }
+        let item = |on: bool, phrase: P| {
+            let label = self.tr(phrase);
+            if on { MenuItem::item(label, label) } else { MenuItem::disabled(label, label) }
         };
         let menu = [
-            item(self.model.log_path.is_some(), 0, P::OpenLog),
-            item(true, 1, P::OpenLogs),
+            item(self.model.log_path.is_some(), P::OpenLog),
+            item(true, P::OpenLogs),
             MenuItem::separator(2usize),
-            item(self.model.results_path().is_some(), 3, P::OpenResults),
-            item(true, 4, P::OpenResultsFolder),
-            item(true, 9, P::Sanitize),
-            item(true, 10, P::SanitizeSingle),
+            item(self.model.results_path().is_some(), P::OpenResults),
+            item(true, P::OpenResultsFolder),
+            item(true, P::Sanitize),
+            item(true, P::SanitizeSingle),
             MenuItem::separator(5usize),
-            item(takes, 8, P::Calibrate),
-            item(takes || self.demo.is_some(), 11, P::Demo),
-            item(true, 6, P::Settings),
-            item(true, 7, P::About),
+            item(takes, P::Calibrate),
+            item(takes || self.demo.is_some(), P::Demo),
+            item(true, P::Settings),
+            item(true, P::About),
         ];
         let more = Button::new()
             .grid_column(3)
@@ -1477,16 +1495,16 @@ impl Window {
             .vertical_alignment(VerticalAlignment::Center)
             .automation_name(self.tr(P::MenuButton))
             .content("☰")
-            .menu(Menu::new(menu, context.callback(Message::Menu)));
+            .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))));
         let bar = Grid::new()
             .column_spacing(8.0)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more));
-        let mut rows = vec![(0_u64, bar)];
+        let mut rows = vec![keyed(0_u64, bar)];
         if let Some(notice) = self.demo.as_ref().and_then(|demo| demo.latest_notice(self.language)) {
-            rows.push((1, TextBlock::new().text(notice).font_weight(FontWeight::SEMI_BOLD).into()));
+            rows.push(keyed(1u64, TextBlock::new().text(notice).font_weight(FontWeight::SEMI_BOLD)));
         }
-        StackPanel::new().grid_row(row).spacing(4.).keyed_children(rows)
+        StackPanel::new().grid_row(row).spacing(4.).keyed_children(rows).into()
     }
 
     /// The run button (TODO 109): Start, then Stop in the error colour, Stopping… while the step ends, Finishing… while the session saves
@@ -1495,9 +1513,9 @@ impl Window {
         let p = self.palette();
         let button = Button::new().width(RUN_BUTTON).grid_column(column);
         if self.demo.is_some() {
-            return button.on_click(context.callback(|()| Message::ExitDemo)).content(self.tr(P::ExitDemo));
+            return button.on_click(context.callback(|()| Message::ExitDemo)).content(self.tr(P::ExitDemo)).into();
         }
-        match self.model.status {
+        let button = match self.model.status {
             // A calibration of the window's own first (TODO 110)
             _ if self.model.calibrating() && self.model.takes_parameters() => {
                 if self.calibration_stopping {
@@ -1515,24 +1533,25 @@ impl Window {
                 button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain)).content(self.tr(P::RunAgain))
             }
             _ => button.is_enabled(false).content(self.tr(P::Finishing)),
-        }
+        };
+        button.into()
     }
 
-    /// The tabs (TODO 109): Run, the window's own view, then the log, the console's startup sections and Compare. A SelectorBar: 0.100.0's
-    /// NavigationView can clear its selection on a stale event (#5210), and a Pivot would build every tab's view each redraw.
+    /// Selecting a tab builds its view below the selector. Inactive tabs need no views.
     fn tab_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
         let items = Tab::ALL
             .iter()
             .enumerate()
-            .map(|(i, &tab)| (i as u64, View::from(SelectorBarItem::new().text(tab.label(self.language)).is_selected(tab == self.tab))));
+            .map(|(i, &tab)| keyed(i, SelectorBarItem::new().text(tab.label(self.language)).is_selected(tab == self.tab)));
         SelectorBar::new()
             .grid_row(row)
-            .on_selected_text_changed(context.callback(Message::Tab))
-            .collection_slot(SelectorBarSlot::Items, items)
+            .on_selected_text_changed(context.callback(|label: Option<std::rc::Rc<str>>| Message::Tab(label.map(|s| s.to_string()))))
+            .keyed_items(items)
+            .into()
     }
 
     /// The tab chosen, below the tabs
-    fn tab_view(&self, row: i32, context: &ViewContext<Self>) -> View {
+    fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         let p = self.palette();
         match self.tab {
             Tab::Run => Grid::new()
@@ -1551,8 +1570,9 @@ impl Window {
                     self.chart_card(2, context),
                     self.results(3, context),
                     self.error_list(4, context),
-                )),
-            Tab::Log => self.log_card(row),
+                ))
+                .into(),
+            Tab::Log => self.log_card(row, context),
             Tab::Plan => section_card(
                 row,
                 "Plan · the plan, its tests' configuration, the memory channels, the patterns' seed",
@@ -1589,27 +1609,14 @@ impl Window {
         }
     }
 
-    /// The log's lines in their order, oldest at the top, as a log reads (the owner, 2026-10-31), a warning's and an error's in the error
-    /// colour: the log file's, the records at its level (`RUST_LOG`) and the console's text of each event between them (TODO 109), so the
-    /// run as the console shows it. It doesn't follow its newest line: Reactor has no scroll offset, scroll-to or anchoring (0.100.0, nor
-    /// its master), so that waits for it. Not in Cascadia Mono, as Windows Terminal has them: 0.100.0's TextBlock takes no font family, so
-    /// the console's tables don't line up until the next Reactor, whose TextBlock does (its master has it).
-    fn log_card(&self, row: i32) -> View {
+    /// Console events and logger output in recording order, with the lifetime count even after older rows leave the window.
+    fn log_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         let p = self.palette();
         let log = &self.model.log;
         let body: View = if log.is_empty() {
             TextBlock::new().text(self.tr(P::LogHint)).foreground(brush(p.text_secondary)).into()
         } else {
-            let lines = log.last(LOG_SHOWN).map(|(number, text)| {
-                // `[12:00:00 WARN tmr::tests] ...`: the level follows the 10-character stamp
-                let alarm = text.get(10..).is_some_and(|rest| rest.starts_with("WARN") || rest.starts_with("ERROR"));
-                let line = TextBlock::new().text(text.to_string()).foreground(brush(if alarm { p.error } else { p.text_primary }));
-                (number, View::from(line.is_text_selection_enabled(true)))
-            });
-            ScrollViewer::new()
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(StackPanel::new().keyed_children(lines))
+            self.log_scroll.view(context, log, p)
         };
         let total = log.total();
         let shown =
@@ -1634,23 +1641,26 @@ impl Window {
                 .background(brush(Color::transparent()))
                 .on_pointer_pressed(context.callback(move |_: PointerEventInfo| Message::Open(which)))
                 .content(line)
+                .into()
         };
-        let mut rows: Vec<(u64, View)> = Vec::new();
+        let mut rows: Vec<KeyedView> = Vec::new();
         if let Some(summary) = &self.model.summary {
             let line = table_row(&summary.cells, p, None, false, summary.flagged, compact, opened == Some(Opened::Summary));
-            rows.push((u64::MAX, clickable(line, Opened::Summary)));
+            rows.push(keyed(u64::MAX, clickable(line, Opened::Summary)));
         }
-        // Newest first: reactor 0.100.0 exposes no ScrollIntoView / scroll offset, so a list in step order could not follow the latest row.
-        // Rows are keyed by their place in the run, so a new step inserts one native row and leaves the others alone.
+        // Newest first keeps the latest completed step beside the summary. Key each row by its place in the run.
         for (i, r) in self.model.rows.iter().enumerate().rev().take(SHOWN) {
             let selected = opened == Some(Opened::Step(i));
             let line = table_row(&r.cells(), p, (i % 2 == 1).then_some(stripe), false, r.flagged(), compact, selected);
-            rows.push((i as u64, if self.model.opens(i) { clickable(line, Opened::Step(i)) } else { line }));
+            rows.push(keyed(i as u64, if self.model.opens(i) { clickable(line, Opened::Step(i)) } else { line }));
         }
         let body: View = if rows.is_empty() {
             TextBlock::new().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
         } else {
-            ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().keyed_children(rows))
+            ScrollViewer::new()
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(StackPanel::new().keyed_children(rows))
+                .into()
         };
         let list = Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
@@ -1661,14 +1671,16 @@ impl Window {
         let hint = if steps > 0 && !compact { " · a row opens its report" } else { "" };
         let title = card_title(format!("{} · {}: {steps}{shown}{hint}", self.tr(P::Results), self.tr(P::Steps)), p);
         let content: View = match report {
-            Some(report) => {
-                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Star(1.8)]).column_spacing(12.0).children((
+            Some(report) => Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Star(1.8)])
+                .column_spacing(12.0)
+                .children((
                     Border::new().grid_column(0).content(list),
                     Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid)),
                     Border::new().grid_column(2).content(report_panel(report, p, context)),
                 ))
-            }
-            None => list,
+                .into(),
+            None => list.into(),
         };
         card(row, p, title, content)
     }
@@ -1703,7 +1715,8 @@ impl Window {
                 .border_thickness(1.0)
                 .corner_radius(8.0)
                 .padding(Thickness::new(CARD_PADDING_X, 10.0, CARD_PADDING_X, 10.0))
-                .content(header);
+                .content(header)
+                .into();
         }
         // The chevron and the title on the left, a legend on the right (line = MiB/s, the seal's line, red mark = errors rose). A
         // temperature series would add an item here.
@@ -1742,13 +1755,13 @@ impl Window {
             TextBlock::new().text(self.tr(P::NoErrors)).foreground(brush(p.text_secondary)).into()
         } else {
             let entries = self.model.errors.newest(SHOWN).map(|(number, text)| {
-                (
+                keyed(
                     number,
                     Grid::new().column_spacing(8.0).margin(Thickness::xy(0.0, 3.0)).columns([GridLength::Auto, GridLength::STAR]).children(
                         (
                             TextBlock::new().text("●").foreground(brush(p.error)).grid_column(0),
                             TextBlock::new()
-                                .text(text.to_string())
+                                .text(text)
                                 .foreground(brush(p.text_primary))
                                 .text_wrapping(TextWrapping::Wrap)
                                 .is_text_selection_enabled(true)
@@ -1757,7 +1770,10 @@ impl Window {
                     ),
                 )
             });
-            ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().keyed_children(entries))
+            ScrollViewer::new()
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(StackPanel::new().keyed_children(entries))
+                .into()
         };
         let total = self.model.errors.total();
         let shown = if total > SHOWN as u64 { format!(" · the newest {SHOWN} shown") } else { String::new() };
@@ -1776,7 +1792,7 @@ impl Window {
     /// (every choice and its note in sight, as on the console; WinUI's dialog scrolls a long list), and the administrator's.
     /// Its secondary button is 4 KiB pages this time; Esc is the close button's, the quit, as an empty answer is on the console (TODO
     /// 113); an empty button text leaves the button out. The grant's primary button waits on a choice.
-    fn large_page_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn large_page_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let words = self.model.large_page_dialog();
         let enabled = words.choices.is_empty() || words.chosen.is_some();
         let text = TextBlock::new().text(words.text.clone()).text_wrapping(TextWrapping::Wrap);
@@ -1793,7 +1809,7 @@ impl Window {
             .content(content)
     }
 
-    fn admin_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn admin_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         ContentDialog::new()
             .title(self.tr(P::AdminTitle))
             .primary_button_text(self.tr(P::No))
@@ -1811,7 +1827,7 @@ impl Window {
             )
     }
 
-    fn calibration_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn calibration_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let question = self.calibration_question.as_ref().map_or("", |(text, _)| text.as_str());
         ContentDialog::new()
             .title(question)
@@ -1826,7 +1842,7 @@ impl Window {
     /// its primary button No, as Esc is, which goes back to the first. The first button is No because WinUI focuses it when the text has
     /// nothing to focus, so Enter or Space pressed on, and a double-click's second click, which lands where the first dialog's grant was,
     /// grant nothing.
-    fn broad_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn broad_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let words = self.model.broad_dialog();
         ContentDialog::new()
             .title(words.title)
@@ -1841,7 +1857,7 @@ impl Window {
 impl Window {
     /// Settings (TODO 105, the owner 2026-11-04): what the window keeps in window.json that a user sets, each saved as it changes; not open
     /// while the large-page question is, as WinUI opens one dialog at a time
-    fn settings_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn settings_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let open =
             self.settings_open && !self.model.large_pages_pending() && self.admin_answer.is_none() && self.calibration_question.is_none();
         let dialog = ContentDialog::new()
@@ -1864,7 +1880,8 @@ impl Window {
         } else {
             self.general_preferences(context)
         };
-        dialog.content(notifications::settings_pages(self.language, self.settings_page, context.callback(Message::SettingsPage), content))
+        let on_page = context.callback(|label: Option<std::rc::Rc<str>>| Message::SettingsPage(label.map(|s| s.to_string())));
+        dialog.content(notifications::settings_pages(self.language, self.settings_page, on_page, content))
     }
 
     fn general_preferences(&self, context: &ViewContext<Self>) -> View {
@@ -1881,16 +1898,19 @@ impl Window {
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
             self.settings.auto_update,
             matches!(self.version, update::Status::Checking),
-            StackPanel::new().spacing(8.).children((
-                general,
-                history_controls(
-                    self.language,
-                    &self.settings,
-                    self.settings_writable(),
-                    context.callback(Message::LiveHistory),
-                    context.callback(Message::KeepEachRun),
-                ),
-            )),
+            StackPanel::new()
+                .spacing(8.)
+                .children((
+                    general,
+                    history_controls(
+                        self.language,
+                        &self.settings,
+                        self.settings_writable(),
+                        context.callback(Message::LiveHistory),
+                        context.callback(Message::KeepEachRun),
+                    ),
+                ))
+                .into(),
             context.callback(Message::Language),
             context.callback(Message::AutoUpdate),
             context.callback(|()| Message::CheckVersion),
@@ -1900,7 +1920,7 @@ impl Window {
     /// The ••• menu's Sanitize, once it has run: the copies it wrote beside the pair (or the file alone) and what it replaced, or why it
     /// wrote nothing, the text selectable for the copies' paths. Not open while the large-page question, About or Settings is, as WinUI
     /// opens one dialog at a time.
-    fn sanitized_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn sanitized_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let open = self.sanitized.is_some()
             && !self.model.large_pages_pending()
             && self.admin_answer.is_none()
@@ -1923,7 +1943,7 @@ impl Window {
     /// About (TODO 109): the logo, what TMR is, its version and build, its licence and its GitHub page. Its content is built only while it
     /// is open, so the logo isn't decoded at each redraw; and it isn't open while the large-page question is, as WinUI opens one dialog at
     /// a time. In the dialog's own colours, as the large-page dialog's.
-    fn about_dialog(&self, context: &ViewContext<Self>) -> View {
+    fn about_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let open = self.about && !self.model.large_pages_pending() && self.admin_answer.is_none() && self.calibration_question.is_none();
         let dialog = ContentDialog::new()
             .title(self.tr(P::About))
@@ -1943,16 +1963,13 @@ impl Window {
         let p = self.palette();
         let tab = &self.model.compare;
         let this_run = self.model.results_path().is_some();
-        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [(u64, View); 4] {
+        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 4] {
             let name = path.map_or(self.tr(P::NoSelection).to_string(), |path| path.display().to_string());
             let colour = if path.is_some() { p.text_primary } else { p.text_secondary };
             let key = |column: u64| (r as u64) * 10 + column;
             [
-                (
-                    key(0),
-                    View::from(card_title(label.to_string(), p).vertical_alignment(VerticalAlignment::Center).grid_row(r).grid_column(0)),
-                ),
-                (
+                keyed(key(0), card_title(label.to_string(), p).vertical_alignment(VerticalAlignment::Center).grid_row(r).grid_column(0)),
+                keyed(
                     key(1),
                     TextBlock::new()
                         .text(name.clone())
@@ -1963,7 +1980,7 @@ impl Window {
                         .grid_column(1)
                         .tooltip(name),
                 ),
-                (
+                keyed(
                     key(2),
                     Button::new()
                         .grid_row(r)
@@ -1971,7 +1988,7 @@ impl Window {
                         .on_click(context.callback(move |()| Message::Choose(slot)))
                         .content(self.tr(P::Choose)),
                 ),
-                (
+                keyed(
                     key(3),
                     Button::new()
                         .is_enabled(this_run)
@@ -1982,7 +1999,7 @@ impl Window {
                 ),
             ]
         };
-        let mut cells: Vec<(u64, View)> = Vec::new();
+        let mut cells: Vec<KeyedView> = Vec::new();
         cells.extend(slot(0, self.tr(P::Baseline), Slot::Baseline, tab.baseline.as_ref()));
         cells.extend(slot(1, self.tr(P::Compared), Slot::Compared, tab.compared.as_ref()));
         let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).grid_row(2).grid_column(1).grid_column_span(3);
@@ -1993,7 +2010,7 @@ impl Window {
                 .on_click(context.callback(|()| Message::Swap))
                 .content(self.tr(P::Swap)),
         ));
-        cells.push((20, actions));
+        cells.push(keyed(20u64, actions));
         let files = Grid::new()
             .grid_row(0)
             .column_spacing(12.0)
@@ -2001,21 +2018,16 @@ impl Window {
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .rows([GridLength::Auto; 3])
             .keyed_children(cells);
-        let note = |text: &str, colour: Color| {
-            View::from(TextBlock::new().text(text.to_string()).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap))
-        };
+        let note =
+            |text: &str, colour: Color| View::from(TextBlock::new().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let body: View = match tab.result() {
             Some(Ok(comparison)) => {
-                let parts: Vec<(u64, View)> = vec![
-                    (
-                        0,
-                        TextBlock::new()
-                            .text(comparison.text.trim_end().to_string())
-                            .is_text_selection_enabled(true)
-                            .foreground(brush(p.text_primary))
-                            .into(),
+                let parts: Vec<KeyedView> = vec![
+                    keyed(
+                        0u64,
+                        TextBlock::new().text(comparison.text.trim_end()).is_text_selection_enabled(true).foreground(brush(p.text_primary)),
                     ),
-                    (1, report_table(&comparison.per_test, p)),
+                    keyed(1u64, report_table(&comparison.per_test, p)),
                 ];
                 ScrollViewer::new()
                     .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -2025,6 +2037,7 @@ impl Window {
                             .padding(Thickness::new(0.0, 0.0, 12.0, 12.0))
                             .content(StackPanel::new().spacing(8.0).keyed_children(parts)),
                     )
+                    .into()
             }
             Some(Err(e)) => note(&format!("They couldn't be compared: {e}"), p.error),
             None if tab.is_comparing() => note("Comparing…", p.text_secondary),
@@ -2093,16 +2106,16 @@ fn report_panel(report: &Report, p: &Palette, context: &ViewContext<Window>) -> 
         .font_weight(FontWeight::SEMI_BOLD)
         .foreground(brush(if report.failed { p.error } else { p.success }))
         .is_text_selection_enabled(true);
-    let line = |text: &str| TextBlock::new().text(text.to_string()).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
-    let mut parts: Vec<(u64, View)> = vec![(0, verdict.into())];
-    parts.extend(report.lines.iter().enumerate().map(|(i, text)| (1 + i as u64, line(text).into())));
+    let line = |text: &str| TextBlock::new().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
+    let mut parts: Vec<KeyedView> = vec![keyed(0u64, verdict)];
+    parts.extend(report.lines.iter().enumerate().map(|(i, text)| keyed(1 + i as u64, line(text))));
     parts.extend(block_views(&report.blocks, 1 + report.lines.len() as u64, p));
     let body = ScrollViewer::new()
         .grid_row(1)
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
         .content(Border::new().padding(Thickness::new(0.0, 0.0, 12.0, 12.0)).content(StackPanel::new().spacing(6.0).keyed_children(parts)));
-    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(6.0).children((Border::new().grid_row(0).content(head), body))
+    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(6.0).children((Border::new().grid_row(0).content(head), body)).into()
 }
 
 /// A startup section's tab (TODO 109): its blocks as the report panel draws them, scrolling both ways, or until setup sends them, when
@@ -2119,13 +2132,14 @@ fn section_card(row: i32, title: &str, blocks: &[Block], p: &Palette) -> View {
                     .padding(Thickness::new(0.0, 0.0, 12.0, 12.0))
                     .content(StackPanel::new().spacing(6.0).keyed_children(block_views(blocks, 0, p))),
             )
+            .into()
     };
     card(row, p, card_title(title.to_string(), p), body)
 }
 
 /// A report's blocks (`report::Block`), keyed from `first`: a heading, a line, a warning in the error colour, a rule, an engine's table
-fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<(u64, View)> {
-    let line = |text: &str| TextBlock::new().text(text.to_string()).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
+fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<KeyedView> {
+    let line = |text: &str| TextBlock::new().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
     blocks
         .iter()
         .enumerate()
@@ -2137,7 +2151,7 @@ fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<(u64, View)> {
                 Block::Separator => Border::new().height(1.0).margin(Thickness::xy(0.0, 4.0)).background(brush(p.chart_grid)).into(),
                 Block::Table(table) => report_table(table, p),
             };
-            (first + i as u64, view)
+            keyed(first + i as u64, view)
         })
         .collect()
 }
@@ -2152,21 +2166,21 @@ fn report_table(table: &TableData, p: &Palette) -> View {
         Some(ColumnAlignment::Center) => HorizontalAlignment::Center,
         _ => HorizontalAlignment::Left,
     };
-    let cell = |text: &str, row: usize, column: usize, heading: bool| -> (u64, View) {
+    let cell = |text: &str, row: usize, column: usize, heading: bool| -> KeyedView {
         let colour = if heading { p.text_secondary } else { p.text_primary };
         let strong = heading || (table.emphasis && column == 0);
         let block = TextBlock::new()
-            .text(text.to_string())
+            .text(text)
             .font_size(size)
             .font_weight(if strong { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL })
             .foreground(brush(colour))
             .horizontal_alignment(align(column))
             .grid_row(row as i32)
             .grid_column(column as i32);
-        (((row as u64) << 16) | column as u64, block.into())
+        keyed(((row as u64) << 16) | column as u64, block)
     };
     // A headline table's every other row on the stripe, behind its cells (drawn first), across every column
-    let mut cells: Vec<(u64, View)> = if table.emphasis {
+    let mut cells: Vec<KeyedView> = if table.emphasis {
         (0..table.rows.len())
             .filter(|row| row % 2 == 1)
             .map(|row| {
@@ -2176,7 +2190,7 @@ fn report_table(table: &TableData, p: &Palette) -> View {
                     .grid_row(row as i32 + 1)
                     .grid_column(0)
                     .grid_column_span(columns.max(1) as i32);
-                ((1 << 48) | row as u64, stripe.into())
+                keyed((1 << 48) | row as u64, stripe)
             })
             .collect()
     } else {
@@ -2192,15 +2206,15 @@ fn report_table(table: &TableData, p: &Palette) -> View {
         .columns(vec![GridLength::Auto; columns])
         .rows(vec![GridLength::Auto; table.rows.len() + 1])
         .keyed_children(cells);
-    let mut parts: Vec<(u64, View)> = Vec::new();
+    let mut parts: Vec<KeyedView> = Vec::new();
     if let Some(title) = &table.title {
-        parts.push((0, card_title(title.clone(), p).margin(Thickness::new(0.0, 6.0, 0.0, 0.0)).into()));
+        parts.push(keyed(0u64, card_title(title.clone(), p).margin(Thickness::new(0.0, 6.0, 0.0, 0.0))));
     }
-    parts.push((1, grid));
+    parts.push(keyed(1u64, grid));
     if let Some(footer) = &table.footer {
-        parts.push((2, TextBlock::new().text(footer.clone()).font_size(12.0).foreground(brush(p.text_secondary)).into()));
+        parts.push(keyed(2u64, TextBlock::new().text(footer.clone()).font_size(12.0).foreground(brush(p.text_secondary))));
     }
-    StackPanel::new().spacing(4.0).keyed_children(parts)
+    StackPanel::new().spacing(4.0).keyed_children(parts).into()
 }
 
 /// egui's progress bar, from reactor primitives: a fully rounded track, `width` wide, a rounded fill sized to the fraction by two star
@@ -2242,8 +2256,7 @@ fn progress_bar(bar: &Bar, paused: bool, width: f64, p: &Palette) -> View {
 
 /// The large-page dialog's content: its text, and for the grant its candidates as a list under a header (TODO 113, the owner: radio
 /// buttons spread too far apart), Type, Name and Note in fixed widths so the header lines up with the rows; a long name wraps; then the
-/// broad mark's legend, once, as the console has it. A ListView, for its keyboard and selection, and its own scrolling past a height. No tooltip in it: one inside a dialog's content fails reactor 0.100.0's planner (StructureUnsupported,
-/// the window gone), as `a_tooltip_in_a_dialog_still_fails` keeps watch on.
+/// broad mark's legend, once, as the console has it. The list supports keyboard selection and scrolls past six rows.
 fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_select: impl IntoPayloadCallback<Option<usize>>) -> View {
     if words.choices.is_empty() {
         return text.into();
@@ -2255,35 +2268,32 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
     const LIST_HEIGHT: f64 = 260.0;
     let line = |kind: &str, name: &str, note: &str, bold: bool| {
         let weight = if bold { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL };
+        let label = TextBlock::new().text(name).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(1);
+        let label: View = if bold { label.into() } else { label.tooltip(name) };
         Grid::new().columns(COLUMNS).column_spacing(8.0).children((
             TextBlock::new().text(kind).font_weight(weight).grid_column(0),
-            TextBlock::new().text(name).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(1),
+            label,
             TextBlock::new().text(note).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(2),
         ))
     };
     // A list item's content sits 12 px in, so the header does too
     let header = Border::new().margin(Thickness::new(12.0, 0.0, 0.0, 0.0)).content(line("Type", "Name", "Note", true));
-    let items: Vec<KeyedView> = words
-        .choices
-        .iter()
-        .enumerate()
-        .map(|(i, row)| KeyedView::new(i, ListViewItem::new().tag(i.to_string()).content(line(row.kind, &row.name, &row.note, false))))
-        .collect();
+    let items =
+        words.choices.iter().enumerate().map(|(i, row)| DataItem::new(i, &row.name).content(line(row.kind, &row.name, &row.note, false)));
     let list = ListView::new()
         .selection_mode(ListViewSelectionMode::Single)
         .selected_index(words.chosen)
         .on_selection_changed(on_select)
         .max_height(LIST_HEIGHT)
-        .collection_slot(ListViewSlot::Items, items);
-    let mut parts: Vec<(u64, View)> = vec![(0, text.into()), (1, header), (2, list)];
+        .items(items);
+    let mut parts: Vec<KeyedView> = vec![keyed(0u64, text), keyed(1u64, header), keyed(2u64, list)];
     if let Some(legend) = &words.legend {
-        parts.push((3, TextBlock::new().text(legend.clone()).text_wrapping(TextWrapping::Wrap).into()));
+        parts.push(keyed(3u64, TextBlock::new().text(legend.clone()).text_wrapping(TextWrapping::Wrap)));
     }
-    StackPanel::new().spacing(8.0).keyed_children(parts)
+    StackPanel::new().spacing(8.0).keyed_children(parts).into()
 }
 
-/// The Settings dialog's content: a row a switch, its words on the left; the theme's choices; and where they're kept. No tooltip: one
-/// inside a dialog fails reactor 0.100.0 (`a_tooltip_in_a_dialog_still_fails`).
+/// General preferences and links to release information.
 fn preference_panel(
     languages: (Language, LanguagePreference, Language), auto_update: bool, checking: bool, general: View,
     on_language: impl IntoPayloadCallback<Option<usize>>, on_auto: impl IntoPayloadCallback<bool>, on_check: impl IntoUnitCallback,
@@ -2302,13 +2312,16 @@ fn preference_panel(
     let release =
         HyperlinkButton::new().navigate_uri(update::RELEASES).expect("fixed HTTPS release page").content(language.text(P::OpenRelease));
     let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((check, release));
-    ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(StackPanel::new().spacing(8.).children((
-        TextBlock::new().text(language.text(P::LanguageLabel)),
-        selector,
-        general,
-        auto,
-        actions,
-    )))
+    ScrollViewer::new()
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .content(StackPanel::new().spacing(8.).children((
+            TextBlock::new().text(language.text(P::LanguageLabel)),
+            selector,
+            general,
+            auto,
+            actions,
+        )))
+        .into()
 }
 
 fn history_controls(
@@ -2316,20 +2329,27 @@ fn history_controls(
     keep: impl IntoPayloadCallback<bool>,
 ) -> View {
     let control = || ToggleSwitch::new().is_enabled(editable);
-    StackPanel::new().spacing(8.).children((
-        switch_row(language.text(P::LiveHistory), control().is_on(settings.live_history).on_toggled(enable)),
-        switch_row(
-            language.text(P::KeepEachRun),
-            control().is_on(settings.live_keep == tmr::live_history::Retention::Paired).on_toggled(keep),
-        ),
-    ))
+    StackPanel::new()
+        .spacing(8.)
+        .children((
+            switch_row(language.text(P::LiveHistory), control().is_on(settings.live_history).on_toggled(enable)),
+            switch_row(
+                language.text(P::KeepEachRun),
+                control().is_on(settings.live_keep == tmr::live_history::Retention::Paired).on_toggled(keep),
+            ),
+        ))
+        .into()
 }
 
 fn switch_row(words: &str, switch: ToggleSwitch) -> View {
-    Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(12.).children((
-        TextBlock::new().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-        Border::new().grid_column(1).content(switch.automation_name(words)),
-    ))
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(12.)
+        .children((
+            TextBlock::new().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+            Border::new().grid_column(1).content(switch.automation_name(words)),
+        ))
+        .into()
 }
 
 fn settings_content(
@@ -2359,9 +2379,9 @@ fn settings_content(
     let panel = StackPanel::new().spacing(14.0);
     if elevated {
         let admin = switch_row(lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
-        panel.children((start, serials, admin, theme, meters, kept))
+        panel.children((start, serials, admin, theme, meters, kept)).into()
     } else {
-        panel.children((start, serials, theme, meters, kept))
+        panel.children((start, serials, theme, meters, kept)).into()
     }
 }
 
@@ -2393,6 +2413,7 @@ fn card(row: i32, p: &Palette, title: impl Into<View>, content: impl Into<View>)
                 .row_spacing(8.0)
                 .children((Border::new().grid_row(0).content(title), Border::new().grid_row(1).content(content))),
         )
+        .into()
 }
 
 /// `StepRow::HEADINGS`'s columns: C# and T# hold 3 digits, a night's cycles, and Time a step's 00:00:15
@@ -2422,7 +2443,7 @@ fn table_row(
     let all: [usize; StepRow::COLUMNS] = std::array::from_fn(|column| column);
     let shown: &[usize] = if compact { &COMPACT } else { &all };
     let any_flagged = flagged.contains(&true);
-    let cell = |(at, &column): (usize, &usize)| -> (u64, View) {
+    let cell = |(at, &column): (usize, &usize)| -> KeyedView {
         let flag = if compact && column == 2 { any_flagged } else { flagged[column] };
         let block = TextBlock::new()
             .text(cells[column].clone())
@@ -2431,25 +2452,29 @@ fn table_row(
             .text_trimming(TextTrimming::CharacterEllipsis)
             .horizontal_alignment(if column == 2 { HorizontalAlignment::Left } else { HorizontalAlignment::Right })
             .grid_column(at as i32);
-        (column as u64, block.into())
+        keyed(column as u64, block)
     };
     let columns: Vec<GridLength> = shown.iter().map(|&column| TABLE_COLUMNS[column]).collect();
     // The outline's 1 px comes out of the padding, so the columns stay where the header's are
     let (outline, padding) = if selected { (1.0, Thickness::new(7.0, 3.0, 11.0, 3.0)) } else { (0.0, Thickness::new(8.0, 4.0, 12.0, 4.0)) };
-    Border::new()
-        .background_optional(stripe)
+    let border = match stripe {
+        Some(colour) => Border::new().background(colour),
+        None => Border::new(),
+    };
+    border
         .border_brush(brush(p.accent))
         .border_thickness(outline)
         .corner_radius(4.0)
         .padding(padding)
         .content(Grid::new().columns(columns).column_spacing(12.0).keyed_children(shown.iter().enumerate().map(cell)))
+        .into()
 }
 
 #[cfg(test)]
-mod tests {
-    use windows_reactor::test::{Pump, RecordingRuntime};
-    use windows_reactor::*;
+mod ui_fixture;
 
+#[cfg(test)]
+mod tests {
     use super::largest_png;
 
     #[test]
@@ -2465,122 +2490,13 @@ mod tests {
     #[test]
     fn translated_commands_and_tabs_remain_distinguishable() {
         use std::collections::HashSet;
-        // Reactor delivers the visible label to these callbacks.
+        // Menu item keys and the selector's selected text both use translated labels.
         for &(lang, ..) in super::LANGUAGES {
             let commands: HashSet<_> = super::MENU_ACTIONS.iter().map(|&key| lang.text(key)).collect();
             let tabs: HashSet<_> = super::Tab::ALL.iter().map(|tab| tab.label(lang)).collect();
             assert_eq!(commands.len(), super::MENU_ACTIONS.len(), "{lang:?} menu");
             assert_eq!(tabs.len(), super::Tab::ALL.len(), "{lang:?} tabs");
         }
-    }
-
-    /// A dialog in a window, open or not, as the window draws its large-page dialog
-    fn dialog(open: bool, content: View) -> View {
-        Grid::new().children((TextBlock::new().text("the window"), ContentDialog::new().title("t").is_open(open).content(content)))
-    }
-
-    #[test]
-    fn word_bits_dialog_can_receive_its_first_report_while_open() {
-        let bits = serde_json::from_value(serde_json::json!([{"bit": 31, "checks": 4, "words_0to1": 4, "words_1to0": 0}])).unwrap();
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(dialog(false, TextBlock::new().into())).unwrap();
-        pump.update_view(dialog(true, super::heatmap::bit_details(&Default::default(), tmr::language::Language::English))).unwrap();
-        pump.update_view(dialog(true, super::heatmap::bit_details(&bits, tmr::language::Language::Spanish))).unwrap();
-        pump.update_view(dialog(false, TextBlock::new().into())).unwrap();
-    }
-
-    /// The grant's dialog as a real question gives it, a long name among its candidates
-    fn grant_words(chosen: Option<usize>) -> crate::model::LargePageDialog {
-        let mut words = crate::model::grant_dialog_for_tests();
-        words.chosen = chosen;
-        words
-    }
-
-    /// TODO 113: the grant's list opens, takes another pick and closes through reactor's planner, which failed the window on 2026-11-04
-    /// (StructureUnsupported, from a tooltip in it)
-    #[test]
-    fn the_grant_dialog_opens_and_closes() {
-        let content = |chosen| super::dialog_content(TextBlock::new().text("words"), &grant_words(chosen), |_: Option<usize>| {});
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(dialog(false, TextBlock::new().text("no question yet").into())).unwrap();
-        for (open, chosen) in [(true, Some(0)), (true, Some(2)), (true, Some(2)), (true, None), (false, None)] {
-            pump.update_view(dialog(open, content(chosen))).unwrap_or_else(|e| panic!("open {open}, chosen {chosen:?}: {e:?}"));
-        }
-    }
-
-    /// TODO 105: the Settings dialog opens, takes a change and closes through reactor's planner, as the grant dialog's
-    #[test]
-    fn the_settings_dialog_opens_and_closes() {
-        let mut settings = crate::settings::Settings::default();
-        let content = |settings: &crate::settings::Settings| {
-            let system = tmr::language::Language::Spanish;
-            let language = settings.language.resolve(Some(system));
-            let general = super::settings_content(
-                (settings, language),
-                |_: bool| {},
-                |_: bool| {},
-                true,
-                |_: bool| {},
-                |_: Option<usize>| {},
-                |_: Option<usize>| {},
-            );
-            super::preference_panel(
-                (language, settings.language, system),
-                settings.auto_update,
-                false,
-                StackPanel::new().children((general, super::history_controls(language, settings, true, |_: bool| {}, |_: bool| {}))),
-                |_: Option<usize>| {},
-                |_: bool| {},
-                || {},
-            )
-        };
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();
-        pump.update_view(dialog(true, content(&settings))).unwrap();
-        (settings.keep_serials, settings.start_on_open) = (true, true);
-        settings.live_history = false;
-        settings.language = tmr::language::LanguagePreference::Fixed(tmr::language::Language::Russian);
-        pump.update_view(dialog(true, content(&settings))).unwrap();
-        pump.update_view(dialog(false, content(&settings))).unwrap();
-    }
-
-    /// The Sanitize dialog opens with what it wrote, a pair's then one file's, then with a refusal, and closes, through reactor's planner,
-    /// as the Settings dialog's
-    #[test]
-    fn the_sanitize_dialog_opens_and_closes() {
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();
-        let done = "🧹 Sanitized copies written, the originals as they were:\n   C:\\tmr\\results\\x.sanitized.json\n";
-        pump.update_view(dialog(true, super::selectable_dialog_text(done))).unwrap();
-        let alone =
-            "🧹 Sanitized copy written, the original as it was:\n   C:\\tmr\\logs\\x.sanitized.log\n   Without its results file: …\n";
-        pump.update_view(dialog(true, super::selectable_dialog_text(alone))).unwrap();
-        pump.update_view(dialog(true, super::selectable_dialog_text("Nothing was written: x.json's log isn't there"))).unwrap();
-        pump.update_view(dialog(false, super::selectable_dialog_text(""))).unwrap();
-    }
-
-    /// Reactor 0.100.0 can't plan a tooltip inside a dialog's content, so the dialogs have none. When this fails, a reactor upgrade
-    /// fixed it, and the grant's long names could have their tooltip back.
-    #[test]
-    fn a_tooltip_in_a_dialog_still_fails() {
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(dialog(false, TextBlock::new().text("closed").into())).unwrap();
-        let tipped = Grid::new().children((TextBlock::new().text("a long name").tooltip("a long name"),));
-        assert!(pump.update_view(dialog(true, tipped)).is_err());
-    }
-
-    /// TODO 119: the grid, a headline table (its rows striped behind the cells, across every column), plans and mounts through reactor's
-    /// planner, and so does the summary panel it opens on
-    #[test]
-    fn the_grid_mounts() {
-        let summary = tmr::test_support::perf_summary_report();
-        let report = crate::report::Report::of_summary(&summary, Vec::new());
-        let p = crate::palette::Palette::LIGHT;
-        let grid = report.blocks.iter().find_map(|b| if let crate::report::Block::Table(t) = b { t.emphasis.then_some(t) } else { None });
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(super::report_table(grid.expect("the grid"), &p)).unwrap();
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(StackPanel::new().spacing(6.0).keyed_children(super::block_views(&report.blocks, 0, &p))).unwrap();
     }
 
     /// About's logo is the icon's largest PNG frame (a width of 0 is 256), a larger BMP frame passed over; nothing from a directory that

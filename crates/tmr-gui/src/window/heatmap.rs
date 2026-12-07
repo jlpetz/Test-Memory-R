@@ -20,7 +20,7 @@ impl Window {
             };
             let gap = if bit > 0 && bit % 8 == 0 { 3.0 } else { 0.0 };
             let mark = Border::new().width(4.0).height(10.0).margin(Thickness::new(gap, 0.0, 0.0, 0.0)).background(brush(colour));
-            (u64::from(bit), mark)
+            keyed(u64::from(bit), mark)
         });
         let strip = StackPanel::new().vertical_alignment(VerticalAlignment::Center).orientation(Orientation::Horizontal).spacing(1.0);
         Button::new()
@@ -37,7 +37,7 @@ impl Window {
             .tooltip("Bits 0–63, low bit on the left, grouped in eights. Brighter marks mean more failed checks. Click for exact counts.")
     }
 
-    pub(super) fn word_bits_dialog(&self, context: &ViewContext<Self>) -> View {
+    pub(super) fn word_bits_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let open = self.word_bits_open
             && !self.model.large_pages_pending()
             && self.admin_answer.is_none()
@@ -65,9 +65,15 @@ pub(super) fn bit_details(bits: &FailingBits, language: Language) -> View {
         Grid::new()
             .columns([GridLength::Pixel(40.0), GridLength::Star(1.2), GridLength::STAR, GridLength::STAR])
             .column_spacing(8.0)
-            .keyed_children(cells.into_iter().enumerate().map(|(index, cell)| {
-                (index as u64, TextBlock::new().grid_column(index as i32).text(cell).font_weight(weight).text_wrapping(TextWrapping::Wrap))
-            }))
+            .children(
+                cells
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, cell)| {
+                        TextBlock::new().grid_column(index as i32).text(cell).font_weight(weight).text_wrapping(TextWrapping::Wrap).into()
+                    })
+                    .collect::<Vec<View>>(),
+            )
     };
     let headings = row(
         [
@@ -79,17 +85,20 @@ pub(super) fn bit_details(bits: &FailingBits, language: Language) -> View {
         FontWeight::SEMI_BOLD,
     );
     let rows = bits.entries().iter().map(|b| {
-        (
+        keyed(
             u64::from(b.bit),
             row([b.bit.to_string(), b.checks.to_string(), b.words_0to1.to_string(), b.words_1to0.to_string()], FontWeight::NORMAL),
         )
     });
-    StackPanel::new().spacing(6.0).children((
-        TextBlock::new().text("Word counts show the direction of each mismatch found on a rescan.").text_wrapping(TextWrapping::Wrap),
-        headings,
-        ScrollViewer::new()
-            .max_height(320.0)
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
-    ))
+    StackPanel::new()
+        .spacing(6.0)
+        .children((
+            TextBlock::new().text("Word counts show the direction of each mismatch found on a rescan.").text_wrapping(TextWrapping::Wrap),
+            headings,
+            ScrollViewer::new()
+                .max_height(320.0)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
+        ))
+        .into()
 }

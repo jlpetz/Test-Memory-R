@@ -203,7 +203,7 @@ On a new PC, these install both runtimes below: the console needs the first, the
 
 ```
 winget install --id Microsoft.VCRedist.2015+.x64 --exact --source winget
-winget install --id Microsoft.WindowsAppRuntime.2 --exact --source winget
+winget install --id Microsoft.WindowsAppRuntime.2 --exact --architecture x64 --source winget
 ```
 
 - **Windows and a CPU** from the lists above.
@@ -216,12 +216,10 @@ winget install --id Microsoft.WindowsAppRuntime.2 --exact --source winget
   apps install it. Get it from
   <https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist>, or with the first
   command above.
-- **The Windows App Runtime 2** (2.4 or later), for the window only: the window's controls (WinUI 3)
-  are in that runtime, which Microsoft ships apart from Windows. The console runs without it. When
-  the window can't find it, TMR offers to open the download page,
-  <https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads>, or use the second command
-  above (`Microsoft.WindowsAppRuntime.2`, not `Microsoft.WindowsAppRuntime.2.0`, an older 2.0
-  release).
+- **Windows App Runtime 2, x64 version 2.6.4 or later**, supplies the window's WinUI 3 controls.
+  The console runs without it. If the required x64 runtime is missing or too old, TMR offers to open
+  Microsoft's download page. The second command above installs the current runtime.
+  [Windows App SDK downloads](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
 - **Neither runtime is bundled with TMR**, on purpose: both are shared by many programs, so each PC
   should keep its one copy up to date (`winget upgrade --all`, or each package by its name above),
   and it keeps `tmr.exe` and this repository small.

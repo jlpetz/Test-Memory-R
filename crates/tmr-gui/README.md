@@ -4,7 +4,7 @@ The window of **TMR (Test Memory R)**, a DDR5 memory tester for Windows that rem
 and runs its configs: a run's setup, progress and results in WinUI 3, through
 [windows-reactor](https://crates.io/crates/windows-reactor). In code it is `tmr_gui`; `tmr.exe` opens
 it with `tmr_gui::main` on a double-click or `--gui`. It needs Windows 11 or Server 2025 (build 22000
-or later) and the Windows App Runtime 2.4 or later.
+or later) and Windows App Runtime 2 (x64, version 2.6.4 or later).
 
 **To test memory, install TMR** from [GitHub Releases](https://github.com/jlpetz/Test-Memory-R/releases):
 an installer, or the bare `tmr.exe`. The crates (`test-memory-r-engine`, `test-memory-r-cli`, this

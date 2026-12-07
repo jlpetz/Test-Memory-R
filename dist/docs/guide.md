@@ -32,14 +32,14 @@ TMR needs:
 - **The Microsoft Visual C++ Redistributable (x64)**, which most PCs have (the first command
   below). Without it Windows won't start `tmr.exe`. TMR takes it from Windows' `System32` folder
   only, where the Redistributable puts it: a copy of its DLL beside `tmr.exe` isn't used.
-- **The Windows App Runtime 2.4 or later**, for the window only: TMR offers to download it when
-  it's missing, or use the second command below.
+- **Windows App Runtime 2, x64 version 2.6.4 or later**, supplies the window's controls. If it is missing
+  or too old, TMR offers to open Microsoft's download page. The second command below installs it.
 
 On a new PC, these install both runtimes: the console needs the first, the window both.
 
 ```
 winget install --id Microsoft.VCRedist.2015+.x64 --exact --source winget
-winget install --id Microsoft.WindowsAppRuntime.2 --exact --source winget
+winget install --id Microsoft.WindowsAppRuntime.2 --exact --architecture x64 --source winget
 ```
 
 TMR bundles neither runtime, on purpose: each is shared by many programs, so your PC keeps one

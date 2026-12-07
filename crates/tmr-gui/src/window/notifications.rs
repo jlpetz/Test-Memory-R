@@ -221,24 +221,24 @@ impl Page {
 
     pub(super) fn content(&self, language: Language, elevated: bool, on_edit: Callback<Edit>) -> View {
         let scope = language.text(if elevated { P::NotifyAdminProfile } else { P::NotifyAccountProfile });
-        let mut rows = vec![(0u64, TextBlock::new().text(scope).text_wrapping(TextWrapping::Wrap).into())];
+        let mut rows = vec![keyed(0u64, TextBlock::new().text(scope).text_wrapping(TextWrapping::Wrap))];
         if self.running {
-            rows.push((7, TextBlock::new().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap).into()));
+            rows.push(keyed(7u64, TextBlock::new().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap)));
         }
         if let Some(error) = &self.error {
-            rows.push((1, selectable_dialog_text(error)));
+            rows.push(keyed(1u64, selectable_dialog_text(error)));
         }
         if let Some(profile) = &self.profile {
             for (i, slot) in [SoundSlot::FirstError, SoundSlot::End, SoundSlot::Passed, SoundSlot::Failed].into_iter().enumerate() {
-                rows.push((2 + i as u64, self.controls(slot, profile, language, &on_edit)));
+                rows.push(keyed(2 + i as u64, self.controls(slot, profile, language, &on_edit)));
             }
         } else {
-            rows.push((
-                6,
+            rows.push(keyed(
+                6u64,
                 Button::new()
                     .is_enabled(!self.running)
                     .on_click(move || {
-                        let _ = on_edit.call(Edit::Reset);
+                        on_edit.call(Edit::Reset);
                     })
                     .content(language.text(P::NotifyReset)),
             ));
@@ -246,11 +246,12 @@ impl Page {
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(StackPanel::new().spacing(12.).keyed_children(rows))
+            .into()
     }
 
     fn controls(&self, slot: SoundSlot, profile: &NotificationSettings, language: Language, on_edit: &Callback<Edit>) -> View {
         let title = language.text(slot.title());
-        let action = |label: P, enabled: bool, edit: Edit| {
+        let action = |label: P, enabled: bool, edit: Edit| -> View {
             let on_edit = on_edit.clone();
             let text = language.text(label);
             Button::new()
@@ -258,9 +259,10 @@ impl Page {
                 .automation_name(format!("{title} · {text}"))
                 .is_enabled(enabled && self.picking.is_none())
                 .on_click(move || {
-                    let _ = on_edit.call(edit.clone());
+                    on_edit.call(edit.clone());
                 })
                 .content(TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap))
+                .into()
         };
         let pair = |left: View, right: View| {
             Grid::new()
@@ -299,7 +301,7 @@ impl Page {
                     && index != selected
                     && let Some(mode) = modes.get(index)
                 {
-                    let _ = change.call(Edit::Choose(slot, mode.clone()));
+                    change.call(Edit::Choose(slot, mode.clone()));
                 }
             });
         let (effective, _) = slot.preview(profile);
@@ -310,10 +312,10 @@ impl Page {
         } else {
             P::NotifyPlay
         };
-        let mut rows: Vec<(u64, View)> = vec![
-            (0, TextBlock::new().font_size(17.).font_weight(FontWeight::SEMI_BOLD).text(title).into()),
-            (
-                1,
+        let mut rows = vec![
+            keyed(0u64, TextBlock::new().font_size(17.).font_weight(FontWeight::SEMI_BOLD).text(title)),
+            keyed(
+                1u64,
                 pair(
                     TextBlock::new().text(language.text(sound_label)).vertical_alignment(VerticalAlignment::Center).into(),
                     selector.into(),
@@ -321,10 +323,10 @@ impl Page {
             ),
         ];
         if let SoundChoice::File(path) = effective {
-            rows.push((2, selectable_dialog_text(&path.display().to_string())));
+            rows.push(keyed(2u64, selectable_dialog_text(&path.display().to_string())));
         }
-        rows.push((
-            3,
+        rows.push(keyed(
+            3u64,
             pair(
                 action(P::NotifyChooseSound, true, Edit::Browse(Target::Sound(slot))),
                 action(preview, self.playing.is_none() && *effective != SoundChoice::Off, Edit::Play(slot)),
@@ -338,16 +340,16 @@ impl Page {
         if let Some(command) = command {
             let path = command.path(profile);
             let name = path.map_or_else(|| language.text(P::NotifyOff).to_owned(), |p| p.display().to_string());
-            rows.push((4, selectable_dialog_text(&format!("{} · {name}", language.text(P::NotifyCommand)))));
-            rows.push((
-                5,
+            rows.push(keyed(4u64, selectable_dialog_text(&format!("{} · {name}", language.text(P::NotifyCommand)))));
+            rows.push(keyed(
+                5u64,
                 pair(
                     action(P::NotifyChooseCommand, true, Edit::Browse(command)),
                     action(P::NotifyCommandOff, path.is_some(), Edit::Clear(command)),
                 ),
             ));
         }
-        StackPanel::new().spacing(5.).keyed_children(rows)
+        StackPanel::new().spacing(5.).keyed_children(rows).into()
     }
 }
 
@@ -468,24 +470,49 @@ impl Page {
 }
 
 pub(super) fn notification_page(master: View, controls: View) -> View {
-    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(8.).children((master, Border::new().grid_row(1).content(controls)))
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::STAR])
+        .row_spacing(8.)
+        .children((master, Border::new().grid_row(1).content(controls)))
+        .into()
 }
 
 /// Keep the tabs visible above the scrollable settings page.
-pub(super) fn settings_pages(language: Language, selected: P, select: impl IntoPayloadCallback<Option<String>>, page: View) -> View {
+pub(super) fn settings_pages(
+    language: Language, selected: P, select: impl IntoPayloadCallback<Option<std::rc::Rc<str>>>, page: View,
+) -> View {
     let items = [P::GeneralSettings, P::RunNotifications, P::Integrations]
         .into_iter()
         .enumerate()
-        .map(|(i, key)| (i as u64, View::from(SelectorBarItem::new().text(language.text(key)).is_selected(key == selected))));
-    let tabs = SelectorBar::new().on_selected_text_changed(select).collection_slot(SelectorBarSlot::Items, items);
-    Grid::new().row_spacing(8.).rows([GridLength::Auto, GridLength::STAR]).children((tabs, Border::new().grid_row(1).content(page)))
+        .map(|(i, key)| keyed(i, SelectorBarItem::new().text(language.text(key)).is_selected(key == selected)));
+    let tabs = SelectorBar::new().on_selected_text_changed(select).keyed_items(items);
+    Grid::new().row_spacing(8.).rows([GridLength::Auto, GridLength::STAR]).children((tabs, Border::new().grid_row(1).content(page))).into()
+}
+
+#[cfg(test)]
+pub(super) fn fixture_control(on: bool, demo: Option<bool>, compact: bool, change: Callback<bool>) -> View {
+    let mut page = Page { profile: Some(NotificationSettings::default()), running: true, ..Default::default() };
+    page.set_master(on);
+    page.switch(Language::English, demo, compact.then_some(&Palette::LIGHT), change)
+}
+
+#[cfg(test)]
+pub(super) fn fixture_actions(revision: usize) -> View {
+    use tmr::notification_settings::EventSettings;
+    let mut page = Page { profile: Some(NotificationSettings::default()), ..Default::default() };
+    if revision == 1 {
+        page.profile.as_mut().unwrap().first_error =
+            EventSettings { sound: SoundChoice::File(r"C:\TMR alerts\alarm.mp3".into()), command: Some(r"C:\Hooks\first.ps1".into()) };
+        page.playing = Some(SoundSlot::Failed);
+    } else if revision > 1 {
+        page.profile = None;
+        page.error = Some("Fixture settings error".into());
+    }
+    page.content(Language::English, true, Callback::new(|_| {}))
 }
 
 #[cfg(test)]
 mod tests {
-    use tmr::notification_settings::EventSettings;
-    use windows_reactor::test::{Command, EventId, EventPayload, PropertyId, PropertyValue, Pump, QueuedEvent, RecordingRuntime};
-
     use super::*;
 
     #[test]
@@ -522,82 +549,5 @@ mod tests {
         assert!(close.flush_with::<()>(|_| Err("disk full".into())).is_err());
         assert_eq!(close.flush_with(Ok), Ok(Some(true)));
         assert_eq!(close.flush_with::<()>(|_| panic!("already saved")), Ok(None));
-    }
-
-    #[test]
-    fn header_and_settings_share_the_switch_in_compact_and_wide_windows_and_the_demo_has_its_own_state() {
-        let mut page = Page { profile: Some(NotificationSettings::default()), running: true, ..Default::default() };
-        for (width, enabled, demo) in [(720., false, None), (1200., true, None), (720., true, Some(false)), (1200., false, Some(true))] {
-            page.set_master(enabled);
-            let clicked = std::rc::Rc::new(std::cell::Cell::new(None));
-            let toggle = |compact: bool| {
-                let clicked = clicked.clone();
-                page.switch(Language::English, demo, compact.then_some(&Palette::LIGHT), move |on| clicked.set(Some(on)))
-            };
-            let meters = resources::meter_controls(
-                0,
-                TextBlock::new().text("CPU / Free").into(),
-                toggle(true),
-                TextBlock::new().text("Rec").into(),
-                TextBlock::new().text("LHM").into(),
-            );
-            let content = notification_page(toggle(false), TextBlock::new().text("Actions").into());
-            let dialog =
-                ContentDialog::new().is_open(true).content(settings_pages(Language::English, P::RunNotifications, |_| {}, content));
-            let mut runtime = RecordingRuntime::default();
-            runtime.record_commands(true);
-            let mut pump = Pump::new(runtime);
-            pump.mount_view(Grid::new().width(width).children((meters, dialog))).unwrap();
-            let on = demo.unwrap_or(enabled);
-            let mut commands = pump.runtime().commands().iter().flatten();
-            assert!(commands.clone().any(|cmd| matches!(cmd, Command::SetProperty {
-                property: PropertyId::ToggleSwitchIsOn, value: PropertyValue::Bool(value), ..
-            } if *value == on)));
-            let click = commands
-                .find_map(|cmd| match *cmd {
-                    Command::SubscribeEvent { node, event: EventId::ButtonClick, revision } => {
-                        Some(QueuedEvent::new(node, EventId::ButtonClick, revision, EventPayload::Unit))
-                    }
-                    _ => None,
-                })
-                .expect("clickable Notify dot");
-            pump.queue_event(click);
-            pump.dispatch_events().unwrap();
-            assert_eq!(clicked.get(), Some(!on));
-            assert_eq!(page.gate.enabled(), enabled);
-        }
-    }
-
-    // Dialog content has stricter structural limits than a normal Reactor view. Exercise switching pages while the native dialog is open.
-    #[test]
-    fn settings_opens_run_notifications_and_shows_saved_actions_and_preview_state() {
-        let dialog = |language, page: Option<&Page>| {
-            let body = match page {
-                None => TextBlock::new().text("General preferences").into(),
-                Some(page) => page.content(language, true, Callback::new(|_| {})),
-            };
-            let pages = settings_pages(language, if page.is_some() { P::RunNotifications } else { P::GeneralSettings }, |_| {}, body);
-            Grid::new().children((ContentDialog::new().is_open(true).content(pages),))
-        };
-        let mut pump = Pump::new(RecordingRuntime::default());
-        pump.mount_view(dialog(Language::English, None)).unwrap();
-        let mut page = Page { profile: Some(NotificationSettings::default()), ..Default::default() };
-        pump.update_view(dialog(Language::English, Some(&page))).unwrap();
-        page.profile = Some(NotificationSettings {
-            enabled: true,
-            first_error: EventSettings {
-                sound: SoundChoice::File(r"C:\TMR alerts\alarm.mp3".into()),
-                command: Some(r"C:\Hooks\first.ps1".into()),
-            },
-            end: EventSettings { sound: SoundChoice::BuiltIn, command: None },
-            pass_sound: Some(SoundChoice::File(r"C:\TMR alerts\cheer.m4a".into())),
-            fail_sound: None,
-        });
-        page.playing = Some(SoundSlot::Failed);
-        pump.update_view(dialog(Language::English, Some(&page))).unwrap();
-        page.profile = None;
-        page.error = Some("The notification settings could not be read.".into());
-        pump.update_view(dialog(Language::Japanese, Some(&page))).unwrap();
-        pump.update_view(dialog(Language::Japanese, None)).unwrap();
     }
 }
