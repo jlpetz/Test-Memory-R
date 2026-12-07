@@ -5,7 +5,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 // Windows API imports for VirtualAlloc2 (moved from buffer.rs)
-use windows::Win32::Foundation::GetLastError;
+use windows::Win32::Foundation::{GetLastError, WIN32_ERROR};
 use windows::Win32::System::Memory::{
     MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_LARGE_PAGES, MEM_RESERVE, MemExtendedParameterAddressRequirements,
     MemExtendedParameterAttributeFlags, MemExtendedParameterNumaNode, PAGE_READWRITE, VirtualAlloc2,
@@ -47,7 +47,7 @@ pub(crate) fn describe_error(code: u32) -> String {
         ERROR_COMMITMENT_LIMIT => " ERROR_COMMITMENT_LIMIT",
         _ => "",
     };
-    let message = windows::core::HRESULT::from_win32(code).message();
+    let message = WIN32_ERROR(code).to_hresult().message();
     match message.trim().trim_end_matches('.') {
         "" => format!("error {code}{name}"),
         said => format!("error {code}{name}: {said}"),

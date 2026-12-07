@@ -54,3 +54,29 @@ It verifies toggles, report text, grant selection and scroll position through bo
 The tests passed on x64 Windows App Runtime 2.7.0.0. The setup script checks for x64 2.6.4 or later in the 2.x family.
 On a clean desktop, verify the missing-runtime download prompt. The release checklist covers the winget catalog transition.
 [Running the desktop tests](../dev_setup.md#testing-the-window) · [Microsoft's Reactor test suite](https://github.com/microsoft/windows-rs/blob/101/crates/tests/libs/reactor/readme.md).
+
+In the grant dialog, WinUI exposes the account name on the text inside each selectable row. The row's own automation name was empty.
+The desktop test selected the account through that row. Screen-reader narration still needs a hands-on check.
+
+## Windows binding choice (2026-12-07)
+
+All four workspace crates call Windows directly. The engine uses topology, memory allocation, LSA privileges, WHEA event handles,
+file security and WinRT audio. Some typed handles cross engine modules, and `tmr::home::elevation` exposes the Windows `Result` in its
+public signature. Keep the typed projection for these paths. `num_cpus` had just two callers, both topology fallbacks. Using the same
+`GetSystemInfo` call directly preserves its processor-group behavior and removes that dependency.
+
+For the default x64 executable, `cargo tree -p test-memory-r --target x86_64-pc-windows-msvc -e normal --prefix none` showed 23
+distinct `windows*` package/version pairs before migration. Aligning Reactor and `windows` at 0.101 gives 17 by default. Keeping
+`std` and disabling the unused COM-authoring macros gives 15. The target-independent lockfile still includes older Windows crates
+through `chrono`'s optional time-zone dependencies for other targets.
+
+The wasapi-rs proposal checks in generated bindings. Microsoft supports both generation and feature-gated use of `windows`. Release 101
+publishes the umbrella crate and the focused crates on the same version line.
+[wasapi-rs PR 74](https://github.com/HEnquist/wasapi-rs/pull/74) · [Maintainer guidance](https://github.com/microsoft/windows-rs/issues/5246#issuecomment-7288293992) · [Release 101](https://github.com/microsoft/windows-rs/releases/tag/101).
+
+An isolated `windows-bindgen` 0.101.0 trial filtered `GetUserPreferredUILanguages`, `MUI_LANGUAGE_NAME` and `ERROR_INSUFFICIENT_BUFFER`.
+Its `.sys()` output was 7 lines (375 bytes) and needed only `windows-link`. The `.full()` output was 22 lines (805 bytes) and used
+`windows-core` and its three dependencies. Both compiled and read the current user's language list. This API is the engine's only use of
+`Win32_Globalization`. Moving that call would remove one feature, while the four crates would still need `windows`. Revisit generation
+for a self-contained group of calls if clean build time or executable size justifies maintaining the filter, generated output and raw
+error conversions. The trial did not measure build time or executable size. [Microsoft's generator](https://github.com/microsoft/windows-rs/blob/101/crates/libs/bindgen/readme.md).

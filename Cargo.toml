@@ -21,6 +21,8 @@ repository = "https://github.com/jlpetz/Test-Memory-R"
 # name its code knows it by. Pinned exactly: the window's title and the console's banner read
 # different crates' versions, so a build takes the four from one release.
 [workspace.dependencies]
+# TMR consumes Windows APIs. The optional COM-authoring macros are unused by every workspace member.
+windows = { version = "0.101", default-features = false, features = ["std"] }
 tmr = { package = "test-memory-r-engine", version = "=0.1.3", path = "." }
 tmr-cli = { package = "test-memory-r-cli", version = "=0.1.3", path = "crates/tmr-cli" }
 tmr-gui = { package = "test-memory-r-gui", version = "=0.1.3", path = "crates/tmr-gui" }
@@ -53,7 +55,7 @@ targets = []
 [dependencies]
 fluent-bundle = "0.16"
 unic-langid = { version = "0.9", features = ["likelysubtags"] }
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Media_Audio", # Notification chimes in TMR's application audio session (TODO 130)

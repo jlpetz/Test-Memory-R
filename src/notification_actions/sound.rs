@@ -100,7 +100,9 @@ fn play_in_apartment(path: &Path, selected: &File, active: &dyn Fn() -> bool) ->
         }))?;
         player.MediaFailed(&TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(move |_, args| {
             let error = match args.as_ref() {
-                Some(info) => Error::new(info.ExtendedErrorCode().unwrap_or(E_FAIL), info.ErrorMessage().unwrap_or_default().to_string()),
+                Some(info) => {
+                    Error::new(info.ExtendedErrorCode().unwrap_or(E_FAIL), info.ErrorMessage().unwrap_or_default().to_string_lossy())
+                }
                 None => Error::new(E_FAIL, "Windows could not play the sound"),
             };
             let _ = failed.send(Err(error));

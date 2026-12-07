@@ -300,7 +300,7 @@ fn private_temp(temp: &Path, open: &impl Fn(&Path, bool) -> io::Result<File>) ->
 }
 
 fn discard_temp(file: &File) {
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: make_temp obtained DELETE on this exact file. Windows copies the structure before this call returns.
     let _ = unsafe {
         SetFileInformationByHandle(handle(file), FileDispositionInfo, (&raw const disposition).cast(), size_of_val(&disposition) as u32)
@@ -403,6 +403,16 @@ pub(crate) fn symlink(target: &Path, link: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::results::TempDir;
+
+    #[test]
+    fn discarding_a_temp_file_deletes_it_when_its_handle_closes() {
+        let dir = TempDir::new("atomic-discard");
+        let path = PathBuf::from(dir.file("abandoned.tmp"));
+        let file = make_temp(&path).unwrap();
+        discard_temp(&file);
+        drop(file);
+        assert_eq!(fs::metadata(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 
     /// A save replaces the file, or makes it, whole, and leaves no temp; a temp a crashed save left doesn't stop it
     #[test]

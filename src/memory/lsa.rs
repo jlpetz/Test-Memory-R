@@ -509,7 +509,7 @@ impl Policy {
     pub(crate) fn remove(&self, sid: &Sid) -> Result<(), String> {
         with_right(|right| {
             // SAFETY: as `add`'s
-            let status = unsafe { LsaRemoveAccountRights(*self.0, sid.as_psid(), false, Some(std::slice::from_ref(right))) };
+            let status = unsafe { LsaRemoveAccountRights(*self.0, sid.as_psid(), 0, Some(std::slice::from_ref(right))) };
             if status == STATUS_SUCCESS { Ok(()) } else { Err(lsa_error("LsaRemoveAccountRights", status)) }
         })
     }

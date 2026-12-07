@@ -54,14 +54,14 @@ use windows::Win32::System::EventLog::{
     EvtSubscribe, EvtSubscribeToFutureEvents,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject};
-use windows::core::{HRESULT, PCWSTR};
+use windows::core::PCWSTR;
 
 /// True when a `windows` error carries the given Win32 status code.
 ///
 /// The crate reports Win32 failures as `HRESULT`s (`HRESULT_FROM_WIN32`), so comparing against a bare `WIN32_ERROR` needs the same wrapping
 /// — masking the low bits instead would collide with genuine COM facility codes.
 fn is_win32_error(err: &windows::core::Error, code: WIN32_ERROR) -> bool {
-    err.code() == HRESULT::from_win32(code.0)
+    err.code() == code.to_hresult()
 }
 
 /// Provider that carries all hardware WHEA reports (CPU, memory, cache, PCIe, platform).

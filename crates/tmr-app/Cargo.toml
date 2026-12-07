@@ -35,7 +35,7 @@ log = "0.4"
 # the Windows build) and the shell a click's help goes to (the installed PowerShells, TODO 121):
 # features the engine and the CLI enable already, but for LibraryLoader, tmr.exe's own (the crash
 # report's module base)
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
