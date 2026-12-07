@@ -321,6 +321,22 @@ readings retain their own labels. Each DIMM keeps its provider identity. The rec
 snapshot. GUI, collector and writer tests cover missing, stale and repeated readings, settings persistence and failed recording.
 Hardware verification on the 5700X and 8600G and post-run plots remain follow-ups. [Setup and indicators](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) · [Intel core sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs#L304-L378) · [AMD CCD sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L298-L327)
 
+## Companion setup and calibration planned for 0.1.4
+
+Put each companion's minimum version, official release link and the versioned setup guide in **Settings → Integrations**.
+Offer an explicit per-companion **Download** using a tested release and pinned SHA-256. Open the downloaded tools' folder and
+keep the setup instructions accessible from TMR. Verify a managed copy again before launching it. Each companion handles its
+own driver and Windows prompts. Elevated TMR leaves downloading and launching to the user.
+
+Make **Start with TMR** opt-in per companion and available from the GUI and CLI. Reuse an already running instance. Start
+selected apps before discovery and give them a bounded wait to produce a usable feed. If the app is running with its export
+off, show the relevant setup step. When the wait expires, start testing with the available feeds and identify the missing ones.
+
+Idle discovery updates the GUI. Freeze sensor IDs and column order at the start of each test or standalone calibration.
+A registered sensor can return to its original column after a gap. Give a recorded standalone calibration its own run ID,
+header and file so the last stability run remains available for recovery. The [recording preview](140-flight-recorder-preview.md#recovery-after-an-unexpected-shutdown)
+describes which shutdowns warrant a notice and how to show the last three complete samples.
+
 ## ZenTimings maintainer requests, refreshed 2026-12-02
 
 ### Discord draft for Ivan
