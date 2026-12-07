@@ -78,7 +78,6 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_System_WinRT_Storage", # Check the open media stream against the selected local file
 ] }
-num_cpus = "1.17"
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["arbitrary_precision"] } # Preserve numbers in unknown settings fields across a save.

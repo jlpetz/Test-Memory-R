@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use raw_cpuid::CpuId;
 use windows::Win32::System::SystemInformation::{
-    GROUP_AFFINITY, GetLogicalProcessorInformationEx, RelationCache, RelationNumaNode, RelationNumaNodeEx,
+    GROUP_AFFINITY, GetLogicalProcessorInformationEx, GetSystemInfo, RelationCache, RelationNumaNode, RelationNumaNodeEx, SYSTEM_INFO,
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 
@@ -228,6 +228,14 @@ pub fn logical_cpu_ids() -> Vec<usize> {
     let mut ids: Vec<usize> = get_cpu_topology().iter().map(|cpu| cpu.logical_id).collect();
     ids.sort_unstable();
     ids
+}
+
+/// Last resort when Windows provides no topology records. GetSystemInfo counts logical CPUs in the calling processor group.
+fn fallback_cpu_count() -> u32 {
+    let mut info = SYSTEM_INFO::default();
+    // SAFETY: GetSystemInfo writes one SYSTEM_INFO into this live, aligned local.
+    unsafe { GetSystemInfo(&mut info) };
+    info.dwNumberOfProcessors
 }
 
 /// Physical-core id for a logical CPU, from the real detected topology (the same source the CPU Topology table uses). Replaces the old
@@ -570,7 +578,7 @@ pub fn detect_cpu_topology() -> Vec<CpuTopologyInfo> {
         if buffer_size == 0 {
             log::warn!("GetLogicalProcessorInformationEx returned 0 buffer size");
             // Fallback for single core or error
-            for i in 0..num_cpus::get() {
+            for i in 0..fallback_cpu_count() as usize {
                 topology.push(CpuTopologyInfo {
                     logical_id: i,
                     physical_core_id: i,
@@ -843,7 +851,7 @@ pub fn discover_numa_topology() -> Result<NumaTopology, String> {
         }
 
         if buffer_size == 0 {
-            return Ok(NumaTopology { cpu_to_node: (0..num_cpus::get() as u32).map(|cpu| (cpu, 0)).collect() });
+            return Ok(NumaTopology { cpu_to_node: (0..fallback_cpu_count()).map(|cpu| (cpu, 0)).collect() });
         }
 
         // ALIGNMENT: u64-backed (see `memory/privileges.rs`); the walk below stays in BYTES via an explicit `*const u8` base.
