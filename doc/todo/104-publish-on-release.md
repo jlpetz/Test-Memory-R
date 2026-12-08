@@ -142,6 +142,22 @@ the installer. Verify both Authenticode signatures and generate `SHA256SUMS.txt`
 provenance distinguishable from signed download hashes. Track the first signed release independently of Microsoft's package review.
 [Foundation application](https://signpath.org/apply) and [certificate conditions](https://signpath.org/terms).
 
+## Runtime requirements before an upgrade
+
+Publish the target release's x64 runtime requirements in its existing `tmr.build.json` and list them in the GitHub release notes.
+Use the same minimum versions for the winget dependencies and the standalone installer. VC++ is required for both the GUI and CLI.
+The Windows App Runtime requirement applies to the GUI and includes the package family, architecture and minimum version.
+
+When the existing GUI update check finds a newer tag, read that tag's manifest. Compare its requirements against the installed x64
+VC++ version and the x64 Windows App Runtime registered for the current user. If a runtime needs updating, show its installed and
+required versions and the Microsoft download link before the user opens the release. If the release omits requirements or the
+versions cannot be read, show that compatibility is unknown and keep the release link available.
+
+The first upgrade to cover is 0.1.3 to 0.1.4. The GUI minimum rises from Windows App Runtime 2.4 to 2.6.4 on the 2.x line.
+The shipped 0.1.3 client only reads the release tag, so give those users the version change in the notes and check both runtimes
+before the installer replaces the executable. A client with the new check can assess subsequent releases. winget can resolve its
+declared dependencies once the package is in the catalog.
+
 ## Why
 
 - **crates.io** is for tracking and discovery, not installing: each page says where the app is (the
