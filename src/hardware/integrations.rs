@@ -198,6 +198,22 @@ impl HardwareView {
         }
     }
 
+    /// Keep known feed faults visible while the next suite discovers its own sensors and timings.
+    pub fn awaiting_discovery(&self, settings: &Integrations, at: Instant, finished: bool) -> Self {
+        use FeedStatus::{Delayed, Unavailable, Waiting};
+        let initial = |pending, previous| match (pending, previous) {
+            (Waiting, Unavailable | Delayed) => previous,
+            // A suite that ended before discovery already displays its pending feeds as unavailable.
+            (Waiting, Waiting) if finished => Unavailable,
+            _ => pending,
+        };
+        let mut next = Self::waiting(settings);
+        next.timings = initial(next.timings, self.timings);
+        next.zen.state = initial(next.zen.state, self.zen.status(at));
+        next.libre.state = initial(next.libre.state, self.libre.status(at));
+        next
+    }
+
     pub(super) fn live_mut(&mut self, source: Companion) -> &mut LiveFeed {
         match source {
             Companion::Zen => &mut self.zen,

@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use tmr::commands::ResultsComparison;
 use tmr::frontend::{
-    AllocationReport, BROAD_MARK, BROAD_RISK, ErrorCounts, Event, LargePageAnswer, LargePageQuestion, NotRun, ProgressSnapshot,
-    ProgressTracker, Run, RunOutcome, RunStatus, SealOp, Setup, StepReport, TestConfigurationReport, TestSnapshot, ThreadPriority,
+    AllocationReport, BROAD_MARK, BROAD_RISK, ErrorCounts, Event, HardwareView, Integrations, LargePageAnswer, LargePageQuestion, NotRun,
+    ProgressSnapshot, ProgressTracker, Run, RunOutcome, RunStatus, SealOp, Setup, StepReport, TestConfigurationReport, TestSnapshot,
+    ThreadPriority,
 };
 use tmr::session::{SessionEnd, Stopped};
 
@@ -552,6 +553,8 @@ pub struct Model {
     log_lines_dropped: u64,
     /// The suite's progress, from its start on
     progress: Option<Arc<ProgressTracker>>,
+    /// Feed indicators during setup, before the suite publishes its first hardware view.
+    setup_feeds: Option<HardwareView>,
     /// The cycle running, and the last one finished, whether it stopped early
     cycle: u32,
     cycles_finished: u32,
@@ -611,6 +614,7 @@ impl Model {
             confirming: None,
             log_lines_dropped: 0,
             progress: None,
+            setup_feeds: None,
             cycle: 0,
             cycles_finished: 0,
             last_partial: false,
@@ -662,12 +666,21 @@ impl Model {
     }
 
     /// The next run's, Run again's (TODO 109): a new run's state, for the command the parameters box has, the Compare tab's files kept
-    pub fn again(&mut self) -> Model {
+    fn again(&mut self) -> Model {
         let mut next = Model::new(&self.command());
         next.system = self.system.take();
         next.ram_bytes = self.ram_bytes;
         next.compare = std::mem::take(&mut self.compare);
         next
+    }
+
+    pub fn prepare_run(&mut self, setup_feeds: HardwareView) {
+        if self.session_over() {
+            *self = self.again();
+            // The previous run or a subsequent calibration may have saved a new measurement.
+            self.stored_calibration = Some(stored_calibration_text(tmr::session::stored_calibration().as_ref()));
+        }
+        self.setup_feeds = Some(setup_feeds);
     }
 
     /// The session was started
@@ -692,6 +705,14 @@ impl Model {
     /// The suite's progress, once it started
     pub fn progress(&self) -> Option<&Arc<ProgressTracker>> {
         self.progress.as_ref()
+    }
+
+    pub fn hardware_view(&self, settings: &Integrations) -> HardwareView {
+        if let Some(progress) = self.progress() {
+            progress.hardware_view()
+        } else {
+            self.setup_feeds.clone().unwrap_or_else(|| HardwareView::waiting(settings))
+        }
     }
 
     pub fn feed_time(&self, now: Instant) -> Instant {
@@ -2053,6 +2074,41 @@ mod tests {
         next.start();
         next.apply(Setup::Selection(Box::new(selection())).into());
         assert_eq!(next.window_priority(), ThreadPriority::High, "Run again's selection");
+    }
+
+    #[test]
+    fn unavailable_feeds_survive_start_and_an_early_stop_until_the_next_suite_publishes_its_readings() {
+        use tmr::frontend::demo::Replay;
+        use tmr::frontend::{Companion, FeedStatus};
+
+        tmr::test_support::test_home();
+        let settings = Integrations::default();
+        let now = Instant::now();
+        let states = |view: HardwareView| [view.timings, view.zen.status(now), view.libre.status(now)];
+        let mut idle = HardwareView::waiting(&settings);
+        idle.unavailable(Companion::Zen);
+        idle.unavailable(Companion::Libre);
+        let mut m = model();
+        m.prepare_run(idle.awaiting_discovery(&settings, now, false));
+        m.start();
+        assert_eq!(states(m.hardware_view(&settings)), [FeedStatus::Unavailable; 3]);
+
+        m.ended(Ok(SessionEnd::Stopped(Stopped::NeedsLargePages)));
+        let last = m.hardware_view(&settings);
+        m.prepare_run(last.awaiting_discovery(&settings, m.feed_time(now), true));
+        m.start();
+        assert_eq!(states(m.hardware_view(&settings)), [FeedStatus::Unavailable; 3]);
+        for event in Replay::opening() {
+            m.apply(event);
+        }
+        assert_eq!(states(m.hardware_view(&settings)), [FeedStatus::Captured, FeedStatus::Receiving, FeedStatus::Receiving]);
+
+        m.apply(Run::SuiteEnded { outcome: RunOutcome::Completed, status: RunStatus::Passed, errors: Default::default() }.into());
+        m.ended(Ok(ran(RunStatus::Passed)));
+        let last = m.hardware_view(&settings);
+        m.prepare_run(last.awaiting_discovery(&settings, m.feed_time(now), true));
+        m.start();
+        assert_eq!(states(m.hardware_view(&settings)), [FeedStatus::Waiting; 3], "the next run must confirm the recovered feeds again");
     }
 
     /// Setup's facts (TODO 29): the threads and the plan on the info line until the run's replace them, no large pages, the RAM and the

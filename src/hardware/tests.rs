@@ -185,6 +185,31 @@ fn startup_timings_and_live_zen_readings_can_be_selected_independently() {
 }
 
 #[test]
+fn setup_carries_only_enabled_feed_faults_and_starts_with_empty_readings() {
+    use std::time::Instant;
+
+    let now = Instant::now();
+    let settings = Integrations::default();
+    let mut last = Cache::demo().view;
+    last.history = HistoryStatus::Finished;
+    last.zen.missing(FeedStatus::Delayed);
+    let setup = last.awaiting_discovery(&settings, now, true);
+    assert_eq!(
+        (setup.timings, setup.zen.status(now), setup.libre.status(now)),
+        (FeedStatus::Waiting, FeedStatus::Delayed, FeedStatus::Waiting)
+    );
+    assert!(setup.timing_line.is_empty() && setup.zen.temperatures(now).is_empty() && setup.libre.temperatures(now).is_empty());
+    assert_eq!(setup.history, HistoryStatus::Off);
+
+    let settings = Integrations { zen_sensors: false, ..settings };
+    let setup = last.awaiting_discovery(&settings, now, true);
+    assert_eq!(setup.zen.status(now), FeedStatus::Off);
+    let unprobed = HardwareView::waiting(&settings);
+    assert_eq!(unprobed.awaiting_discovery(&settings, now, false).timings, FeedStatus::Waiting);
+    assert_eq!(unprobed.awaiting_discovery(&settings, now, true).timings, FeedStatus::Unavailable);
+}
+
+#[test]
 fn a_live_zen_feed_expires_after_three_observed_intervals_or_the_snapshot_age_limit() {
     use std::time::{Duration, Instant};
 

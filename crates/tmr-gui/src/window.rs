@@ -336,7 +336,14 @@ impl Window {
 
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
-    fn start(&mut self, context: &ComponentContext<Self>) {
+    fn start(&mut self, context: &ComponentContext<Self>, save_parameters: bool) {
+        let (previous, at) = self.integration_view();
+        let finished = self.model.status.ended() && !self.previewing_integrations();
+        self.model.prepare_run(previous.awaiting_discovery(&self.settings.integrations, at, finished));
+        if save_parameters {
+            self.settings.parameters = Some(self.model.saved_parameters());
+            self.save_settings();
+        }
         self.start_after_recovery_check = false;
         self.integration_preview.feeds_edited = false;
         self.integration_preview.recorder_edited = false;
@@ -724,7 +731,7 @@ impl Component for Window {
         if demo {
             window.start_demo(context);
         } else if start {
-            window.start(context);
+            window.start(context, false);
         }
         window
     }
@@ -734,7 +741,7 @@ impl Component for Window {
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
                 if std::mem::take(&mut self.start_after_recovery_check) && self.previous.is_none() && self.can_edit() {
-                    self.start(context);
+                    self.start(context, false);
                 }
             }
             Message::DismissPrevious => {
@@ -878,22 +885,12 @@ impl Component for Window {
             }
             Message::ExitDemo => {}
             Message::Feed(batch) => self.take(*batch, context),
-            // One session a process: the engine's run settings are set once (TODO 29), so another run is another process (Run again)
             Message::Start if self.model.status == Status::Ready && self.can_edit() => {
-                // The parameters the window opens with next time, when given none
-                self.settings.parameters = Some(self.model.saved_parameters());
-                self.save_settings();
-                self.start(context);
+                self.start(context, true);
             }
             Message::Start => {}
-            // In this window (TODO 109): a new run's model, the Compare tab's files kept, and the engine readied as a new process's
             Message::RunAgain if self.model.session_over() && self.can_edit() => {
-                self.model = self.model.again();
-                // Read again, not carried over: the run, or the window's Calibrate after it, may have saved a new one
-                self.model.stored_calibration = Some(crate::model::stored_calibration_text(tmr::session::stored_calibration().as_ref()));
-                self.settings.parameters = Some(self.model.saved_parameters());
-                self.save_settings();
-                self.start(context);
+                self.start(context, true);
             }
             Message::RunAgain => {}
             Message::Stop => {

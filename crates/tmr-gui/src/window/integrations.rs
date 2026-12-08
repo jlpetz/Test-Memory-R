@@ -103,10 +103,8 @@ impl Window {
         let now = Instant::now();
         if self.previewing_integrations() {
             (self.integration_preview.view.clone(), now)
-        } else if let Some(progress) = self.model.progress() {
-            (progress.hardware_view(), self.model.feed_time(now))
         } else {
-            (HardwareView::waiting(&self.settings.integrations), now)
+            (self.model.hardware_view(&self.settings.integrations), self.model.feed_time(now))
         }
     }
 

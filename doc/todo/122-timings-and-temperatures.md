@@ -314,6 +314,8 @@ intervals at the slower of export and polling, capped at 30 seconds from the pro
 With live history off, the GUI can still show CPU and DIMM temperatures. At Stop or completion the live feed dots retain their
 status at suite end. Fresh feeds stay green, unavailable or stale feeds stay red, and disabled feeds stay hollow. The tooltip
 describes that final observation. Time spent in cleanup or viewing the result does not age a finished reading.
+On Start and Run again, an enabled feed last seen as unavailable or delayed stays red through setup. The first discovery
+result for the new suite takes over. Each run starts with fresh timings and temperature readings.
 The in-memory demo supplies simulated readings.
 
 The main window shows CPU core average and hottest core where reported or calculable from a poll. Ryzen CCD or die/control
