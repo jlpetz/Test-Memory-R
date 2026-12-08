@@ -72,6 +72,7 @@ windows = { workspace = true, features = [
     "Win32_System_EventLog", # WHEA monitoring (TODO 63): EvtSubscribe, EvtNext, EvtRender
     "Win32_System_JobObjects", # Bound notification commands and their descendants
     "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_Registry",

@@ -7,14 +7,14 @@ use windows_reactor::*;
 
 const NAME: &str = "Test Memory R (TMR)";
 
-fn details(language: Language) -> String {
+fn details(language: Language, runtimes: &str) -> String {
     let build = tmr::BUILD;
     let commit = build.commit.get(..12).unwrap_or(build.commit);
     let changes = if build.dirty { ", with changes" } else { "" };
     let description = language.text(P::Description);
     let licence = env!("CARGO_PKG_LICENSE").replace(" OR ", " or ");
     format!(
-        "{description}\r\nVersion {} ({} build) · commit {commit}{changes}\r\n{}\r\nLicence: {licence}, at your choice",
+        "{description}\r\nVersion {} ({} build) · commit {commit}{changes}\r\n{}\r\n{runtimes}\r\nLicence: {licence}, at your choice",
         build.version, build.profile, build.rustc,
     )
 }
@@ -36,7 +36,7 @@ pub(super) fn content(language: Language, feedback: Option<P>, on_copy: impl Int
     }
     let title = TextBlock::new().text(NAME).horizontal_alignment(center).font_size(20.0).font_weight(FontWeight::SEMI_BOLD);
     parts.push(keyed(1u64, title));
-    let details = details(language);
+    let details = details(language, &tmr::runtime_versions::summary());
     parts.push(keyed(2u64, super::selectable_dialog_text(&details)));
     let on_copy = on_copy.into_payload_callback();
     let button = Button::new().horizontal_alignment(center).on_click(move || {
@@ -63,14 +63,16 @@ mod tests {
     #[test]
     fn build_details_form_a_single_translated_multiline_report() {
         let language = Language::Japanese;
-        let text = details(language);
+        let runtimes = "VC++ Runtime (x64) 14.52.37029.0 · Windows App Runtime (x64) 2.7.0.0";
+        let text = details(language, runtimes);
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         assert_eq!(lines[0], language.text(P::Description));
         assert!(lines[1].contains(tmr::BUILD.version) && lines[1].contains(tmr::BUILD.profile));
         assert!(lines[1].contains(tmr::BUILD.commit.get(..12).unwrap_or(tmr::BUILD.commit)));
         assert_eq!(lines[1].contains("with changes"), tmr::BUILD.dirty);
         assert_eq!(lines[2], tmr::BUILD.rustc);
-        assert!(lines[3].contains(&env!("CARGO_PKG_LICENSE").replace(" OR ", " or ")));
+        assert_eq!(lines[3], runtimes);
+        assert!(lines[4].contains(&env!("CARGO_PKG_LICENSE").replace(" OR ", " or ")));
     }
 }

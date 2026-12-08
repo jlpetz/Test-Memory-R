@@ -142,21 +142,18 @@ the installer. Verify both Authenticode signatures and generate `SHA256SUMS.txt`
 provenance distinguishable from signed download hashes. Track the first signed release independently of Microsoft's package review.
 [Foundation application](https://signpath.org/apply) and [certificate conditions](https://signpath.org/terms).
 
-## Runtime requirements before an upgrade
+## Runtime versions at startup and on upgrade
 
-Publish the target release's x64 runtime requirements in its existing `tmr.build.json` and list them in the GitHub release notes.
-Use the same minimum versions for the winget dependencies and the standalone installer. VC++ is required for both the GUI and CLI.
-The Windows App Runtime requirement applies to the GUI and includes the package family, architecture and minimum version.
+Both frontends capture the file version of the loaded `vcruntime140.dll` at startup. When Reactor creates the window, the GUI
+also reads the active Windows App Runtime's `RuntimeInfo.AsString`. Test runs include the cached versions beside the build type
+in the startup transcript. About and **Copy version/build info** use the same values, including before the first run.
 
-When the existing GUI update check finds a newer tag, read that tag's manifest. Compare its requirements against the installed x64
-VC++ version and the x64 Windows App Runtime registered for the current user. If a runtime needs updating, show its installed and
-required versions and the Microsoft download link before the user opens the release. If the release omits requirements or the
-versions cannot be read, show that compatibility is unknown and keep the release link available.
+Call out the GUI minimum change from x64 Windows App Runtime 2.4 to 2.6.4 in the 0.1.4 release notes. The interactive installer
+checks for VC++, and Reactor offers Microsoft's download page when it cannot resolve the GUI runtime. winget can handle the
+declared dependencies once TMR is in the catalog.
 
-The first upgrade to cover is 0.1.3 to 0.1.4. The GUI minimum rises from Windows App Runtime 2.4 to 2.6.4 on the 2.x line.
-The shipped 0.1.3 client only reads the release tag, so give those users the version change in the notes and check both runtimes
-before the installer replaces the executable. A client with the new check can assess subsequent releases. winget can resolve its
-declared dependencies once the package is in the catalog.
+Deferred option for the in-app update check: publish per-release runtime requirements in `tmr.build.json`. A client that reads
+them could compare installed and required versions before opening the GitHub release. The shipped 0.1.3 client reads only the tag.
 
 ## Why
 

@@ -58,6 +58,7 @@ pub mod logfile; // the log file, which every frontend's logger writes (TODO 29)
 mod notification_actions;
 pub mod notification_settings;
 mod run_notifications;
+pub mod runtime_versions;
 pub mod sanitize; // copies of a run's results file and log without its serials, accounts and names, to post (--sanitize)
 pub mod session; // a command line's setup, then its run, through a frontend (TODO 29)
 pub mod settings_file; // tmr-cfg.json and window.json in the home's settings\: taken from the old place, saved with a last good copy

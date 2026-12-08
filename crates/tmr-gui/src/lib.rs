@@ -28,6 +28,7 @@ mod palette;
 mod placement;
 mod recovery;
 mod report;
+mod runtime_version;
 mod sections;
 mod settings;
 mod sysinfo;

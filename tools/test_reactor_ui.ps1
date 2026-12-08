@@ -126,6 +126,7 @@ if ($ProductionRoot) {
     Close-MainDialog
     Choose-MainMenu 'About TMR'
     $null = Named 'Copy version/build info' $type::Button
+    $null = Text-Matching 'VC\+\+ Runtime \(x64\) \d+(?:\.\d+){3} .* Windows App Runtime \(x64\) \d+(?:\.\d+){3}'
     Close-MainDialog
     Choose-MainMenu 'Settings'
     $null = Named 'Language' $type::ComboBox

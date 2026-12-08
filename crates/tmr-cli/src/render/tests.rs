@@ -411,6 +411,7 @@ fn cpu_performance() -> CpuPerformanceSummary {
 /// `Setup::Starting` is shown apart, with a Ctrl+C of the test's own: the CLI's (`crate::take_ctrl_c`) would take it from the test process.
 #[test]
 fn setup_events_print_as_their_golden() {
+    tmr::runtime_versions::capture_vc();
     let fe = CliFrontend::default();
     let at = |day| chrono::Utc.with_ymd_and_hms(2026, 10, day, 9, 5, 0).unwrap();
     let args = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -647,7 +648,10 @@ fn setup_events_print_as_their_golden() {
     let (_, printed) = capture(|| setup::show(&Setup::Starting, || ctrl_c_taken += 1));
     assert_eq!(ctrl_c_taken, 1, "the tests' start takes Ctrl+C, once");
     text += &format!("## the tests start\n{printed}");
-    check("setup", &text);
+    let runtimes = tmr::runtime_versions::summary();
+    let vc = runtimes.strip_prefix("VC++ Runtime (x64) ").expect("CLI reports its VC++ runtime");
+    assert!(vc.split('.').all(|field| field.parse::<u16>().is_ok()), "{runtimes}");
+    check("setup", &text.replace(vc, "<version>"));
 }
 
 /// TODO 99: the line each seal calibration shows at startup, as the CLI's test of it said before the split: Loaded, with its width and

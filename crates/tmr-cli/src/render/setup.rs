@@ -69,6 +69,7 @@ pub(super) fn text(setup: &Setup) -> String {
             // Display build type (helps identify performance issues in logs)
             let (build_type, build_icon) = if !release { ("Debug (unoptimized)", "❌") } else { ("Release (optimized)", "✅") };
             let _ = writeln!(text, "  Build Type: {} {}", build_icon, build_type);
+            let _ = writeln!(text, "  {}", tmr::runtime_versions::summary());
         }
         Setup::StartupParams { rust_log, rust_backtrace, explicit, defaults } => {
             let _ = writeln!(text, "  RUST_LOG: {}", rust_log);

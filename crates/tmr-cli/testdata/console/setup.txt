@@ -21,10 +21,12 @@
 Startup Mode & Parameters:
   Command Line: tmr.exe memory=50% cputype=cores cpus=100% skip-cores=0 cycles=1
   Build Type: ✅ Release (optimized)
+  VC++ Runtime (x64) <version>
 ## the header of a debug build
 Startup Mode & Parameters:
   Command Line: tmr.exe
   Build Type: ❌ Debug (unoptimized)
+  VC++ Runtime (x64) <version>
 ## the parameters, given and defaults
   RUST_LOG: info
   Explicit Parameters: memory=50%, --startup-debug
