@@ -176,11 +176,10 @@ pub(crate) fn install() -> LogLines {
 /// A run's log file, as the run starts (TODO 109: a file a run, so a run after another has its own, its name pairing with its results;
 /// `tmr::session::reset_run` first gives the run its stamp), and the two records the CLI's logging starts with. The window closes it as
 /// the session ends (`tmr::logfile::close`).
-pub(crate) fn open_log_file() {
+pub(crate) fn open_log_file(path: &std::path::Path) {
     let made = tmr::logfile::create_dir();
     let levels = tmr::logfile::levels();
-    let path = tmr::logfile::path();
-    let opened = tmr::logfile::open(&path);
+    let opened = tmr::logfile::open(path);
     if opened.is_ok() {
         tmr::logfile::write_text(crate::recovery::STARTED);
     }

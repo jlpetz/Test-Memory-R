@@ -24,6 +24,7 @@ const MAX_RECORD: usize = 64 * 1024;
 const MAX_HEADER: usize = 4 * 1024 * 1024;
 
 pub const LATEST_FILE: &str = "Live.jsonl";
+const LATEST_CALIBRATION: &str = "Live-calibration.jsonl";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,6 +65,8 @@ struct Header {
     source: String,
     #[serde(default)]
     history_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calibration: Option<String>,
     #[serde(skip_deserializing)]
     fields: serde_json::Value,
     #[serde(default, skip_deserializing)]
@@ -89,6 +92,7 @@ impl Header {
             run_stem: stem,
             source: if gui { "gui" } else { "cli" }.into(),
             history_only,
+            calibration: None,
             sources: Vec::new(),
             discovery: BTreeMap::new(),
             sensors: Vec::new(),
@@ -230,9 +234,10 @@ impl Recording {
     fn create(log: &Path, header: &Header, keep: Retention) -> io::Result<Self> {
         let paired =
             || OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(log.with_extension("live.jsonl"));
+        let latest = if header.calibration.is_some() { LATEST_CALIBRATION } else { LATEST_FILE };
         let file = match keep {
-            Retention::Latest => Self::reuse(&log.with_file_name(LATEST_FILE)).or_else(|e| {
-                log::warn!("Could not reuse Live.jsonl ({e}). Trying {}", log.with_extension("live.jsonl").display());
+            Retention::Latest => Self::reuse(&log.with_file_name(latest)).or_else(|e| {
+                log::warn!("Could not reuse {latest} ({e}). Trying {}", log.with_extension("live.jsonl").display());
                 paired()
             })?,
             Retention::Paired => paired()?,
@@ -273,6 +278,13 @@ pub(crate) struct Recorder {
     stop: mpsc::Sender<()>,
     collector: thread::JoinHandle<()>,
     writer: Option<thread::JoinHandle<()>>,
+}
+
+struct Options {
+    record: crate::results::Record,
+    enabled: Option<bool>,
+    keep: Option<Retention>,
+    calibration: Option<String>,
 }
 
 pub(crate) enum Event {
@@ -351,7 +363,45 @@ impl Recorder {
         record: crate::results::Record, enabled: Option<bool>, keep: Option<Retention>, progress: &Arc<ProgressTracker>,
         window_closed: Option<&'static AtomicBool>, hardware: Monitor,
     ) -> Option<Self> {
-        let writer = Self::writer(record, enabled, keep, progress, window_closed.is_some(), &hardware);
+        Self::with_options(Options { record, enabled, keep, calibration: None }, progress, window_closed, hardware)
+    }
+
+    pub(crate) fn calibration(
+        args: &[String], command: &str, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>,
+    ) -> Result<Option<Self>, String> {
+        // Calibrations also take flags and output paths outside the session's key=value grammar.
+        let mut options = Vec::new();
+        let mut args = args.iter().skip(2);
+        while let Some(arg) = args.next() {
+            if arg == "--output" {
+                args.next();
+            } else if arg.split_once('=').is_some_and(|(key, _)| matches!(key, "live" | "live-keep" | "record")) {
+                options.push(arg.clone());
+            }
+        }
+        let args = crate::params::parse_and_validate_args(&options)?;
+        let record = crate::results::Record::parse(&crate::params::get_string(&args, "record", "full"))?;
+        let enabled = args.contains_key("live").then(|| crate::params::get_bool(&args, "live", false));
+        let keep = Retention::parse(&crate::params::get_string(&args, "live-keep", ""));
+        let hardware = Monitor::discover(progress, crate::runner::ThreadPriority::Normal);
+        let kind = command.trim_start_matches("--calibrate-");
+        let now = Instant::now();
+        progress.begin_suite(now, Some(1), None, if kind == "all" { 2 } else { 1 }, false, Arc::from([]));
+        progress.start_new_cycle(1);
+        let phase = match kind {
+            "seal" => "Seal calibration",
+            "curve" => "Curve calibration",
+            _ => "Cache calibration",
+        };
+        progress.start_test(1, phase, now, None, false);
+        let options = Options { record, enabled, keep, calibration: Some(kind.to_owned()) };
+        Ok(Self::with_options(options, progress, window_closed, hardware))
+    }
+
+    fn with_options(
+        options: Options, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>, hardware: Monitor,
+    ) -> Option<Self> {
+        let writer = Self::writer(options, progress, window_closed.is_some(), &hardware);
         if writer.is_none() {
             progress.timeline.connect(None);
             if hardware.columns.is_empty() {
@@ -375,9 +425,9 @@ impl Recorder {
     }
 
     fn writer(
-        record: crate::results::Record, enabled: Option<bool>, keep: Option<Retention>, progress: &Arc<ProgressTracker>, gui: bool,
-        hardware: &Monitor,
+        options: Options, progress: &Arc<ProgressTracker>, gui: bool, hardware: &Monitor,
     ) -> Option<(mpsc::SyncSender<Event>, thread::JoinHandle<()>)> {
+        let Options { record, enabled, keep, calibration } = options;
         let standalone = record == crate::results::Record::Off;
         if (standalone && enabled != Some(true)) || enabled == Some(false) {
             return None;
@@ -386,7 +436,7 @@ impl Recorder {
         if !enabled.unwrap_or(saved_on) {
             return None;
         }
-        if !standalone && !crate::logfile::is_open() {
+        if calibration.is_none() && !standalone && !crate::logfile::is_open() {
             progress.set_history_status(HistoryStatus::Failed);
             log::warn!("Could not start live history because the run log is unavailable");
             return None;
@@ -394,11 +444,16 @@ impl Recorder {
         let keep = keep.unwrap_or(saved_keep);
         let id = crate::run_context::run_id();
         let mut header = Header::new(&id, crate::run_context::run_file_stem(), gui, standalone, hardware.settings.period());
+        header.calibration = calibration;
         header.sources = hardware.sources();
         header.discovery = hardware.discovery();
         header.sensors.clone_from(&hardware.columns);
         header.startup_timings.clone_from(&progress.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).document);
-        let log = if standalone {
+        let log = if header.calibration.is_some() {
+            let path = crate::logfile::calibration_path();
+            header.run_stem = path.file_stem()?.to_str()?.to_owned();
+            path
+        } else if standalone {
             crate::home::logs().join(format!("{}.{id}.{}.log", header.run_stem, header.source))
         } else {
             crate::logfile::path()
@@ -408,7 +463,7 @@ impl Recorder {
         let tracker = Arc::clone(progress);
         progress.set_history_status(HistoryStatus::Opening);
         let write = move || -> io::Result<()> {
-            if standalone {
+            if standalone || header.calibration.is_some() {
                 crate::logfile::create_dir()?;
             }
             let mut recording = Recording::create(&log, &header, keep)?;
@@ -527,7 +582,8 @@ fn read_header(file: &File) -> Option<Header> {
 /// The fixed file's equivalent dated name lets the window order a history-only GUI run among its other runs.
 pub fn standalone_gui_name(file: &File) -> Option<String> {
     let header = read_header(file)?;
-    (header.history_only && header.source == "gui").then(|| format!("{}.{}.gui.live.jsonl", header.run_stem, header.run_id))
+    (header.history_only && header.calibration.is_none() && header.source == "gui")
+        .then(|| format!("{}.{}.gui.live.jsonl", header.run_stem, header.run_id))
 }
 
 fn read_recording(path: &Path, id: &str, has_header: bool) -> Option<Sample> {
@@ -540,9 +596,10 @@ fn read_recording(path: &Path, id: &str, has_header: bool) -> Option<Sample> {
 
 /// The latest complete sample of this run, also readable from the two legacy rotating segments.
 pub fn latest(log: &Path, id: &str) -> Option<Sample> {
+    let calibration = crate::logfile::is_calibration(log);
     [
         (log.with_extension("live.jsonl"), true),
-        (log.with_file_name(LATEST_FILE), true),
+        (log.with_file_name(if calibration { LATEST_CALIBRATION } else { LATEST_FILE }), true),
         (log.with_extension("live-a.jsonl"), false),
         (log.with_extension("live-b.jsonl"), false),
     ]
@@ -823,5 +880,73 @@ mod tests {
         assert!(latest(&base, &id).unwrap().ended);
         assert!(!crate::logfile::path().exists());
         assert!(!crate::home::results().join(format!("{}.json", crate::run_context::run_file_stem())).exists());
+    }
+
+    #[test]
+    fn standalone_calibrations_keep_the_stability_recording_and_use_their_own_id_and_phases() {
+        crate::test_support::test_home();
+        let settings = crate::settings_file::path(&crate::home::window_settings_name());
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(settings, r#"{"integrations":{"auto_detect":false}}"#).unwrap();
+        crate::logfile::create_dir().unwrap();
+        let stability = crate::home::logs().join(LATEST_FILE);
+        std::fs::write(&stability, "the stability run").unwrap();
+        let latest_path = crate::home::logs().join(LATEST_CALIBRATION);
+        let capture = |command: &str, options: &[&str], gui: bool| {
+            crate::run_context::reset_run_stamp();
+            let progress = Arc::new(ProgressTracker::new());
+            let args: Vec<_> = ["tmr", command].into_iter().chain(options.iter().copied()).map(str::to_owned).collect();
+            static CLOSED: AtomicBool = AtomicBool::new(false);
+            let closed = gui.then_some(&CLOSED);
+            let recorder = Recorder::calibration(&args, command, &progress, closed).unwrap();
+            if let Some(recorder) = recorder {
+                if command == "--calibrate-all" {
+                    progress.start_test(2, "Seal calibration", Instant::now(), None, false);
+                }
+                recorder.finish();
+            }
+            crate::run_context::run_id()
+        };
+        let first_id = capture("--calibrate-all", &[], true);
+        let rows = |path: &Path| -> Vec<serde_json::Value> {
+            std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        };
+        let first = rows(&latest_path);
+        assert_eq!(first[0]["calibration"], "all");
+        assert_eq!(first[0]["run_stem"], crate::logfile::calibration_path().file_stem().unwrap().to_str().unwrap());
+        assert_eq!(first[0]["source"], "gui");
+        assert_eq!(first[0]["sensors"], serde_json::json!([]));
+        assert!(first.len() >= 2 && first.iter().all(|r| r["run_id"] == first_id));
+        let last = first.last().unwrap();
+        assert_eq!(last["name"], "Seal calibration");
+        assert_eq!(last["step"], 2);
+        assert_eq!(last["steps_per_cycle"], 2);
+        assert_eq!(last["ended"], true);
+        assert!(latest(&crate::logfile::calibration_path(), &first_id).unwrap().ended);
+        let shared = open_inactive(&latest_path).unwrap();
+        assert!(standalone_gui_name(&shared).is_none());
+        // Another process still has the calibration slot open. Its fallback belongs to this calibration only.
+        let second_id = capture("--calibrate-curve", &[], false);
+        assert_ne!(first_id, second_id);
+        let second = rows(&crate::logfile::calibration_path().with_extension("live.jsonl"));
+        assert_eq!(second[0]["calibration"], "curve");
+        assert_eq!(second[0]["source"], "cli");
+        assert_eq!(second.last().unwrap()["name"], "Curve calibration");
+        drop(shared);
+        let paired_id = capture("--calibrate-cache", &["live-keep=paired"], false);
+        let paired = rows(&crate::logfile::calibration_path().with_extension("live.jsonl"));
+        assert_eq!(paired[0]["run_id"], paired_id);
+        assert_eq!(paired.last().unwrap()["name"], "Cache calibration");
+        capture("--calibrate-seal", &["live=off"], false);
+        assert!(!crate::logfile::calibration_path().with_extension("live.jsonl").exists());
+        capture("--calibrate-seal", &["record=off"], false);
+        assert_eq!(rows(&latest_path), first);
+        let live_only_id = capture("--calibrate-seal", &["record=off", "live=on"], true);
+        let live_only = rows(&latest_path);
+        assert_eq!(live_only[0]["run_id"], live_only_id);
+        assert_eq!(live_only[0]["history_only"], true);
+        assert_eq!(live_only.last().unwrap()["name"], "Seal calibration");
+        assert!(!crate::logfile::calibration_path().exists());
+        assert_eq!(std::fs::read_to_string(stability).unwrap(), "the stability run");
     }
 }

@@ -279,7 +279,7 @@ sources, their discovery status, the ordered sensor columns and any captured sta
 Each sample carries the run ID, sequence (`seq`), UTC and elapsed times, cycle, step, work,
 error counts, system load and one `values` array covering every registered sensor. The array
 has the same length and order throughout the run. A missing reading is JSON `null`. The CLI,
-window gauges and recorder share the same observations. Setup and standalone calibration use the ordinary log.
+window gauges and recorder share the same observations.
 
 | Run settings | Run log | Results | Live history |
 |---|---|---|---|
@@ -298,6 +298,11 @@ offers the last sample and opens the logs folder.
 |---|---|---|
 | Keep latest (default), `live-keep=latest` | `logs\Live.jsonl` | Inspect the most recent run. The next recorded run using this setting replaces it. |
 | Keep each run, `live-keep=paired` | `logs\<run>.live.jsonl` | Keep a run for later comparison. Its filename shares the log and result stem. A history-only file includes the run ID and frontend in its name. |
+
+**Standalone calibration** has its own run ID and header. **Keep latest** writes `logs\Live-calibration.jsonl`.
+**Keep each run** writes `logs\<run>.<id>.calibration.live.jsonl`. When enabled, the text log shares that name up to `.calibration`.
+A calibration leaves the last stability recording available for recovery. Both **Menu → Calibrate** and the CLI
+calibration commands use the saved recorder and sensor settings. A combined cache and seal calibration has one recording.
 
 In Settings, **Keep a separate history for each run** selects paired retention for both frontends.
 A plan can set `"live_keep": "latest"` or `"paired"` under `"system"`. The command line takes

@@ -226,6 +226,7 @@ pub(crate) struct Window {
     admin_answer: Option<mpsc::SyncSender<bool>>,
     calibration_question: Option<(String, mpsc::SyncSender<bool>)>,
     calibration_stopping: bool,
+    calibration_progress: Option<(Arc<ProgressTracker>, tmr::frontend::HardwareView)>,
     /// The ••• menu's Sanitize came back: its dialog is open with what it wrote, or why it wrote nothing, until it closes
     sanitized: Option<Result<String, String>>,
     /// `window.json`'s (TODO 109): the chart shown or hidden, the theme, the parameters, the size and where the window is
@@ -341,9 +342,7 @@ impl Window {
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>, save_parameters: bool) {
-        let (previous, at) = self.integration_view();
-        let finished = self.model.status.ended() && !self.previewing_integrations();
-        self.model.prepare_run(previous.awaiting_discovery(&self.settings.integrations, at, finished));
+        self.model.prepare_run(self.feeds_awaiting_discovery());
         if save_parameters {
             self.settings.parameters = Some(self.model.saved_parameters());
             self.save_settings();
@@ -364,8 +363,9 @@ impl Window {
         }
         // No log file under record=off in the box (TODO 105), as the console has none
         self.model.log_path = tmr::logfile::wanted(&args).then(|| {
-            logger::open_log_file();
-            tmr::logfile::path()
+            let path = tmr::logfile::path();
+            logger::open_log_file(&path);
+            path
         });
         let (tx, rx) = mpsc::channel();
         let fe = Arc::new(GuiFrontend { feed: tx.clone(), transcript: Some(log.transcript()) });
@@ -409,8 +409,9 @@ impl Window {
         self.start_after_recovery_check = false;
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
-        logger::open_log_file();
-        self.model.log_path = Some(tmr::logfile::path());
+        let path = tmr::logfile::calibration_path();
+        logger::open_log_file(&path);
+        self.model.log_path = Some(path);
         let (tx, rx) = mpsc::channel();
         let transcript = log.transcript();
         let exe = self.model.command().first().cloned().unwrap_or_else(|| "tmr.exe".to_string());
@@ -422,16 +423,24 @@ impl Window {
         let allow_admin = self.launch_allows_admin || tmr::home::window_consent();
         let frontend = GuiFrontend { feed: tx.clone(), transcript: None };
         self.notifications.start_run();
+        let progress = Arc::new(ProgressTracker::new());
+        let initial_feeds = self.feeds_awaiting_discovery();
+        let worker_progress = Arc::clone(&progress);
         let calibration = std::thread::Builder::new().name("tmr-calibrate".to_string()).spawn(move || {
             if let Err(e) = tmr::session::authorize_run(allow_admin, &frontend) {
                 tmr::logfile::write_text(recovery::ENDED);
                 let _ = tx.send(Feed::Calibrated(Err(e.to_string())));
                 return;
             }
-            let command = tmr::commands::Command::Calibrate(line);
             let mut out = logger::TranscriptWriter::new(transcript);
-            let result = tmr::commands::run(&command, &mut out, &mut |q| frontend.confirm_calibration(q), &|_| String::new())
-                .map_err(|e| e.to_string());
+            let result = tmr::commands::calibrate(
+                &line,
+                &mut out,
+                &mut |q| frontend.confirm_calibration(q),
+                &worker_progress,
+                Some(&crate::WINDOW_CLOSED_NORMALLY),
+            )
+            .map_err(|e| e.to_string());
             out.finish();
             tmr::logfile::write_text(recovery::ENDED);
             let _ = tx.send(Feed::Calibrated(result));
@@ -440,6 +449,7 @@ impl Window {
             Ok(worker) => {
                 *crate::CALIBRATION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(worker);
                 self.calibration_stopping = false;
+                self.calibration_progress = Some((progress, initial_feeds));
                 self.model.calibration_started();
                 listen(Feeds { events: rx, log }, None, self.priority, context);
             }
@@ -495,6 +505,7 @@ impl Window {
         // Raised at setup's selection, normal again as the session ends: here, as the model changes it, and before the log file closes
         self.follow_priority();
         if ended {
+            self.calibration_progress = None;
             self.notifications.run_ended();
             // The lines logged since the waiter took the batch's, the priority's line among them: this run's Log tab's, not the next's
             let (log, dropped) = feeds.log.take();
@@ -727,6 +738,7 @@ impl Component for Window {
             admin_answer: None,
             calibration_question: None,
             calibration_stopping: false,
+            calibration_progress: None,
             sanitized: None,
             settings,
             dark,

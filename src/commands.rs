@@ -124,7 +124,9 @@ pub fn run(
             use crate::memory::large_page_setup::{Change, ThisMachine, run};
             return run(Change::Remove, args, &mut ThisMachine::new(), out);
         }
-        Command::Calibrate(args) => return calibrate(args, out, confirm),
+        Command::Calibrate(args) => {
+            return calibrate(args, out, confirm, &std::sync::Arc::new(crate::progress::ProgressTracker::new()), None);
+        }
         Command::ShowCalibration(args) => show_calibration(args, out)?,
         Command::Help(program_name) => help(out, program_name)?,
         Command::Version => {
@@ -756,7 +758,10 @@ fn checks_the_save(command: &str, choice: SaveChoice) -> bool {
 /// 99) and `--calibrate-all` (the cache tiers as `--calibrate-cache` measures them, then the seal's width). Each part measures, shows what
 /// it found and saves it to tmr-cfg.json if `confirm` (or `--yes` / `--no-save`) says to; a failure stops it before any more runs.
 /// `maxpage=` sets the page size both ask for.
-fn calibrate(args: &[String], out: &mut dyn Write, confirm: &mut dyn FnMut(&str) -> bool) -> io::Result<RunStatus> {
+pub fn calibrate(
+    args: &[String], out: &mut dyn Write, confirm: &mut dyn FnMut(&str) -> bool,
+    progress: &std::sync::Arc<crate::frontend::ProgressTracker>, window_closed: Option<&'static std::sync::atomic::AtomicBool>,
+) -> io::Result<RunStatus> {
     // Serials out of what it shows and logs unless `--serials`, before SMBIOS is first read and logged, as a session has it (TODO 105)
     crate::smbios::hide_serials_unless_kept(args);
     let mut save = match SaveChoice::of(args) {
@@ -766,7 +771,12 @@ fn calibrate(args: &[String], out: &mut dyn Write, confirm: &mut dyn FnMut(&str)
             return Ok(RunStatus::NotRun);
         }
     };
-    let command = args[1].as_str();
+    let Some(command @ ("--calibrate-cache" | "--calibrate-seal" | "--calibrate-all" | "--calibrate-curve")) =
+        args.get(1).map(String::as_str)
+    else {
+        writeln!(out, "Expected a calibration command.")?;
+        return Ok(RunStatus::NotRun);
+    };
     // Where it saves (tmr-cfg.json, in TMR's home), checked before it measures, unless it won't save (TODO 104): not found out after
     if checks_the_save(command, save.choice)
         && let Err(e) = {
@@ -777,6 +787,24 @@ fn calibrate(args: &[String], out: &mut dyn Write, confirm: &mut dyn FnMut(&str)
         writeln!(out, "❌ {e}")?;
         return Ok(RunStatus::NotRun);
     }
+    let recorder = match crate::live_history::Recorder::calibration(args, command, progress, window_closed) {
+        Ok(recorder) => recorder,
+        Err(error) => {
+            writeln!(out, "{error}")?;
+            return Ok(RunStatus::NotRun);
+        }
+    };
+    let result = measure_calibration(args, command, progress, out, &mut save);
+    if let Some(recorder) = recorder {
+        recorder.finish();
+    }
+    progress.finish();
+    result
+}
+
+fn measure_calibration(
+    args: &[String], command: &str, progress: &crate::frontend::ProgressTracker, out: &mut dyn Write, save: &mut Save,
+) -> io::Result<RunStatus> {
     // TODO 22's curve check: the calibration, then the L3 with k of each group's cores running (`curve_counts`), one thread a core and then
     // both, against its curve; it saves nothing
     if command == "--calibrate-curve" {
@@ -831,13 +859,16 @@ fn calibrate(args: &[String], out: &mut dyn Write, confirm: &mut dyn FnMut(&str)
     let page_size = config.page_size.clone();
 
     if cache {
-        let status = calibrate_cache(args, config, &system_info, smbios, out, &mut save)?;
+        let status = calibrate_cache(args, config, &system_info, smbios, out, save)?;
         if status != RunStatus::Passed {
             return Ok(status);
         }
     }
     if seal {
-        return calibrate_seal(&page_size, &system_info, smbios, out, &mut save);
+        if cache {
+            progress.start_test(2, "Seal calibration", std::time::Instant::now(), None, false);
+        }
+        return calibrate_seal(&page_size, &system_info, smbios, out, save);
     }
     Ok(RunStatus::Passed)
 }

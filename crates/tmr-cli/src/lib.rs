@@ -85,7 +85,8 @@ pub fn main(mut args: Vec<String>) -> i32 {
         }
     };
     // Initialize enhanced logging, with the log file for a session and the commands that change the system (`tmr::logfile::wanted`)
-    setup_logging(log_file);
+    let calibration = matches!(command, Some(tmr::commands::Command::Calibrate(_)));
+    setup_logging(log_file.then(|| if calibration { tmr::logfile::calibration_path() } else { tmr::logfile::path() }));
 
     crate::console::print(&format!(
         "🚀 Test Memory R (TMR) v{} - {}\n{}\n",
@@ -222,6 +223,9 @@ fn finish(end: &SessionEnd, program: &str, language: Language) -> i32 {
 /// A one-shot command on the console, which a calibration asks whether to save what it measured, and `--show-results` ends with the final
 /// summary, the text the console showed at the run's end (`transcript`). Its exit status: 0 done, 2 failed.
 fn run_command(command: &tmr::commands::Command) -> i32 {
+    if matches!(command, tmr::commands::Command::Calibrate(_)) {
+        install_ctrl_c(true);
+    }
     let mut confirm = |question: &str| crate::prompts::confirm(&mut stdin().lock(), &mut crate::console::stdout(), question);
     match tmr::commands::run(command, &mut crate::console::stdout(), &mut confirm, &transcript) {
         Ok(status) => status.exit_code(),
@@ -236,6 +240,10 @@ fn run_command(command: &tmr::commands::Command) -> i32 {
 /// Ctrl+C from the tests' start (`Setup::Starting`): a first press stops the run gracefully, a second exits. Once a process: a second
 /// handler can't be set.
 pub(crate) fn take_ctrl_c() {
+    install_ctrl_c(false);
+}
+
+fn install_ctrl_c(calibrating: bool) {
     // Register CTRL+C handler for graceful shutdown
     // This allows tests to stop at next checkpoint and print final reports A flag of the handler's own, not the engine's
     // SHUTDOWN_REQUESTED: a halt sets that too, and the first CTRL+C after a halt must still be the graceful one.
@@ -244,20 +252,24 @@ pub(crate) fn take_ctrl_c() {
         if pressed {
             // Second press: the graceful stop is stuck or too slow. Windows frees every page the process holds, large pages included, when
             // it exits. stderr rather than print_above, because a stuck shutdown may be one that is holding the console lock.
-            crate::console::eprint(
-                "\n\n🛑 CTRL+C again - exiting now, without the final report; the results file keeps only the cycles saved so far\n",
-            );
+            crate::console::eprint(if calibrating {
+                "\n\n🛑 CTRL+C again - exiting calibration immediately\n"
+            } else {
+                "\n\n🛑 CTRL+C again - exiting now, without the final report; the results file keeps only the cycles saved so far\n"
+            });
             log::logger().flush();
             // The status Windows itself gives a process killed by CTRL+C, so a script can tell this apart from a run that finished.
             std::process::exit(windows::Win32::Foundation::STATUS_CONTROL_C_EXIT.0);
         }
         pressed = true;
         // Above the progress ticker, which this thread would otherwise print into the middle of.
-        crate::console::print_above(
+        crate::console::print_above(if calibrating {
+            "\n🛑 CTRL+C received - stopping calibration at the next checkpoint. Press CTRL+C again to exit immediately.\n"
+        } else {
             "\n🛑 CTRL+C received - initiating graceful shutdown...\n\
 			 \x20  Tests will stop at next checkpoint and print final report\n\
-			 \x20  (Press CTRL+C again to exit immediately, without the report; the results file keeps only the cycles saved so far)\n\n",
-        );
+			 \x20  (Press CTRL+C again to exit immediately, without the report; the results file keeps only the cycles saved so far)\n\n"
+        });
         tmr::request_stop();
     })
     .expect("Error setting CTRL+C handler");
@@ -265,12 +277,9 @@ pub(crate) fn take_ctrl_c() {
 
 /// The console's logging: whether stdout is a console, and its VT escape processing, then env_logger, each record above the ticker, in
 /// colour on a console, and with `log_file` in the log file too (`tmr::logfile`).
-fn setup_logging(log_file: bool) {
+fn setup_logging(log_filename: Option<std::path::PathBuf>) {
     // Whether stdout is a console, and its VT escape processing, for the log colours and the progress ticker (see console.rs).
     crate::console::init();
-
-    // Shared with the result filename so a run's log and result can be paired by name
-    let log_filename = log_file.then(tmr::logfile::path);
 
     // The records the log file gets and the ones the console shows, as the window's logger has them too
     let levels = tmr::logfile::levels();

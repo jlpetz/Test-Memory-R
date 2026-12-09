@@ -99,9 +99,18 @@ impl Window {
         }
     }
 
+    pub(super) fn feeds_awaiting_discovery(&self) -> HardwareView {
+        let (previous, at) = self.integration_view();
+        let finished = self.model.status.ended() && !self.previewing_integrations();
+        previous.awaiting_discovery(&self.settings.integrations, at, finished)
+    }
+
     pub(super) fn integration_view(&self) -> (HardwareView, Instant) {
         let now = Instant::now();
-        if self.previewing_integrations() {
+        if let Some((progress, initial_feeds)) = &self.calibration_progress {
+            let view = if progress.has_started() { progress.hardware_view() } else { initial_feeds.clone() };
+            (view, now)
+        } else if self.previewing_integrations() {
             (self.integration_preview.view.clone(), now)
         } else {
             (self.model.hardware_view(&self.settings.integrations), self.model.feed_time(now))
@@ -164,7 +173,7 @@ impl Window {
         let palette = self.palette();
         let demo = self.demo.is_some();
         let idle = self.previewing_integrations();
-        let finished = self.model.status.ended() && !idle;
+        let finished = self.model.status.ended() && !idle && self.calibration_progress.is_none();
         let history = match view.history {
             HistoryStatus::Off => P::NotifyOff,
             HistoryStatus::Opening => P::HistoryOpening,
@@ -203,7 +212,8 @@ impl Window {
             resources::dot(short, mark, color, tip, toggle)
         };
         let record = self.settings.live_history;
-        let setting_only = !demo && (self.model.progress().is_none() || self.integration_preview.recorder_edited);
+        let setting_only =
+            !demo && self.calibration_progress.is_none() && (self.model.progress().is_none() || self.integration_preview.recorder_edited);
         let armed = !demo && record && (editable || setting_only || view.history == HistoryStatus::Finished);
         let (mark, color) = recorder_dot(if setting_only { HistoryStatus::Off } else { view.history }, armed, palette);
         let mut tip = if demo {

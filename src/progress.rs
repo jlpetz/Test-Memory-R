@@ -330,6 +330,11 @@ impl ProgressTracker {
         self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lines()
     }
 
+    /// True once the suite or calibration clock starts, after the initial sensor discovery.
+    pub fn has_started(&self) -> bool {
+        self.suite.get().is_some()
+    }
+
     /// The window's feed indicators and current CPU and DIMM temperatures, published by the same collector.
     pub fn hardware_view(&self) -> crate::frontend::HardwareView {
         let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

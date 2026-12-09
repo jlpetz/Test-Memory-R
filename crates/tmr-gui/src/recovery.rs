@@ -116,6 +116,8 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         let mut writer = File::create(&path).unwrap();
         writeln!(writer, "# TMR\n# run id: {id}\n{STARTED}\nCycle 3 · Test 2").unwrap();
+        let calibration = root.join(format!("TMR_2026-11-30_01-01-01.{id}.calibration.log"));
+        fs::write(&calibration, format!("# TMR\n# run id: {id}\n{STARTED}\n{ENDED}\n")).unwrap();
         assert!(previous(&root, &root).is_none());
         drop(writer);
         let found = previous(&root, &root).unwrap();
@@ -168,6 +170,7 @@ mod tests {
             assert!(previous(&root, &root).is_none());
         }
         fs::remove_file(shared).unwrap();
+        fs::remove_file(calibration).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_file(result).unwrap();
         fs::remove_dir(root).unwrap();

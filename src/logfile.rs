@@ -179,6 +179,15 @@ pub fn path() -> std::path::PathBuf {
     crate::home::logs().join(format!("{}.log", crate::run_context::run_file_stem()))
 }
 
+/// A standalone calibration never takes a stability run's log or paired recording, even within the same second.
+pub fn calibration_path() -> std::path::PathBuf {
+    crate::home::logs().join(format!("{}.{}.calibration.log", crate::run_context::run_file_stem(), crate::run_context::run_id()))
+}
+
+pub(crate) fn is_calibration(path: &std::path::Path) -> bool {
+    path.file_stem().and_then(|s| std::path::Path::new(s).extension()).is_some_and(|ext| ext == "calibration")
+}
+
 /// Creates the log file at `path` with its header; `write` adds each record's line from then on. When it can't be created there is no log
 /// file, the records still go wherever the frontend shows them, and the error says why, for the frontend to show. Only a new file: in an
 /// install for all users `logs\` is writable by every user, and TMR may run elevated, so it never opens a file someone else put there, a
@@ -189,17 +198,21 @@ pub fn open(path: &std::path::Path) -> std::io::Result<()> {
     // times buys nothing, but a reader (or a later consolidation pass) still needs to know these are local times and which local that
     // was. The UTC equivalent is recorded so this file can be lined up with results from other boxes.
     let started = crate::run_context::run_start();
+    let artifact = if is_calibration(path) {
+        "# standalone calibration".to_owned()
+    } else {
+        format!("# paired result file: results/{}.json", crate::run_context::run_file_stem())
+    };
     let _ = writeln!(
         log_file,
         "# TMR {} — run started {} (UTC {}); all timestamps below are local time\n\
          # build: {}\n\
-         # paired result file: results/{}.json\n\
+         {artifact}\n\
          {RUN_ID_LINE}{}",
         crate::BUILD.version,
         started.format("%Y-%m-%d %H:%M:%S %:z"),
         started.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M:%S"),
         crate::BUILD.describe(),
-        crate::run_context::run_file_stem(),
         crate::run_context::run_id(),
     );
     *file() = Some(Arc::new(OpenLog { file: Mutex::new(log_file), path: path.to_owned() }));
