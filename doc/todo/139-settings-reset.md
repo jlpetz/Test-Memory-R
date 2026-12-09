@@ -12,6 +12,6 @@ Under the settings locks, TMR copies the original bytes, including malformed JSO
 `<filename>.before-reset-<id>` alongside the preferences. It then writes defaults to both the active window file and its
 `.bak`. The next launch sees those defaults even when an older `window.json` still exists beside the executable.
 
-An open window checks `_reset_id` in its window settings before saving. A Notify toggle queued during a run checks
-the account’s separate `<notification-profile>.reset` file before saving. This keeps a reset from being undone when
-another window closes and preserves the notification JSON format used by TMR 0.1.3.
+Both preference files store a fresh `_reset_id`. An open window compares it before saving old window settings or a Notify
+toggle queued during a run. Ordinary notification edits preserve unfamiliar top-level fields. An explicit reset clears them.
+Profiles with extra fields require an explicit `enabled: true` to activate notifications. TMR 0.1.3 rejects the new field.

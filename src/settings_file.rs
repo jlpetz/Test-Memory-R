@@ -22,7 +22,7 @@ use crate::atomic_file::{self, Written};
 
 mod reset;
 pub use reset::PreferencesReset;
-pub(crate) use reset::replace_notification_profile;
+pub(crate) use reset::new_reset_id;
 
 /// Identifies a preferences reset so an already-open window can detect that its saved state is stale.
 pub const RESET_ID: &str = "_reset_id";

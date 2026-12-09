@@ -712,6 +712,9 @@ release and earlier kept `tmr-cfg.json` and `window.json` beside `tmr.exe`. The 
 normally copies each into `settings\`, when that has neither the file nor its `.bak`, and leaves
 the old one in place. A run as administrator copies none: it has settings of its own.
 
+Ordinary notification edits preserve extra top-level fields. Restore defaults clears them along with the saved preferences.
+TMR 0.1.3 cannot read a notification profile that a newer build has stamped with a reset ID.
+
 To recover from a bad preference, choose **Settings → General → Restore defaults…** or run
 `tmr --reset-settings`. The confirmation identifies the affected settings files. It resets the window and run preferences,
 recorder, integrations, and the account’s notification sounds and commands. For an administrator launch it also clears

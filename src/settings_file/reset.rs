@@ -8,7 +8,7 @@ use crate::atomic_file::write_atomically;
 use crate::home;
 use crate::notification_settings::NotificationSettings;
 
-fn new_reset_id() -> Result<String, String> {
+pub(crate) fn new_reset_id() -> Result<String, String> {
     windows::core::GUID::new().map(|id| format!("{id:?}")).map_err(|e| format!("Couldn't identify the settings reset: {e}"))
 }
 
@@ -53,7 +53,7 @@ impl PreferencesReset {
         let id = new_reset_id()?;
         // Open windows compare this marker under the save lock so a stale placement save cannot resurrect the old preferences.
         let defaults = serde_json::to_vec(&serde_json::json!({(RESET_ID): id})).map_err(|e| e.to_string())?;
-        let quiet = serde_json::to_vec_pretty(&NotificationSettings::default()).map_err(|e| e.to_string())?;
+        let quiet = serde_json::to_vec_pretty(&NotificationSettings::restored(&id)).map_err(|e| e.to_string())?;
         let mut files = vec![
             Change::read(backup_of(&self.window), Some(defaults.clone()))?,
             Change::read(self.window.clone(), Some(defaults))?,
@@ -76,8 +76,6 @@ impl PreferencesReset {
                 copies.push(keep_copy(&change.path, bytes, &id)?);
             }
         }
-        // Only the application consumes the profile generation. Update it last under the same lock and roll back on failure.
-        files.push(Change::read(NotificationSettings::generation_path(&self.notifications), Some(id.into_bytes()))?);
         apply(&files).map_err(|mut error| {
             if !copies.is_empty() {
                 let names: Vec<_> = copies.iter().map(|p| p.display().to_string()).collect();
@@ -87,14 +85,6 @@ impl PreferencesReset {
         })?;
         Ok(copies)
     }
-}
-
-/// Install a whole notification profile and invalidate pending toggles together. The caller holds the account profile lock.
-pub(crate) fn replace_notification_profile(path: &Path, profile: Vec<u8>) -> Result<(), String> {
-    apply(&[
-        Change::read(path.to_owned(), Some(profile))?,
-        Change::read(NotificationSettings::generation_path(path), Some(new_reset_id()?.into_bytes()))?,
-    ])
 }
 
 fn apply(files: &[Change]) -> Result<(), String> {
@@ -194,8 +184,7 @@ mod tests {
         assert!(window[RESET_ID].is_string());
         assert_eq!(fs::read(&backup).unwrap(), new);
         let profile: NotificationSettings = serde_json::from_slice(&fs::read(&plan.notifications).unwrap()).unwrap();
-        assert_eq!(profile, NotificationSettings::default());
-        assert_eq!(fs::read_to_string(NotificationSettings::generation_path(&plan.notifications)).unwrap(), window[RESET_ID]);
+        assert_eq!(profile, NotificationSettings::restored(window[RESET_ID].as_str().unwrap()));
         assert_eq!(fs::read(&calibration).unwrap(), b"calibration bytes");
         assert!(!consent.exists());
 
