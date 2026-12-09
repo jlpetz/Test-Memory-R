@@ -35,6 +35,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// testing, so it exits 2 like every other "stopped before testing" case (`RunStatus::NotRun`);
 /// the console gets it once, the log file too. `tmr` alone is its help (`bare_is_help`).
 pub fn main(mut args: Vec<String>) -> i32 {
+    tmr::frontend::WindowsVersion::detect();
     tmr::runtime_versions::capture_vc();
     let language = match LanguagePreference::take(&mut args) {
         Ok(requested) => match requested.unwrap_or_else(LanguagePreference::saved) {

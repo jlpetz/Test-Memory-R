@@ -651,7 +651,8 @@ fn setup_events_print_as_their_golden() {
     let runtimes = tmr::runtime_versions::summary();
     let vc = runtimes.strip_prefix("VC++ Runtime (x64) ").expect("CLI reports its VC++ runtime");
     assert!(vc.split('.').all(|field| field.parse::<u16>().is_ok()), "{runtimes}");
-    check("setup", &text.replace(vc, "<version>"));
+    let os = tmr::frontend::WindowsVersion::detect().expect("the test host reports its Windows edition and build");
+    check("setup", &text.replace(vc, "<version>").replace(&os.label(), "<Windows edition and build>"));
 }
 
 /// TODO 99: the line each seal calibration shows at startup, as the CLI's test of it said before the split: Loaded, with its width and

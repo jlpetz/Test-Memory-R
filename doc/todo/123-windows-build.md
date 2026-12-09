@@ -11,7 +11,8 @@ needs the build and revision with every run, both to choose the method by it and
 
 - **Recorded, never fingerprinted**: Windows' version goes to the console, the log and the results, and never into the machine's
   fingerprint (`machine_id`, `MachineIdentity`), so a Windows update doesn't make a calibration stale.
-- **The console**: `🪟 OS: Windows Server 2025 Datacenter 24H2, build 26100.33650` ("OS", not "Windows", which the name repeats).
+- **The console**: `OS: Windows Server 2025 Datacenter 24H2, build 26100.33650`. In 0.1.4 the CLI and GUI run logs put it directly
+  below Build Type, above the runtime versions. **About TMR → Copy version/build info** includes the same OS label before the first run.
 - **The commit method shown** on the allocation's start line: `(commits: free-then-allocate)`.
 
 ## Built (2026-11-09)
@@ -19,7 +20,7 @@ needs the build and revision with every run, both to choose the method by it and
 - `src/windows_version.rs`: read once from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` (`ProductName`, `DisplayVersion`,
   `CurrentBuildNumber`, `UBR`, `InstallationType`). A Windows 11 client's `ProductName` still says Windows 10, so a client from build
   22000 on is named 11. WMI's caption names it right but is far slower to ask.
-- `Setup::SystemInfo.os`: the console's line after the system and its modules, the window's System tab's `OS:` line.
+- `Setup::SystemInfo.os` originally supplied the console line after the DIMMs. It still supplies the GUI System tab's `OS:` line.
 - Results: `identity.windows` (name, display_version, build, revision; outside `machine_id`); `run_config.memory.commit_method`.
   `--compare-results` notes a different build or revision (a ⚠️, not invalidating), only between two runs that both recorded it.
 - `stitched::commit_method_for`: `Replace` on a line, build and revision `REPLACE_FIXED` lists, else free-then-allocate, and why (the

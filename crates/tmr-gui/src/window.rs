@@ -662,6 +662,7 @@ impl Component for Window {
 
     fn create((args, requested, pending_master): &Self::Input, context: &ComponentContext<Self>) -> Self {
         crate::window_opened();
+        tmr::frontend::WindowsVersion::detect();
         tmr::runtime_versions::capture_vc();
         tmr::runtime_versions::capture_gui(crate::runtime_version::windows_app_runtime_version);
         let (mut settings, palettes, problems) = Settings::load();

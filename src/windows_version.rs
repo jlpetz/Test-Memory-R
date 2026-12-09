@@ -1,7 +1,7 @@
 //! Windows' version as a run records it (TODO 123): the product, its feature version, and its build with the revision cumulative updates
 //! raise (UBR, the update build revision: 33650 in 26100.33650). Read once, from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`.
 //!
-//! It goes on the console's system block and the window's System tab (`Setup::SystemInfo`), into the log with them, and into the results
+//! It goes in the run's startup header, the window's About dialog and System tab (`Setup::SystemInfo`), and the results
 //! (`RunIdentity::windows`), and it picks how the stitched allocator commits (`stitched::commit_method_for`): Microsoft's fix for the
 //! refused-replace bugcheck comes in an update, which raises the revision, not the build. Never in the machine's fingerprint (`machine_id`,
 //! `MachineIdentity`): a Windows update doesn't make a calibration stale (the owner, 2026-11-09).
@@ -36,6 +36,11 @@ impl WindowsVersion {
     pub fn detect() -> Option<&'static WindowsVersion> {
         static VERSION: OnceLock<Option<WindowsVersion>> = OnceLock::new();
         VERSION.get_or_init(read).as_ref()
+    }
+
+    /// The cached OS label for startup diagnostics and About, including when Windows didn't supply a version.
+    pub fn detected_label() -> String {
+        Self::detect().map_or_else(|| "unavailable".to_owned(), Self::label)
     }
 
     /// `Windows Server 2025 Datacenter 24H2, build 26100.33650`
