@@ -1,13 +1,16 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use tmr::language::{Language, Phrase as P};
 use windows_reactor::*;
 
 use super::LOG_SHOWN;
 use crate::model::Lines;
 use crate::palette::{Palette, brush};
 
-pub(super) const FONT: &str = "Consolas";
+// WinUI tries these families in order, including for glyphs missing from the first face.
+pub(super) const FONT: &str = "Cascadia Mono, Consolas";
 
 #[derive(Default)]
 pub(super) struct LogScroll {
@@ -18,12 +21,20 @@ pub(super) struct LogScroll {
 }
 
 struct Selection {
-    text: TextBlock,
+    text: String,
+    block: TextBlock,
     total: u64,
     position: Option<ScrollViewMetrics>,
 }
 
 impl LogScroll {
+    pub(super) fn copy_text(&self, log: &Lines) -> Cow<'_, str> {
+        match &self.selection {
+            Some(snapshot) => Cow::Borrowed(&snapshot.text),
+            None => Cow::Owned(log.last(LOG_SHOWN).map(|(_, line)| line).collect::<Vec<_>>().join("\r\n")),
+        }
+    }
+
     pub(super) fn selection_total(&self) -> Option<u64> {
         self.selection.as_ref().map(|snapshot| snapshot.total)
     }
@@ -37,15 +48,15 @@ impl LogScroll {
             self.resume();
             return;
         }
-        let text = log.last(LOG_SHOWN).map(|(_, line)| line).collect::<Vec<_>>().join("\r\n");
+        let text = self.copy_text(log).into_owned();
         // Keep one immutable TextBlock declaration while new events arrive. Changing its Text would clear WinUI's selected range.
-        let text = TextBlock::new()
+        let block = TextBlock::new()
             .automation_id("tmr-log-selection")
-            .text(text)
+            .text(&text)
             .font_family(FONT)
             .text_wrapping(TextWrapping::NoWrap)
             .is_text_selection_enabled(true);
-        self.selection = Some(Selection { text, total: log.total(), position: self.metrics.get() });
+        self.selection = Some(Selection { text, block, total: log.total(), position: self.metrics.get() });
     }
 
     pub(super) fn view<C: Component>(&self, context: &mut ViewContext<C>, log: &Lines, palette: &Palette) -> View {
@@ -67,7 +78,7 @@ impl LogScroll {
                     }
                 })
             });
-            return self.scroll_view().content(snapshot.text.clone().foreground(brush(palette.text_primary))).into();
+            return self.scroll_view().content(snapshot.block.clone().foreground(brush(palette.text_primary))).into();
         }
         let first = log.last(LOG_SHOWN).next().map_or(0, |(number, _)| number);
         let count = log.total() - first;
@@ -128,4 +139,16 @@ impl LogScroll {
             .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
             .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
     }
+}
+
+pub(super) fn heading(
+    title: TextBlock, language: Language, frozen: bool, enabled: bool, copy: Callback<()>, toggle: Callback<()>, feedback: Option<P>,
+) -> Grid {
+    let copy = Button::new().automation_id("tmr-log-copy").is_enabled(enabled).on_click(copy).content(language.text(P::Copy));
+    let mode = Button::new().automation_id("tmr-log-select-text").is_enabled(enabled).on_click(toggle).content(language.text(if frozen {
+        P::ResumeLive
+    } else {
+        P::AsText
+    }));
+    super::output_heading(title, feedback.map(|phrase| language.text(phrase)), copy, mode)
 }

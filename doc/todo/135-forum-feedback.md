@@ -39,12 +39,17 @@ the end.
 
 The old Log gave each line its own selectable `TextBlock`. A WinUI selection ends at the control boundary. The formatted
 reports had the same boundary at each table cell. The Run list still uses clickable rows to open a step or the final summary.
-An open report offers both the formatted table and **Select text**, which puts the report in one selectable Consolas control.
-Table cells also allow selection for copying a single value.
+An open report offers **Copy** for the complete report in either view. **As text** and **As table** switch its presentation.
+The text view uses one selectable monospaced control. Table cells also allow selection for copying a single value.
 
-In the Log, **Select text** takes the current window of up to 1,000 lines. The user can select across those lines while the run
-continues. **Resume live log** goes to the latest entry. The live view keeps its red warning and error lines, follows the end,
-and holds the reader's place when they scroll back.
+The original text view inherited 14 DIPs, while ordinary table cells use 12. It also inherited the console's ten-character
+minimum column width and three horizontal rules. The GUI now uses 12 DIPs, fits columns to their contents and keeps one
+rule below the headers. The two-row loaded-latency example fits in 66 characters across four lines. Its console layout
+occupies 84 characters across six lines.
+
+In the Log, **As text** takes the current window of up to 1,000 lines. The user can select across those lines while the run
+continues. **Copy** takes the held lines in text view and the current lines in live view. **Resume live log** goes to the latest
+entry. The live view keeps its red warning and error lines, follows the end and holds the reader's place when they scroll back.
 
 Reactor 0.101 exposes read-only multiline `TextBox`, selectable `RichTextBlock` paragraphs and selectable `TextBlock` text.
 Of these controls, its `TextBlock` exposes the font family needed for aligned console columns. The rich-text API styles runs with

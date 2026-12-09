@@ -152,7 +152,7 @@ pub(crate) fn write_table(out: &mut String, table: &TableData) {
     if let Some(title) = &table.title {
         writeln!(out, "{title}").expect("writing to a String");
     }
-    tmr_cli::write_table_body(out, table).expect("writing to a String");
+    tmr_cli::write_table_with_layout(out, table, tmr_cli::TableLayout::Compact).expect("writing to a String");
 }
 
 /// The run's work by thread, by CPU and by physical core: the engine's tables, each that has rows (TODO 109)
@@ -341,6 +341,22 @@ mod tests {
                 r"Turnaround: under NT writes less under reads at the same MiB/s, what switching the bus costs a read; negative when reads cost it more (docs\tests\loaded-latency.md)"
             )
         );
+    }
+
+    #[test]
+    fn compact_report_text_fits_short_columns_and_keeps_the_footer() {
+        use tmr::frontend::ColumnAlignment;
+
+        let table = TableData::new()
+            .with_title("DIMMs")
+            .add_header("ID", ColumnAlignment::Left)
+            .add_header("°C", ColumnAlignment::Right)
+            .add_row(vec!["A".into(), "9".into()])
+            .add_row(vec!["B2".into(), "38".into()])
+            .with_footer("At startup");
+        let mut text = String::new();
+        write_table(&mut text, &table);
+        assert_eq!(text, "DIMMs\nID  °C\n------\nA    9\nB2  38\nAt startup\n");
     }
 
     #[test]

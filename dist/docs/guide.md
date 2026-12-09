@@ -142,18 +142,20 @@ The Memory report's 4 KB column says which kind a run took.
   a config inherits its settings until you choose an override. Press **Start** to test. Setup
   collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
-  A finished step's row opens its report, and the final summary opens itself as the run ends. To copy a
-  single table value, select its text. To copy several rows, choose **Select text**, drag across the
-  rows and press **Ctrl+C**. The text view uses a monospaced font to keep the columns aligned.
-  **Show table** restores the formatted report. Plan, System, Threads and Memory show the run's setup
+  A finished step's row opens its report, and the final summary opens itself as the run ends. **Copy**
+  copies the whole displayed report as aligned plain text from either view. For an excerpt, choose
+  **As text**, drag across the rows and press **Ctrl+C**. **As table** restores the formatted report,
+  where you can also select a single value. Plan, System, Threads and Memory show the run's setup
   information. Compare shows the differences between two results files. Each offers the same selection
   controls when it has output.
 
-  **Log** shows the console output. **Select text** holds up to the last 1,000 lines still so you can copy an excerpt.
-  New lines continue arriving. **Resume live log** takes you to the latest line and restores warning
-  and error colours. You can try both views under **Menu → Demo**.
+  **Log → Copy** copies the latest displayed log entries, up to 1,000 lines. **As text** holds those
+  lines still while the run continues. **Copy** then copies the held lines, and **Ctrl+C** copies a
+  selection. **Resume live log** takes you to the latest line and restores warning and error colours.
+  You can try both views under **Menu → Demo**.
 
-  The window keeps its settings in
+  The Log, report text and timer request Cascadia Mono with Consolas as a fallback. The CLI uses the
+  font chosen in your terminal profile. The window keeps its settings in
   `settings\window.json` in TMR's home (beside tmr.exe, or as [below](#where-tmr-keeps-its-files);
   run as administrator, one for each Windows account): the chart shown or hidden, the theme,
   whether a run starts as it opens (`tmr --gui --start` does that once), whether serial numbers are kept, the last run's

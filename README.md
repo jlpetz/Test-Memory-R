@@ -34,9 +34,9 @@ The window, during a stability run: the throughput chart, each finished step, an
 
 The window is WinUI 3, through [Reactor](https://github.com/microsoft/windows-rs/blob/master/crates/libs/reactor/readme.md)
 (`windows-reactor`, from Microsoft's windows-rs). It was chosen because it proved very light in
-testing, even in a VM with no GPU, so it leaves the machine to the test. The trade-off is that
-Reactor is young: some things the window would like, such as monospaced text in its controls and a
-log that follows its end, aren't there yet. The window will gain that polish as Reactor does.
+testing, even in a VM with no GPU, so it leaves the machine to the test. The monospaced Log follows
+new output and holds your place when you scroll back. In the Log and run reports, **Copy** takes the
+whole displayed report or Log excerpt, and **As text** lets you select individual lines across rows.
 
 The console, with its progress ticker at the bottom.
 

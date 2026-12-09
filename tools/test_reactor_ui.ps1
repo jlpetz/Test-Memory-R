@@ -88,6 +88,26 @@ function Text-Value($node) {
     $pattern = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
     return (($pattern.DocumentRange.GetText(-1) -replace '\r\n?', "`n").TrimEnd())
 }
+function Assert-OutputActions($copyId, $modeId, $modeLabel) {
+    $null = Wait-For "visible Copy and $modeLabel buttons" {
+        $copy = Find $element::AutomationIdProperty $copyId $type::Button
+        $mode = Find $element::AutomationIdProperty $modeId $type::Button
+        if (!$copy -or !$mode -or $copy.Current.Name -cne 'Copy' -or $mode.Current.Name -cne $modeLabel) { return $false }
+        $frame = $window.Current.BoundingRectangle
+        foreach ($button in $copy, $mode) {
+            $info = $button.Current
+            $r = $info.BoundingRectangle
+            if (!$info.IsEnabled -or $info.IsOffscreen -or $r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0 -or !$frame.Contains($r)) {
+                return $false
+            }
+        }
+        return $true
+    }
+}
+function Copy-Receipt($copyId, $receiptId) {
+    Click (Id $copyId)
+    return (Wait-For "Copy payload on $receiptId" { (Id $receiptId).Current.Name }) -replace '\r\n?', "`n"
+}
 function Selected-Text($pattern) {
     $ranges = $pattern.GetSelection()
     if ($ranges.Count -eq 1) { return ($ranges[0].GetText(-1) -replace '\r\n?', "`n") }
@@ -185,7 +205,9 @@ if ($ProductionRoot) {
     $null = Text-Matching '^Log .+ \d+ lines?'
     Select-MainTab 'System'
     $null = Wait-For 'idle system inventory' { (Find $element::AutomationIdProperty 'tmr-report-mode').Current.IsEnabled }
+    Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As text'
     Click (Id 'tmr-report-mode')
+    Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As table'
     $null = Select-Lines (Id 'tmr-report-text') 'System' 'logical CPUs'
     Select-MainTab 'Compare'
     $null = Named 'Swap' $type::Button
@@ -195,8 +217,9 @@ if ($ProductionRoot) {
     $null = Named 'Exit demo' $type::Button
     $null = Text-Matching '^Throughput .+60 s .+ [\d,]+'
     Select-MainTab 'Log'
-    $null = Wait-For 'demo Log to have selectable text' { (Id 'tmr-log-select-text').Current.IsEnabled }
+    Assert-OutputActions 'tmr-log-copy' 'tmr-log-select-text' 'As text'
     Click (Id 'tmr-log-select-text')
+    Assert-OutputActions 'tmr-log-copy' 'tmr-log-select-text' 'Resume live log'
     $null = Id 'tmr-log-selection'
     Click (Id 'tmr-log-select-text')
     Select-MainTab 'Run'
@@ -317,9 +340,15 @@ Open-Page Summary
 $null = Text-Matching '^Cache & Memory:'
 $null = Named 'Final Test Summary - Overview' $type::Text
 Click (Id 'test-next')
+Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As text'
+$fromTable = Copy-Receipt 'tmr-report-copy' 'test-receipt'
+if ($fromTable -notmatch '(?s)^Cycle .*idle\s+102\.8 ns.*full\s+451\.7 ns') { throw 'Table Copy lost the title, a row or its value' }
 Click (Id 'tmr-report-mode')
+Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As table'
 $extracted = Select-Lines (Id 'tmr-report-text') '102.8 ns' '451.7 ns'
 if ($extracted -notmatch '102\.8 ns[^\n]*\n\s*full\s+451\.7 ns') { throw 'Step selection lost a table row or its label' }
+$fromText = Copy-Receipt 'tmr-report-copy' 'test-receipt'
+if ($fromText -cne $fromTable -or $fromText -cne (Text-Value (Id 'tmr-report-text'))) { throw 'Copy differs between table and text views' }
 Click (Id 'tmr-report-mode')
 $cell = (Named 'idle' $type::Text).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
 $cell.DocumentRange.Select()
@@ -375,7 +404,7 @@ Open-Page Log
 $null = Wait-For 'reopened Log tab to return to latest entry' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1019') }
 Click (Id 'test-append')
 $null = Wait-For 'log to follow across a 20-row rollover' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1039') }
-Click (Id 'test-log-mode')
+Click (Id 'tmr-log-select-text')
 $snapshot = Id 'tmr-log-selection'
 $null = Wait-For 'end of text snapshot visible' {
     if (!(At-Bottom)) { return $false }
@@ -392,6 +421,10 @@ if ((Text-Value $snapshot) -like '*Fixture row 1040*') { throw 'Selecting Log te
 if ((Selected-Text $snapshot.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)) -cne $excerpt) {
     throw 'New Log rows displaced the three-line selection'
 }
-Click (Id 'test-log-mode')
+$frozenRows = (40..1039 | ForEach-Object { 'Fixture row {0:D4}' -f $_ }) -join "`n"
+if ((Copy-Receipt 'tmr-log-copy' 'test-log-receipt') -cne $frozenRows) { throw 'Copy in the frozen Log lost its snapshot' }
+Click (Id 'tmr-log-select-text')
 $null = Wait-For 'return to current Log' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1059') }
+$liveRows = (60..1059 | ForEach-Object { 'Fixture row {0:D4}' -f $_ }) -join "`n"
+if ((Copy-Receipt 'tmr-log-copy' 'test-log-receipt') -cne $liveRows) { throw 'Copy in the live Log differs from its latest 1000 lines' }
 Click (Id 'test-quit')

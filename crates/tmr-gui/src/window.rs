@@ -105,6 +105,8 @@ pub(crate) enum Message {
     /// The report's close button
     Close,
     ToggleReportText,
+    CopyOutput,
+    ClearCopyFeedback,
     /// A tab chosen: its label
     Tab(Option<String>),
     ToggleLogSelection,
@@ -215,7 +217,9 @@ pub(crate) struct Window {
     log: Option<LogLines>,
     tab: Tab,
     /// The selected report as a single native text range, frozen until the reader returns to the formatted view.
-    report_text: Option<TextBlock>,
+    report_text: Option<ReportSnapshot>,
+    /// Brief clipboard feedback beside the same output. Replacing or dropping its timer cancels the old message.
+    copy_feedback: Option<(P, ComponentTimer)>,
     /// The About dialog is open
     about: bool,
     about_copy_feedback: Option<P>,
@@ -347,8 +351,7 @@ impl Window {
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>, save_parameters: bool) {
-        self.log_scroll.resume();
-        self.report_text = None;
+        self.clear_output_view();
         self.model.prepare_run(self.feeds_awaiting_discovery());
         if save_parameters {
             self.settings.parameters = Some(self.model.saved_parameters());
@@ -413,8 +416,7 @@ impl Window {
     /// asks before replacing either stored measurement, and the position line says how it did. Before a run the info line says
     /// the new one once it ends; after one it keeps that run's facts, and Run again reads the new one. Start waits for it.
     fn calibrate(&mut self, context: &ComponentContext<Self>) {
-        self.log_scroll.resume();
-        self.report_text = None;
+        self.clear_output_view();
         self.start_after_recovery_check = false;
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
@@ -590,7 +592,7 @@ impl Window {
     fn compare(&mut self, context: &ComponentContext<Self>) {
         if let Some(pair) = self.model.compare.next() {
             if self.tab == Tab::Compare {
-                self.report_text = None;
+                self.clear_output_view();
             }
             context.spawn_background(move |_| {
                 let result = crate::model::compare(pair.clone());
@@ -738,6 +740,7 @@ impl Component for Window {
             log: None,
             tab: Tab::Run,
             report_text: None,
+            copy_feedback: None,
             about: false,
             about_copy_feedback: None,
             settings_open: false,
@@ -966,9 +969,16 @@ impl Component for Window {
             Message::Close => self.model.opened = None,
             Message::ToggleReportText => {
                 if self.report_text.take().is_none() {
-                    self.report_text = self.current_report_text().map(selectable_report);
+                    self.report_text = self.current_report_text().map(ReportSnapshot::new);
                 }
             }
+            Message::CopyOutput => {
+                if let Some(text) = self.output_text() {
+                    let result = copy_to_clipboard(&text);
+                    self.copy_feedback = Some((result, context.set_timeout(Duration::from_secs(3), Message::ClearCopyFeedback)));
+                }
+            }
+            Message::ClearCopyFeedback => self.copy_feedback = None,
             // Only while the parameters box takes one
             Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
@@ -1048,13 +1058,7 @@ impl Component for Window {
             Message::Sanitized(outcome) => self.sanitized = Some(outcome),
             Message::SanitizedClosed => self.sanitized = None,
             Message::CopyBuildInfo(text) => {
-                self.about_copy_feedback = Some(match about::copy(&text) {
-                    Ok(()) => P::BuildInfoCopied,
-                    Err(error) => {
-                        log::warn!("Copy version/build info: {error}");
-                        P::BuildInfoCopyFailed
-                    }
-                });
+                self.about_copy_feedback = Some(copy_to_clipboard(&text));
             }
             Message::AboutClosed => {
                 self.about = false;
@@ -1145,8 +1149,7 @@ impl Component for Window {
         }
         // Finishing a run can open the summary automatically while the reader is selecting a completed step.
         if previous_tab != self.tab || (self.tab == Tab::Run && previous_report != self.model.opened) {
-            self.log_scroll.resume();
-            self.report_text = None;
+            self.clear_output_view();
         }
     }
 
@@ -1675,8 +1678,30 @@ impl Window {
         }
     }
 
+    fn clear_output_view(&mut self) {
+        self.log_scroll.resume();
+        self.report_text = None;
+        self.copy_feedback = None;
+    }
+
+    fn output_text(&self) -> Option<Cow<'_, str>> {
+        if self.tab == Tab::Log {
+            return (!self.model.log.is_empty()).then(|| self.log_scroll.copy_text(&self.model.log));
+        }
+        if let Some(snapshot) = &self.report_text {
+            return Some(Cow::Borrowed(&snapshot.text));
+        }
+        self.current_report_text().map(|text| Cow::Owned(ReportSnapshot::text(&text)))
+    }
+
     fn report_mode(&self, context: &ViewContext<Self>) -> ReportMode<'_> {
-        ReportMode { text: self.report_text.as_ref(), language: self.language, toggle: context.callback(|()| Message::ToggleReportText) }
+        ReportMode {
+            text: self.report_text.as_ref().map(|snapshot| &snapshot.block),
+            language: self.language,
+            feedback: self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
+            copy: context.callback(|()| Message::CopyOutput),
+            toggle: context.callback(|()| Message::ToggleReportText),
+        }
     }
 
     /// Console events and logger output in recording order, with the lifetime count even after older rows leave the window.
@@ -1692,18 +1717,16 @@ impl Window {
         let total = snapshot.unwrap_or_else(|| log.total());
         let shown = if total > LOG_SHOWN as u64 { format!(" · the last {LOG_SHOWN} shown") } else { String::new() };
         let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
-        let title = card_title(format!("Log · {total} line{}{shown}{dropped}", if total == 1 { "" } else { "s" }), p)
-            .vertical_alignment(VerticalAlignment::Center)
-            .text_trimming(TextTrimming::CharacterEllipsis);
-        let header = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.).children((
+        let title = card_title(format!("Log · {total} line{}{shown}{dropped}", if total == 1 { "" } else { "s" }), p);
+        let header = log_view::heading(
             title,
-            Button::new()
-                .grid_column(1)
-                .automation_id("tmr-log-select-text")
-                .is_enabled(!log.is_empty())
-                .content(self.tr(if snapshot.is_some() { P::ResumeLive } else { P::SelectText }))
-                .on_click(context.callback(|()| Message::ToggleLogSelection)),
-        ));
+            self.language,
+            snapshot.is_some(),
+            !log.is_empty(),
+            context.callback(|()| Message::CopyOutput),
+            context.callback(|()| Message::ToggleLogSelection),
+            self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
+        );
         card(row, p, header, body)
     }
 
@@ -2188,11 +2211,39 @@ fn largest_png(ico: &[u8]) -> Option<&[u8]> {
         .map(|(_, frame)| frame)
 }
 
-fn selectable_report(text: String) -> TextBlock {
+/// Both the About dialog and the report toolbar show the clipboard result in the current language.
+fn copy_to_clipboard(text: &str) -> P {
+    if let Err(error) = about::copy(text) {
+        log::warn!("Copy to clipboard: {error}");
+        P::ClipboardCopyFailed
+    } else {
+        P::ClipboardCopied
+    }
+}
+
+struct ReportSnapshot {
+    text: String,
+    block: TextBlock,
+}
+
+impl ReportSnapshot {
+    fn new(raw: String) -> Self {
+        let text = Self::text(&raw);
+        let block = selectable_report(&text);
+        Self { text, block }
+    }
+
+    fn text(raw: &str) -> String {
+        raw.trim_end().lines().collect::<Vec<_>>().join("\r\n")
+    }
+}
+
+fn selectable_report(text: impl AsRef<str>) -> TextBlock {
     TextBlock::new()
         .automation_id("tmr-report-text")
-        .text(text.trim_end().lines().collect::<Vec<_>>().join("\r\n"))
+        .text(text)
         .font_family(log_view::FONT)
+        .font_size(REPORT_CELL_SIZE)
         .text_wrapping(TextWrapping::NoWrap)
         .is_text_selection_enabled(true)
 }
@@ -2200,23 +2251,29 @@ fn selectable_report(text: String) -> TextBlock {
 struct ReportMode<'a> {
     text: Option<&'a TextBlock>,
     language: Language,
+    feedback: Option<P>,
+    copy: Callback<()>,
     toggle: Callback<()>,
 }
 
-impl ReportMode<'_> {
-    fn button(&self) -> Button {
-        Button::new()
-            .automation_id("tmr-report-mode")
-            .style(ButtonStyle::Subtle)
-            .on_click(self.toggle.clone())
-            .content(self.language.text(if self.text.is_some() { P::ShowTable } else { P::SelectText }))
-    }
+/// Keep both actions in fixed grid columns. Clipboard feedback uses the title's space so a rapid second click hits the same button.
+fn output_heading(title: TextBlock, feedback: Option<&str>, copy: Button, mode: Button) -> Grid {
+    let title = if let Some(message) = feedback { title.text(message) } else { title };
+    Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).column_spacing(4.).children((
+        title.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center),
+        copy.style(ButtonStyle::Subtle).padding(Thickness::xy(6., 2.)).grid_column(1),
+        mode.style(ButtonStyle::Subtle).padding(Thickness::xy(6., 2.)).grid_column(2),
+    ))
+}
 
+impl ReportMode<'_> {
     fn heading(&self, title: TextBlock) -> Grid {
-        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
-            title.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center),
-            self.button().grid_column(1),
-        ))
+        let copy = Button::new().automation_id("tmr-report-copy").on_click(self.copy.clone()).content(self.language.text(P::Copy));
+        let mode = Button::new()
+            .automation_id("tmr-report-mode")
+            .on_click(self.toggle.clone())
+            .content(self.language.text(if self.text.is_some() { P::AsTable } else { P::AsText }));
+        output_heading(title, self.feedback.map(|phrase| self.language.text(phrase)), copy, mode)
     }
 
     fn body(&self, p: &Palette, formatted: impl FnOnce() -> View) -> ScrollViewer {
@@ -2283,11 +2340,13 @@ fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<KeyedView> {
         .collect()
 }
 
+const REPORT_CELL_SIZE: f64 = 12.;
+
 /// One of the engine's tables (`TableData`), as the console draws it in text: its title, its headings, its rows, each column aligned as its
 /// heading says, then its footer. A headline table (`emphasis`, TODO 119's grid) is larger, its first column strong, its rows striped.
 fn report_table(table: &TableData, p: &Palette) -> View {
     let columns = table.headers.len().max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-    let size = if table.emphasis { 14.0 } else { 12.0 };
+    let size = if table.emphasis { 14.0 } else { REPORT_CELL_SIZE };
     let align = |column: usize| match table.headers.get(column).map(|heading| heading.alignment) {
         Some(ColumnAlignment::Right) => HorizontalAlignment::Right,
         Some(ColumnAlignment::Center) => HorizontalAlignment::Center,

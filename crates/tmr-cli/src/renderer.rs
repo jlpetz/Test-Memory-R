@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use tmr::frontend::{ColumnAlignment, Renderer, Reporter, TableData};
 
 use crate::Result;
-use crate::table::{Alignment, TableBuilder};
+use crate::table::{Alignment, TableBuilder, TableLayout};
 
 #[cfg(test)]
 pub(crate) mod tests; // the Reporter's goldens, and the fixtures the setup goldens share
@@ -66,8 +66,13 @@ enum MessageType {
     Heading,
 }
 
-/// Append the table under its title, shared by the console and the window's selectable reports.
+/// Append the console's table under its title.
 pub fn write_table_body(out: &mut String, table: &TableData) -> std::fmt::Result {
+    write_table_with_layout(out, table, TableLayout::Console)
+}
+
+/// Append the same headings, alignments, values and footer using the output surface's layout.
+pub fn write_table_with_layout(out: &mut String, table: &TableData, layout: TableLayout) -> std::fmt::Result {
     let mut builder = TableBuilder::new();
     for header in &table.headers {
         let alignment = match header.alignment {
@@ -80,7 +85,7 @@ pub fn write_table_body(out: &mut String, table: &TableData) -> std::fmt::Result
     for row in &table.rows {
         builder = builder.add_row(row.clone());
     }
-    builder.write_to(out)?;
+    builder.write_with_layout(out, layout)?;
     if let Some(footer) = &table.footer {
         writeln!(out, "{footer}")?;
     }

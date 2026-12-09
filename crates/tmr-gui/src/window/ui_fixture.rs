@@ -32,6 +32,7 @@ enum Msg {
     Next,
     LogSelection,
     ToggleReportText,
+    CopyOutput,
     Rec(bool),
     Feed(bool),
     Notify(bool),
@@ -53,7 +54,7 @@ struct Fixture {
     chosen: Option<usize>,
     copied: Option<String>,
     scroll: super::log_view::LogScroll,
-    report_text: Option<TextBlock>,
+    report_text: Option<super::ReportSnapshot>,
     lines: Lines,
 }
 
@@ -112,7 +113,7 @@ impl Fixture {
                     notifications::notification_page(master, notifications::fixture_actions(self.step)),
                 )
             }
-            Some(Page::About) => about::content(lang, self.copied.as_ref().map(|_| P::BuildInfoCopied), ctx.callback(Msg::Copy)),
+            Some(Page::About) => about::content(lang, self.copied.as_ref().map(|_| P::ClipboardCopied), ctx.callback(Msg::Copy)),
             Some(Page::Grant) => {
                 let mut words = crate::model::grant_dialog_for_tests();
                 words.chosen = self.chosen;
@@ -135,7 +136,7 @@ impl Fixture {
                     .spacing(6.)
                     .children((
                         TextBlock::new().text("TextBlock (TMR selectable report)"),
-                        super::selectable_report(sample.join("\n")),
+                        super::selectable_report(sample.join("\r\n")),
                         TextBlock::new().text("Multiline read-only TextBox"),
                         TextBox::new()
                             .automation_id("test-textbox-probe")
@@ -150,8 +151,13 @@ impl Fixture {
                     .into()
             }
             Some(Page::Summary) => {
-                let mode =
-                    super::ReportMode { text: self.report_text.as_ref(), language: lang, toggle: ctx.callback(|()| Msg::ToggleReportText) };
+                let mode = super::ReportMode {
+                    text: self.report_text.as_ref().map(|snapshot| &snapshot.block),
+                    language: lang,
+                    copy: ctx.callback(|()| Msg::CopyOutput),
+                    toggle: ctx.callback(|()| Msg::ToggleReportText),
+                    feedback: self.copied.as_ref().map(|_| P::ClipboardCopied),
+                };
                 super::report_panel(&self.report(), &Palette::LIGHT, mode, ctx.callback(|()| Msg::Close))
             }
             Some(Page::Log) | None => Grid::new().into(),
@@ -187,10 +193,30 @@ impl Component for Fixture {
             Msg::Open(page) => {
                 self.page = Some(page);
                 self.step = 0;
+                self.copied = None;
+                self.report_text = None;
+                self.scroll.resume();
             }
             Msg::Close => self.page = None,
-            Msg::LogSelection => self.scroll.toggle_selection(&self.lines),
-            Msg::ToggleReportText => self.report_text = self.report_text.is_none().then(|| super::selectable_report(self.report().text())),
+            Msg::LogSelection => {
+                self.scroll.toggle_selection(&self.lines);
+                self.copied = None;
+            }
+            Msg::ToggleReportText => {
+                self.report_text = self.report_text.is_none().then(|| super::ReportSnapshot::new(self.report().text()));
+                self.copied = None;
+            }
+            Msg::CopyOutput => {
+                self.copied = match self.page {
+                    Some(Page::Log) => Some(self.scroll.copy_text(&self.lines).into_owned()),
+                    Some(Page::Summary) => Some(
+                        self.report_text
+                            .as_ref()
+                            .map_or_else(|| super::ReportSnapshot::text(&self.report().text()), |snapshot| snapshot.text.clone()),
+                    ),
+                    _ => None,
+                };
+            }
             Msg::Next if self.page == Some(Page::Log) => self.append(20),
             Msg::Next => {
                 self.step += 1;
@@ -270,16 +296,28 @@ impl Component for Fixture {
         ));
         let log = self.page == Some(Page::Log);
         let panel: View = if log {
-            let mode = Button::new().content("Select text").automation_id("test-log-mode").on_click(ctx.callback(|()| Msg::LogSelection));
+            let header = super::log_view::heading(
+                TextBlock::new().text("Log"),
+                Language::English,
+                self.scroll.selection_total().is_some(),
+                !self.lines.is_empty(),
+                ctx.callback(|()| Msg::CopyOutput),
+                ctx.callback(|()| Msg::LogSelection),
+                self.copied.as_ref().map(|_| P::ClipboardCopied),
+            );
             Grid::new()
-                .rows([GridLength::Auto, GridLength::STAR])
-                .children((mode, Border::new().grid_row(1).content(self.scroll.view(ctx, &self.lines, &Palette::LIGHT))))
+                .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+                .children((
+                    header,
+                    TextBlock::new().grid_row(1).automation_id("test-log-receipt").text(self.copied.as_deref().unwrap_or("")).max_lines(1),
+                    Border::new().grid_row(2).content(self.scroll.view(ctx, &self.lines, &Palette::LIGHT)),
+                ))
                 .into()
         } else {
             Grid::new().into()
         };
         let receipt = match self.page {
-            Some(Page::About) => self.copied.clone().unwrap_or_default(),
+            Some(Page::About | Page::Summary) => self.copied.clone().unwrap_or_default(),
             Some(Page::Grant) => format!("Chosen {:?}", self.chosen),
             _ => self.step.to_string(),
         };

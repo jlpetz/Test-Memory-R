@@ -12,6 +12,12 @@ pub enum Alignment {
     Center,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TableLayout {
+    Console,
+    Compact,
+}
+
 impl Default for TableBuilder {
     fn default() -> Self {
         Self::new()
@@ -35,68 +41,59 @@ impl TableBuilder {
 
     /// Writes the table as the console shows it: a rule, the headers, a rule, the rows, a rule. Nothing when it has no headers.
     pub fn write_to(&self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
+        self.write_with_layout(out, TableLayout::Console)
+    }
+
+    pub fn write_with_layout(&self, out: &mut impl std::fmt::Write, layout: TableLayout) -> std::fmt::Result {
         if self.headers.is_empty() {
             return Ok(());
         }
 
-        // Calculate column widths
-        let mut widths: Vec<usize> = self.headers.iter().map(|(h, _)| h.len().max(self.min_column_width)).collect();
-
-        // Adjust widths based on row content
+        // Console transcripts retain their historic byte-based padding. The GUI sizes columns to the actual characters in the data.
+        let width = |s: &str| match layout {
+            TableLayout::Console => s.len().max(self.min_column_width),
+            TableLayout::Compact => s.chars().count(),
+        };
+        let mut widths: Vec<_> = self.headers.iter().map(|(header, _)| width(header)).collect();
         for row in &self.rows {
-            for (i, cell) in row.iter().enumerate() {
-                if i < widths.len() {
-                    widths[i] = widths[i].max(cell.len());
-                }
+            for (column, cell) in widths.iter_mut().zip(row) {
+                *column = (*column).max(width(cell));
             }
         }
 
-        // Store original widths for content formatting
-        let content_widths = widths.clone();
-
-        // Add padding for separator calculation
-        for width in &mut widths {
-            *width += 2; // Add padding for separator width calculation
+        let console = layout == TableLayout::Console;
+        let gaps = if console { widths.len() } else { widths.len() - 1 };
+        let rule = self.separator_char.to_string().repeat(widths.iter().sum::<usize>() + 2 * gaps);
+        if console {
+            writeln!(out, "{rule}")?;
         }
-
-        // Print separator
-        let total_width: usize = widths.iter().sum();
-        writeln!(out, "{}", self.separator_char.to_string().repeat(total_width))?;
-
-        // Print headers with proper spacing
-        for (i, (header, alignment)) in self.headers.iter().enumerate() {
-            let content_width = content_widths[i];
-            let formatted = match alignment {
-                Alignment::Left => format!("{:<width$}", header, width = content_width),
-                Alignment::Right => format!("{:>width$}", header, width = content_width),
-                Alignment::Center => format!("{:^width$}", header, width = content_width),
-            };
-            write!(out, "{}  ", formatted)?; // Add 2 spaces between columns
-        }
-        writeln!(out)?;
-
-        // Print separator
-        writeln!(out, "{}", self.separator_char.to_string().repeat(total_width))?;
-
-        // Print rows with proper spacing
-        for row in &self.rows {
-            for (i, cell) in row.iter().enumerate() {
-                if i < self.headers.len() {
-                    let (_, alignment) = &self.headers[i];
-                    let content_width = content_widths[i];
-                    let formatted = match alignment {
-                        Alignment::Left => format!("{:<width$}", cell, width = content_width),
-                        Alignment::Right => format!("{:>width$}", cell, width = content_width),
-                        Alignment::Center => format!("{:^width$}", cell, width = content_width),
-                    };
-                    write!(out, "{}  ", formatted)?; // Add 2 spaces between columns
-                }
+        let mut line = String::new();
+        let write_cell = |line: &mut String, text: &str, column: usize| {
+            use std::fmt::Write as _;
+            let width = widths[column];
+            match self.headers[column].1 {
+                Alignment::Left => write!(line, "{text:<width$}  "),
+                Alignment::Right => write!(line, "{text:>width$}  "),
+                Alignment::Center => write!(line, "{text:^width$}  "),
             }
-            writeln!(out)?;
+        };
+        for (i, (header, _)) in self.headers.iter().enumerate() {
+            write_cell(&mut line, header, i)?;
+        }
+        writeln!(out, "{}", if console { &line } else { line.trim_end() })?;
+        writeln!(out, "{rule}")?;
+        for row in &self.rows {
+            line.clear();
+            for (i, cell) in row.iter().take(widths.len()).enumerate() {
+                write_cell(&mut line, cell, i)?;
+            }
+            writeln!(out, "{}", if console { &line } else { line.trim_end() })?;
         }
 
-        // Print final separator
-        writeln!(out, "{}", self.separator_char.to_string().repeat(total_width))
+        if console {
+            writeln!(out, "{rule}")?;
+        }
+        Ok(())
     }
 
     // Alternative: return as string for logging - use format!("{}", table) via Display trait
