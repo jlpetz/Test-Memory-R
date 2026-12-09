@@ -20,6 +20,13 @@ use std::path::{Path, PathBuf};
 
 use crate::atomic_file::{self, Written};
 
+mod reset;
+pub use reset::PreferencesReset;
+pub(crate) use reset::replace_notification_profile;
+
+/// Identifies a preferences reset so an already-open window can detect that its saved state is stale.
+pub const RESET_ID: &str = "_reset_id";
+
 /// The folder in TMR's home that holds the settings files
 pub const FOLDER: &str = "settings";
 

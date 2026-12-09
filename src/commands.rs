@@ -154,6 +154,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "config=test.json", "Load modern JSON config (v2.0)")?;
     cmd(out, "config=legacy.cfg", "Load legacy TestMem5 config (v1.0)")?;
     cmd(out, "--create-demo-configs", "Create demo configuration files")?;
+    cmd(out, "--reset-settings [--yes]", "Restore preferences and keep a recoverable copy. Use --yes to skip confirmation.")?;
     cmd(out, "--notifications", "Show this account's notification switch and the actions for each event")?;
     cmd(out, "--notifications on|off", "Enable or mute notifications and keep the selected sounds and commands")?;
     cmd(out, "--notifications reset", "Restore both built-in sounds, clear commands and turn notifications off")?;
@@ -1255,7 +1256,7 @@ mod tests {
         let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || ",;:()".contains(c)).collect();
         let flags: Vec<&str> = crate::session::KNOWN_FLAGS
             .into_iter()
-            .chain(["--gui", "--cli", "--start", "--demo", "--no-update-check", "--notifications"])
+            .chain(["--gui", "--cli", "--start", "--demo", "--no-update-check", "--notifications", "--reset-settings"])
             .collect();
         for flag in flags.iter().filter(|flag| !["--help", "-h", "-?", "-v"].contains(flag)) {
             assert!(words.contains(flag), "--help names no {flag}");

@@ -707,6 +707,13 @@ release and earlier kept `tmr-cfg.json` and `window.json` beside `tmr.exe`. The 
 normally copies each into `settings\`, when that has neither the file nor its `.bak`, and leaves
 the old one in place. A run as administrator copies none: it has settings of its own.
 
+To recover from a bad preference, choose **Settings → General → Restore defaults…** or run
+`tmr --reset-settings`. The confirmation identifies the affected settings files. It resets the window and run preferences,
+recorder, integrations, and the account’s notification sounds and commands. For an administrator launch it also clears
+that account’s saved permission to start a test without asking. TMR keeps recoverable copies of the previous settings.
+The CLI works with damaged preferences and accepts `--reset-settings --yes` for unattended recovery. Saved test profiles,
+measured calibrations, logs, results and recordings stay in place.
+
 The run's last lines say where its results file went. `tmr --compare-results <one> <other>`
 compares two results files, by their names in `results\` or by their paths. It matches the two
 runs' tests by name (a TM5 config's by test number too): it lists the tests only one of them ran

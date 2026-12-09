@@ -380,6 +380,9 @@ impl Settings {
             Ok(present) => present.unwrap_or_default(),
             Err(why) => read(&tmr::settings_file::backup_of(path))?.ok_or(why)?,
         };
+        if file.get(tmr::settings_file::RESET_ID) != self.file.get(tmr::settings_file::RESET_ID) {
+            return Err("This window's settings were reset in another process. Reopen TMR to use the restored defaults.".into());
+        }
         let mut window = self.clone();
         if let Some(on) = file.get("live_history").and_then(Value::as_bool) {
             window.live_history = on;
@@ -398,6 +401,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_open_before_reset_cannot_restore_old_preferences_on_close() {
+        let path = tmr::test_support::test_home().join("gui-reset").join("window.json");
+        tmr::settings_file::save(&path, b"{}").unwrap();
+        let old = Settings { start_on_open: true, live_keep: tmr::live_history::Retention::Paired, ..Default::default() };
+        old.save_to(&path).unwrap();
+        let defaults = serde_json::json!({(tmr::settings_file::RESET_ID): "new generation"}).to_string();
+        tmr::settings_file::save(&path, defaults.as_bytes()).unwrap();
+        assert!(old.save_to(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), defaults.as_bytes());
+        let (restored, _, _) = Settings::load_from(&path);
+        assert!(!restored.start_on_open);
+        restored.save_to(&path).unwrap();
+        assert_eq!(read(&path).unwrap().unwrap()[tmr::settings_file::RESET_ID], "new generation");
+    }
 
     /// The example file: every setting at its default, and the colours' every key at its default, with what each is
     fn example_text() -> String {

@@ -123,6 +123,21 @@ if ($ProductionRoot) {
     $null = Named 'Start' $type::Button
     Choose-MainMenu 'Settings'
     Assert-Toggle 'Record live history' $true $true
+    Toggle 'Record live history'
+    Assert-Toggle 'Record live history' $false $true
+    $restore = "Restore defaults$([char]0x2026)"
+    Click (Named $restore $type::Button)
+    $null = Text-Matching 'Restore the default appearance, language'
+    Click (Named 'Cancel' $type::Button)
+    $null = Wait-For 'reset confirmation to close' { -not (Find $element::AutomationIdProperty 'CloseButton') }
+    Choose-MainMenu 'Settings'
+    Assert-Toggle 'Record live history' $false $true
+    Click (Named $restore $type::Button)
+    Click (Named 'Restore defaults' $type::Button)
+    $null = Text-Matching 'Default settings restored'
+    Close-MainDialog
+    Choose-MainMenu 'Settings'
+    Assert-Toggle 'Record live history' $true $true
     Close-MainDialog
     Choose-MainMenu 'About TMR'
     $null = Named 'Copy version/build info' $type::Button

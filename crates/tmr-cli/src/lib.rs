@@ -16,6 +16,7 @@ mod prompts; // the CLI's questions, over any reader and writer (TODO 29)
 mod render; // the CLI's frontend: a session's events as the console shows them (TODO 29)
 pub use render::transcript; // the console's text of an event, for the window's Log tab too (TODO 109)
 mod renderer; // the engine's reports as the console shows them
+mod settings_reset;
 mod table; // the console's tables
 
 use std::io::{Write, stdin};
@@ -37,15 +38,25 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn main(mut args: Vec<String>) -> i32 {
     tmr::frontend::WindowsVersion::detect();
     tmr::runtime_versions::capture_vc();
-    let language = match LanguagePreference::take(&mut args) {
-        Ok(requested) => match requested.unwrap_or_else(LanguagePreference::saved) {
-            LanguagePreference::Fixed(language) => language,
-            LanguagePreference::System => system_language().unwrap_or_default(),
-        },
+    let requested = match LanguagePreference::take(&mut args) {
+        Ok(language) => language,
         Err(e) => {
             crate::console::eprint(&format!("{e}\n"));
             return RunStatus::NotRun.exit_code();
         }
+    };
+    if args.iter().skip(1).any(|flag| flag == "--reset-settings") {
+        return match settings_reset::run(&args[1..], &mut stdin().lock(), &mut console::stdout()) {
+            Ok(status) => status.exit_code(),
+            Err(error) => {
+                console::eprint(&format!("{error}\n"));
+                RunStatus::NotRun.exit_code()
+            }
+        };
+    }
+    let language = match requested.unwrap_or_else(LanguagePreference::saved) {
+        LanguagePreference::Fixed(language) => language,
+        LanguagePreference::System => system_language().unwrap_or_default(),
     };
     let args = bare_is_help(args);
     if args.get(1).is_some_and(|flag| flag == "--notifications") {

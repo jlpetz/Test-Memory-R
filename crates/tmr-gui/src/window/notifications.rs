@@ -1,7 +1,7 @@
 //! Per-account notification settings. The window's gate controls current and queued work while the master preference waits for the final feed.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use tmr::frontend::RunStatus;
 use tmr::notification_settings::{AUDIO_PICKER_PATTERN, NotificationSettings, SoundChoice};
@@ -99,7 +99,12 @@ pub(crate) enum Edit {
 
 // The window and its owner share the last requested master value. Only the window edits or flushes it until the window is destroyed.
 #[derive(Clone, Default)]
-pub(crate) struct PendingMaster(Arc<Mutex<Option<bool>>>);
+pub(crate) struct PendingMaster(Arc<Mutex<Option<MasterChange>>>);
+
+struct MasterChange {
+    enabled: bool,
+    generation: Option<String>,
+}
 
 impl PartialEq for PendingMaster {
     fn eq(&self, other: &Self) -> bool {
@@ -108,26 +113,27 @@ impl PartialEq for PendingMaster {
 }
 
 impl PendingMaster {
-    fn set(&self, enabled: bool) {
-        *self.value() = Some(enabled);
+    fn set(&self, enabled: bool, generation: Option<String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(MasterChange { enabled, generation });
     }
 
-    fn value(&self) -> MutexGuard<'_, Option<bool>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn value(&self) -> Option<bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|change| change.enabled)
     }
 
     fn clear(&self) {
-        *self.value() = None;
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub(crate) fn flush(&self) -> Result<Option<NotificationSettings>, String> {
-        self.flush_with(|on| NotificationSettings::update(|profile| profile.enabled = on))
+        self.flush_with(NotificationSettings::set_enabled_if_current)
     }
 
-    fn flush_with<T>(&self, write: impl FnOnce(bool) -> Result<T, String>) -> Result<Option<T>, String> {
-        let Some(on) = *self.value() else { return Ok(None) };
-        let result = write(on)?;
-        self.clear();
+    fn flush_with<T>(&self, write: impl FnOnce(Option<&str>, bool) -> Result<T, String>) -> Result<Option<T>, String> {
+        let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(change) = pending.as_ref() else { return Ok(None) };
+        let result = write(change.generation.as_deref(), change.enabled)?;
+        *pending = None;
         Ok(Some(result))
     }
 }
@@ -155,7 +161,7 @@ impl Page {
             return;
         }
         self.gate.set_enabled(enabled);
-        self.pending.set(enabled);
+        self.pending.set(enabled, self.profile.as_ref().and_then(NotificationSettings::generation).map(str::to_owned));
         if !self.running {
             self.flush_master();
         }
@@ -175,6 +181,7 @@ impl Page {
     fn flush_master(&mut self) {
         match self.pending.flush() {
             Ok(Some(profile)) => {
+                self.gate.set_enabled(profile.enabled);
                 self.profile = Some(profile);
                 self.error = None;
             }
@@ -201,6 +208,11 @@ impl Page {
             self.flush_master();
             self.gate.set_enabled(self.pending.value().unwrap_or_else(|| self.profile.as_ref().is_some_and(|p| p.enabled)));
         }
+    }
+
+    pub(super) fn preferences_restored(&mut self) {
+        self.pending.clear();
+        self.reload();
     }
 
     fn save(&mut self, change: impl FnOnce(&mut NotificationSettings)) {
@@ -536,18 +548,28 @@ mod tests {
 
     #[test]
     fn flips_affect_the_run_immediately_and_the_last_one_survives_close_and_save_failure() {
-        let mut page = Page { profile: Some(NotificationSettings::default()), running: true, ..Default::default() };
+        tmr::test_support::test_home();
+        NotificationSettings::default().save().unwrap();
+        let profile = NotificationSettings::load().unwrap();
+        let generation = profile.generation().expect("reset profile has an ID").to_owned();
+        let mut page = Page { profile: Some(profile), running: true, ..Default::default() };
         let runtime = page.gate.clone();
         let close = page.pending.clone();
         for enabled in [true, false, true] {
             page.set_master(enabled);
             assert_eq!(runtime.enabled(), enabled);
-            assert_eq!(*close.value(), Some(enabled));
+            assert_eq!(close.value(), Some(enabled));
             assert!(!page.profile.as_ref().unwrap().enabled);
         }
         drop(page);
-        assert!(close.flush_with::<()>(|_| Err("disk full".into())).is_err());
-        assert_eq!(close.flush_with(Ok), Ok(Some(true)));
-        assert_eq!(close.flush_with::<()>(|_| panic!("already saved")), Ok(None));
+        assert!(close.flush_with::<()>(|_, _| Err("disk full".into())).is_err());
+        assert_eq!(
+            close.flush_with(|at_toggle, enabled| {
+                assert_eq!(at_toggle, Some(generation.as_str()));
+                Ok(enabled)
+            }),
+            Ok(Some(true))
+        );
+        assert_eq!(close.flush_with::<()>(|_, _| panic!("already saved")), Ok(None));
     }
 }

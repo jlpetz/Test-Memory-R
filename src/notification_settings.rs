@@ -17,6 +17,8 @@ use crate::frontend::RunStatus;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredProfile")]
 pub struct NotificationSettings {
+    #[serde(skip)]
+    reset_id: Option<String>,
     pub enabled: bool,
     pub first_error: EventSettings,
     pub end: EventSettings,
@@ -29,7 +31,7 @@ pub struct NotificationSettings {
 impl Default for NotificationSettings {
     fn default() -> Self {
         let cue = EventSettings { sound: SoundChoice::BuiltIn, command: None };
-        Self { enabled: false, first_error: cue.clone(), end: cue, pass_sound: None, fail_sound: None }
+        Self { reset_id: None, enabled: false, first_error: cue.clone(), end: cue, pass_sound: None, fail_sound: None }
     }
 }
 
@@ -53,7 +55,7 @@ fn read_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
 impl From<StoredProfile> for NotificationSettings {
     fn from(stored: StoredProfile) -> Self {
         let StoredProfile { enabled, first_error, end, pass_sound, fail_sound } = stored;
-        let mut profile = Self { enabled: false, first_error, end, pass_sound, fail_sound };
+        let mut profile = Self { reset_id: None, enabled: false, first_error, end, pass_sound, fail_sound };
         profile.enabled = enabled.unwrap_or_else(|| profile.has_actions());
         profile
     }
@@ -76,6 +78,15 @@ pub enum SoundChoice {
 }
 
 impl NotificationSettings {
+    pub fn generation(&self) -> Option<&str> {
+        self.reset_id.as_deref()
+    }
+
+    // Older releases reject extra JSON fields. Keep the generation beside the shared per-account profile.
+    pub(crate) fn generation_path(path: &Path) -> PathBuf {
+        path.with_added_extension("reset")
+    }
+
     /// The final engine verdict selects the sound, including a failure after the user requested Stop.
     pub fn end_sound(&self, status: RunStatus) -> &SoundChoice {
         match status {
@@ -108,12 +119,20 @@ impl NotificationSettings {
     }
 
     fn read(path: &Path) -> Result<Self, String> {
+        // Read the generation first. A concurrent reset may supersede this read, in which case its pending save is safely ignored.
+        let marker = Self::generation_path(path);
+        let reset_id = match crate::home::read_settings(&marker) {
+            Ok(bytes) => Some(String::from_utf8(bytes).map_err(|e| format!("Invalid reset marker in {}: {e}", marker.display()))?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("Couldn't read {}: {e}", marker.display())),
+        };
         let bytes = match crate::home::read_settings(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self { reset_id, ..Default::default() }),
             result => result.map_err(|e| format!("Couldn't read {}: {e}", path.display()))?,
         };
         let parse = || -> Result<Self, String> {
-            let settings: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let mut settings: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            settings.reset_id = reset_id;
             for choice in settings.sounds().into_iter().flatten() {
                 if let SoundChoice::File(sound) = choice {
                     sound_path(sound)?;
@@ -131,13 +150,7 @@ impl NotificationSettings {
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path()?;
         let _held = crate::settings_file::lock_sidecar(&path)?;
-        if crate::home::protected_setting(&path) {
-            match crate::home::read_settings(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Cannot replace {}: {e}", path.display())),
-                _ => {}
-            }
-        }
-        self.write(&path, &Self::default())
+        crate::settings_file::replace_notification_profile(&path, self.encoded_change(&Self::default())?)
     }
 
     /// Edit the latest profile under its file lock. Concurrent CLI/window edits to different properties both survive.
@@ -146,16 +159,32 @@ impl NotificationSettings {
     }
 
     fn update_at(path: &Path, change: impl FnOnce(&mut Self)) -> Result<Self, String> {
+        Self::update_if(path, |_| true, change)
+    }
+
+    /// A switch edited during a test may wait until the run ends. A reset in the meantime supersedes that edit.
+    pub fn set_enabled_if_current(generation: Option<&str>, enabled: bool) -> Result<Self, String> {
+        Self::update_if(&Self::path()?, |p| p.generation() == generation, |p| p.enabled = enabled)
+    }
+
+    fn update_if(path: &Path, matches: impl FnOnce(&Self) -> bool, change: impl FnOnce(&mut Self)) -> Result<Self, String> {
         let _held = crate::settings_file::lock_sidecar(path)?;
         let before = Self::read(path)?;
+        if !matches(&before) {
+            return Ok(before);
+        }
         let mut after = before.clone();
         change(&mut after);
         after.write(path, &before)?;
         Ok(after)
     }
 
-    /// Verify newly selected targets at save. A missing older target must not prevent disabling or changing the other action.
     fn write(&self, path: &Path, before: &Self) -> Result<(), String> {
+        crate::atomic_file::write_atomically(path, &self.encoded_change(before)?)
+    }
+
+    /// Verify newly selected targets at save. A missing older target must not prevent disabling or changing the other action.
+    fn encoded_change(&self, before: &Self) -> Result<Vec<u8>, String> {
         for (old, new) in before.sounds().into_iter().zip(self.sounds()) {
             if old != new
                 && let Some(SoundChoice::File(sound)) = new
@@ -170,8 +199,7 @@ impl NotificationSettings {
                 check_command(command)?;
             }
         }
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| format!("Couldn't encode notification settings: {e}"))?;
-        crate::atomic_file::write_atomically(path, &bytes)
+        serde_json::to_vec_pretty(self).map_err(|e| format!("Couldn't encode notification settings: {e}"))
     }
 }
 

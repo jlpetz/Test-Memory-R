@@ -156,7 +156,7 @@ pub(crate) fn existing_window_settings() -> Option<serde_json::Map<String, serde
     existing(&home)
 }
 
-fn consent_path() -> Option<PathBuf> {
+pub(crate) fn consent_path() -> Option<PathBuf> {
     let home = selected().ok()?;
     Some(home.path.join("settings").join(format!("allow-window-{}.consent", home.admin_sid.as_ref()?)))
 }
@@ -166,9 +166,10 @@ pub fn window_consent() -> bool {
     consent_path().is_some_and(|p| admin::consent(&p))
 }
 
-/// Only an explicit change in the elevated Settings dialog writes this switch. Other window saves cannot restore a revoked decision.
+/// An explicit change in Settings or a full preferences reset can revoke this switch.
 pub fn set_window_consent(on: bool) -> Result<(), String> {
     let path = consent_path().ok_or("Administrator window settings require an elevated launch")?;
+    let _held = crate::settings_file::lock_sidecar(&path)?;
     admin::set_consent(&path, on)
 }
 

@@ -238,7 +238,11 @@ fn needs_administrator(
 
 /// Consent to test under the administrator token. Only an explicit affirmative answer counts.
 pub fn admin_run(input: &mut dyn BufRead, out: &mut dyn Write, home: &std::path::Path, flush: &dyn Fn()) -> bool {
-    if write!(out, "Run memory tests as Administrator using {}? [y/N] ", home.display()).and_then(|()| out.flush()).is_err() {
+    explicit_yes(input, out, &format!("Run memory tests as Administrator using {}?", home.display()), flush)
+}
+
+pub fn explicit_yes(input: &mut dyn BufRead, out: &mut dyn Write, question: &str, flush: &dyn Fn()) -> bool {
+    if write!(out, "{question} [y/N] ").and_then(|()| out.flush()).is_err() {
         return false;
     }
     matches!(answer(input, flush).as_str(), "Y" | "YES")

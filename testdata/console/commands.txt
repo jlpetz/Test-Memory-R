@@ -16,6 +16,7 @@ USAGE:
   tmr config=test.json                # Load modern JSON config (v2.0)
   tmr config=legacy.cfg               # Load legacy TestMem5 config (v1.0)
   tmr --create-demo-configs           # Create demo configuration files
+  tmr --reset-settings [--yes]        # Restore preferences and keep a recoverable copy. Use --yes to skip confirmation.
   tmr --notifications                 # Show this account's notification switch and the actions for each event
   tmr --notifications on|off          # Enable or mute notifications and keep the selected sounds and commands
   tmr --notifications reset           # Restore both built-in sounds, clear commands and turn notifications off

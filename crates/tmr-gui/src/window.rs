@@ -12,6 +12,7 @@ mod log_view;
 mod notifications;
 pub(crate) use notifications::PendingMaster;
 mod replay;
+mod reset;
 mod resources;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -149,6 +150,7 @@ pub(crate) enum Message {
     /// The Settings dialog (TODO 105): closed; its switches and the theme, each saved to window.json as it changes
     SettingsClosed,
     SettingsPage(Option<String>),
+    ResetSettings(reset::Action),
     Integration(integrations::Edit),
     IntegrationPreview(tmr::frontend::Companion, u64, Box<tmr::frontend::HardwareView>),
     Notification(notifications::Edit),
@@ -215,6 +217,8 @@ pub(crate) struct Window {
     /// The Settings dialog is open
     settings_open: bool,
     settings_page: P,
+    reset: reset::State,
+    placement_at_reset: Option<Placement>,
     integration_preview: integrations::Preview,
     log_scroll: log_view::LogScroll,
     notifications: notifications::Page,
@@ -554,7 +558,10 @@ impl Window {
 
     /// Where the window is now, as `placement.rs` followed it, into the settings, for a save; not followed, they keep what they had
     fn keep_placement(&mut self) {
-        if let Some(placement) = placement::last() {
+        if let Some(placement) = placement::last()
+            && self.placement_at_reset != Some(placement)
+        {
+            self.placement_at_reset = None;
             (self.settings.position, self.settings.maximized) = (Some(placement.position), placement.maximized);
         }
     }
@@ -711,6 +718,8 @@ impl Component for Window {
             about_copy_feedback: None,
             settings_open: false,
             settings_page: P::GeneralSettings,
+            reset: Default::default(),
+            placement_at_reset: None,
             integration_preview: integrations::Preview::new(&settings.integrations),
             log_scroll: log_view::LogScroll::default(),
             notifications: notifications::Page::load(pending_master.clone()),
@@ -1021,6 +1030,10 @@ impl Component for Window {
                 self.about_copy_feedback = None;
             }
             Message::SettingsClosed => {
+                if matches!(self.reset, reset::State::Saving) {
+                    return;
+                }
+                self.reset = reset::State::Idle;
                 self.settings_open = false;
                 if self.settings_pending {
                     self.save_settings();
@@ -1035,6 +1048,7 @@ impl Component for Window {
                 }
             }
             Message::SettingsPage(_) => {}
+            Message::ResetSettings(action) => self.edit_reset(action, context),
             Message::Integration(edit) => self.edit_integration(edit, context),
             Message::IntegrationPreview(source, generation, view) => self.integration_preview.complete(source, generation, *view),
             Message::Notification(edit) => self.edit_notification(edit, context),
@@ -1868,6 +1882,9 @@ impl Window {
         if !open {
             return dialog.content(TextBlock::new());
         }
+        if !matches!(self.reset, reset::State::Idle) {
+            return self.reset_dialog(dialog, context);
+        }
         let content = if self.settings_page == P::Integrations {
             self.integration_settings(context)
         } else if self.settings_page == P::RunNotifications {
@@ -1896,8 +1913,7 @@ impl Window {
         );
         preference_panel(
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
-            self.settings.auto_update,
-            matches!(self.version, update::Status::Checking),
+            (self.settings.auto_update, matches!(self.version, update::Status::Checking)),
             StackPanel::new()
                 .spacing(8.)
                 .children((
@@ -1910,6 +1926,11 @@ impl Window {
                         context.callback(Message::KeepEachRun),
                     ),
                 ))
+                .into(),
+            Button::new()
+                .is_enabled(self.can_edit() && !self.start_after_recovery_check)
+                .on_click(context.callback(|()| Message::ResetSettings(reset::Action::Ask)))
+                .content(format!("{}…", self.tr(P::RestoreDefaults)))
                 .into(),
             context.callback(Message::Language),
             context.callback(Message::AutoUpdate),
@@ -2295,7 +2316,7 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
 
 /// General preferences and links to release information.
 fn preference_panel(
-    languages: (Language, LanguagePreference, Language), auto_update: bool, checking: bool, general: View,
+    languages: (Language, LanguagePreference, Language), (auto_update, checking): (bool, bool), general: View, restore: View,
     on_language: impl IntoPayloadCallback<Option<usize>>, on_auto: impl IntoPayloadCallback<bool>, on_check: impl IntoUnitCallback,
 ) -> View {
     let (language, saved, system) = languages;
@@ -2320,6 +2341,7 @@ fn preference_panel(
             general,
             auto,
             actions,
+            restore,
         )))
         .into()
 }

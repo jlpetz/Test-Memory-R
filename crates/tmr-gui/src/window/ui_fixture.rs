@@ -77,9 +77,9 @@ impl Fixture {
                 let history = super::history_controls(lang, &self.settings, true, |_: bool| {}, |_: bool| {});
                 super::preference_panel(
                     (lang, self.settings.language, Language::English),
-                    self.settings.auto_update,
-                    false,
+                    (self.settings.auto_update, false),
                     StackPanel::new().children((general, history)).into(),
+                    Button::new().content(lang.text(P::RestoreDefaults)).into(),
                     |_: Option<usize>| {},
                     |_: bool| {},
                     || {},

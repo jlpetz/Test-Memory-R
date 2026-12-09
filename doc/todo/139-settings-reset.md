@@ -1,18 +1,17 @@
 # TODO 139: Restore default settings from the GUI and CLI
 
-Proposed for 0.1.4 on 2026-12-04. A user should be able to recover from a bad setting or an unreadable preferences file even when
-the window cannot start normally.
+**Settings → General → Restore defaults…** and `tmr --reset-settings` use the same reset for the active home and account.
+The confirmation lists the affected files. The CLI handles this command before loading saved preferences and accepts `--yes`
+for scripts. Enter, EOF and Cancel leave the preferences in place.
 
-Put **Restore defaults…** at the bottom of **Settings → General**. The confirmation should name the preferences being reset and
-offer **Restore defaults** and **Cancel**. A single recovery action fits on the existing General page. In the CLI, propose
-`tmr --reset-settings` with the same scope and a confirmation. `--yes` can serve scripts, as it already does for calibration saves.
-Handle the command before loading start-on-open preferences or starting a memory test.
+The reset covers window and run preferences, recorder and integration choices, notification sounds and commands, and the
+elevated account’s remembered permission to run tests. Profiles, measurements in `tmr-cfg.json`, logs, results and
+recordings are kept. An ordinary account’s notification profile applies across its ordinary homes.
 
-Reset the active home's application preferences, including recorder, integration and notification settings. Keep a recoverable
-copy before replacing them, including an unreadable original. Use the existing file lock, atomic save and last-good-copy handling
-so a later launch cannot resurrect an old preference. A normal and an elevated launch can have different homes, and elevated GUI
-preferences can be account-specific. Identify the affected settings in the confirmation. Keep saved test profiles, logs, results,
-recordings and measured calibrations. If users need to clear calibrations too, expose that as a separately named choice.
+Under the settings locks, TMR copies the original bytes, including malformed JSON and a distinct last-good copy, to files named
+`<filename>.before-reset-<id>` alongside the preferences. It then writes defaults to both the active window file and its
+`.bak`. The next launch sees those defaults even when an older `window.json` still exists beside the executable.
 
-Check both entry points with valid preferences, a corrupt file and backup, and a migrated home. Confirm that cancel leaves the
-files intact, the CLI exits without launching a run, and the next ordinary launch uses defaults.
+An open window checks `_reset_id` in its window settings before saving. A Notify toggle queued during a run checks
+the account’s separate `<notification-profile>.reset` file before saving. This keeps a reset from being undone when
+another window closes and preserves the notification JSON format used by TMR 0.1.3.

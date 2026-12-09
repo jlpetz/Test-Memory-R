@@ -41,7 +41,7 @@ impl Preview {
         }
     }
 
-    fn reset(&mut self, settings: &Integrations) {
+    pub(super) fn reset(&mut self, settings: &Integrations) {
         self.generation += 1;
         self.view = HardwareView::waiting(settings);
         for check in &mut self.checks {

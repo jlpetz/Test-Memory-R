@@ -24,7 +24,7 @@ pub enum Mode {
 }
 
 /// Takes `--gui` and `--cli` out of `args`, and says which was asked for: the last of them given decides, and `None` without either. The
-/// session never sees them.
+/// session never sees them. Settings recovery uses the CLI before the window reads its start-on-open preference.
 pub fn take_mode(args: &mut Vec<String>) -> Option<Mode> {
     let mut asked = None;
     args.retain(|arg| match arg.as_str() {
@@ -38,7 +38,7 @@ pub fn take_mode(args: &mut Vec<String>) -> Option<Mode> {
         }
         _ => true,
     });
-    asked
+    if args.iter().skip(1).any(|arg| arg == "--reset-settings") { Some(Mode::Cli) } else { asked }
 }
 
 /// The first Windows build the window runs on: Windows 11 and Server 2025 (TODO 7). Below it the Windows App Runtime's bootstrap has no
@@ -234,6 +234,7 @@ mod tests {
         assert_eq!(take(&["tmr", "--gui", "memory=50%"]), (Some(Mode::Gui), args(&["tmr", "memory=50%"])));
         assert_eq!(take(&["tmr", "--gui", "cycles=1", "--cli"]), (Some(Mode::Cli), args(&["tmr", "cycles=1"])));
         assert_eq!(take(&["tmr", "--cli", "--gui"]), (Some(Mode::Gui), args(&["tmr"])));
+        assert_eq!(take(&["tmr", "--gui", "--reset-settings", "--yes"]), (Some(Mode::Cli), args(&["tmr", "--reset-settings", "--yes"])));
     }
 
     /// Only a file or a pipe is redirected output: a console or NUL (a character device) isn't, and nor is a type that can't be told
