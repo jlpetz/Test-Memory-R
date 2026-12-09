@@ -21,6 +21,7 @@ enum Page {
     Grant,
     Bits,
     Sanitize,
+    Selection,
     Summary,
     Log,
 }
@@ -29,6 +30,8 @@ enum Msg {
     Open(Page),
     Close,
     Next,
+    LogSelection,
+    ToggleReportText,
     Rec(bool),
     Feed(bool),
     Notify(bool),
@@ -50,6 +53,7 @@ struct Fixture {
     chosen: Option<usize>,
     copied: Option<String>,
     scroll: super::log_view::LogScroll,
+    report_text: Option<TextBlock>,
     lines: Lines,
 }
 
@@ -57,6 +61,14 @@ impl Fixture {
     fn append(&mut self, count: usize) {
         for _ in 0..count {
             self.lines.push(format!("Fixture row {:04}", self.lines.total()));
+        }
+    }
+
+    fn report(&self) -> crate::report::Report {
+        if self.step == 0 {
+            crate::report::Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new())
+        } else {
+            crate::report::Report::of_step(&tmr::test_support::loaded_step_report())
         }
     }
 
@@ -117,9 +129,30 @@ impl Fixture {
             Some(Page::Sanitize) => super::selectable_dialog_text(
                 ["Sanitized pair\r\nresults.json\r\ntest.log", "Sanitized single\r\ntest.log", "Nothing was written"][self.step.min(2)],
             ),
+            Some(Page::Selection) => {
+                let sample = ["idle  102.8 ns", "full  451.7 ns"];
+                StackPanel::new()
+                    .spacing(6.)
+                    .children((
+                        TextBlock::new().text("TextBlock (TMR selectable report)"),
+                        super::selectable_report(sample.join("\n")),
+                        TextBlock::new().text("Multiline read-only TextBox"),
+                        TextBox::new()
+                            .automation_id("test-textbox-probe")
+                            .is_read_only(true)
+                            .accepts_return(true)
+                            .text(sample.join("\r\n")),
+                        TextBlock::new().text("RichTextBlock"),
+                        RichTextBlock::new().automation_id("test-richblock-probe").is_text_selection_enabled(true).paragraphs(
+                            RichText::new(sample.map(|s| RichTextParagraph::new([RichTextInline::Run(RichTextRun::plain(s))]))),
+                        ),
+                    ))
+                    .into()
+            }
             Some(Page::Summary) => {
-                let report = crate::report::Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new());
-                StackPanel::new().spacing(6.).keyed_children(super::block_views(&report.blocks, 0, &Palette::LIGHT)).into()
+                let mode =
+                    super::ReportMode { text: self.report_text.as_ref(), language: lang, toggle: ctx.callback(|()| Msg::ToggleReportText) };
+                super::report_panel(&self.report(), &Palette::LIGHT, mode, ctx.callback(|()| Msg::Close))
             }
             Some(Page::Log) | None => Grid::new().into(),
         }
@@ -142,6 +175,7 @@ impl Component for Fixture {
             chosen: Some(0),
             copied: None,
             scroll: Default::default(),
+            report_text: None,
             lines: Lines::new(super::LOG_SHOWN),
         };
         fixture.append(super::LOG_SHOWN - 40);
@@ -155,6 +189,8 @@ impl Component for Fixture {
                 self.step = 0;
             }
             Msg::Close => self.page = None,
+            Msg::LogSelection => self.scroll.toggle_selection(&self.lines),
+            Msg::ToggleReportText => self.report_text = self.report_text.is_none().then(|| super::selectable_report(self.report().text())),
             Msg::Next if self.page == Some(Page::Log) => self.append(20),
             Msg::Next => {
                 self.step += 1;
@@ -203,6 +239,7 @@ impl Component for Fixture {
             ("Sanitize", Page::Sanitize),
             ("Summary", Page::Summary),
             ("Log", Page::Log),
+            ("Selection", Page::Selection),
         ];
         let nav = StackPanel::new().orientation(Orientation::Horizontal).keyed_children(pages.map(|(name, page)| {
             keyed(name, Button::new().content(name).automation_id(format!("test-{name}")).on_click(ctx.callback(move |()| Msg::Open(page))))
@@ -232,7 +269,15 @@ impl Component for Fixture {
             TextBlock::new().automation_id("test-total").text(self.lines.total().to_string()),
         ));
         let log = self.page == Some(Page::Log);
-        let panel = if log { self.scroll.view(ctx, &self.lines, &Palette::LIGHT) } else { Grid::new().into() };
+        let panel: View = if log {
+            let mode = Button::new().content("Select text").automation_id("test-log-mode").on_click(ctx.callback(|()| Msg::LogSelection));
+            Grid::new()
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((mode, Border::new().grid_row(1).content(self.scroll.view(ctx, &self.lines, &Palette::LIGHT))))
+                .into()
+        } else {
+            Grid::new().into()
+        };
         let receipt = match self.page {
             Some(Page::About) => self.copied.clone().unwrap_or_default(),
             Some(Page::Grant) => format!("Chosen {:?}", self.chosen),

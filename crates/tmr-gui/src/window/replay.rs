@@ -74,6 +74,8 @@ impl Window {
     }
 
     fn replay_demo(&mut self, notifications: bool, context: &ComponentContext<Self>) {
+        self.log_scroll.resume();
+        self.report_text = None;
         self.start_after_recovery_check = false;
         let speed = self.demo.as_ref().map_or(2, |demo| demo.speed);
         self.exit_demo();
@@ -91,6 +93,8 @@ impl Window {
 
     pub(super) fn exit_demo(&mut self) {
         if let Some(demo) = self.demo.take() {
+            self.log_scroll.resume();
+            self.report_text = None;
             for sound in demo.sounds {
                 sound.cancel();
             }

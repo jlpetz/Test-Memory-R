@@ -35,6 +35,26 @@ the end.
 10. No fix: the note shows only when a run is compared with a results file from before TODO 115 (2026-11-04), which recorded the
    desktops with VBS as VMs (the 2026-11-03 baselines do); a run since records them as no VM, and new baselines retire the note.
 
+### Selecting Log lines and report rows (item 5, 2026-12-09)
+
+The old Log gave each line its own selectable `TextBlock`. A WinUI selection ends at the control boundary. The formatted
+reports had the same boundary at each table cell. The Run list still uses clickable rows to open a step or the final summary.
+An open report offers both the formatted table and **Select text**, which puts the report in one selectable Consolas control.
+Table cells also allow selection for copying a single value.
+
+In the Log, **Select text** takes the current window of up to 1,000 lines. The user can select across those lines while the run
+continues. **Resume live log** goes to the latest entry. The live view keeps its red warning and error lines, follows the end,
+and holds the reader's place when they scroll back.
+
+Reactor 0.101 exposes read-only multiline `TextBox`, selectable `RichTextBlock` paragraphs and selectable `TextBlock` text.
+Of these controls, its `TextBlock` exposes the font family needed for aligned console columns. The rich-text API styles runs with
+bold and italic, and rebuilds the paragraphs when their content changes. TMR uses the single `TextBlock` for selection so a live
+append cannot clear the user's range.
+
+Windows UI Automation selected three consecutive Log entries, checked the same selected range after 20 new lines, and resumed
+at the newest entry. In a completed loaded-latency report, a single selection spanned the idle and full-load rows, including
+their values of 102.8 and 451.7 ns. All three controls can be tried in the [desktop fixture](../dev_setup.md#testing-the-window).
+
 ### Item 6 in plain terms
 
 TM5 shares free memory among its testers (its worker threads) in one of two ways:

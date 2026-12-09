@@ -16,6 +16,7 @@ mod prompts; // the CLI's questions, over any reader and writer (TODO 29)
 mod render; // the CLI's frontend: a session's events as the console shows them (TODO 29)
 pub use render::transcript; // the console's text of an event, for the window's Log tab too (TODO 109)
 mod renderer; // the engine's reports as the console shows them
+pub use renderer::write_table_body;
 mod settings_reset;
 mod table; // the console's tables
 

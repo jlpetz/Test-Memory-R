@@ -38,15 +38,6 @@ impl ConsoleRenderer {
         self.text
     }
 
-    /// Convert our alignment to table.rs alignment
-    fn convert_alignment(align: ColumnAlignment) -> Alignment {
-        match align {
-            ColumnAlignment::Left => Alignment::Left,
-            ColumnAlignment::Center => Alignment::Center,
-            ColumnAlignment::Right => Alignment::Right,
-        }
-    }
-
     /// Get ANSI color code for different message types, none when stdout isn't a console
     fn get_color_code(&self, msg_type: MessageType) -> &'static str {
         if !crate::console::is_console() {
@@ -75,6 +66,27 @@ enum MessageType {
     Heading,
 }
 
+/// Append the table under its title, shared by the console and the window's selectable reports.
+pub fn write_table_body(out: &mut String, table: &TableData) -> std::fmt::Result {
+    let mut builder = TableBuilder::new();
+    for header in &table.headers {
+        let alignment = match header.alignment {
+            ColumnAlignment::Left => Alignment::Left,
+            ColumnAlignment::Center => Alignment::Center,
+            ColumnAlignment::Right => Alignment::Right,
+        };
+        builder = builder.add_header(&header.text, alignment);
+    }
+    for row in &table.rows {
+        builder = builder.add_row(row.clone());
+    }
+    builder.write_to(out)?;
+    if let Some(footer) = &table.footer {
+        writeln!(out, "{footer}")?;
+    }
+    Ok(())
+}
+
 impl Renderer for ConsoleRenderer {
     fn render_table(&mut self, table: &TableData) -> Result<()> {
         // Print title if present (with newline separation)
@@ -82,28 +94,7 @@ impl Renderer for ConsoleRenderer {
             writeln!(self.text, "{}📊 {}{}", self.get_color_code(MessageType::Heading), title, self.reset_color())?;
         }
 
-        // Build table using existing TableBuilder
-        let mut builder = TableBuilder::new();
-
-        // Add headers
-        for header in &table.headers {
-            builder = builder.add_header(&header.text, Self::convert_alignment(header.alignment));
-        }
-
-        // Add rows
-        for row in &table.rows {
-            builder = builder.add_row(row.clone());
-        }
-
-        // Print the table
-        builder.write_to(&mut self.text)?;
-
-        // Print footer if present (directly connected to table)
-        if let Some(footer) = &table.footer {
-            writeln!(self.text, "{}", footer)?;
-        }
-        // No automatic blank line - caller controls spacing
-
+        write_table_body(&mut self.text, table)?;
         Ok(())
     }
 

@@ -14,10 +14,61 @@ pub(super) struct LogScroll {
     reference: ElementRef<ScrollView>,
     metrics: Rc<Cell<Option<ScrollViewMetrics>>>,
     range: Rc<Cell<(u64, u64)>>,
+    selection: Option<Selection>,
+}
+
+struct Selection {
+    text: TextBlock,
+    total: u64,
+    position: Option<ScrollViewMetrics>,
 }
 
 impl LogScroll {
+    pub(super) fn selection_total(&self) -> Option<u64> {
+        self.selection.as_ref().map(|snapshot| snapshot.total)
+    }
+
+    pub(super) fn resume(&mut self) {
+        self.selection = None;
+    }
+
+    pub(super) fn toggle_selection(&mut self, log: &Lines) {
+        if self.selection.is_some() || log.is_empty() {
+            self.resume();
+            return;
+        }
+        let text = log.last(LOG_SHOWN).map(|(_, line)| line).collect::<Vec<_>>().join("\r\n");
+        // Keep one immutable TextBlock declaration while new events arrive. Changing its Text would clear WinUI's selected range.
+        let text = TextBlock::new()
+            .automation_id("tmr-log-selection")
+            .text(text)
+            .font_family(FONT)
+            .text_wrapping(TextWrapping::NoWrap)
+            .is_text_selection_enabled(true);
+        self.selection = Some(Selection { text, total: log.total(), position: self.metrics.get() });
+    }
+
     pub(super) fn view<C: Component>(&self, context: &mut ViewContext<C>, log: &Lines, palette: &Palette) -> View {
+        if let Some(snapshot) = &self.selection {
+            let reference = self.reference.clone();
+            let old = snapshot.position;
+            let positioned = Cell::new(false);
+            context.use_effect_guard("log-selection-viewport", (), move || {
+                let scroll = reference.clone();
+                reference.observe_view(move |view| {
+                    if view.viewport_height > 0. && view.extent_height > 0. && !positioned.replace(true) {
+                        // One multiline text block can measure shorter than individual live rows. Open at the same part of the log.
+                        let end = (view.extent_height - view.viewport_height).max(0.);
+                        let fraction = old.map_or(1., |m| {
+                            let previous_end = (m.extent_height - m.viewport_height).max(0.);
+                            if previous_end == 0. { 0. } else { (m.vertical_offset / previous_end).clamp(0., 1.) }
+                        });
+                        let _ = scroll.request_scroll_to(old.map_or(0., |m| m.horizontal_offset), end * fraction, false, |_| {});
+                    }
+                })
+            });
+            return self.scroll_view().content(snapshot.text.clone().foreground(brush(palette.text_primary))).into();
+        }
         let first = log.last(LOG_SHOWN).next().map_or(0, |(number, _)| number);
         let count = log.total() - first;
         let metrics = self.metrics.clone();
@@ -66,14 +117,15 @@ impl LogScroll {
                 .foreground(brush(if alarm { palette.error } else { palette.text_primary }));
             keyed(number, line)
         });
+        self.scroll_view().vertical_anchor_ratio(1.).content(StackPanel::new().keyed_children(rows)).into()
+    }
+
+    fn scroll_view(&self) -> ScrollView {
         ScrollView::new()
             .element_ref(&self.reference)
             .automation_id("tmr-log-scroll")
             .content_orientation(ScrollingContentOrientation::Both)
-            .vertical_anchor_ratio(1.)
             .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
             .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
-            .content(StackPanel::new().keyed_children(rows))
-            .into()
     }
 }

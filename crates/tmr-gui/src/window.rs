@@ -14,6 +14,7 @@ pub(crate) use notifications::PendingMaster;
 mod replay;
 mod reset;
 mod resources;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -103,8 +104,10 @@ pub(crate) enum Message {
     Open(Opened),
     /// The report's close button
     Close,
+    ToggleReportText,
     /// A tab chosen: its label
     Tab(Option<String>),
+    ToggleLogSelection,
     /// Load config: the Open dialog, for a config to go into the parameters box (TODO 109)
     LoadConfig,
     /// The config the Open dialog gave, none when it was cancelled
@@ -211,6 +214,8 @@ pub(crate) struct Window {
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
     tab: Tab,
+    /// The selected report as a single native text range, frozen until the reader returns to the formatted view.
+    report_text: Option<TextBlock>,
     /// The About dialog is open
     about: bool,
     about_copy_feedback: Option<P>,
@@ -342,6 +347,8 @@ impl Window {
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>, save_parameters: bool) {
+        self.log_scroll.resume();
+        self.report_text = None;
         self.model.prepare_run(self.feeds_awaiting_discovery());
         if save_parameters {
             self.settings.parameters = Some(self.model.saved_parameters());
@@ -406,6 +413,8 @@ impl Window {
     /// asks before replacing either stored measurement, and the position line says how it did. Before a run the info line says
     /// the new one once it ends; after one it keeps that run's facts, and Run again reads the new one. Start waits for it.
     fn calibrate(&mut self, context: &ComponentContext<Self>) {
+        self.log_scroll.resume();
+        self.report_text = None;
         self.start_after_recovery_check = false;
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
@@ -580,6 +589,9 @@ impl Window {
     /// The Compare tab's two files, compared on a pool thread once both are chosen, each pair once
     fn compare(&mut self, context: &ComponentContext<Self>) {
         if let Some(pair) = self.model.compare.next() {
+            if self.tab == Tab::Compare {
+                self.report_text = None;
+            }
             context.spawn_background(move |_| {
                 let result = crate::model::compare(pair.clone());
                 Message::Compared(pair, result)
@@ -725,6 +737,7 @@ impl Component for Window {
             word_bits_open: false,
             log: None,
             tab: Tab::Run,
+            report_text: None,
             about: false,
             about_copy_feedback: None,
             settings_open: false,
@@ -761,6 +774,7 @@ impl Component for Window {
     }
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
+        let (previous_tab, previous_report) = (self.tab, self.model.opened);
         match message {
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
@@ -950,6 +964,11 @@ impl Component for Window {
             Message::Dimm(choice) => self.model.choose_dimm(&choice),
             Message::Open(which) => self.model.open(which),
             Message::Close => self.model.opened = None,
+            Message::ToggleReportText => {
+                if self.report_text.take().is_none() {
+                    self.report_text = self.current_report_text().map(selectable_report);
+                }
+            }
             // Only while the parameters box takes one
             Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
@@ -1101,6 +1120,11 @@ impl Component for Window {
                     self.tab = tab;
                 }
             }
+            Message::ToggleLogSelection => {
+                if self.tab == Tab::Log {
+                    self.log_scroll.toggle_selection(&self.model.log);
+                }
+            }
             Message::Scheme(scheme) => {
                 self.dark = match self.settings.theme {
                     Theme::System => scheme == ColorScheme::Dark,
@@ -1118,6 +1142,11 @@ impl Component for Window {
                     self.settings.size = Some((size.width, size.height));
                 }
             }
+        }
+        // Finishing a run can open the summary automatically while the reader is selecting a completed step.
+        if previous_tab != self.tab || (self.tab == Tab::Run && previous_report != self.model.opened) {
+            self.log_scroll.resume();
+            self.report_text = None;
         }
     }
 
@@ -1578,7 +1607,6 @@ impl Window {
 
     /// The tab chosen, below the tabs
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
-        let p = self.palette();
         match self.tab {
             Tab::Run => Grid::new()
                 .grid_row(row)
@@ -1599,40 +1627,56 @@ impl Window {
                 ))
                 .into(),
             Tab::Log => self.log_card(row, context),
-            Tab::Plan => section_card(
-                row,
-                "Plan · the plan, its tests' configuration, the memory channels, the patterns' seed",
-                &self.model.sections.plan,
-                p,
-            ),
             Tab::Compare => self.compare_card(row, context),
+            _ => {
+                let (title, blocks) = self.startup_section().expect("startup section tab");
+                section_card(row, title, &blocks, self.palette(), self.report_mode(context))
+            }
+        }
+    }
+
+    fn startup_section(&self) -> Option<(&'static str, Cow<'_, [Block]>)> {
+        let sections = &self.model.sections;
+        let (title, blocks) = match self.tab {
+            Tab::Plan => ("Plan · the plan, its tests' configuration, the memory channels, the patterns' seed", &sections.plan),
             Tab::System => {
-                if self.model.sections.system.is_empty()
+                if sections.system.is_empty()
                     && let Some(panel) = &self.model.system
                 {
-                    section_card(row, "System", &panel.idle_report(self.model.ram_bytes), p)
-                } else {
-                    section_card(
-                        row,
-                        "System · the CPU, its caches and calibration, the TSC, the memory modules",
-                        &self.model.sections.system,
-                        p,
-                    )
+                    return Some(("System", Cow::Owned(panel.idle_report(self.model.ram_bytes))));
                 }
+                ("System · the CPU, its caches and calibration, the TSC, the memory modules", &sections.system)
             }
-            Tab::Threads => section_card(
-                row,
-                "Threads · the CPUs chosen, the cores and each thread's CPU, then the run's work",
-                &self.model.sections.threads,
-                p,
-            ),
-            Tab::Memory => section_card(
-                row,
-                "Memory · Windows' memory, the large pages, the plan, each thread's allocation",
-                &self.model.sections.memory,
-                p,
-            ),
+            Tab::Threads => ("Threads · the CPUs chosen, the cores and each thread's CPU, then the run's work", &sections.threads),
+            Tab::Memory => ("Memory · Windows' memory, the large pages, the plan, each thread's allocation", &sections.memory),
+            _ => return None,
+        };
+        Some((title, Cow::Borrowed(blocks)))
+    }
+
+    fn current_report_text(&self) -> Option<String> {
+        match self.tab {
+            Tab::Run => self.model.opened_report().map(Report::text),
+            Tab::Compare => {
+                let comparison = self.model.compare.result()?.as_ref().ok()?;
+                let mut text = format!("{}\n\n", comparison.text.trim_end());
+                crate::report::write_table(&mut text, &comparison.per_test);
+                Some(text)
+            }
+            _ => {
+                let (title, blocks) = self.startup_section()?;
+                if blocks.is_empty() {
+                    return None;
+                }
+                let mut text = format!("{title}\n");
+                crate::report::write_blocks(&mut text, &blocks);
+                Some(text)
+            }
         }
+    }
+
+    fn report_mode(&self, context: &ViewContext<Self>) -> ReportMode<'_> {
+        ReportMode { text: self.report_text.as_ref(), language: self.language, toggle: context.callback(|()| Message::ToggleReportText) }
     }
 
     /// Console events and logger output in recording order, with the lifetime count even after older rows leave the window.
@@ -1644,11 +1688,23 @@ impl Window {
         } else {
             self.log_scroll.view(context, log, p)
         };
-        let total = log.total();
-        let shown =
-            if total > LOG_SHOWN as u64 { format!(" · the last {LOG_SHOWN} shown, the log file has them all") } else { String::new() };
+        let snapshot = self.log_scroll.selection_total();
+        let total = snapshot.unwrap_or_else(|| log.total());
+        let shown = if total > LOG_SHOWN as u64 { format!(" · the last {LOG_SHOWN} shown") } else { String::new() };
         let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
-        card(row, p, card_title(format!("Log · {total} line{}{shown}{dropped}", if total == 1 { "" } else { "s" }), p), body)
+        let title = card_title(format!("Log · {total} line{}{shown}{dropped}", if total == 1 { "" } else { "s" }), p)
+            .vertical_alignment(VerticalAlignment::Center)
+            .text_trimming(TextTrimming::CharacterEllipsis);
+        let header = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.).children((
+            title,
+            Button::new()
+                .grid_column(1)
+                .automation_id("tmr-log-select-text")
+                .is_enabled(!log.is_empty())
+                .content(self.tr(if snapshot.is_some() { P::ResumeLive } else { P::SelectText }))
+                .on_click(context.callback(|()| Message::ToggleLogSelection)),
+        ));
+        card(row, p, header, body)
     }
 
     /// The finished steps, newest first, the final summary's row above them once the run has one. A row opens its report beside the list
@@ -1703,7 +1759,12 @@ impl Window {
                 .children((
                     Border::new().grid_column(0).content(list),
                     Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid)),
-                    Border::new().grid_column(2).content(report_panel(report, p, context)),
+                    Border::new().grid_column(2).content(report_panel(
+                        report,
+                        p,
+                        self.report_mode(context),
+                        context.callback(|()| Message::Close),
+                    )),
                 ))
                 .into(),
             None => list.into(),
@@ -2053,25 +2114,25 @@ impl Window {
             .keyed_children(cells);
         let note =
             |text: &str, colour: Color| View::from(TextBlock::new().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
-        let body: View = match tab.result() {
-            Some(Ok(comparison)) => {
-                let parts: Vec<KeyedView> = vec![
-                    keyed(
-                        0u64,
-                        TextBlock::new().text(comparison.text.trim_end()).is_text_selection_enabled(true).foreground(brush(p.text_primary)),
-                    ),
-                    keyed(1u64, report_table(&comparison.per_test, p)),
-                ];
-                ScrollViewer::new()
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(
-                        Border::new()
-                            .padding(Thickness::new(0.0, 0.0, 12.0, 12.0))
-                            .content(StackPanel::new().spacing(8.0).keyed_children(parts)),
-                    )
-                    .into()
-            }
+        let mode = self.report_mode(context);
+        let result = tab.result();
+        let title = card_title("Compare · two runs' results files, the baseline first".to_string(), p);
+        let title: View = if matches!(result, Some(Ok(_))) { mode.heading(title).into() } else { title.into() };
+        let body: View = match result {
+            Some(Ok(comparison)) => mode
+                .body(p, || {
+                    StackPanel::new()
+                        .spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(comparison.text.trim_end())
+                                .is_text_selection_enabled(true)
+                                .foreground(brush(p.text_primary)),
+                            report_table(&comparison.per_test, p),
+                        ))
+                        .into()
+                })
+                .into(),
             Some(Err(e)) => note(&format!("They couldn't be compared: {e}"), p.error),
             None if tab.is_comparing() => note("Comparing…", p.text_secondary),
             None => note(
@@ -2083,7 +2144,7 @@ impl Window {
         card(
             row,
             p,
-            card_title("Compare · two runs' results files, the baseline first".to_string(), p),
+            title,
             Grid::new()
                 .rows([GridLength::Auto, GridLength::STAR])
                 .row_spacing(12.0)
@@ -2127,47 +2188,78 @@ fn largest_png(ico: &[u8]) -> Option<&[u8]> {
         .map(|(_, frame)| frame)
 }
 
-/// A report beside the results (TODO 109): its title and the close button, then, scrolling both ways, its verdict, its lines and its
-/// tables. A wide table scrolls rather than squeezing its columns, and a line doesn't wrap: the console's report is as wide.
-fn report_panel(report: &Report, p: &Palette, context: &ViewContext<Window>) -> View {
-    let close = Button::new().style(ButtonStyle::Subtle).grid_column(1).on_click(context.callback(|()| Message::Close)).content("✕");
-    let title =
-        card_title(report.title.clone(), p).text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center);
-    let head = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((title.grid_column(0), close));
-    let verdict = TextBlock::new()
-        .text(report.verdict.clone())
-        .font_weight(FontWeight::SEMI_BOLD)
-        .foreground(brush(if report.failed { p.error } else { p.success }))
-        .is_text_selection_enabled(true);
-    let line = |text: &str| TextBlock::new().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
-    let mut parts: Vec<KeyedView> = vec![keyed(0u64, verdict)];
-    parts.extend(report.lines.iter().enumerate().map(|(i, text)| keyed(1 + i as u64, line(text))));
-    parts.extend(block_views(&report.blocks, 1 + report.lines.len() as u64, p));
-    let body = ScrollViewer::new()
-        .grid_row(1)
-        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-        .content(Border::new().padding(Thickness::new(0.0, 0.0, 12.0, 12.0)).content(StackPanel::new().spacing(6.0).keyed_children(parts)));
-    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(6.0).children((Border::new().grid_row(0).content(head), body)).into()
+fn selectable_report(text: String) -> TextBlock {
+    TextBlock::new()
+        .automation_id("tmr-report-text")
+        .text(text.trim_end().lines().collect::<Vec<_>>().join("\r\n"))
+        .font_family(log_view::FONT)
+        .text_wrapping(TextWrapping::NoWrap)
+        .is_text_selection_enabled(true)
+}
+
+struct ReportMode<'a> {
+    text: Option<&'a TextBlock>,
+    language: Language,
+    toggle: Callback<()>,
+}
+
+impl ReportMode<'_> {
+    fn button(&self) -> Button {
+        Button::new()
+            .automation_id("tmr-report-mode")
+            .style(ButtonStyle::Subtle)
+            .on_click(self.toggle.clone())
+            .content(self.language.text(if self.text.is_some() { P::ShowTable } else { P::SelectText }))
+    }
+
+    fn heading(&self, title: TextBlock) -> Grid {
+        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
+            title.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center),
+            self.button().grid_column(1),
+        ))
+    }
+
+    fn body(&self, p: &Palette, formatted: impl FnOnce() -> View) -> ScrollViewer {
+        let content = match self.text {
+            Some(text) => text.clone().foreground(brush(p.text_primary)).into(),
+            None => formatted(),
+        };
+        ScrollViewer::new()
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(Border::new().padding(Thickness::new(0.0, 0.0, 12.0, 12.0)).content(content))
+    }
+}
+
+/// A report beside the results (TODO 109): its title, display mode and close button, then its verdict, lines and tables.
+fn report_panel(report: &Report, p: &Palette, mode: ReportMode<'_>, close: Callback<()>) -> View {
+    let close = Button::new().style(ButtonStyle::Subtle).grid_column(1).on_click(close).content("✕");
+    let head =
+        Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((mode.heading(card_title(report.title.clone(), p)), close));
+    let body = mode.body(p, || {
+        let verdict = TextBlock::new()
+            .text(report.verdict.clone())
+            .font_weight(FontWeight::SEMI_BOLD)
+            .foreground(brush(if report.failed { p.error } else { p.success }))
+            .is_text_selection_enabled(true);
+        let line = |text: &str| TextBlock::new().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
+        let mut parts = vec![keyed(0u64, verdict)];
+        parts.extend(report.lines.iter().enumerate().map(|(i, text)| keyed(1 + i as u64, line(text))));
+        parts.extend(block_views(&report.blocks, 1 + report.lines.len() as u64, p));
+        StackPanel::new().spacing(6.0).keyed_children(parts).into()
+    });
+    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(6.0).children((head, body.grid_row(1))).into()
 }
 
 /// A startup section's tab (TODO 109): its blocks as the report panel draws them, scrolling both ways, or until setup sends them, when
 /// they come
-fn section_card(row: i32, title: &str, blocks: &[Block], p: &Palette) -> View {
-    let body: View = if blocks.is_empty() {
-        TextBlock::new().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)).into()
-    } else {
-        ScrollViewer::new()
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(
-                Border::new()
-                    .padding(Thickness::new(0.0, 0.0, 12.0, 12.0))
-                    .content(StackPanel::new().spacing(6.0).keyed_children(block_views(blocks, 0, p))),
-            )
-            .into()
-    };
-    card(row, p, card_title(title.to_string(), p), body)
+fn section_card(row: i32, title: &str, blocks: &[Block], p: &Palette, mode: ReportMode<'_>) -> View {
+    let title = card_title(title.to_string(), p);
+    if blocks.is_empty() {
+        return card(row, p, title, TextBlock::new().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)));
+    }
+    let body = mode.body(p, || StackPanel::new().spacing(6.0).keyed_children(block_views(blocks, 0, p)).into());
+    card(row, p, mode.heading(title), body)
 }
 
 /// A report's blocks (`report::Block`), keyed from `first`: a heading, a line, a warning in the error colour, a rule, an engine's table
@@ -2180,7 +2272,9 @@ fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<KeyedView> {
             let view: View = match block {
                 Block::Heading(text) => card_title(text.clone(), p).margin(Thickness::new(0.0, 6.0, 0.0, 0.0)).into(),
                 Block::Text(text) => line(text).into(),
-                Block::Warning(text) => TextBlock::new().text(text.clone()).foreground(brush(p.error)).into(),
+                Block::Warning(text) => {
+                    TextBlock::new().text(text.clone()).foreground(brush(p.error)).is_text_selection_enabled(true).into()
+                }
                 Block::Separator => Border::new().height(1.0).margin(Thickness::xy(0.0, 4.0)).background(brush(p.chart_grid)).into(),
                 Block::Table(table) => report_table(table, p),
             };
@@ -2207,6 +2301,7 @@ fn report_table(table: &TableData, p: &Palette) -> View {
             .font_size(size)
             .font_weight(if strong { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL })
             .foreground(brush(colour))
+            .is_text_selection_enabled(true)
             .horizontal_alignment(align(column))
             .grid_row(row as i32)
             .grid_column(column as i32);
@@ -2245,7 +2340,10 @@ fn report_table(table: &TableData, p: &Palette) -> View {
     }
     parts.push(keyed(1u64, grid));
     if let Some(footer) = &table.footer {
-        parts.push(keyed(2u64, TextBlock::new().text(footer.clone()).font_size(12.0).foreground(brush(p.text_secondary))));
+        parts.push(keyed(
+            2u64,
+            TextBlock::new().text(footer.clone()).font_size(12.0).foreground(brush(p.text_secondary)).is_text_selection_enabled(true),
+        ));
     }
     StackPanel::new().spacing(4.0).keyed_children(parts).into()
 }

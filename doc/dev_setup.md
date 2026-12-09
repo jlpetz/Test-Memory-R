@@ -60,8 +60,17 @@ cargo test -p test-memory-r-gui --lib window::ui_fixture::desktop_ -- --ignored 
 ```
 
 Windows UI Automation operates the production window in a disposable TMR home and a second window with scripted measurements.
-The tests exercise the menu, tabs, demo chart, dialogs, controls and log scrolling. They run in Windows Nightly CI as a separate
-step. The ordinary local `nextest` suite works on a machine without the Windows App Runtime.
+The tests exercise the menu, tabs, demo chart, dialogs, log scrolling and native text selection across log and table rows.
+They run in Windows Nightly CI as a separate step. The ordinary local `nextest` suite works on a machine without the Windows App Runtime.
+
+To compare the three native text controls by hand, run this in PowerShell and open **Selection** in the fixture window. Drag
+across the sample lines in each control and press **Ctrl+C**. **Log** and **Summary** in the same window use TMR's production controls.
+
+```powershell
+$env:TMR_TEST_REACTOR_WINDOW = '1'
+try { cargo test -p test-memory-r-gui --lib window::ui_fixture::desktop_controls -- --exact --ignored --nocapture }
+finally { Remove-Item Env:TMR_TEST_REACTOR_WINDOW }
+```
 
 ## Build outputs and published crates
 

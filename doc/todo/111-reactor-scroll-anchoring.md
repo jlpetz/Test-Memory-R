@@ -58,6 +58,9 @@ On a clean desktop, verify the missing-runtime download prompt. The release chec
 In the grant dialog, WinUI exposes the account name on the text inside each selectable row. The row's own automation name was empty.
 The desktop test selected the account through that row. Screen-reader narration still needs a hands-on check.
 
+The Run setup memory slider has since shipped. The Log and expanded reports now offer multiline selection in a monospaced text view.
+The narrower-window proposal is still open. [Selection controls and tradeoffs](135-forum-feedback.md#selecting-log-lines-and-report-rows-item-5-2026-12-09).
+
 ## Windows binding choice (2026-12-07)
 
 All four workspace crates call Windows directly. The engine uses topology, memory allocation, LSA privileges, WHEA event handles,

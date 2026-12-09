@@ -3,6 +3,7 @@
 //! show the same tables; a step's lines are its console report's, in the window's words. Plain Rust with no Reactor type, as `model.rs`.
 
 use std::error::Error;
+use std::fmt::Write as _;
 
 use tmr::frontend::{CpuPerformanceSummary, FinalTestSummaryReport, PerfTables, Renderer, Reporter, StepReport, TableData};
 
@@ -31,6 +32,15 @@ pub struct Report {
 }
 
 impl Report {
+    pub fn text(&self) -> String {
+        let mut text = format!("{}\n{}\n", self.title, self.verdict);
+        for line in &self.lines {
+            writeln!(text, "{line}").expect("writing to a String");
+        }
+        write_blocks(&mut text, &self.blocks);
+        text
+    }
+
     /// A step's: the console's step report (crates/tmr-cli's `render/run.rs`, `step_report`), its first line the verdict, and its threads'
     /// table and a latency step's latencies the engine's, a loaded latency test's by load
     pub fn of_step(report: &StepReport) -> Self {
@@ -126,6 +136,23 @@ impl Report {
         }
         Report { title: "Final summary".to_string(), verdict, failed, lines: Vec::new(), blocks }
     }
+}
+
+pub(crate) fn write_blocks(out: &mut String, blocks: &[Block]) {
+    for block in blocks {
+        match block {
+            Block::Text(text) | Block::Warning(text) | Block::Heading(text) => writeln!(out, "{text}").expect("writing to a String"),
+            Block::Separator => out.push('\n'),
+            Block::Table(table) => write_table(out, table),
+        }
+    }
+}
+
+pub(crate) fn write_table(out: &mut String, table: &TableData) {
+    if let Some(title) = &table.title {
+        writeln!(out, "{title}").expect("writing to a String");
+    }
+    tmr_cli::write_table_body(out, table).expect("writing to a String");
 }
 
 /// The run's work by thread, by CPU and by physical core: the engine's tables, each that has rows (TODO 109)

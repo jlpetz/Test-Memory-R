@@ -88,6 +88,41 @@ function Text-Value($node) {
     $pattern = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
     return (($pattern.DocumentRange.GetText(-1) -replace '\r\n?', "`n").TrimEnd())
 }
+function Selected-Text($pattern) {
+    $ranges = $pattern.GetSelection()
+    if ($ranges.Count -eq 1) { return ($ranges[0].GetText(-1) -replace '\r\n?', "`n") }
+}
+function Prefix-Range($pattern, $length) {
+    $range = $pattern.DocumentRange
+    $end = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $range.MoveEndpointByRange($end, $range, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
+    # WinUI normalizes some native line endings and exposes a Unicode grapheme as one character for movement.
+    for ($i = 0; $i -lt 12; $i++) {
+        $delta = $length - $range.GetText(-1).Length
+        if (!$delta) { return $range }
+        $null = $range.MoveEndpointByUnit($end, [System.Windows.Automation.Text.TextUnit]::Character, $delta)
+    }
+    throw "Could not move the native text range to offset $length"
+}
+function Select-Lines($node, $first, $last) {
+    $pattern = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    if ($pattern.SupportedTextSelection -eq 'None') { throw 'No native text selection' }
+    $range = $pattern.DocumentRange
+    $doc = $range.GetText(-1)
+    $start = $doc.IndexOf($first, [StringComparison]::Ordinal)
+    if ($start -lt 0) { throw "Could not locate '$first' in the text control" }
+    $lastStart = $doc.IndexOf($last, $start + $first.Length, [StringComparison]::Ordinal)
+    if ($lastStart -lt 0) { throw "Could not locate '$last' after '$first' in the text control" }
+    $endpoint = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $range = Prefix-Range $pattern ($lastStart + $last.Length)
+    $startRange = Prefix-Range $pattern $start
+    $range.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start, $startRange, $endpoint)
+    $expected = $range.GetText(-1) -replace '\r\n?', "`n"
+    if (!$expected.StartsWith($first) -or !$expected.EndsWith($last) -or !$expected.Contains("`n")) { throw "Range did not span '$first' through '$last': '$expected'" }
+    $range.Select()
+    if ((Selected-Text $pattern) -cne $expected) { throw "WinUI selection did not span '$first' through '$last'" }
+    return $expected
+}
 
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
@@ -148,6 +183,10 @@ if ($ProductionRoot) {
     Close-MainDialog
     Select-MainTab 'Log'
     $null = Text-Matching '^Log .+ \d+ lines?'
+    Select-MainTab 'System'
+    $null = Wait-For 'idle system inventory' { (Find $element::AutomationIdProperty 'tmr-report-mode').Current.IsEnabled }
+    Click (Id 'tmr-report-mode')
+    $null = Select-Lines (Id 'tmr-report-text') 'System' 'logical CPUs'
     Select-MainTab 'Compare'
     $null = Named 'Swap' $type::Button
     Select-MainTab 'Run'
@@ -155,6 +194,12 @@ if ($ProductionRoot) {
     Choose-MainMenu 'Demo'
     $null = Named 'Exit demo' $type::Button
     $null = Text-Matching '^Throughput .+60 s .+ [\d,]+'
+    Select-MainTab 'Log'
+    $null = Wait-For 'demo Log to have selectable text' { (Id 'tmr-log-select-text').Current.IsEnabled }
+    Click (Id 'tmr-log-select-text')
+    $null = Id 'tmr-log-selection'
+    Click (Id 'tmr-log-select-text')
+    Select-MainTab 'Run'
     Click (Named 'Exit demo' $type::Button)
     $null = Named 'Start' $type::Button
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
@@ -258,12 +303,27 @@ foreach ($prefix in 'Sanitized pair', 'Sanitized single', 'Nothing was written')
     if ($prefix -ne 'Sanitized pair') { Click (Id 'test-next') }
     $node = Text-Matching "^$prefix"
     if ((Text-Value $node) -notlike "$prefix*") { throw "Missing selectable output '$prefix'" }
+    if ($prefix -eq 'Sanitized pair') { $null = Select-Lines $node 'results.json' 'test.log' }
+}
+Close-Page
+
+Open-Page Selection
+foreach ($control in 'tmr-report-text','test-textbox-probe','test-richblock-probe') {
+    $null = Select-Lines (Id $control) '102.8 ns' '451.7 ns'
 }
 Close-Page
 
 Open-Page Summary
 $null = Text-Matching '^Cache & Memory:'
 $null = Named 'Final Test Summary - Overview' $type::Text
+Click (Id 'test-next')
+Click (Id 'tmr-report-mode')
+$extracted = Select-Lines (Id 'tmr-report-text') '102.8 ns' '451.7 ns'
+if ($extracted -notmatch '102\.8 ns[^\n]*\n\s*full\s+451\.7 ns') { throw 'Step selection lost a table row or its label' }
+Click (Id 'tmr-report-mode')
+$cell = (Named 'idle' $type::Text).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+$cell.DocumentRange.Select()
+if ((Selected-Text $cell).TrimEnd() -cne 'idle') { throw 'Cannot select the idle cell in table view' }
 Close-Page
 
 function Log-Pattern {
@@ -315,4 +375,23 @@ Open-Page Log
 $null = Wait-For 'reopened Log tab to return to latest entry' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1019') }
 Click (Id 'test-append')
 $null = Wait-For 'log to follow across a 20-row rollover' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1039') }
+Click (Id 'test-log-mode')
+$snapshot = Id 'tmr-log-selection'
+$null = Wait-For 'end of text snapshot visible' {
+    if (!(At-Bottom)) { return $false }
+    $text = $snapshot.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    foreach ($range in $text.GetVisibleRanges()) {
+        if ($range.GetText(-1) -like '*Fixture row 1039*') { return $true }
+    }
+}
+$excerpt = Select-Lines $snapshot 'Fixture row 1037' 'Fixture row 1039'
+if ($excerpt -cne "Fixture row 1037`nFixture row 1038`nFixture row 1039") { throw 'Wrong three-line Log selection' }
+Click (Id 'test-append')
+$null = Wait-For 'the underlying Log to receive another batch' { (Id 'test-total').Current.Name -eq '1060' }
+if ((Text-Value $snapshot) -like '*Fixture row 1040*') { throw 'Selecting Log text did not freeze the displayed snapshot' }
+if ((Selected-Text $snapshot.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)) -cne $excerpt) {
+    throw 'New Log rows displaced the three-line selection'
+}
+Click (Id 'test-log-mode')
+$null = Wait-For 'return to current Log' { (At-Bottom) -and (Visible-LogRow 'Fixture row 1059') }
 Click (Id 'test-quit')
