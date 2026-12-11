@@ -2,6 +2,9 @@ name: Request release signatures
 
 on:
   workflow_call:
+    secrets:
+      SIGNING_APP_PRIVATE_KEY:
+        required: true
     inputs:
       batch:
         type: string

@@ -139,6 +139,8 @@ jobs:
   sign-app:
     needs: build
     uses: ./.github/workflows/request-signatures.yml
+    secrets:
+      SIGNING_APP_PRIVATE_KEY: ${{ secrets.SIGNING_APP_PRIVATE_KEY }}
     with:
       batch: app
       artifact-id: ${{ needs.build.outputs.input }}
@@ -197,6 +199,8 @@ jobs:
   sign-setup:
     needs: package
     uses: ./.github/workflows/request-signatures.yml
+    secrets:
+      SIGNING_APP_PRIVATE_KEY: ${{ secrets.SIGNING_APP_PRIVATE_KEY }}
     with:
       batch: setup
       artifact-id: ${{ needs.package.outputs.input }}
