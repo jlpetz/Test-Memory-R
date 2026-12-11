@@ -154,8 +154,21 @@ The Memory report's 4 KB column says which kind a run took.
   selection. **Resume live log** takes you to the latest line and restores warning and error colours.
   You can try both views under **Menu → Demo**.
 
-  The Log, report text and timer request Cascadia Mono with Consolas as a fallback. The CLI uses the
-  font chosen in your terminal profile. The window keeps its settings in
+  **Menu → Settings → Appearance** changes the running window. Expand **Layout** to adjust the space around
+  the window content, between sections or between neighbouring controls. The defaults are 8, 8 and 6
+  device-independent pixels respectively. The window margin applies on all four sides and can go down to zero.
+
+  Under **Fonts**, one installed family controls general text and formatted tables. The Log, plain-text reports
+  and timer share a monospaced family, with separate sizes for the timer and report text. The default is
+  Cascadia Mono with Consolas as a fallback. The CLI uses your terminal profile's font.
+
+  Under **Colours**, choose the light or dark palette and the role you want to edit. The sample shows the chosen
+  palette even when the window is using the other one. You can change the window, cards, table stripes, buttons,
+  text, status indicators, chart and progress bar. Windows draws the title bar, native input controls and focus cues
+  in its theme. Restore an individual colour or use **Restore appearance defaults** to reset fonts, spacing and both
+  palettes. Close Settings to save your edits.
+
+  The window keeps its settings in
   `settings\window.json` in TMR's home (beside tmr.exe, or as [below](#where-tmr-keeps-its-files);
   run as administrator, one for each Windows account): the chart shown or hidden, the theme,
   whether a run starts as it opens (`tmr --gui --start` does that once), whether serial numbers are kept, the last run's

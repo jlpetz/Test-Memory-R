@@ -15,11 +15,12 @@
 //! | `position`      | its frame's top-left, `[x, y]` in screen pixels, as it last closed             | Windows'  |
 //! | `maximized`     | it closed maximized and opens so, restoring to `size` and `position`           | `false`   |
 //! | `colours`       | the palette over its defaults, a `"dark"` and a `"light"` object (`palette.rs`) | none      |
+//! | `appearance`    | font families, sizes and spacing from Settings → Appearance                     | built-in  |
 //!
 //! `position` and `maximized` are put back only onto the screens there now: mostly off them, the window opens where Windows puts it
 //! (`placement.rs`). The window writes `chart` as it changes, `parameters` at Start, `size`, `position` and `maximized` as it closes (and
-//! with any other save), and its Settings dialog's as they change or once active testing finishes, keeping the rest of the file
-//! (the colours, any notes) as it was, but for `serials`, which windows before `keep_serials` wrote (on, their default), dropped unread.
+//! with any other save), and its Settings dialog's on edit, on closing Settings, or once active testing finishes. It keeps untouched
+//! settings and notes. `serials`, which windows before `keep_serials` wrote (on, their default), is dropped unread.
 //! Keys starting with `_` are notes. A missing file is the defaults; a bad key or value goes in the errors list and keeps its default. A
 //! save is written whole, then as the file's last good copy, `window.json.bak` (`tmr::settings_file::save`), so a PC that goes down
 //! mid-save keeps the last one. A file there that can't be read or isn't JSON takes that copy when it reads, which the errors list says,
@@ -27,13 +28,15 @@
 //! to fix). `crates/tmr-gui/window.example.json` has every key at its default, a test keeping it so: copy it into TMR's `settings\` as
 //! `window.json` and edit it.
 
+mod appearance;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use tmr::frontend::Integrations;
 use tmr::language::{Language, LanguagePreference};
 
-use crate::palette::Palettes;
+pub use self::appearance::{Appearance, AppearanceNumber};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MeterDisplay {
@@ -89,6 +92,7 @@ pub struct Settings {
     pub dismissed_run: Option<String>,
     pub meters: MeterDisplay,
     pub theme: Theme,
+    pub appearance: Appearance,
     pub start_on_open: bool,
     /// Display state of the protected per-account switch. Only its own toggle writes the switch.
     pub allow_admin: bool,
@@ -100,8 +104,9 @@ pub struct Settings {
     /// Its frame's top-left in screen pixels, and whether it was maximized, as it last closed (`placement.rs`)
     pub position: Option<(i32, i32)>,
     pub maximized: bool,
-    /// The file as it was read, so a save keeps what the window doesn't own: the colours, notes
+    /// Last loaded/saved file. Appearance edits are merged against this baseline on the next save.
     file: Map<String, Value>,
+    reset_appearance: bool,
     /// The file can't be read or isn't JSON, and wasn't kept aside: the window doesn't write over it
     unreadable: bool,
 }
@@ -119,6 +124,7 @@ impl Default for Settings {
             dismissed_run: None,
             meters: MeterDisplay::Both,
             theme: Theme::System,
+            appearance: Appearance::default(),
             start_on_open: false,
             allow_admin: false,
             keep_serials: false,
@@ -127,6 +133,7 @@ impl Default for Settings {
             position: None,
             maximized: false,
             file: Map::new(),
+            reset_appearance: false,
             unreadable: false,
         }
     }
@@ -166,21 +173,21 @@ fn pixel(value: &Value) -> Option<i32> {
 impl Settings {
     /// `window.json`'s settings and colours, over the defaults, and what it gets wrong, for the window's errors list: it opens before
     /// Start sets up its logger, and maybe with no console
-    pub fn load() -> (Self, Palettes, Vec<String>) {
+    pub fn load() -> (Self, Vec<String>) {
         Self::load_from(&path())
     }
 
     /// The settings file at `path`'s, over the defaults, and what it gets wrong. One there that can't be read or isn't JSON takes its
     /// last good copy (`tmr::settings_file::backup_of`) when that reads, said first, and is kept aside, the window writing over it only
     /// once it is (`tmr::settings_file::keep_aside`); with no copy that reads, the defaults, and the window doesn't write over it.
-    fn load_from(path: &Path) -> (Self, Palettes, Vec<String>) {
+    fn load_from(path: &Path) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let why = match read(path) {
             Ok(Some(file)) => {
-                let (settings, palettes) = Self::over_defaults(file, &mut problems);
-                return (settings, palettes, problems);
+                let settings = Self::over_defaults(file, &mut problems);
+                return (settings, problems);
             }
-            Ok(None) => return (Self::default(), Palettes::DEFAULT, problems),
+            Ok(None) => return (Self::default(), problems),
             Err(why) => why,
         };
         let named = |path: &Path| path.file_name().map_or_else(|| path.display().to_string(), |name| name.display().to_string());
@@ -192,7 +199,7 @@ impl Settings {
                 let no_good =
                     not_taken.err().map_or_else(String::new, |bad| format!("; its last good copy, {copy}, is no good either ({bad})"));
                 problems.push(format!("{why}: the defaults, and the window won't write over it{no_good}"));
-                return (Settings { unreadable: true, ..Self::default() }, Palettes::DEFAULT, problems);
+                return (Settings { unreadable: true, ..Self::default() }, problems);
             }
         };
         let kept = tmr::settings_file::keep_aside(path);
@@ -202,24 +209,23 @@ impl Settings {
                 format!("{why}: its last good copy, {copy}, is taken; it couldn't be kept aside ({e}), so the window won't write over it")
             }
         });
-        let (settings, palettes) = Self::over_defaults(file, &mut problems);
-        (Settings { unreadable: kept.is_err(), ..settings }, palettes, problems)
+        let settings = Self::over_defaults(file, &mut problems);
+        (Settings { unreadable: kept.is_err(), ..settings }, problems)
     }
 
     /// `text`'s settings and colours over the defaults, what it gets wrong into `problems`; why when it isn't a JSON object
     #[cfg(test)]
-    fn parse(text: &str, problems: &mut Vec<String>) -> Result<(Self, Palettes), String> {
+    fn parse(text: &str, problems: &mut Vec<String>) -> Result<Self, String> {
         object(text).map(|file| Self::over_defaults(file, problems))
     }
 
     /// `file`'s settings and colours over the defaults; what it gets wrong into `problems`, each keeping its default
-    fn over_defaults(mut file: Map<String, Value>, problems: &mut Vec<String>) -> (Self, Palettes) {
-        let mut settings = Self::default();
+    fn over_defaults(mut file: Map<String, Value>, problems: &mut Vec<String>) -> Self {
+        let mut settings = Self { appearance: Appearance::read(&file, problems), ..Self::default() };
         // The setting before `keep_serials`, which every window.json has had (`true`, its default, as the window wrote it): not read, so a
         // file written then doesn't keep the serials, and gone from the next save
         file.remove(RETIRED_SERIALS);
         file.remove("live_size_kib"); // Removed when live history became one whole-run file.
-        let mut palettes = Palettes::DEFAULT;
         for (key, value) in &file {
             let wrong = |what: &str| format!("{key} = {value} is not {what}");
             match key.as_str() {
@@ -285,15 +291,15 @@ impl Settings {
                     Some(maximized) => settings.maximized = maximized,
                     None => problems.push(wrong("true or false")),
                 },
-                "colours" => palettes = Palettes::parse(value, problems),
+                "appearance" | "colours" => {}
                 key => problems.push(format!("{key} is not a setting")),
             }
         }
-        (Settings { file, ..settings }, palettes)
+        Settings { file, ..settings }
     }
 
-    /// The file as the window writes it: what it read, its settings as they are now
-    fn text(&self) -> String {
+    /// The settings this window can write, over the JSON it read, including any unknown keys.
+    fn values(&self) -> Map<String, Value> {
         let mut file = self.file.clone();
         file.insert("language".into(), Value::from(self.language.code()));
         file.insert("live_history".into(), Value::from(self.live_history));
@@ -323,15 +329,33 @@ impl Settings {
             file.insert("position".to_string(), serde_json::json!([x, y]));
         }
         file.insert("maximized".to_string(), Value::Bool(self.maximized));
-        let mut text = serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default();
+        file
+    }
+
+    fn file_text(file: &Map<String, Value>) -> String {
+        let mut text = serde_json::to_string_pretty(file).expect("a JSON object");
         text.push('\n');
         text
     }
 
+    fn text(&self) -> String {
+        Self::file_text(&self.values())
+    }
+
     /// Writes `window.json`, whole, then its last good copy (`tmr::settings_file::save`: in place where `settings\` takes no new file),
     /// unless the file there couldn't be read or isn't JSON and wasn't kept aside (the user's to fix); why it couldn't, otherwise
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&mut self) -> Result<(), String> {
         self.save_to(&path())
+    }
+
+    /// Closing Settings or the main window during a run may save the skin while run preferences and placement still wait.
+    pub fn save_appearance(&mut self) -> Result<(), String> {
+        self.save_appearance_to(&path())
+    }
+
+    pub fn reset_appearance(&mut self) {
+        self.appearance = Appearance::default();
+        self.reset_appearance = true;
     }
 
     /// Both recorder controls persist just this preference. Another window's later placement save must preserve it.
@@ -366,53 +390,113 @@ impl Settings {
     }
 
     fn writable_copy(path: &Path) -> Result<Self, String> {
-        let (stored, _, problems) = Self::load_from(path);
+        let (stored, problems) = Self::load_from(path);
         if stored.unreadable { Err(problems.join("\n")) } else { Ok(stored) }
     }
 
+    /// Load under the caller's settings lock. Both save paths check the reset generation before applying any local edit.
+    fn latest_file(&self, path: &Path) -> Result<Map<String, Value>, String> {
+        let present = match read(path) {
+            Ok(present) => present,
+            Err(why) => Some(read(&tmr::settings_file::backup_of(path))?.ok_or(why)?),
+        };
+        if present.as_ref().and_then(|file| file.get(tmr::settings_file::RESET_ID)) != self.file.get(tmr::settings_file::RESET_ID) {
+            return Err("This window's settings were reset in another process. Reopen TMR to use the restored defaults.".into());
+        }
+        // Recreate a missing file from the loaded settings. A new window's baseline here is simply an empty map.
+        Ok(present.unwrap_or_else(|| self.file.clone()))
+    }
+
+    fn save_appearance_to(&mut self, path: &Path) -> Result<(), String> {
+        let before = Appearance::read(&self.file, &mut Vec::new());
+        if self.unreadable || (self.appearance == before && !self.reset_appearance) {
+            return Ok(());
+        }
+        let _held = tmr::settings_file::lock(path)?;
+        let mut merged = self.latest_file(path)?;
+        self.appearance.merge_into(&mut merged, &before, self.reset_appearance);
+        tmr::settings_file::save(path, Self::file_text(&merged).as_bytes())?;
+        self.saved_appearance(merged);
+        Ok(())
+    }
+
+    /// Adopt the merged skin after a successful write. Other pending local preferences keep their existing baseline.
+    fn saved_appearance(&mut self, mut merged: Map<String, Value>) {
+        self.appearance = Appearance::read(&merged, &mut Vec::new());
+        for key in ["appearance", "colours"] {
+            if let Some(section) = merged.remove(key) {
+                self.file.insert(key.into(), section);
+            } else {
+                self.file.remove(key);
+            }
+        }
+        self.reset_appearance = false;
+    }
+
     /// `save`, to the settings file at `path`
-    fn save_to(&self, path: &Path) -> Result<(), String> {
+    fn save_to(&mut self, path: &Path) -> Result<(), String> {
         if self.unreadable {
             return Ok(());
         }
         let _held = tmr::settings_file::lock(path)?;
-        let file = match read(path) {
-            Ok(present) => present.unwrap_or_default(),
-            Err(why) => read(&tmr::settings_file::backup_of(path))?.ok_or(why)?,
-        };
-        if file.get(tmr::settings_file::RESET_ID) != self.file.get(tmr::settings_file::RESET_ID) {
-            return Err("This window's settings were reset in another process. Reopen TMR to use the restored defaults.".into());
+        let file = self.latest_file(path)?;
+        let has_recorder_switch = file.get("live_history").is_some_and(Value::is_boolean);
+        let mut merged = Self::over_defaults(file, &mut Vec::new()).values();
+        let before = Self::over_defaults(self.file.clone(), &mut Vec::new());
+        let previous = before.values();
+        let local = self.values();
+        // A settings or placement save should not revert changes made in another window. The recorder and integration switches use
+        // their dedicated writers; their latest saved value wins even when the local window still displays the preceding state.
+        for (key, value) in &local {
+            if !(key == "integrations" || key == "live_history" && has_recorder_switch) && previous.get(key) != Some(value) {
+                merged.insert(key.clone(), value.clone());
+            }
         }
-        let mut window = self.clone();
-        if let Some(on) = file.get("live_history").and_then(Value::as_bool) {
-            window.live_history = on;
+        for key in previous.keys().filter(|key| !local.contains_key(*key)) {
+            merged.remove(key);
         }
-        if let Some(section) = file.get("integrations") {
-            window.integrations = Integrations::parse(section, &mut Vec::new());
-            window.file.insert("integrations".into(), section.to_owned());
-        } else {
-            window.integrations = Integrations::default();
-            window.file.remove("integrations");
-        }
-        tmr::settings_file::save(path, window.text().as_bytes()).map(drop)
+        self.appearance.merge_into(&mut merged, &before.appearance, self.reset_appearance);
+        tmr::settings_file::save(path, Self::file_text(&merged).as_bytes())?;
+        self.file = local;
+        self.saved_appearance(merged);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard};
+
     use super::*;
+    use crate::palette::{KEYS, Palettes, format_colour};
+
+    /// These two cross-frontend fixtures exercise the real settings path. `cargo test` shares one temporary home among its threads.
+    fn shared_window_file() -> (MutexGuard<'static, ()>, PathBuf) {
+        static FILE: Mutex<()> = Mutex::new(());
+        let guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
+        tmr::test_support::test_home();
+        let file = path();
+        for stale in [&file, &tmr::settings_file::backup_of(&file)] {
+            match std::fs::remove_file(stale) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => panic!("{}: {e}", stale.display()),
+            }
+        }
+        (guard, file)
+    }
 
     #[test]
     fn a_window_open_before_reset_cannot_restore_old_preferences_on_close() {
         let path = tmr::test_support::test_home().join("gui-reset").join("window.json");
         tmr::settings_file::save(&path, b"{}").unwrap();
-        let old = Settings { start_on_open: true, live_keep: tmr::live_history::Retention::Paired, ..Default::default() };
+        let mut old = Settings { start_on_open: true, live_keep: tmr::live_history::Retention::Paired, ..Default::default() };
         old.save_to(&path).unwrap();
         let defaults = serde_json::json!({(tmr::settings_file::RESET_ID): "new generation"}).to_string();
         tmr::settings_file::save(&path, defaults.as_bytes()).unwrap();
         assert!(old.save_to(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), defaults.as_bytes());
-        let (restored, _, _) = Settings::load_from(&path);
+        let (mut restored, _) = Settings::load_from(&path);
         assert!(!restored.start_on_open);
         restored.save_to(&path).unwrap();
         assert_eq!(read(&path).unwrap().unwrap()[tmr::settings_file::RESET_ID], "new generation");
@@ -433,13 +517,16 @@ mod tests {
              \"size: [width, height], as it last closed.\",\n    \
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
-             \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default.\"\n  ],\n  \
+             \"appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.\",\n    \
+             \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush.\"\n  ],\n  \
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
-             \"maximized\": false,\n  \"colours\": {colours}\n}}\n"
+             \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
+             \"ui_size\": 14,\n    \"mono_size\": 12,\n    \"timer_size\": 20,\n    \
+             \"outer_margin\": 8,\n    \"group_spacing\": 8,\n    \"item_spacing\": 6\n  }},\n  \"colours\": {colours}\n}}\n"
         )
     }
 
@@ -460,27 +547,147 @@ mod tests {
             path.display()
         );
         let mut problems = Vec::new();
-        let (settings, palettes) = Settings::parse(&text, &mut problems).expect("an object");
+        let settings = Settings::parse(&text, &mut problems).expect("an object");
         assert_eq!((settings.chart, settings.theme, settings.start_on_open, settings.parameters), (true, Theme::System, false, None));
         assert_eq!((settings.position, settings.maximized), (None, false));
-        assert_eq!((palettes.dark, palettes.light, problems.len()), (Palettes::DEFAULT.dark, Palettes::DEFAULT.light, 0), "{problems:?}");
+        for dark in [false, true] {
+            for &(key, _) in KEYS {
+                let palette = settings.appearance.palettes.get(dark);
+                assert_eq!(palette.colour(key), Palettes::DEFAULT.get(dark).colour(key));
+                assert!(palette.is_overridden(key));
+            }
+        }
+        assert_eq!(Appearance { palettes: Palettes::DEFAULT, ..settings.appearance }, Appearance::default());
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     #[test]
     fn a_saved_language_and_opt_out_survive_a_round_trip() {
         let mut problems = Vec::new();
-        let (settings, _) = Settings::parse(r#"{"language":"ja","check_updates_on_open":false}"#, &mut problems).unwrap();
+        let settings = Settings::parse(r#"{"language":"ja","check_updates_on_open":false}"#, &mut problems).unwrap();
         assert_eq!((settings.language, settings.auto_update), (LanguagePreference::Fixed(Language::Japanese), false));
-        let (reloaded, _) = Settings::parse(&settings.text(), &mut problems).unwrap();
+        let reloaded = Settings::parse(&settings.text(), &mut problems).unwrap();
         assert_eq!((reloaded.language, reloaded.auto_update), (LanguagePreference::Fixed(Language::Japanese), false));
         assert!(problems.is_empty());
     }
 
     #[test]
+    fn appearance_reads_valid_fields_and_defaults_bad_values_individually() {
+        let mut problems = Vec::new();
+        let text = r#"{"appearance":{"ui_font":"Segoe UI","mono_font":"file://path#family","ui_size":"14","mono_size":10.5,
+                     "outer_margin":0,"item_spacing":-1,"group_spacing":1000,"_note":"my colours"}}"#;
+        let a = Settings::parse(text, &mut problems).unwrap().appearance;
+        assert_eq!(a.ui_font, "Segoe UI");
+        assert_eq!(a.mono_family(), "Cascadia Mono, Consolas");
+        assert_eq!((a.ui_size, a.mono_size, a.outer_margin, a.item_spacing, a.group_spacing), (14., 10.5, 0., 6., 8.));
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        for field in AppearanceNumber::ALL {
+            let (min, max) = field.bounds();
+            let mut chosen = Appearance::default();
+            field.set(&mut chosen, min - 1.);
+            assert_eq!(field.get(&chosen), min);
+            field.set(&mut chosen, max + 1.);
+            field.set(&mut chosen, f64::NAN);
+            assert_eq!(field.get(&chosen), max);
+        }
+    }
+
+    #[test]
+    fn appearance_edits_merge_across_windows_and_restore_only_owned_settings() {
+        let file = tmr::test_support::test_home().join("appearance").join("window.json");
+        let original = r##"{"theme":"dark","live_history":false,"start_on_open":true,"future_top":9,"appearance":{"future":"keep"},
+                           "colours":{"light":{"future":"keep"},"dark":{"_note":1,"chart_grid":"#123456"},"future":{"foo":1}}}"##;
+        tmr::settings_file::save(&file, original.as_bytes()).unwrap();
+        let (mut first, _) = Settings::load_from(&file);
+        let mut second = first.clone();
+        first.appearance.mono_font = "Other Mono".into();
+        let accent = first.appearance.palettes.dark.accent;
+        first.appearance.palettes.set_colour(true, "accent", Some(accent));
+        first.save_to(&file).unwrap();
+        second.appearance.outer_margin = 4.;
+        second.appearance.palettes.set_colour(false, "error", Some(accent));
+        second.save_to(&file).unwrap();
+        first.chart = false;
+        first.save_to(&file).unwrap();
+        let (loaded, _) = Settings::load_from(&file);
+        assert_eq!(loaded.appearance.outer_margin, 4.);
+        assert_eq!(loaded.appearance.mono_family(), "Other Mono, Cascadia Mono, Consolas");
+        assert!(loaded.appearance.palettes.dark.is_overridden("accent"), "an explicit default can override a Windows brush");
+        assert_eq!(loaded.appearance.palettes.light.error, accent);
+
+        second.appearance.palettes.set_colour(true, "accent", None);
+        second.save_to(&file).unwrap();
+        let data = read(&file).unwrap().unwrap();
+        assert_eq!(data["colours"]["dark"].get("accent"), None);
+        assert_eq!(data["colours"]["dark"]["chart_grid"], "#123456");
+        assert_eq!(data["colours"]["light"]["error"], format_colour(accent));
+
+        first.reset_appearance();
+        first.save_to(&file).unwrap();
+        let data = read(&file).unwrap().unwrap();
+        assert_eq!(data["appearance"], serde_json::json!({"future":"keep"}));
+        assert_eq!(data["colours"], serde_json::json!({"light":{"future":"keep"},"dark":{"_note":1},"future":{"foo":1}}));
+        assert_eq!(data["theme"], "dark");
+        assert_eq!(data["live_history"], false);
+        assert_eq!(data["start_on_open"], true);
+        assert_eq!(data["chart"], false);
+        assert_eq!(data["future_top"], 9);
+        assert_eq!(Settings::load_from(&file).0.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn appearance_save_retries_after_a_bad_file_and_recreates_a_missing_file() {
+        let file = tmr::test_support::test_home().join("appearance-retry").join("window.json");
+        let original = br##"{"appearance":{"outer_margin":1},"colours":{"dark":{"error":"#654321"}},"chart":false,"_note":"keep"}"##;
+        tmr::settings_file::save(&file, original).unwrap();
+        let (mut settings, _) = Settings::load_from(&file);
+        settings.appearance.outer_margin = 4.;
+        std::fs::write(&file, b"{broken").unwrap();
+        std::fs::write(tmr::settings_file::backup_of(&file), b"[]").unwrap();
+        assert!(settings.save_to(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
+        std::fs::remove_file(&file).unwrap();
+        settings.save_to(&file).unwrap();
+        let (reloaded, problems) = Settings::load_from(&file);
+        assert_eq!(reloaded.appearance.outer_margin, 4.);
+        assert!(reloaded.appearance.palettes.dark.is_overridden("error"));
+        assert_eq!(reloaded.file["_note"], "keep");
+        assert!(!reloaded.chart);
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn appearance_only_save_leaves_deferred_run_and_window_settings_for_later() {
+        let file = tmr::test_support::test_home().join("appearance-only").join("window.json");
+        let original = serde_json::json!({"chart":true,"integrations":{"auto_detect":false},"_note":"keep"});
+        tmr::settings_file::save(&file, original.to_string().as_bytes()).unwrap();
+        let (mut settings, _) = Settings::load_from(&file);
+        settings.chart = false;
+        settings.live_keep = tmr::live_history::Retention::Paired;
+        settings.appearance.outer_margin = 3.;
+        settings.save_appearance_to(&file).unwrap();
+        let mut just_skin = original;
+        just_skin["appearance"] = serde_json::json!({"outer_margin":3.0});
+        assert_eq!(Value::Object(read(&file).unwrap().unwrap()), just_skin);
+
+        // A second close with no skin changes does not touch another writer's edits. The next complete save keeps both.
+        just_skin["appearance"]["group_spacing"] = Value::from(2);
+        tmr::settings_file::save(&file, just_skin.to_string().as_bytes()).unwrap();
+        settings.save_appearance_to(&file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), just_skin.to_string().as_bytes());
+        settings.save_to(&file).unwrap();
+        let (saved, _) = Settings::load_from(&file);
+        assert_eq!(saved.appearance.group_spacing, 2.);
+        assert_eq!(saved.appearance.outer_margin, 3.);
+        assert!(!saved.chart);
+        assert_eq!(saved.live_keep, tmr::live_history::Retention::Paired);
+        assert!(!saved.integrations.auto_detect);
+    }
+
+    #[test]
     fn console_reads_the_window_choice_and_its_backup_without_writing() {
         use Language::{Japanese, Spanish};
-        tmr::test_support::test_home();
-        let file = path();
+        let (_guard, file) = shared_window_file();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::System);
         assert!(!file.exists());
         let mut settings =
@@ -505,11 +712,10 @@ mod tests {
 
     #[test]
     fn independent_windows_and_the_cli_keep_the_same_integration_choices() {
-        tmr::test_support::test_home();
-        let file = path();
+        let (_guard, file) = shared_window_file();
         let initial = br#"{"_note":"keep","integrations":{"future":42,"sample_seconds":0,"zen_sensors":false}}"#;
         tmr::settings_file::save(&file, initial).unwrap();
-        let (mut first, _, problems) = Settings::load();
+        let (mut first, problems) = Settings::load();
         assert_eq!(problems, ["integrations.sample_seconds must be 1, 2, 5 or 10"]);
         assert_eq!(first.integrations.sample_seconds, 2);
         assert!(!first.integrations.zen_sensors);
@@ -539,10 +745,10 @@ mod tests {
         let mut problems = Vec::new();
         let text = r##"{"_note": "mine", "chart": false, "theme": "dark", "start_on_open": "yes", "size": [1600, 1000.4],
                         "parameters": "memory=50%", "colours": {"dark": {"accent": "#FF0000"}}, "zoom": 2}"##;
-        let (mut settings, palettes) = Settings::parse(text, &mut problems).expect("an object");
+        let mut settings = Settings::parse(text, &mut problems).expect("an object");
         assert_eq!((settings.chart, settings.theme, settings.start_on_open), (false, Theme::Dark, false));
         assert_eq!((settings.size, settings.parameters.as_deref()), (Some((1600.0, 1000.4)), Some("memory=50%")));
-        assert_eq!(palettes.dark.accent, windows_reactor::Color::rgb(0xFF, 0, 0));
+        assert_eq!(settings.appearance.palettes.dark.accent, windows_reactor::Color::rgb(0xFF, 0, 0));
         assert_eq!(problems, ["start_on_open = \"yes\" is not true or false", "zoom is not a setting"]);
 
         settings.chart = true;
@@ -564,12 +770,13 @@ mod tests {
         let dir = tmr::test_support::test_home().join("gui-last-good");
         let path = dir.join(tmr::settings_file::FOLDER).join("window.json");
         let (copy, kept) = (tmr::settings_file::backup_of(&path), path.with_file_name("window.json.unreadable"));
-        let saved = Settings { chart: false, theme: Theme::Dark, parameters: Some("plan=stability".to_string()), ..Settings::default() };
+        let mut saved =
+            Settings { chart: false, theme: Theme::Dark, parameters: Some("plan=stability".to_string()), ..Settings::default() };
         saved.save_to(&path).expect("saved, settings\\ made");
         assert_eq!(std::fs::read(&copy).expect("the copy"), std::fs::read(&path).expect("the file"), "the version just written");
 
         std::fs::write(&path, b"{\n  \"chart\": fal").expect("damaged");
-        let (restored, _, problems) = Settings::load_from(&path);
+        let (restored, problems) = Settings::load_from(&path);
         assert_eq!((restored.chart, restored.theme, restored.parameters.as_deref()), (false, Theme::Dark, Some("plan=stability")));
         assert_eq!(problems, [
             "EOF while parsing a value at line 2 column 14: its last good copy, window.json.bak, is taken; it is kept as \
@@ -577,17 +784,17 @@ mod tests {
         ]);
         assert_eq!(std::fs::read(&kept).expect("kept aside"), b"{\n  \"chart\": fal");
         Settings { chart: true, ..restored }.save_to(&path).expect("written over, as it is kept");
-        let (again, _, problems) = Settings::load_from(&path);
+        let (again, problems) = Settings::load_from(&path);
         assert!(again.chart && problems.is_empty(), "{problems:?}");
         assert_eq!(std::fs::read(&copy).expect("the copy"), std::fs::read(&path).expect("the file"));
 
         std::fs::remove_file(&path).expect("deleted");
-        let (fresh, _, problems) = Settings::load_from(&path);
+        let (fresh, problems) = Settings::load_from(&path);
         assert!(fresh == Settings::default() && problems.is_empty() && copy.exists(), "not there: the defaults, the copy left alone");
 
         std::fs::write(&path, b"[]").expect("not an object");
         std::fs::write(&copy, b"{").expect("nor the copy");
-        let (neither, _, problems) = Settings::load_from(&path);
+        let (mut neither, problems) = Settings::load_from(&path);
         assert!(neither.unreadable && neither.chart, "the defaults");
         assert_eq!(problems, [
             "not a JSON object: the defaults, and the window won't write over it; its last good copy, window.json.bak, is no good \
@@ -603,7 +810,7 @@ mod tests {
     #[test]
     fn where_the_window_closed_read_and_written() {
         let mut problems = Vec::new();
-        let (mut settings, _) =
+        let mut settings =
             Settings::parse(r#"{"position": [-1500, 40], "maximized": true, "chart": false}"#, &mut problems).expect("an object");
         assert_eq!((settings.position, settings.maximized, problems.len()), (Some((-1500, 40)), true, 0), "{problems:?}");
         settings.position = Some((2600, -8));
@@ -617,12 +824,12 @@ mod tests {
             [r#"{"position": [10.5, 20]}"#, r#"{"position": [10]}"#, r#"{"position": [1, 2, 3]}"#, r#"{"position": [4294967296, 0]}"#]
         {
             let mut problems = Vec::new();
-            let (settings, _) = Settings::parse(bad, &mut problems).expect("an object");
+            let settings = Settings::parse(bad, &mut problems).expect("an object");
             assert_eq!(settings.position, None, "{bad}");
             assert!(problems.len() == 1 && problems[0].ends_with("is not [x, y], in whole pixels"), "{bad}: {problems:?}");
         }
         let mut problems = Vec::new();
-        let (settings, _) = Settings::parse(r#"{"maximized": "yes"}"#, &mut problems).expect("an object");
+        let settings = Settings::parse(r#"{"maximized": "yes"}"#, &mut problems).expect("an object");
         assert_eq!((settings.maximized, &problems[..]), (false, &["maximized = \"yes\" is not true or false".to_string()][..]));
 
         let saved: Value = serde_json::from_str(&Settings::default().text()).expect("JSON");
@@ -635,11 +842,11 @@ mod tests {
     #[test]
     fn the_serials_are_kept_only_when_asked_and_the_old_key_is_dropped() {
         let mut problems = Vec::new();
-        let (settings, _) = Settings::parse(r#"{"serials": true, "chart": false}"#, &mut problems).expect("an object");
+        let settings = Settings::parse(r#"{"serials": true, "chart": false}"#, &mut problems).expect("an object");
         assert_eq!((settings.keep_serials, settings.chart, problems.len()), (false, false, 0), "{problems:?}");
         let saved: Value = serde_json::from_str(&settings.text()).expect("JSON");
         assert_eq!((saved.get("serials"), &saved["keep_serials"]), (None, &Value::from(false)));
-        let (settings, _) = Settings::parse(r#"{"keep_serials": true}"#, &mut problems).expect("an object");
+        let settings = Settings::parse(r#"{"keep_serials": true}"#, &mut problems).expect("an object");
         assert!(settings.keep_serials && problems.is_empty(), "{problems:?}");
         assert!(!Settings::default().keep_serials);
     }

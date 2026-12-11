@@ -186,6 +186,7 @@ impl Setup {
 
 impl Window {
     pub(super) fn cpu_controls(&self, args: &[String], context: &ViewContext<Self>) -> View {
+        let s = self.style();
         let setup = &self.cpu_setup;
         let settings = setup.settings.as_ref();
         let display = |key, resolved| setting(args, key).or(resolved).unwrap_or("…").to_owned();
@@ -194,8 +195,8 @@ impl Window {
         let skip = display("skip-cores", settings.map(CpuSettings::skip));
         let pair = |left: View, right: View| {
             Grid::new()
-                .columns([GridLength::Pixel(145.), GridLength::STAR])
-                .column_spacing(10.)
+                .columns([GridLength::Pixel(145. * s.appearance.ui_size / 14.), GridLength::STAR])
+                .column_spacing(s.appearance.group_spacing)
                 .children((left, Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(right)))
         };
         let (caption, tip) = match (&setup.problem, &setup.selected) {
@@ -220,9 +221,9 @@ impl Window {
         };
         let heading = pair(
             self.preset_menu(context, "cputype", format!("CPU: {cpu_type}"), &["cores", "threads"]),
-            TextBlock::new()
+            s.text()
                 .text(caption)
-                .foreground(brush(if setup.problem.is_some() { self.palette().error } else { self.palette().text_secondary }))
+                .foreground(brush(if setup.problem.is_some() { s.error } else { s.text_secondary }))
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .tooltip(tip),
         );
@@ -235,15 +236,17 @@ impl Window {
                         SliderKind::Skip => context.callback(|n: f64| Message::CpuSlider(SliderKind::Skip, n.round() as usize)),
                         SliderKind::CoreId => context.callback(|n: f64| Message::CpuSlider(SliderKind::CoreId, n.round() as usize)),
                     };
-                    Slider::new()
-                        .minimum(min as f64)
-                        .maximum(max as f64)
-                        .step_frequency(1.)
-                        .value(value as f64)
-                        .is_enabled(self.can_edit() && settings.is_some())
-                        .automation_name(name)
-                        .on_value_changed(callback)
-                        .into()
+                    s.native_surface(
+                        Slider::new()
+                            .minimum(min as f64)
+                            .maximum(max as f64)
+                            .step_frequency(1.)
+                            .value(value as f64)
+                            .is_enabled(self.can_edit() && settings.is_some())
+                            .automation_name(name)
+                            .on_value_changed(callback),
+                    )
+                    .into()
                 }
                 _ => Border::new().into(),
             }
@@ -268,7 +271,7 @@ impl Window {
             ),
         };
         let reserve = pair(self.preset_menu(context, "skip-cores", label, reserve_menu), control);
-        StackPanel::new().spacing(4.).children((heading, workers, reserve)).into()
+        StackPanel::new().spacing(s.appearance.item_spacing).children((heading, workers, reserve)).into()
     }
 }
 

@@ -4,6 +4,7 @@ use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrat
 
 use super::resources::Dot;
 use super::*;
+use crate::palette::Palette;
 
 pub(crate) enum Edit {
     Detect(bool),
@@ -166,11 +167,12 @@ impl Window {
     }
 
     pub(super) fn integration_settings(&self, context: &ViewContext<Self>) -> View {
-        settings_content(self.language, &self.settings.integrations, self.can_edit(), context.callback(Message::Integration))
+        settings_content(self.style(), self.language, &self.settings.integrations, self.can_edit(), context.callback(Message::Integration))
     }
 
     pub(super) fn integration_indicators(&self, context: &ViewContext<Self>, view: &HardwareView, now: Instant) -> (View, View) {
-        let palette = self.palette();
+        let s = self.style();
+        let palette = s.palette;
         let demo = self.demo.is_some();
         let idle = self.previewing_integrations();
         let finished = self.model.status.ended() && !idle && self.calibration_progress.is_none();
@@ -209,7 +211,7 @@ impl Window {
                 tip.push_str(&format!("\n{} · {}", self.tr(P::AutoDetect), self.tr(P::NotifyOff)));
             }
             let toggle = (editable && settings.auto_detect).then(|| (on, context.callback(move |value| Message::Integration(edit(value)))));
-            resources::dot(short, mark, color, tip, toggle)
+            resources::dot(s, short, mark, color, tip, toggle)
         };
         let record = self.settings.live_history;
         let setting_only =
@@ -227,13 +229,14 @@ impl Window {
             tip.push_str(&format!("\n{} · {}", self.tr(P::NextRun), self.tr(if record { P::ToggleOn } else { P::NotifyOff })));
         }
         let rec = resources::dot(
+            s,
             "Rec",
             mark,
             color,
             format!("{}\n{tip}", self.tr(P::LiveHistory)),
             editable.then(|| (record, context.callback(Message::LiveHistory))),
         );
-        let feeds = StackPanel::new().orientation(Orientation::Horizontal).spacing(2.).children((
+        let feeds = StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing / 3.).children((
             feed("ZT-T", P::ZenTimingsStart, view.timings, settings.zen_timings, Edit::Timings),
             feed("ZT-S", P::ZenSensors, view.zen.status(now), settings.zen_sensors, Edit::Zen),
             feed("LHM", P::LibreSensors, view.libre.status(now), settings.libre_sensors, Edit::Libre),
@@ -265,11 +268,12 @@ fn feed_dot(state: FeedStatus, finished: bool, palette: &Palette) -> (Dot, Color
     }
 }
 
-fn settings_content(language: Language, settings: &Integrations, editable: bool, edit: Callback<Edit>) -> View {
+fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, editable: bool, edit: Callback<Edit>) -> View {
     let tr = |p| language.text(p);
     let toggle = |key, on, enabled, change: fn(bool) -> Edit| {
         let edit = edit.clone();
         switch_row(
+            s,
             tr(key),
             ToggleSwitch::new().is_on(on).is_enabled(enabled).on_toggled(move |value| {
                 edit.call(change(value));
@@ -280,15 +284,12 @@ fn settings_content(language: Language, settings: &Integrations, editable: bool,
     let file_enabled = editable && Companion::Zen.enabled(settings);
     let action = |key, enabled, change: fn() -> Edit| {
         let edit = edit.clone();
-        Button::new()
-            .is_enabled(enabled)
-            .on_click(move || {
-                edit.call(change());
-            })
-            .content(tr(key))
+        s.button_when(Button::new(), tr(key), ButtonStyle::Default, enabled).on_click(move || {
+            edit.call(change());
+        })
     };
     let path = settings.zen_file.as_ref().map_or_else(|| tr(P::AutomaticPath).into(), |p| p.display().to_string());
-    let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((
+    let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children((
         action(P::Choose, file_enabled, || Edit::Browse),
         action(P::AutomaticPath, file_enabled && settings.zen_file.is_some(), || Edit::AutomaticPath),
     ));
@@ -297,25 +298,25 @@ fn settings_content(language: Language, settings: &Integrations, editable: bool,
         .is_enabled(editable)
         .items_source(Integrations::INTERVALS.map(|s| format!("{s} s")))
         .selected_index(Integrations::INTERVALS.iter().position(|s| *s == settings.sample_seconds).unwrap_or(1));
-    let controls = StackPanel::new().spacing(8.).children((
-        TextBlock::new().text(tr(P::IntegrationHelp)).text_wrapping(TextWrapping::Wrap),
+    let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
+        s.text().text(tr(P::IntegrationHelp)).text_wrapping(TextWrapping::Wrap),
         toggle(P::AutoDetect, settings.auto_detect, editable, Edit::Detect),
         toggle(P::ZenTimingsStart, settings.zen_timings, enabled, Edit::Timings),
         toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen),
         toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre),
-        TextBlock::new().text(format!("{} · {path}", tr(P::SnapshotFile))).text_wrapping(TextWrapping::Wrap),
+        s.text().text(format!("{} · {path}", tr(P::SnapshotFile))).text_wrapping(TextWrapping::Wrap),
         buttons,
-        TextBlock::new().text(tr(P::IntegrationInterval)).text_wrapping(TextWrapping::Wrap),
-        period.on_selection_changed(move |i| {
+        s.text().text(tr(P::IntegrationInterval)).text_wrapping(TextWrapping::Wrap),
+        s.native_surface(period.on_selection_changed(move |i| {
             edit.call(Edit::Interval(i));
-        }),
+        })),
     ));
     ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls).into()
 }
 
 #[cfg(test)]
-pub(super) fn fixture_controls(settings: &Integrations, edit: Callback<Edit>) -> View {
-    settings_content(Language::English, settings, true, edit)
+pub(super) fn fixture_controls(s: Style<'_>, settings: &Integrations, edit: Callback<Edit>) -> View {
+    settings_content(s, Language::English, settings, true, edit)
 }
 
 #[cfg(test)]

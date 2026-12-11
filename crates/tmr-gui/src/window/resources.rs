@@ -1,13 +1,18 @@
 use tmr::system_load::SystemMonitor;
 
 use super::*;
+use crate::palette::Palette;
 use crate::settings::MeterDisplay;
 
-// DIPs at the 720-wide minimum: 232 for both meters (including the button padding), 6 between groups and up to 168 for the feeds.
-const METER_WIDTH: f64 = 232.;
-const CONTROLS_GAP: f64 = 6.;
-const FEED_ROW_WIDTH: f64 = 168.;
-pub(super) const CONTROLS_WIDTH: f64 = METER_WIDTH + CONTROLS_GAP + FEED_ROW_WIDTH;
+// The meter's native button padding and the three dot icons keep their sizes when the user changes the text size.
+fn meter_width(s: Style<'_>) -> f64 {
+    24. + 202. * s.appearance.ui_size / 14. + s.appearance.item_spacing
+}
+
+pub(super) fn controls_width(s: Style<'_>) -> f64 {
+    let feeds = 60. + 104. * s.appearance.ui_size / 14. + 2. * s.appearance.item_spacing / 3.;
+    meter_width(s) + s.appearance.item_spacing + feeds
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Dot {
@@ -17,7 +22,7 @@ pub(super) enum Dot {
     Fault,
 }
 
-fn dot_icon(mark: Dot, color: Color) -> View {
+fn dot_icon(s: Style<'_>, mark: Dot, color: Color) -> View {
     match mark {
         Dot::Hollow | Dot::Solid => {
             let circle = Ellipse::new()
@@ -29,9 +34,9 @@ fn dot_icon(mark: Dot, color: Color) -> View {
                 .stroke_thickness(1.);
             if mark == Dot::Solid { circle.fill(brush(color)) } else { circle }.into()
         }
-        Dot::Waiting | Dot::Fault => TextBlock::new()
+        Dot::Waiting | Dot::Fault => s
+            .text_at(12.)
             .text(if mark == Dot::Waiting { "◌" } else { "⊗" })
-            .font_size(12.)
             .foreground(brush(color))
             .horizontal_alignment(HorizontalAlignment::Center)
             .into(),
@@ -39,21 +44,20 @@ fn dot_icon(mark: Dot, color: Color) -> View {
 }
 
 /// The mark reports activity or health. A click toggles the saved preference, even when an enabled feed is red.
-pub(super) fn dot(label: &str, mark: Dot, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
-    let icon = dot_icon(mark, color);
+pub(super) fn dot(s: Style<'_>, label: &str, mark: Dot, color: Color, tip: String, toggle: Option<(bool, Callback<bool>)>) -> View {
+    let icon = dot_icon(s, mark, color);
     // WinUI's subtle button supplies 11/5/11/6 DIPs of padding. Use the same inset for an editable and a read-only dot.
     let margin = if toggle.is_some() { Thickness::new(-8., -3., -8., -4.) } else { Thickness::xy(4., 3.) };
     let content = Grid::new()
-        .columns([GridLength::Pixel(12.), GridLength::Auto])
-        .column_spacing(3.)
+        .columns([GridLength::Auto, GridLength::Auto])
+        .column_spacing(s.appearance.item_spacing / 2.)
         .margin(margin)
-        .children((icon, TextBlock::new().grid_column(1).text(label).font_size(12.).foreground(brush(color)).automation_name(&tip)));
+        .children((icon, s.text_at(12.).grid_column(1).text(label).foreground(brush(color)).automation_name(&tip)));
     let Some((on, change)) = toggle else {
         // A read-only status still shows its full health colour and tooltip during a run or demo.
         return content.tooltip(tip);
     };
-    Button::new()
-        .style(ButtonStyle::Subtle)
+    s.button_base(Button::new(), ButtonStyle::Subtle)
         .min_width(0.)
         .min_height(0.)
         .on_click(move || {
@@ -76,6 +80,7 @@ impl Window {
     pub(super) fn resource_meters(
         &self, row: i32, context: &ViewContext<Self>, hardware: &tmr::frontend::HardwareView, now: std::time::Instant,
     ) -> View {
+        let s = self.style();
         let mode = self.settings.meters;
         let next = (mode.index() + 1) % MeterDisplay::OPTIONS.len();
         let amount = self.load.available_gib().map(|n| format!(" ({n:.1} GiB)")).unwrap_or_default();
@@ -85,42 +90,40 @@ impl Window {
         let about = format!("This PC · {cpu} · {mem}. Click to switch to {}.", MeterDisplay::OPTIONS[next].2);
         let meter = |key: &str, value, full: String, width: f64| {
             let label = if mode == MeterDisplay::Gauges { key.to_string() } else { full };
-            let text = TextBlock::new()
-                .text(label)
-                .font_size(12.0)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .foreground(brush(self.palette().text_primary));
+            let text =
+                s.text_at(12.).text(label).horizontal_alignment(HorizontalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis);
             // Centre the dial in its own fixed slot. Neither reading can move either needle's pivot when a digit appears or disappears.
-            let panel = StackPanel::new().width(width);
-            if mode == MeterDisplay::Text { panel.children((text,)) } else { panel.children((dial(value, self.palette()), text)) }
+            let panel = StackPanel::new().width(width * s.appearance.ui_size / 14.);
+            if mode == MeterDisplay::Text { panel.children((text,)) } else { panel.children((dial(value, s.palette), text)) }
         };
-        let meters = Button::new()
-            .style(ButtonStyle::Subtle)
-            .width(METER_WIDTH)
+        let meters = s
+            .button_base(Button::new(), ButtonStyle::Subtle)
+            .width(meter_width(s))
             .vertical_alignment(VerticalAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name(&about)
             .on_click(context.callback(move |()| Message::Meters(Some(next))))
-            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
+            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children((
                 meter("CPU", self.load.cpu_percent, cpu, 58.0),
                 meter(self.tr(P::Available), self.load.available_percent(), mem, 144.0),
             )))
             .tooltip(about);
         let (rec, feeds) = self.integration_indicators(context, hardware, now);
-        meter_controls(row, meters, self.notification_switch(context, true), rec, feeds)
+        meter_controls(s, row, self.width, meters, self.notification_switch(context, true), rec, feeds)
     }
 }
 
-pub(super) fn meter_controls(row: i32, meters: View, notify: View, rec: View, feeds: View) -> View {
+fn meter_controls(s: Style<'_>, row: i32, width: f64, meters: View, notify: View, rec: View, feeds: View) -> View {
+    let gap = s.appearance.item_spacing / 3.;
     let switches = StackPanel::new()
         .vertical_alignment(VerticalAlignment::Center)
-        .spacing(2.)
-        .children((StackPanel::new().orientation(Orientation::Horizontal).spacing(2.).children((notify, rec)), feeds));
+        .spacing(gap)
+        .children((StackPanel::new().orientation(Orientation::Horizontal).spacing(gap).children((notify, rec)), feeds));
+    let available = width - 2. * s.appearance.outer_margin - 2. * s.appearance.group_spacing - 1.;
     StackPanel::new()
         .grid_row(row)
-        .orientation(Orientation::Horizontal)
-        .spacing(CONTROLS_GAP)
+        .orientation(if available < controls_width(s) { Orientation::Vertical } else { Orientation::Horizontal })
+        .spacing(s.appearance.item_spacing)
         .horizontal_alignment(HorizontalAlignment::Left)
         .children((meters, switches))
         .into()
@@ -148,6 +151,8 @@ mod tests {
     #[test]
     fn changing_rec_only_changes_the_fill_of_the_eight_dip_circle() {
         let color = Palette::LIGHT.accent;
+        let appearance = crate::settings::Appearance::default();
+        let s = Style::new(&appearance, false);
         let circle = Ellipse::new()
             .width(8.)
             .height(8.)
@@ -155,7 +160,7 @@ mod tests {
             .vertical_alignment(VerticalAlignment::Center)
             .stroke(brush(color))
             .stroke_thickness(1.);
-        assert_eq!(dot_icon(Dot::Hollow, color), View::from(circle.clone()));
-        assert_eq!(dot_icon(Dot::Solid, color), View::from(circle.fill(brush(color))));
+        assert_eq!(dot_icon(s, Dot::Hollow, color), View::from(circle.clone()));
+        assert_eq!(dot_icon(s, Dot::Solid, color), View::from(circle.fill(brush(color))));
     }
 }

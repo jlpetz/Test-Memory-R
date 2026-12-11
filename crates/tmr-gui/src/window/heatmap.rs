@@ -5,7 +5,7 @@ use super::*;
 impl Window {
     /// The Errors heading has room for all 64 marks in a single row even at the window's minimum width.
     pub(super) fn word_bits_button(&self, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let bits = &self.model.failing_bits;
         let peak = bits.entries().iter().map(|b| b.checks).max().unwrap_or(0);
         let mut reports = bits.entries().iter().peekable();
@@ -23,13 +23,12 @@ impl Window {
             keyed(u64::from(bit), mark)
         });
         let strip = StackPanel::new().vertical_alignment(VerticalAlignment::Center).orientation(Orientation::Horizontal).spacing(1.0);
-        Button::new()
+        p.button_base(Button::new(), ButtonStyle::Subtle)
             .grid_column(1)
-            .style(ButtonStyle::Subtle)
             .margin(Thickness::xy(0.0, -4.0))
             .automation_name(self.language.reported_bits(bits.entries().len()))
             .on_click(context.callback(|()| Message::WordBits(true)))
-            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
+            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
                 legend_text(self.tr(P::WordBits), p),
                 strip.keyed_children(marks),
                 legend_text("›", p),
@@ -50,27 +49,32 @@ impl Window {
             .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::WordBits(false)));
-        if open { dialog.content(bit_details(&self.model.failing_bits, self.language)) } else { dialog.content(TextBlock::new()) }
+        if open {
+            dialog.content(self.style().surface(bit_details(self.style(), &self.model.failing_bits, self.language)))
+        } else {
+            dialog.content(TextBlock::new())
+        }
     }
 }
 
-pub(super) fn bit_details(bits: &FailingBits, language: Language) -> View {
+pub(super) fn bit_details(s: Style<'_>, bits: &FailingBits, language: Language) -> View {
     if bits.is_empty() {
-        return TextBlock::new()
+        return s
+            .text()
             .text("No word bits reported. Counts update at the end of each test step and after the final seal check.")
             .text_wrapping(TextWrapping::Wrap)
             .into();
     }
     let row = |cells: [String; 4], weight| {
         Grid::new()
-            .columns([GridLength::Pixel(40.0), GridLength::Star(1.2), GridLength::STAR, GridLength::STAR])
-            .column_spacing(8.0)
+            .columns([GridLength::Pixel(40.0 * s.appearance.ui_size / 14.), GridLength::Star(1.2), GridLength::STAR, GridLength::STAR])
+            .column_spacing(s.appearance.item_spacing)
             .children(
                 cells
                     .into_iter()
                     .enumerate()
                     .map(|(index, cell)| {
-                        TextBlock::new().grid_column(index as i32).text(cell).font_weight(weight).text_wrapping(TextWrapping::Wrap).into()
+                        s.text().grid_column(index as i32).text(cell).font_weight(weight).text_wrapping(TextWrapping::Wrap).into()
                     })
                     .collect::<Vec<View>>(),
             )
@@ -91,14 +95,14 @@ pub(super) fn bit_details(bits: &FailingBits, language: Language) -> View {
         )
     });
     StackPanel::new()
-        .spacing(6.0)
+        .spacing(s.appearance.item_spacing)
         .children((
-            TextBlock::new().text("Word counts show the direction of each mismatch found on a rescan.").text_wrapping(TextWrapping::Wrap),
+            s.text().text("Word counts show the direction of each mismatch found on a rescan.").text_wrapping(TextWrapping::Wrap),
             headings,
             ScrollViewer::new()
                 .max_height(320.0)
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
+                .content(StackPanel::new().spacing(s.appearance.item_spacing / 3.).keyed_children(rows)),
         ))
         .into()
 }

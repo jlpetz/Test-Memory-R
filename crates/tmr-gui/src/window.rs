@@ -4,6 +4,8 @@
 //! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
 mod about;
+mod appearance;
+mod appearance_style;
 mod configuration;
 mod cpus;
 mod heatmap;
@@ -20,6 +22,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+pub(crate) use appearance_style::Style;
 use tmr::commands::ResultsComparison;
 use tmr::frontend::{ColumnAlignment, Event, ProgressSnapshot, ProgressTracker, Run, TableData, ThreadPriority};
 use tmr::language::{LANGUAGES, Language, LanguagePreference, Phrase as P, system_language};
@@ -28,15 +31,13 @@ use windows_reactor::*;
 use crate::dialogs::{self, Open};
 use crate::logger::{self, LogLine, LogLines};
 use crate::model::{Bar, DialogButton, Model, Opened, Slot, Status, StepRow};
-use crate::palette::{Palette, Palettes, brush};
+use crate::palette::brush;
 use crate::placement::{self, Placement};
 use crate::report::{Block, Report};
 use crate::settings::{Settings, Theme};
 use crate::{Feed, GuiFrontend, chart, recovery, update};
 
-const PAGE_MARGIN_X: f64 = 20.0;
-const HEADER_COLUMN_GAP: f64 = 14.0;
-const CARD_PADDING_X: f64 = 16.0;
+const SETTINGS_PAGES: [P; 4] = [P::GeneralSettings, P::RunNotifications, P::Integrations, P::Appearance];
 /// egui's look: a tall, fully rounded bar with the percentage inside.
 const PROGRESS_HEIGHT: f64 = 22.0;
 /// The window's clock: the waiter returns at least this often while the session runs
@@ -47,9 +48,9 @@ const SHOWN: usize = crate::model::REPORTS_KEPT;
 /// The log lines the Log tab draws, the newest, in their order (TODO 109)
 const LOG_SHOWN: usize = 1_000;
 
-fn system_panel_width(window: f64) -> f64 {
-    let header = window - 2. * PAGE_MARGIN_X;
-    let beside_controls = header - resources::CONTROLS_WIDTH - 2. * HEADER_COLUMN_GAP - 1.; // divider
+fn system_panel_width(window: f64, style: Style<'_>) -> f64 {
+    let header = window - 2. * style.appearance.outer_margin;
+    let beside_controls = header - resources::controls_width(style) - 2. * style.appearance.group_spacing - 1.; // divider
     (header * 0.45).min(beside_controls).max(0.)
 }
 
@@ -155,6 +156,7 @@ pub(crate) enum Message {
     /// The Settings dialog (TODO 105): closed; its switches and the theme, each saved to window.json as it changes
     SettingsClosed,
     SettingsPage(Option<String>),
+    Appearance(appearance::Edit),
     ResetSettings(reset::Action),
     Integration(integrations::Edit),
     IntegrationPreview(tmr::frontend::Companion, u64, Box<tmr::frontend::HardwareView>),
@@ -226,6 +228,7 @@ pub(crate) struct Window {
     /// The Settings dialog is open
     settings_open: bool,
     settings_page: P,
+    appearance_page: appearance::Page,
     reset: reset::State,
     placement_at_reset: Option<Placement>,
     integration_preview: integrations::Preview,
@@ -242,7 +245,6 @@ pub(crate) struct Window {
     settings: Settings,
     dark: bool,
     width: f64,
-    palettes: Palettes,
     /// The priority this thread, the UI's, was last set to (`follow_priority`): normal as it starts
     priority: ThreadPriority,
 }
@@ -344,8 +346,8 @@ impl Window {
         }
     }
 
-    fn palette(&self) -> &Palette {
-        self.palettes.get(self.dark)
+    fn style(&self) -> Style<'_> {
+        Style::new(&self.settings.appearance, self.dark)
     }
 
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
@@ -642,6 +644,9 @@ impl Window {
                     }
                 }
                 self.settings_open = true;
+                if self.settings_page == P::Appearance {
+                    self.appearance_page.open(self.dark, context);
+                }
                 if self.settings_page == P::RunNotifications && self.demo.is_none() {
                     self.notifications.reload();
                 }
@@ -684,6 +689,8 @@ impl Drop for Window {
         self.keep_placement();
         if self.settings_writable() {
             let _ = self.settings.save();
+        } else if let Err(error) = self.settings.save_appearance() {
+            log::warn!("Could not save GUI appearance on close: {error}");
         }
     }
 }
@@ -697,7 +704,7 @@ impl Component for Window {
         tmr::frontend::WindowsVersion::detect();
         tmr::runtime_versions::capture_vc();
         tmr::runtime_versions::capture_gui(crate::runtime_version::windows_app_runtime_version);
-        let (mut settings, palettes, problems) = Settings::load();
+        let (mut settings, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
         let windows_language = system_language();
         if requested.is_none() && matches!(settings.language, LanguagePreference::Fixed(_)) && settings.language_windows.is_none() {
@@ -745,6 +752,7 @@ impl Component for Window {
             about_copy_feedback: None,
             settings_open: false,
             settings_page: P::GeneralSettings,
+            appearance_page: Default::default(),
             reset: Default::default(),
             placement_at_reset: None,
             integration_preview: integrations::Preview::new(&settings.integrations),
@@ -759,7 +767,6 @@ impl Component for Window {
             settings,
             dark,
             width,
-            palettes,
             priority,
         };
         resources::sample(tmr::system_load::SystemMonitor::subscribe(), Duration::ZERO, context);
@@ -1070,12 +1077,17 @@ impl Component for Window {
                 }
                 self.reset = reset::State::Idle;
                 self.settings_open = false;
-                if self.settings_pending {
+                if self.settings_pending && self.settings_writable() {
                     self.save_settings();
+                } else if let Err(error) = self.settings.save_appearance() {
+                    self.model.errors.push(format!("window.json: {error}"));
                 }
             }
             Message::SettingsPage(Some(label)) if self.settings_open => {
-                if let Some(page) = [P::GeneralSettings, P::RunNotifications, P::Integrations].into_iter().find(|p| self.tr(*p) == label) {
+                if let Some(page) = SETTINGS_PAGES.into_iter().find(|p| self.tr(*p) == label) {
+                    if page == P::Appearance && self.settings_page != page {
+                        self.appearance_page.open(self.dark, context);
+                    }
                     if page == P::RunNotifications && self.settings_page != page && self.demo.is_none() {
                         self.notifications.reload();
                     }
@@ -1083,6 +1095,7 @@ impl Component for Window {
                 }
             }
             Message::SettingsPage(_) => {}
+            Message::Appearance(edit) => self.edit_appearance(edit),
             Message::ResetSettings(action) => self.edit_reset(action, context),
             Message::Integration(edit) => self.edit_integration(edit, context),
             Message::IntegrationPreview(source, generation, view) => self.integration_preview.complete(source, generation, *view),
@@ -1188,27 +1201,24 @@ impl Component for Window {
         rows.push(GridLength::STAR);
         // A dialog attaches to one persistent visual. Its empty host takes no room when the dialog is closed.
         let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
-        Grid::new()
-            .margin(Thickness::new(PAGE_MARGIN_X, 14.0, PAGE_MARGIN_X, 16.0))
-            .row_spacing(12.0)
-            .rows(rows)
-            .children((
-                self.header(0, context),
-                self.command_bar(1, context),
-                self.recovery_note(2, context),
-                self.language_note(offer_row, context),
-                self.tab_bar(tabs, context),
-                self.tab_view(tabs + 1, context),
-                dialog_host(self.large_page_dialog(context)),
-                dialog_host(self.broad_dialog(context)),
-                dialog_host(self.admin_dialog(context)),
-                dialog_host(self.calibration_dialog(context)),
-                dialog_host(self.about_dialog(context)),
-                dialog_host(self.settings_dialog(context)),
-                dialog_host(self.sanitized_dialog(context)),
-                dialog_host(self.word_bits_dialog(context)),
-            ))
-            .into()
+        let style = self.style();
+        let content = Grid::new().row_spacing(style.appearance.group_spacing).rows(rows).children((
+            self.header(0, context),
+            self.command_bar(1, context),
+            self.recovery_note(2, context),
+            self.language_note(offer_row, context),
+            self.tab_bar(tabs, context),
+            self.tab_view(tabs + 1, context),
+            dialog_host(self.large_page_dialog(context)),
+            dialog_host(self.broad_dialog(context)),
+            dialog_host(self.admin_dialog(context)),
+            dialog_host(self.calibration_dialog(context)),
+            dialog_host(self.about_dialog(context)),
+            dialog_host(self.settings_dialog(context)),
+            dialog_host(self.sanitized_dialog(context)),
+            dialog_host(self.word_bits_dialog(context)),
+        ));
+        Border::new().background(brush(style.window_background)).padding(style.appearance.outer_margin).content(content).into()
     }
 }
 
@@ -1217,14 +1227,17 @@ impl Component for Window {
 impl Window {
     fn language_note(&self, row: i32, context: &ViewContext<Self>) -> View {
         let Some(current) = self.language_offer() else { return Border::new().grid_row(row).into() };
-        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((
-            Button::new().on_click(context.callback(|()| Message::Language(Some(0)))).content(self.language.follow_windows(current)),
-            Button::new().on_click(context.callback(|()| Message::KeepLanguage)).content(self.language.keep_language(self.language)),
+        let p = self.style();
+        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
+            p.button(Button::new(), self.language.follow_windows(current), ButtonStyle::Default)
+                .on_click(context.callback(|()| Message::Language(Some(0)))),
+            p.button(Button::new(), self.language.keep_language(self.language), ButtonStyle::Default)
+                .on_click(context.callback(|()| Message::KeepLanguage)),
         ));
         StackPanel::new()
             .grid_row(row)
-            .spacing(3.)
-            .children((TextBlock::new().text(self.language.windows_changed(current)), buttons))
+            .spacing(self.settings.appearance.item_spacing / 2.)
+            .children((self.style().text().text(self.language.windows_changed(current)), buttons))
             .into()
     }
 
@@ -1239,28 +1252,24 @@ impl Window {
             line.push_str(&format!(" · {}", note.last_line));
         }
         line.push_str(&format!(" · {name}"));
-        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((
-            Button::new().on_click(context.callback(|()| Message::PreviousFile(false))).content(self.tr(if note.history_only {
-                P::OpenLogs
-            } else {
-                P::OpenLog
-            })),
-            Button::new()
-                .is_enabled(note.results.is_some())
-                .on_click(context.callback(|()| Message::PreviousFile(true)))
-                .content(self.tr(P::OpenTheResults)),
-            Button::new().on_click(context.callback(|()| Message::DismissPrevious)).content(self.tr(P::Dismiss)),
+        let p = self.style();
+        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
+            p.button(Button::new(), self.tr(if note.history_only { P::OpenLogs } else { P::OpenLog }), ButtonStyle::Default)
+                .on_click(context.callback(|()| Message::PreviousFile(false))),
+            p.button_when(Button::new(), self.tr(P::OpenTheResults), ButtonStyle::Default, note.results.is_some())
+                .on_click(context.callback(|()| Message::PreviousFile(true))),
+            p.button(Button::new(), self.tr(P::Dismiss), ButtonStyle::Default).on_click(context.callback(|()| Message::DismissPrevious)),
         ));
         StackPanel::new()
             .grid_row(row)
-            .spacing(3.)
-            .children((TextBlock::new().text(&line).text_trimming(TextTrimming::CharacterEllipsis).tooltip(line), buttons))
+            .spacing(self.settings.appearance.item_spacing / 2.)
+            .children((self.style().text().text(&line).text_trimming(TextTrimming::CharacterEllipsis).tooltip(line), buttons))
             .into()
     }
 
     /// Green is a completed pass. A running test changes from the accent to the error colour as soon as a count arrives.
     fn status_fill(&self) -> Color {
-        let p = self.palette();
+        let p = self.style();
         if self.model.calibrating() {
             return p.accent;
         }
@@ -1275,12 +1284,12 @@ impl Window {
 
     /// The error count sits between the status row and the gauges on every tab. System details occupy the right column.
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let info = self.model.info_line();
         let (hardware, now) = self.integration_view();
         let top = Grid::new()
             .grid_row(0)
-            .column_spacing(14.0)
+            .column_spacing(p.appearance.group_spacing)
             .columns([
                 GridLength::Auto, // title
                 GridLength::Auto, // badge
@@ -1288,9 +1297,9 @@ impl Window {
                 GridLength::STAR,
             ])
             .children((
-                TextBlock::new()
+                p.text_at(28.)
+                    .automation_id("tmr-app-heading")
                     .text(if self.width < 850. { "TMR" } else { "Test Memory R" })
-                    .font_size(28.0)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .foreground(brush(p.text_primary))
                     .vertical_alignment(VerticalAlignment::Center)
@@ -1302,7 +1311,7 @@ impl Window {
                     .padding(Thickness::new(10.0, 3.0, 10.0, 4.0))
                     .background(brush(self.status_fill()))
                     .content(
-                        TextBlock::new()
+                        p.text_at(12.)
                             .text(if self.demo.is_some() {
                                 format!("{} · {}", self.tr(P::Demo), self.tr(self.model.status.phrase()))
                             } else if self.model.calibrating() {
@@ -1310,14 +1319,11 @@ impl Window {
                             } else {
                                 self.tr(self.model.status.phrase()).into()
                             })
-                            .font_size(12.0)
                             .font_weight(FontWeight::SEMI_BOLD)
                             .foreground(brush(p.on_status)),
                     ),
-                TextBlock::new()
+                p.mono(TextBlock::new(), p.appearance.timer_size)
                     .text(self.model.runtime_line())
-                    .font_family(log_view::FONT)
-                    .font_size(20.0)
                     .font_weight(FontWeight::SEMI_LIGHT)
                     .foreground(brush(p.text_primary))
                     .vertical_alignment(VerticalAlignment::Center)
@@ -1329,10 +1335,11 @@ impl Window {
         let (weight, colour) = if count.alarm { (FontWeight::SEMI_BOLD, p.error) } else { (FontWeight::NORMAL, p.text_secondary) };
         let about =
             format!("{}\nIncludes test, seal and hardware errors. WHEA reports C for corrected and UC for uncorrected.", count.text);
-        let text = TextBlock::new().text(count.text.clone()).font_weight(weight).foreground(brush(colour));
+        let text = p.text().text(count.text.clone()).font_weight(weight).foreground(brush(colour));
         let mut counts = vec![keyed(0_u64, text.text_trimming(TextTrimming::CharacterEllipsis).grid_column(0).tooltip(about))];
         if let Some(time_left) = &self.model.time_left {
-            let text = TextBlock::new()
+            let text = p
+                .text()
                 .text(time_left.clone())
                 .foreground(brush(p.text_secondary))
                 .text_trimming(TextTrimming::CharacterEllipsis)
@@ -1342,11 +1349,18 @@ impl Window {
         }
         let mut rows = vec![
             keyed(0u32, top),
-            keyed(1u64, Grid::new().grid_row(1).column_spacing(12.0).columns([GridLength::STAR, GridLength::Auto]).keyed_children(counts)),
+            keyed(
+                1u64,
+                Grid::new()
+                    .grid_row(1)
+                    .column_spacing(p.appearance.group_spacing)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .keyed_children(counts),
+            ),
             keyed(2u64, self.resource_meters(2, context, &hardware, now)),
             keyed(
                 3u64,
-                TextBlock::new()
+                p.text()
                     .text(info.clone())
                     .foreground(brush(p.text_secondary))
                     .text_trimming(TextTrimming::CharacterEllipsis)
@@ -1363,7 +1377,7 @@ impl Window {
             let text = if readings.is_empty() { "CPU —  ·  DIMMs —".into() } else { readings.join(" · ") };
             rows.push(keyed(
                 4u64,
-                TextBlock::new()
+                p.text()
                     .text(&text)
                     .grid_row(4)
                     .foreground(brush(p.text_secondary))
@@ -1374,12 +1388,21 @@ impl Window {
         let left = Grid::new()
             .grid_column(0)
             .vertical_alignment(VerticalAlignment::Center)
-            .row_spacing(2.0)
+            .row_spacing(p.appearance.item_spacing / 3.)
             .rows(vec![GridLength::Auto; rows.len()])
             .keyed_children(rows);
+        let system_width = system_panel_width(self.width, p);
+        if system_width < 120. * p.appearance.ui_size / 14. {
+            return Grid::new()
+                .grid_row(row)
+                .rows([GridLength::Auto; 2])
+                .row_spacing(p.appearance.item_spacing)
+                .children((left, Border::new().grid_row(1).content(self.system_info(context))))
+                .into();
+        }
         Grid::new()
             .grid_row(row)
-            .column_spacing(HEADER_COLUMN_GAP)
+            .column_spacing(p.appearance.group_spacing)
             .columns([
                 GridLength::STAR, // title, errors, info line
                 GridLength::Auto, // divider
@@ -1390,7 +1413,7 @@ impl Window {
                 Border::new().grid_column(1).width(1.0).margin(Thickness::xy(0.0, 4.0)).background(brush(p.chart_grid)),
                 Border::new()
                     .grid_column(2)
-                    .max_width(system_panel_width(self.width))
+                    .max_width(system_width)
                     .vertical_alignment(VerticalAlignment::Center)
                     .content(self.system_info(context)),
             ))
@@ -1399,27 +1422,35 @@ impl Window {
 
     /// The CPU make and model, caches, memory total and DIMM selector. Detection starts when the window opens.
     fn system_info(&self, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let (Some(s), Some(memory)) = (&self.model.system, self.model.memory_line()) else {
-            return TextBlock::new()
+            return p
+                .text()
                 .text("Detecting hardware…")
                 .foreground(brush(p.text_secondary))
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .into();
         };
         let secondary =
-            |text: String| TextBlock::new().text(text).foreground(brush(p.text_secondary)).vertical_alignment(VerticalAlignment::Center);
-        let line = || StackPanel::new().orientation(Orientation::Horizontal).horizontal_alignment(HorizontalAlignment::Right).spacing(6.0);
+            |text: String| p.text().text(text).foreground(brush(p.text_secondary)).vertical_alignment(VerticalAlignment::Center);
+        let line = || {
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .spacing(p.appearance.item_spacing)
+        };
         let (make, model) = s.cpu_lines();
         let mut cpu: Vec<KeyedView> = Vec::new();
         if !make.is_empty() {
-            cpu.push(keyed(0u64, secondary(make.to_owned()).font_size(12.).horizontal_alignment(HorizontalAlignment::Right)));
+            cpu.push(keyed(
+                0u64,
+                secondary(make.to_owned()).font_size(p.appearance.ui_size * 12. / 14.).horizontal_alignment(HorizontalAlignment::Right),
+            ));
         }
         cpu.push(keyed(
             1u64,
-            TextBlock::new()
+            p.text_at(13.)
                 .text(model)
-                .font_size(13.)
                 .font_weight(FontWeight::SEMI_BOLD)
                 .foreground(brush(p.text_primary))
                 .text_wrapping(TextWrapping::Wrap)
@@ -1435,7 +1466,7 @@ impl Window {
             keyed(
                 1u64,
                 secondary(s.cache_line.clone())
-                    .font_size(12.)
+                    .font_size(p.appearance.ui_size * 12. / 14.)
                     .text_wrapping(TextWrapping::Wrap)
                     .max_lines(2)
                     .horizontal_alignment(HorizontalAlignment::Right)
@@ -1450,7 +1481,8 @@ impl Window {
         lines.push(keyed(2u64, memory_line));
         if let Some(dimm) = s.chosen() {
             // Both cut short past a width, so a long locator or part number leaves the header's left side its room; the tooltip has it all
-            let name = TextBlock::new()
+            let name = p
+                .text()
                 .text(dimm.name.clone())
                 .foreground(brush(p.text_primary))
                 .max_width(120.0)
@@ -1463,12 +1495,16 @@ impl Window {
                     let label = dimm.choice();
                     MenuItem::item(label.clone(), label)
                 });
-                let chevron = TextBlock::new().text("▾").foreground(brush(p.text_primary)).vertical_alignment(VerticalAlignment::Center);
-                Button::new()
-                    .style(ButtonStyle::Subtle)
+                let chevron = p.text().text("▾").foreground(brush(p.text_primary)).vertical_alignment(VerticalAlignment::Center);
+                p.button_base(Button::new(), ButtonStyle::Subtle)
                     .margin(Thickness::new(0.0, -5.0, -11.0, -6.0))
                     .vertical_alignment(VerticalAlignment::Center)
-                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(4.0).children((name, chevron)))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(p.appearance.item_spacing / 2.)
+                            .children((name, chevron)),
+                    )
                     .menu(Menu::new(choices, context.callback(|key: Key| Message::Dimm(key.as_str().unwrap_or_default().to_owned()))))
             } else {
                 name.into()
@@ -1479,12 +1515,16 @@ impl Window {
                 3u64,
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR])
-                    .column_spacing(6.)
+                    .column_spacing(p.appearance.item_spacing)
                     .horizontal_alignment(HorizontalAlignment::Right)
                     .children((selector, Border::new().grid_column(1).content(details))),
             ));
         }
-        StackPanel::new().spacing(2.0).horizontal_alignment(HorizontalAlignment::Right).keyed_children(lines).into()
+        StackPanel::new()
+            .spacing(p.appearance.item_spacing / 3.)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .keyed_children(lines)
+            .into()
     }
 
     /// Where the run is, as the console's ticker has it, its two lines together (TODO 109): the cycle, the run's errors beside it, in the
@@ -1492,7 +1532,7 @@ impl Window {
     /// its width beside its right, which gives way when the window is narrow; alone, it takes the line, and is cut short past it, its
     /// tooltip having it all.
     fn position(&self, row: i32) -> View {
-        let p = self.palette();
+        let p = self.style();
         let paused = matches!(self.model.status, Status::Stopping | Status::Interrupted);
         let line = |left: TextBlock, about: String, right: Option<View>| -> View {
             let left = left.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center);
@@ -1504,26 +1544,22 @@ impl Window {
                 }
                 None => vec![GridLength::STAR],
             };
-            Grid::new().column_spacing(16.0).columns(columns).keyed_children(parts).into()
+            Grid::new().column_spacing(p.appearance.item_spacing).columns(columns).keyed_children(parts).into()
         };
         let right = |text: TextBlock, about: String| -> View {
             let text = text.text_trimming(TextTrimming::CharacterEllipsis).horizontal_alignment(HorizontalAlignment::Right);
             text.vertical_alignment(VerticalAlignment::Center).grid_column(1).tooltip(about)
         };
         let position = if self.model.position == "Ready" { self.tr(P::Ready).to_owned() } else { self.model.position.clone() };
-        let cycle =
-            TextBlock::new().text(position.clone()).font_size(16.0).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.text_primary));
+        let cycle = p.text_at(16.).text(position.clone()).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.text_primary));
         let mut lines: Vec<KeyedView> = vec![keyed(0u64, line(cycle, position.clone(), None))];
         if let Some(test) = &self.model.test_position {
-            let figures = self
-                .model
-                .live
-                .as_ref()
-                .map(|live| right(TextBlock::new().text(live.clone()).foreground(brush(p.text_secondary)), live.clone()));
-            lines.push(keyed(1u64, line(TextBlock::new().text(test.clone()).foreground(brush(p.text_primary)), test.clone(), figures)));
+            let figures =
+                self.model.live.as_ref().map(|live| right(p.text().text(live.clone()).foreground(brush(p.text_secondary)), live.clone()));
+            lines.push(keyed(1u64, line(p.text().text(test.clone()).foreground(brush(p.text_primary)), test.clone(), figures)));
         }
-        lines.push(keyed(2u64, progress_bar(&self.model.bar, paused, self.width - 2.0 * PAGE_MARGIN_X, p)));
-        StackPanel::new().grid_row(row).spacing(6.0).keyed_children(lines).into()
+        lines.push(keyed(2u64, progress_bar(&self.model.bar, paused, self.width - 2.0 * p.appearance.outer_margin, p)));
+        StackPanel::new().grid_row(row).spacing(p.appearance.item_spacing).keyed_children(lines).into()
     }
 
     /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
@@ -1547,50 +1583,48 @@ impl Window {
             item(true, P::Settings),
             item(true, P::About),
         ];
-        let more = Button::new()
+        let more = self
+            .style()
+            .button(Button::new(), "☰", ButtonStyle::Subtle)
             .grid_column(3)
-            .style(ButtonStyle::Subtle)
             .vertical_alignment(VerticalAlignment::Center)
             .automation_name(self.tr(P::MenuButton))
-            .content("☰")
             .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))));
         let bar = Grid::new()
-            .column_spacing(8.0)
+            .column_spacing(self.settings.appearance.item_spacing)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more));
         let mut rows = vec![keyed(0_u64, bar)];
         if let Some(notice) = self.demo.as_ref().and_then(|demo| demo.latest_notice(self.language)) {
-            rows.push(keyed(1u64, TextBlock::new().text(notice).font_weight(FontWeight::SEMI_BOLD)));
+            rows.push(keyed(1u64, self.style().text().text(notice).font_weight(FontWeight::SEMI_BOLD)));
         }
-        StackPanel::new().grid_row(row).spacing(4.).keyed_children(rows).into()
+        StackPanel::new().grid_row(row).spacing(self.settings.appearance.item_spacing / 2.).keyed_children(rows).into()
     }
 
     /// The run button (TODO 109): Start, then Stop in the error colour, Stopping… while the step ends, Finishing… while the session saves
     /// its results, then Run again. One button, its width fixed, so the bar doesn't move as it changes.
     fn run_button(&self, column: i32, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
-        let button = Button::new().width(RUN_BUTTON).grid_column(column);
+        let p = self.style();
+        let button = Button::new().min_width(RUN_BUTTON).grid_column(column);
         if self.demo.is_some() {
-            return button.on_click(context.callback(|()| Message::ExitDemo)).content(self.tr(P::ExitDemo)).into();
+            return p.button(button, self.tr(P::ExitDemo), ButtonStyle::Default).on_click(context.callback(|()| Message::ExitDemo)).into();
         }
         let button = match self.model.status {
             // A calibration of the window's own first (TODO 110)
             _ if self.model.calibrating() && self.model.takes_parameters() => {
                 if self.calibration_stopping {
-                    button.is_enabled(false).content(self.tr(P::Stopping))
+                    p.button_when(button, self.tr(P::Stopping), ButtonStyle::Default, false)
                 } else {
-                    button.resource_overrides(stop_colours(p)).on_click(context.callback(|()| Message::Stop)).content(self.tr(P::Stop))
+                    p.stop_button(button, self.tr(P::Stop)).on_click(context.callback(|()| Message::Stop))
                 }
             }
-            Status::Ready => button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::Start)).content(self.tr(P::Start)),
-            Status::Running => {
-                button.resource_overrides(stop_colours(p)).on_click(context.callback(|()| Message::Stop)).content(self.tr(P::Stop))
-            }
-            Status::Stopping => button.is_enabled(false).content(self.tr(P::Stopping)),
+            Status::Ready => p.button(button, self.tr(P::Start), ButtonStyle::Accent).on_click(context.callback(|()| Message::Start)),
+            Status::Running => p.stop_button(button, self.tr(P::Stop)).on_click(context.callback(|()| Message::Stop)),
+            Status::Stopping => p.button_when(button, self.tr(P::Stopping), ButtonStyle::Default, false),
             _ if self.model.session_over() => {
-                button.style(ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain)).content(self.tr(P::RunAgain))
+                p.button(button, self.tr(P::RunAgain), ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain))
             }
-            _ => button.is_enabled(false).content(self.tr(P::Finishing)),
+            _ => p.button_when(button, self.tr(P::Finishing), ButtonStyle::Default, false),
         };
         button.into()
     }
@@ -1601,10 +1635,15 @@ impl Window {
             .iter()
             .enumerate()
             .map(|(i, &tab)| keyed(i, SelectorBarItem::new().text(tab.label(self.language)).is_selected(tab == self.tab)));
-        SelectorBar::new()
+        self.style()
+            .native_surface(
+                SelectorBar::new()
+                    .on_selected_text_changed(
+                        context.callback(|label: Option<std::rc::Rc<str>>| Message::Tab(label.map(|s| s.to_string()))),
+                    )
+                    .keyed_items(items),
+            )
             .grid_row(row)
-            .on_selected_text_changed(context.callback(|label: Option<std::rc::Rc<str>>| Message::Tab(label.map(|s| s.to_string()))))
-            .keyed_items(items)
             .into()
     }
 
@@ -1613,7 +1652,7 @@ impl Window {
         match self.tab {
             Tab::Run => Grid::new()
                 .grid_row(row)
-                .row_spacing(12.0)
+                .row_spacing(self.settings.appearance.group_spacing)
                 .rows([
                     GridLength::Auto,      // expanded run configuration
                     GridLength::Auto,      // position + progress
@@ -1633,7 +1672,7 @@ impl Window {
             Tab::Compare => self.compare_card(row, context),
             _ => {
                 let (title, blocks) = self.startup_section().expect("startup section tab");
-                section_card(row, title, &blocks, self.palette(), self.report_mode(context))
+                section_card(row, title, &blocks, self.style(), self.report_mode(context))
             }
         }
     }
@@ -1696,6 +1735,7 @@ impl Window {
 
     fn report_mode(&self, context: &ViewContext<Self>) -> ReportMode<'_> {
         ReportMode {
+            style: self.style(),
             text: self.report_text.as_ref().map(|snapshot| &snapshot.block),
             language: self.language,
             feedback: self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
@@ -1706,10 +1746,10 @@ impl Window {
 
     /// Console events and logger output in recording order, with the lifetime count even after older rows leave the window.
     fn log_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let log = &self.model.log;
         let body: View = if log.is_empty() {
-            TextBlock::new().text(self.tr(P::LogHint)).foreground(brush(p.text_secondary)).into()
+            p.text().text(self.tr(P::LogHint)).foreground(brush(p.text_secondary)).into()
         } else {
             self.log_scroll.view(context, log, p)
         };
@@ -1719,12 +1759,12 @@ impl Window {
         let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
         let title = card_title(format!("Log · {total} line{}{shown}{dropped}", if total == 1 { "" } else { "s" }), p);
         let header = log_view::heading(
+            p,
             title,
             self.language,
             snapshot.is_some(),
             !log.is_empty(),
-            context.callback(|()| Message::CopyOutput),
-            context.callback(|()| Message::ToggleLogSelection),
+            (context.callback(|()| Message::CopyOutput), context.callback(|()| Message::ToggleLogSelection)),
             self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
         );
         card(row, p, header, body)
@@ -1733,7 +1773,7 @@ impl Window {
     /// The finished steps, newest first, the final summary's row above them once the run has one. A row opens its report beside the list
     /// (TODO 109), which then shows only each row's cycle, step and label, the label in the error colour for a step that found errors.
     fn results(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let report = self.model.opened_report();
         let compact = report.is_some();
         let header = table_row(&StepRow::HEADINGS.map(str::to_string), p, None, true, [false; StepRow::COLUMNS], compact, false);
@@ -1760,7 +1800,7 @@ impl Window {
             rows.push(keyed(i as u64, if self.model.opens(i) { clickable(line, Opened::Step(i)) } else { line }));
         }
         let body: View = if rows.is_empty() {
-            TextBlock::new().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
+            p.text().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
         } else {
             ScrollViewer::new()
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -1769,7 +1809,7 @@ impl Window {
         };
         let list = Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
-            .row_spacing(2.0)
+            .row_spacing(p.appearance.item_spacing / 3.)
             .children((Border::new().grid_row(0).content(header), Border::new().grid_row(1).content(body)));
         let steps = self.model.rows.len();
         let shown = if steps > SHOWN { format!(", the newest {SHOWN} shown") } else { String::new() };
@@ -1778,7 +1818,7 @@ impl Window {
         let content: View = match report {
             Some(report) => Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Star(1.8)])
-                .column_spacing(12.0)
+                .column_spacing(p.appearance.group_spacing)
                 .children((
                     Border::new().grid_column(0).content(list),
                     Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid)),
@@ -1796,7 +1836,7 @@ impl Window {
     }
 
     fn chart_card(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let series = &self.model.series;
         let latest = match series.latest() {
             Some(crate::model::Sample::Test(mib_s)) => crate::model::thousands(mib_s),
@@ -1807,16 +1847,15 @@ impl Window {
         let marks = series.marks().count();
         let title = format!("{} (MiB/s · 3 s) · 60 s · {latest}", self.tr(P::Throughput));
         // Its ▾ hides it, and its ▸ shows it (TODO 109): hidden, its title line stays, with the speed now, and its shapes aren't built
-        let chevron = Button::new()
-            .style(ButtonStyle::Subtle)
+        let chevron = p
+            .button(Button::new(), if self.settings.chart { "▾" } else { "▸" }, ButtonStyle::Subtle)
             .margin(Thickness::new(-11.0, -5.0, 0.0, -6.0))
             .grid_column(0)
-            .on_click(context.callback(|()| Message::Chart))
-            .content(if self.settings.chart { "▾" } else { "▸" });
+            .on_click(context.callback(|()| Message::Chart));
         if !self.settings.chart {
             let header = Grid::new()
                 .columns([GridLength::Auto, GridLength::STAR])
-                .column_spacing(4.0)
+                .column_spacing(p.appearance.item_spacing / 2.)
                 .children((chevron, card_title(title, p).vertical_alignment(VerticalAlignment::Center).grid_column(1)));
             return Border::new()
                 .grid_row(row)
@@ -1824,16 +1863,16 @@ impl Window {
                 .border_brush(brush(p.card_stroke))
                 .border_thickness(1.0)
                 .corner_radius(8.0)
-                .padding(Thickness::new(CARD_PADDING_X, 10.0, CARD_PADDING_X, 10.0))
+                .padding(p.appearance.group_spacing)
                 .content(header)
                 .into();
         }
         // The chevron and the title on the left, a legend on the right (line = MiB/s, the seal's line, red mark = errors rose). A
         // temperature series would add an item here.
-        let header = Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(4.0).children((
+        let header = Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing / 2.).children((
             chevron,
             card_title(title, p).vertical_alignment(VerticalAlignment::Center).grid_column(1),
-            StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(6.0).children((
+            StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
                 Border::new().width(16.0).height(2.0).vertical_alignment(VerticalAlignment::Center).background(brush(p.accent)),
                 legend_text("MiB/s", p),
                 Border::new()
@@ -1855,29 +1894,31 @@ impl Window {
                 legend_text(&if marks == 0 { "errors".to_owned() } else { format!("errors ({marks} shown)") }, p),
             )),
         ));
-        let width = (self.width - 2.0 * PAGE_MARGIN_X - 2.0 * CARD_PADDING_X - 2.0).max(100.0);
+        let width = (self.width - 2.0 * p.appearance.outer_margin - 2.0 * p.appearance.group_spacing - 2.0).max(100.0);
         card(row, p, header, chart::shapes_chart(series, width, p))
     }
 
     fn error_list(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let body: View = if self.model.errors.is_empty() {
-            TextBlock::new().text(self.tr(P::NoErrors)).foreground(brush(p.text_secondary)).into()
+            p.text().text(self.tr(P::NoErrors)).foreground(brush(p.text_secondary)).into()
         } else {
             let entries = self.model.errors.newest(SHOWN).map(|(number, text)| {
                 keyed(
                     number,
-                    Grid::new().column_spacing(8.0).margin(Thickness::xy(0.0, 3.0)).columns([GridLength::Auto, GridLength::STAR]).children(
-                        (
-                            TextBlock::new().text("●").foreground(brush(p.error)).grid_column(0),
-                            TextBlock::new()
+                    Grid::new()
+                        .column_spacing(p.appearance.item_spacing)
+                        .margin(Thickness::xy(0.0, 3.0))
+                        .columns([GridLength::Auto, GridLength::STAR])
+                        .children((
+                            p.text().text("●").foreground(brush(p.error)).grid_column(0),
+                            p.text()
                                 .text(text)
                                 .foreground(brush(p.text_primary))
                                 .text_wrapping(TextWrapping::Wrap)
                                 .is_text_selection_enabled(true)
                                 .grid_column(1),
-                        ),
-                    ),
+                        )),
                 )
             });
             ScrollViewer::new()
@@ -1888,7 +1929,7 @@ impl Window {
         let total = self.model.errors.total();
         let shown = if total > SHOWN as u64 { format!(" · the newest {SHOWN} shown") } else { String::new() };
         let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
-        let title = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.0).children((
+        let title = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing).children((
             card_title(format!("{} · {total}{shown}{dropped}", self.tr(P::Errors)), p)
                 .vertical_alignment(VerticalAlignment::Center)
                 .text_trimming(TextTrimming::CharacterEllipsis),
@@ -1905,9 +1946,8 @@ impl Window {
     fn large_page_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let words = self.model.large_page_dialog();
         let enabled = words.choices.is_empty() || words.chosen.is_some();
-        let text = TextBlock::new().text(words.text.clone()).text_wrapping(TextWrapping::Wrap);
-        // The text in the dialog's own colours: it follows the system's theme, not the palette's
-        let content = dialog_content(text, &words, context.callback(Message::LargePageTarget));
+        let text = self.style().text().text(words.text.clone()).text_wrapping(TextWrapping::Wrap);
+        let content = dialog_content(self.style(), text, &words, context.callback(Message::LargePageTarget));
         ContentDialog::new()
             .title(words.title)
             .primary_button_text(words.primary)
@@ -1916,7 +1956,7 @@ impl Window {
             .close_button_text(words.close)
             .is_open(self.model.large_pages_asked())
             .on_closed(context.callback(Message::LargePages))
-            .content(content)
+            .content(self.style().surface(content))
     }
 
     fn admin_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
@@ -1927,13 +1967,16 @@ impl Window {
             .is_open(self.admin_answer.is_some())
             .on_closed(context.callback(Message::AdminAnswer))
             .content(
-                TextBlock::new()
-                    .text(if self.admin_answer.is_some() {
-                        self.language.admin_question(&tmr::home::dir().to_string_lossy())
-                    } else {
-                        String::new()
-                    })
-                    .text_wrapping(TextWrapping::Wrap),
+                self.style().surface(
+                    self.style()
+                        .text()
+                        .text(if self.admin_answer.is_some() {
+                            self.language.admin_question(&tmr::home::dir().to_string_lossy())
+                        } else {
+                            String::new()
+                        })
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
             )
     }
 
@@ -1945,7 +1988,9 @@ impl Window {
             .secondary_button_text(self.tr(P::Replace))
             .is_open(self.calibration_question.is_some())
             .on_closed(context.callback(Message::SaveCalibration))
-            .content(TextBlock::new().text("The Log tab shows the existing and newly measured values.").text_wrapping(TextWrapping::Wrap))
+            .content(self.style().surface(
+                self.style().text().text("The Log tab shows the existing and newly measured values.").text_wrapping(TextWrapping::Wrap),
+            ))
     }
 
     /// The second dialog after a broad pick in the first (TODO 113): what the group reaches and risks, its secondary button the grant,
@@ -1960,7 +2005,7 @@ impl Window {
             .secondary_button_text(words.grant)
             .is_open(self.model.broad_asked())
             .on_closed(context.callback(Message::LargePageBroad))
-            .content(TextBlock::new().text(words.text).text_wrapping(TextWrapping::Wrap))
+            .content(self.style().surface(self.style().text().text(words.text).text_wrapping(TextWrapping::Wrap)))
     }
 }
 
@@ -1976,45 +2021,55 @@ impl Window {
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SettingsClosed));
         if !open {
-            return dialog.content(TextBlock::new());
+            return dialog.content(self.style().text());
         }
         if !matches!(self.reset, reset::State::Idle) {
             return self.reset_dialog(dialog, context);
         }
-        let content = if self.settings_page == P::Integrations {
+        let content = if self.settings_page == P::Appearance {
+            self.appearance_settings(context)
+        } else if self.settings_page == P::Integrations {
             self.integration_settings(context)
         } else if self.settings_page == P::RunNotifications {
             let controls = if self.demo.is_some() {
-                TextBlock::new().text(self.tr(P::NotifyDemoScope)).text_wrapping(TextWrapping::Wrap).into()
+                self.style().text().text(self.tr(P::NotifyDemoScope)).text_wrapping(TextWrapping::Wrap).into()
             } else {
-                self.notifications.content(self.language, tmr::home::elevated(), context.callback(Message::Notification))
+                self.notifications.content(self.style(), self.language, tmr::home::elevated(), context.callback(Message::Notification))
             };
-            notifications::notification_page(self.notification_switch(context, false), controls)
+            notifications::notification_page(self.style(), self.notification_switch(context, false), controls)
         } else {
             self.general_preferences(context)
         };
         let on_page = context.callback(|label: Option<std::rc::Rc<str>>| Message::SettingsPage(label.map(|s| s.to_string())));
-        dialog.content(notifications::settings_pages(self.language, self.settings_page, on_page, content))
+        dialog.content(self.style().surface(notifications::settings_pages(
+            self.style(),
+            self.language,
+            self.settings_page,
+            on_page,
+            content,
+        )))
     }
 
     fn general_preferences(&self, context: &ViewContext<Self>) -> View {
         let general = settings_content(
+            self.style(),
             (&self.settings, self.language),
             context.callback(Message::StartOnOpen),
             context.callback(Message::KeepSerials),
-            tmr::home::elevated(),
-            context.callback(Message::AllowAdmin),
+            (tmr::home::elevated(), context.callback(Message::AllowAdmin)),
             context.callback(Message::Theme),
             context.callback(Message::Meters),
         );
         preference_panel(
+            self.style(),
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
             (self.settings.auto_update, matches!(self.version, update::Status::Checking)),
             StackPanel::new()
-                .spacing(8.)
+                .spacing(self.settings.appearance.item_spacing)
                 .children((
                     general,
                     history_controls(
+                        self.style(),
                         self.language,
                         &self.settings,
                         self.settings_writable(),
@@ -2023,14 +2078,17 @@ impl Window {
                     ),
                 ))
                 .into(),
-            Button::new()
-                .is_enabled(self.can_edit() && !self.start_after_recovery_check)
+            self.style()
+                .button_when(
+                    Button::new(),
+                    format!("{}…", self.tr(P::RestoreDefaults)),
+                    ButtonStyle::Default,
+                    self.can_edit() && !self.start_after_recovery_check,
+                )
                 .on_click(context.callback(|()| Message::ResetSettings(reset::Action::Ask)))
-                .content(format!("{}…", self.tr(P::RestoreDefaults)))
                 .into(),
             context.callback(Message::Language),
-            context.callback(Message::AutoUpdate),
-            context.callback(|()| Message::CheckVersion),
+            (context.callback(Message::AutoUpdate), context.callback(|()| Message::CheckVersion)),
         )
     }
 
@@ -2054,7 +2112,7 @@ impl Window {
             .close_button_text(self.tr(P::Close))
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SanitizedClosed))
-            .content(selectable_dialog_text(&text))
+            .content(self.style().surface(selectable_dialog_text(self.style(), &text)))
     }
 
     /// About (TODO 109): the logo, what TMR is, its version and build, its licence and its GitHub page. Its content is built only while it
@@ -2068,16 +2126,21 @@ impl Window {
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::AboutClosed));
         if !open {
-            return dialog.content(TextBlock::new());
+            return dialog.content(self.style().text());
         }
-        dialog.content(about::content(self.language, self.about_copy_feedback, context.callback(Message::CopyBuildInfo)))
+        dialog.content(self.style().surface(about::content(
+            self.style(),
+            self.language,
+            self.about_copy_feedback,
+            context.callback(Message::CopyBuildInfo),
+        )))
     }
 
     /// The Compare tab (TODO 109): the baseline and the run to compare with it, each chosen in the Open dialog or the run's own results
     /// file, both at once, swapped; then their comparison, as `--compare-results` gives it: what differs between the runs, the plans'
     /// changes (TODO 72: the steps only one has, the settings that differ) and the overall changes, then the steps both have as a table
     fn compare_card(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.palette();
+        let p = self.style();
         let tab = &self.model.compare;
         let this_run = self.model.results_path().is_some();
         let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 4] {
@@ -2088,7 +2151,7 @@ impl Window {
                 keyed(key(0), card_title(label.to_string(), p).vertical_alignment(VerticalAlignment::Center).grid_row(r).grid_column(0)),
                 keyed(
                     key(1),
-                    TextBlock::new()
+                    p.text()
                         .text(name.clone())
                         .foreground(brush(colour))
                         .text_trimming(TextTrimming::CharacterEllipsis)
@@ -2099,58 +2162,54 @@ impl Window {
                 ),
                 keyed(
                     key(2),
-                    Button::new()
+                    p.button(Button::new(), self.tr(P::Choose), ButtonStyle::Default)
                         .grid_row(r)
                         .grid_column(2)
-                        .on_click(context.callback(move |()| Message::Choose(slot)))
-                        .content(self.tr(P::Choose)),
+                        .on_click(context.callback(move |()| Message::Choose(slot))),
                 ),
                 keyed(
                     key(3),
-                    Button::new()
-                        .is_enabled(this_run)
+                    p.button_when(Button::new(), self.tr(P::ThisRun), ButtonStyle::Default, this_run)
                         .grid_row(r)
                         .grid_column(3)
-                        .on_click(context.callback(move |()| Message::ThisRun(slot)))
-                        .content(self.tr(P::ThisRun)),
+                        .on_click(context.callback(move |()| Message::ThisRun(slot))),
                 ),
             ]
         };
         let mut cells: Vec<KeyedView> = Vec::new();
         cells.extend(slot(0, self.tr(P::Baseline), Slot::Baseline, tab.baseline.as_ref()));
         cells.extend(slot(1, self.tr(P::Compared), Slot::Compared, tab.compared.as_ref()));
-        let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).grid_row(2).grid_column(1).grid_column_span(3);
+        let actions = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(p.appearance.item_spacing)
+            .grid_row(2)
+            .grid_column(1)
+            .grid_column_span(3);
         let actions = actions.children((
-            Button::new().on_click(context.callback(|()| Message::ChooseBoth)).content(self.tr(P::ChooseBoth)),
-            Button::new()
-                .is_enabled(tab.baseline.is_some() && tab.compared.is_some())
-                .on_click(context.callback(|()| Message::Swap))
-                .content(self.tr(P::Swap)),
+            p.button(Button::new(), self.tr(P::ChooseBoth), ButtonStyle::Default).on_click(context.callback(|()| Message::ChooseBoth)),
+            p.button_when(Button::new(), self.tr(P::Swap), ButtonStyle::Default, tab.baseline.is_some() && tab.compared.is_some())
+                .on_click(context.callback(|()| Message::Swap)),
         ));
         cells.push(keyed(20u64, actions));
         let files = Grid::new()
             .grid_row(0)
-            .column_spacing(12.0)
-            .row_spacing(6.0)
+            .column_spacing(p.appearance.group_spacing)
+            .row_spacing(p.appearance.item_spacing)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .rows([GridLength::Auto; 3])
             .keyed_children(cells);
-        let note =
-            |text: &str, colour: Color| View::from(TextBlock::new().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
+        let note = |text: &str, colour: Color| View::from(p.text().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let mode = self.report_mode(context);
         let result = tab.result();
         let title = card_title("Compare · two runs' results files, the baseline first".to_string(), p);
         let title: View = if matches!(result, Some(Ok(_))) { mode.heading(title).into() } else { title.into() };
         let body: View = match result {
             Some(Ok(comparison)) => mode
-                .body(p, || {
+                .body(|| {
                     StackPanel::new()
-                        .spacing(8.0)
+                        .spacing(p.appearance.item_spacing)
                         .children((
-                            TextBlock::new()
-                                .text(comparison.text.trim_end())
-                                .is_text_selection_enabled(true)
-                                .foreground(brush(p.text_primary)),
+                            p.text().text(comparison.text.trim_end()).is_text_selection_enabled(true).foreground(brush(p.text_primary)),
                             report_table(&comparison.per_test, p),
                         ))
                         .into()
@@ -2170,27 +2229,10 @@ impl Window {
             title,
             Grid::new()
                 .rows([GridLength::Auto, GridLength::STAR])
-                .row_spacing(12.0)
+                .row_spacing(p.appearance.group_spacing)
                 .children((files, Border::new().grid_row(1).content(body))),
         )
     }
-}
-
-/// The Stop button's colours, the palette's error fill and the badge's text on it, a little darker under the pointer and pressed: WinUI has
-/// no red button style, so the button's own resources take them (lightweight styling)
-fn stop_colours(p: &Palette) -> ResourceOverrides {
-    let shade = |c: Color, f: f64| Color::argb(c.a, (f64::from(c.r) * f) as u8, (f64::from(c.g) * f) as u8, (f64::from(c.b) * f) as u8);
-    let (fill, hover, pressed, text) = (p.critical, shade(p.critical, 0.9), shade(p.critical, 0.8), p.on_status);
-    ResourceOverrides::new()
-        .set("ButtonBackground", fill)
-        .set("ButtonBackgroundPointerOver", hover)
-        .set("ButtonBackgroundPressed", pressed)
-        .set("ButtonForeground", text)
-        .set("ButtonForegroundPointerOver", text)
-        .set("ButtonForegroundPressed", text)
-        .set("ButtonBorderBrush", fill)
-        .set("ButtonBorderBrushPointerOver", hover)
-        .set("ButtonBorderBrushPressed", pressed)
 }
 
 /// The largest PNG frame of an .ico, for About's logo (tmr.ico's is 256 px): an .ico's 6-byte header gives its frames' count, then its
@@ -2239,16 +2281,11 @@ impl ReportSnapshot {
 }
 
 fn selectable_report(text: impl AsRef<str>) -> TextBlock {
-    TextBlock::new()
-        .automation_id("tmr-report-text")
-        .text(text)
-        .font_family(log_view::FONT)
-        .font_size(REPORT_CELL_SIZE)
-        .text_wrapping(TextWrapping::NoWrap)
-        .is_text_selection_enabled(true)
+    TextBlock::new().automation_id("tmr-report-text").text(text).text_wrapping(TextWrapping::NoWrap).is_text_selection_enabled(true)
 }
 
 struct ReportMode<'a> {
+    style: Style<'a>,
     text: Option<&'a TextBlock>,
     language: Language,
     feedback: Option<P>,
@@ -2257,71 +2294,78 @@ struct ReportMode<'a> {
 }
 
 /// Keep both actions in fixed grid columns. Clipboard feedback uses the title's space so a rapid second click hits the same button.
-fn output_heading(title: TextBlock, feedback: Option<&str>, copy: Button, mode: Button) -> Grid {
+fn output_heading(p: Style<'_>, title: TextBlock, feedback: Option<&str>, copy: Button, mode: Button) -> Grid {
     let title = if let Some(message) = feedback { title.text(message) } else { title };
-    Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).column_spacing(4.).children((
+    Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).column_spacing(p.appearance.item_spacing / 2.).children((
         title.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center),
-        copy.style(ButtonStyle::Subtle).padding(Thickness::xy(6., 2.)).grid_column(1),
-        mode.style(ButtonStyle::Subtle).padding(Thickness::xy(6., 2.)).grid_column(2),
+        copy.padding(Thickness::xy(6., 2.)).grid_column(1),
+        mode.padding(Thickness::xy(6., 2.)).grid_column(2),
     ))
 }
 
 impl ReportMode<'_> {
     fn heading(&self, title: TextBlock) -> Grid {
-        let copy = Button::new().automation_id("tmr-report-copy").on_click(self.copy.clone()).content(self.language.text(P::Copy));
-        let mode = Button::new()
+        let p = self.style;
+        let copy = p
+            .button(Button::new(), self.language.text(P::Copy), ButtonStyle::Subtle)
+            .automation_id("tmr-report-copy")
+            .on_click(self.copy.clone());
+        let mode = p
+            .button(Button::new(), self.language.text(if self.text.is_some() { P::AsTable } else { P::AsText }), ButtonStyle::Subtle)
             .automation_id("tmr-report-mode")
-            .on_click(self.toggle.clone())
-            .content(self.language.text(if self.text.is_some() { P::AsTable } else { P::AsText }));
-        output_heading(title, self.feedback.map(|phrase| self.language.text(phrase)), copy, mode)
+            .on_click(self.toggle.clone());
+        output_heading(self.style, title, self.feedback.map(|phrase| self.language.text(phrase)), copy, mode)
     }
 
-    fn body(&self, p: &Palette, formatted: impl FnOnce() -> View) -> ScrollViewer {
+    fn body(&self, formatted: impl FnOnce() -> View) -> ScrollViewer {
+        let p = self.style;
         let content = match self.text {
-            Some(text) => text.clone().foreground(brush(p.text_primary)).into(),
+            Some(text) => p.mono(text.clone(), p.appearance.mono_size).foreground(brush(p.text_primary)).into(),
             None => formatted(),
         };
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(Border::new().padding(Thickness::new(0.0, 0.0, 12.0, 12.0)).content(content))
+            .content(Border::new().padding(Thickness::new(0.0, 0.0, p.appearance.item_spacing, p.appearance.item_spacing)).content(content))
     }
 }
 
 /// A report beside the results (TODO 109): its title, display mode and close button, then its verdict, lines and tables.
-fn report_panel(report: &Report, p: &Palette, mode: ReportMode<'_>, close: Callback<()>) -> View {
-    let close = Button::new().style(ButtonStyle::Subtle).grid_column(1).on_click(close).content("✕");
+fn report_panel(report: &Report, p: Style<'_>, mode: ReportMode<'_>, close: Callback<()>) -> View {
+    let close =
+        p.button(Button::new(), "✕", ButtonStyle::Subtle).grid_column(1).automation_name(mode.language.text(P::Close)).on_click(close);
     let head =
         Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((mode.heading(card_title(report.title.clone(), p)), close));
-    let body = mode.body(p, || {
-        let verdict = TextBlock::new()
+    let body = mode.body(|| {
+        let verdict = p
+            .text()
             .text(report.verdict.clone())
             .font_weight(FontWeight::SEMI_BOLD)
             .foreground(brush(if report.failed { p.error } else { p.success }))
             .is_text_selection_enabled(true);
-        let line = |text: &str| TextBlock::new().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
+        let line = |text: &str| p.text().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
         let mut parts = vec![keyed(0u64, verdict)];
         parts.extend(report.lines.iter().enumerate().map(|(i, text)| keyed(1 + i as u64, line(text))));
         parts.extend(block_views(&report.blocks, 1 + report.lines.len() as u64, p));
-        StackPanel::new().spacing(6.0).keyed_children(parts).into()
+        StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(parts).into()
     });
-    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(6.0).children((head, body.grid_row(1))).into()
+    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(p.appearance.item_spacing).children((head, body.grid_row(1))).into()
 }
 
 /// A startup section's tab (TODO 109): its blocks as the report panel draws them, scrolling both ways, or until setup sends them, when
 /// they come
-fn section_card(row: i32, title: &str, blocks: &[Block], p: &Palette, mode: ReportMode<'_>) -> View {
+fn section_card(row: i32, title: &str, blocks: &[Block], p: Style<'_>, mode: ReportMode<'_>) -> View {
     let title = card_title(title.to_string(), p);
     if blocks.is_empty() {
-        return card(row, p, title, TextBlock::new().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)));
+        return card(row, p, title, p.text().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)));
     }
-    let body = mode.body(p, || StackPanel::new().spacing(6.0).keyed_children(block_views(blocks, 0, p)).into());
+    let body = mode.body(|| StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(block_views(blocks, 0, p)).into());
     card(row, p, mode.heading(title), body)
 }
 
 /// A report's blocks (`report::Block`), keyed from `first`: a heading, a line, a warning in the error colour, a rule, an engine's table
-fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<KeyedView> {
-    let line = |text: &str| TextBlock::new().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
+fn block_views(blocks: &[Block], first: u64, p: Style<'_>) -> Vec<KeyedView> {
+    let line = |text: &str| p.text().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
     blocks
         .iter()
         .enumerate()
@@ -2329,9 +2373,7 @@ fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<KeyedView> {
             let view: View = match block {
                 Block::Heading(text) => card_title(text.clone(), p).margin(Thickness::new(0.0, 6.0, 0.0, 0.0)).into(),
                 Block::Text(text) => line(text).into(),
-                Block::Warning(text) => {
-                    TextBlock::new().text(text.clone()).foreground(brush(p.error)).is_text_selection_enabled(true).into()
-                }
+                Block::Warning(text) => p.text().text(text.clone()).foreground(brush(p.error)).is_text_selection_enabled(true).into(),
                 Block::Separator => Border::new().height(1.0).margin(Thickness::xy(0.0, 4.0)).background(brush(p.chart_grid)).into(),
                 Block::Table(table) => report_table(table, p),
             };
@@ -2340,13 +2382,11 @@ fn block_views(blocks: &[Block], first: u64, p: &Palette) -> Vec<KeyedView> {
         .collect()
 }
 
-const REPORT_CELL_SIZE: f64 = 12.;
-
 /// One of the engine's tables (`TableData`), as the console draws it in text: its title, its headings, its rows, each column aligned as its
 /// heading says, then its footer. A headline table (`emphasis`, TODO 119's grid) is larger, its first column strong, its rows striped.
-fn report_table(table: &TableData, p: &Palette) -> View {
+fn report_table(table: &TableData, p: Style<'_>) -> View {
     let columns = table.headers.len().max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-    let size = if table.emphasis { 14.0 } else { REPORT_CELL_SIZE };
+    let size = if table.emphasis { 14. } else { 12. };
     let align = |column: usize| match table.headers.get(column).map(|heading| heading.alignment) {
         Some(ColumnAlignment::Right) => HorizontalAlignment::Right,
         Some(ColumnAlignment::Center) => HorizontalAlignment::Center,
@@ -2355,9 +2395,9 @@ fn report_table(table: &TableData, p: &Palette) -> View {
     let cell = |text: &str, row: usize, column: usize, heading: bool| -> KeyedView {
         let colour = if heading { p.text_secondary } else { p.text_primary };
         let strong = heading || (table.emphasis && column == 0);
-        let block = TextBlock::new()
+        let block = p
+            .text_at(size)
             .text(text)
-            .font_size(size)
             .font_weight(if strong { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL })
             .foreground(brush(colour))
             .is_text_selection_enabled(true)
@@ -2388,8 +2428,8 @@ fn report_table(table: &TableData, p: &Palette) -> View {
         cells.extend(values.iter().enumerate().map(|(column, text)| cell(text, row + 1, column, false)));
     }
     let grid = Grid::new()
-        .column_spacing(14.0)
-        .row_spacing(1.0)
+        .column_spacing(p.appearance.group_spacing)
+        .row_spacing(p.appearance.item_spacing / 6.)
         .columns(vec![GridLength::Auto; columns])
         .rows(vec![GridLength::Auto; table.rows.len() + 1])
         .keyed_children(cells);
@@ -2399,25 +2439,23 @@ fn report_table(table: &TableData, p: &Palette) -> View {
     }
     parts.push(keyed(1u64, grid));
     if let Some(footer) = &table.footer {
-        parts.push(keyed(
-            2u64,
-            TextBlock::new().text(footer.clone()).font_size(12.0).foreground(brush(p.text_secondary)).is_text_selection_enabled(true),
-        ));
+        parts.push(keyed(2u64, p.text_at(12.).text(footer.clone()).foreground(brush(p.text_secondary)).is_text_selection_enabled(true)));
     }
-    StackPanel::new().spacing(4.0).keyed_children(parts).into()
+    StackPanel::new().spacing(p.appearance.item_spacing / 2.).keyed_children(parts).into()
 }
 
 /// egui's progress bar, from reactor primitives: a fully rounded track, `width` wide, a rounded fill sized to the fraction by two star
 /// columns, and the percentage centred over both, the model's, rounded down as the ticker's are. Its tooltip says what it follows.
 /// Determinate, no animation; a stopped run dims the fill. A fill begun is never narrower than it is high (egui's `min_width`), so its
 /// rounding stays round: a run's first percent is a dot.
-fn progress_bar(bar: &Bar, paused: bool, width: f64, p: &Palette) -> View {
+fn progress_bar(bar: &Bar, paused: bool, width: f64, p: Style<'_>) -> View {
     let f = bar.fraction.clamp(0.0, 1.0);
-    let inner_radius = (PROGRESS_HEIGHT - 2.0) / 2.0;
-    let fill = if f > 0.0 { f.max(PROGRESS_HEIGHT / width.max(PROGRESS_HEIGHT)) } else { 0.0 };
+    let height = (PROGRESS_HEIGHT * p.appearance.ui_size / 14.).max(PROGRESS_HEIGHT);
+    let inner_radius = (height - 2.0) / 2.0;
+    let fill = if f > 0.0 { f.max(height / width.max(height)) } else { 0.0 };
     Border::new()
-        .height(PROGRESS_HEIGHT)
-        .corner_radius(PROGRESS_HEIGHT / 2.0)
+        .min_height(height)
+        .corner_radius(height / 2.0)
         .background(brush(p.progress_track))
         .border_brush(brush(p.card_stroke))
         .border_thickness(1.0)
@@ -2430,9 +2468,8 @@ fn progress_bar(bar: &Bar, paused: bool, width: f64, p: &Palette) -> View {
                         (true, false) => 1.0,
                     },
                 ),
-                TextBlock::new()
+                p.text_at(12.)
                     .text(format!("{}%", bar.percent))
-                    .font_size(12.0)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .foreground(brush(p.progress_text))
                     .horizontal_alignment(HorizontalAlignment::Center)
@@ -2447,7 +2484,9 @@ fn progress_bar(bar: &Bar, paused: bool, width: f64, p: &Palette) -> View {
 /// The large-page dialog's content: its text, and for the grant its candidates as a list under a header (TODO 113, the owner: radio
 /// buttons spread too far apart), Type, Name and Note in fixed widths so the header lines up with the rows; a long name wraps; then the
 /// broad mark's legend, once, as the console has it. The list supports keyboard selection and scrolls past six rows.
-fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_select: impl IntoPayloadCallback<Option<usize>>) -> View {
+fn dialog_content(
+    p: Style<'_>, text: TextBlock, words: &crate::model::LargePageDialog, on_select: impl IntoPayloadCallback<Option<usize>>,
+) -> View {
     if words.choices.is_empty() {
         return text.into();
     }
@@ -2458,12 +2497,12 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
     const LIST_HEIGHT: f64 = 260.0;
     let line = |kind: &str, name: &str, note: &str, bold: bool| {
         let weight = if bold { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL };
-        let label = TextBlock::new().text(name).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(1);
+        let label = p.text().text(name).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(1);
         let label: View = if bold { label.into() } else { label.tooltip(name) };
-        Grid::new().columns(COLUMNS).column_spacing(8.0).children((
-            TextBlock::new().text(kind).font_weight(weight).grid_column(0),
+        Grid::new().columns(COLUMNS).column_spacing(p.appearance.item_spacing).children((
+            p.text().text(kind).font_weight(weight).grid_column(0),
             label,
-            TextBlock::new().text(note).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(2),
+            p.text().text(note).font_weight(weight).text_wrapping(TextWrapping::Wrap).grid_column(2),
         ))
     };
     // A list item's content sits 12 px in, so the header does too
@@ -2478,15 +2517,15 @@ fn dialog_content(text: TextBlock, words: &crate::model::LargePageDialog, on_sel
         .items(items);
     let mut parts: Vec<KeyedView> = vec![keyed(0u64, text), keyed(1u64, header), keyed(2u64, list)];
     if let Some(legend) = &words.legend {
-        parts.push(keyed(3u64, TextBlock::new().text(legend.clone()).text_wrapping(TextWrapping::Wrap)));
+        parts.push(keyed(3u64, p.text().text(legend.clone()).text_wrapping(TextWrapping::Wrap)));
     }
-    StackPanel::new().spacing(8.0).keyed_children(parts).into()
+    StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(parts).into()
 }
 
 /// General preferences and links to release information.
 fn preference_panel(
-    languages: (Language, LanguagePreference, Language), (auto_update, checking): (bool, bool), general: View, restore: View,
-    on_language: impl IntoPayloadCallback<Option<usize>>, on_auto: impl IntoPayloadCallback<bool>, on_check: impl IntoUnitCallback,
+    p: Style<'_>, languages: (Language, LanguagePreference, Language), (auto_update, checking): (bool, bool), general: View, restore: View,
+    on_language: impl IntoPayloadCallback<Option<usize>>, (on_auto, on_check): (impl IntoPayloadCallback<bool>, impl IntoUnitCallback),
 ) -> View {
     let (language, saved, system) = languages;
     let selector = ComboBox::new()
@@ -2497,16 +2536,20 @@ fn preference_panel(
             LanguagePreference::Fixed(l) => l.index() + 1,
         })
         .on_selection_changed(on_language);
-    let auto = switch_row(language.text(P::AutoUpdate), ToggleSwitch::new().is_on(auto_update).on_toggled(on_auto));
-    let check = Button::new().is_enabled(!checking).on_click(on_check).content(language.text(P::CheckUpdates));
-    let release =
-        HyperlinkButton::new().navigate_uri(update::RELEASES).expect("fixed HTTPS release page").content(language.text(P::OpenRelease));
-    let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.).children((check, release));
+    let auto = switch_row(p, language.text(P::AutoUpdate), ToggleSwitch::new().is_on(auto_update).on_toggled(on_auto));
+    let check = p.button_when(Button::new(), language.text(P::CheckUpdates), ButtonStyle::Default, !checking).on_click(on_check);
+    let release = p.native_surface(
+        HyperlinkButton::new()
+            .navigate_uri(update::RELEASES)
+            .expect("fixed HTTPS release page")
+            .content(p.label().text(language.text(P::OpenRelease))),
+    );
+    let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((check, release));
     ScrollViewer::new()
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-        .content(StackPanel::new().spacing(8.).children((
-            TextBlock::new().text(language.text(P::LanguageLabel)),
-            selector,
+        .content(StackPanel::new().spacing(p.appearance.item_spacing).children((
+            p.text().text(language.text(P::LanguageLabel)),
+            p.native_surface(selector),
             general,
             auto,
             actions,
@@ -2516,15 +2559,16 @@ fn preference_panel(
 }
 
 fn history_controls(
-    language: Language, settings: &crate::settings::Settings, editable: bool, enable: impl IntoPayloadCallback<bool>,
+    p: Style<'_>, language: Language, settings: &crate::settings::Settings, editable: bool, enable: impl IntoPayloadCallback<bool>,
     keep: impl IntoPayloadCallback<bool>,
 ) -> View {
     let control = || ToggleSwitch::new().is_enabled(editable);
     StackPanel::new()
-        .spacing(8.)
+        .spacing(p.appearance.item_spacing)
         .children((
-            switch_row(language.text(P::LiveHistory), control().is_on(settings.live_history).on_toggled(enable)),
+            switch_row(p, language.text(P::LiveHistory), control().is_on(settings.live_history).on_toggled(enable)),
             switch_row(
+                p,
                 language.text(P::KeepEachRun),
                 control().is_on(settings.live_keep == tmr::live_history::Retention::Paired).on_toggled(keep),
             ),
@@ -2532,44 +2576,48 @@ fn history_controls(
         .into()
 }
 
-fn switch_row(words: &str, switch: ToggleSwitch) -> View {
+fn switch_row(p: Style<'_>, words: &str, switch: ToggleSwitch) -> View {
     Grid::new()
         .columns([GridLength::STAR, GridLength::Auto])
-        .column_spacing(12.)
+        .column_spacing(p.appearance.group_spacing)
         .children((
-            TextBlock::new().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-            Border::new().grid_column(1).content(switch.automation_name(words)),
+            p.text().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+            p.native_surface(switch.automation_name(words)).grid_column(1),
         ))
         .into()
 }
 
 fn settings_content(
-    (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
-    on_serials: impl IntoPayloadCallback<bool>, elevated: bool, on_admin: impl IntoPayloadCallback<bool>,
+    p: Style<'_>, (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
+    on_serials: impl IntoPayloadCallback<bool>, (elevated, on_admin): (bool, impl IntoPayloadCallback<bool>),
     on_theme: impl IntoPayloadCallback<Option<usize>>, on_meters: impl IntoPayloadCallback<Option<usize>>,
 ) -> View {
-    let start = switch_row(lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
-    let serials = switch_row(lang.text(P::Serials), ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials));
-    let theme = StackPanel::new().spacing(4.0).children((
-        TextBlock::new().text(lang.text(P::Theme)),
-        RadioButtons::new()
-            .items_source([P::AsWindows, P::Light, P::Dark].map(|p| lang.text(p)))
-            .max_columns(3)
-            .selected_index(settings.theme.index())
-            .on_selection_changed(on_theme),
+    let start = switch_row(p, lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
+    let serials = switch_row(p, lang.text(P::Serials), ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials));
+    let theme = StackPanel::new().spacing(p.appearance.item_spacing / 2.).children((
+        p.text().text(lang.text(P::Theme)),
+        p.native_surface(
+            RadioButtons::new()
+                .items_source([P::AsWindows, P::Light, P::Dark].map(|p| lang.text(p)))
+                .max_columns(3)
+                .selected_index(settings.theme.index())
+                .on_selection_changed(on_theme),
+        ),
     ));
-    let meters = StackPanel::new().spacing(4.0).children((
-        TextBlock::new().text(lang.text(P::Meters)),
-        RadioButtons::new()
-            .items_source([P::Both, P::TextOnly, P::Gauges].map(|p| lang.text(p)))
-            .max_columns(3)
-            .selected_index(settings.meters.index())
-            .on_selection_changed(on_meters),
+    let meters = StackPanel::new().spacing(p.appearance.item_spacing / 2.).children((
+        p.text().text(lang.text(P::Meters)),
+        p.native_surface(
+            RadioButtons::new()
+                .items_source([P::Both, P::TextOnly, P::Gauges].map(|p| lang.text(p)))
+                .max_columns(3)
+                .selected_index(settings.meters.index())
+                .on_selection_changed(on_meters),
+        ),
     ));
-    let kept = TextBlock::new().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
-    let panel = StackPanel::new().spacing(14.0);
+    let kept = p.text().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
+    let panel = StackPanel::new().spacing(p.appearance.group_spacing);
     if elevated {
-        let admin = switch_row(lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
+        let admin = switch_row(p, lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
         panel.children((start, serials, admin, theme, meters, kept)).into()
     } else {
         panel.children((start, serials, theme, meters, kept)).into()
@@ -2577,31 +2625,31 @@ fn settings_content(
 }
 
 /// A single selection can span all lines. WinUI supplies the selection's right-click Copy and Ctrl+C.
-fn selectable_dialog_text(text: &str) -> View {
-    TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).into()
+fn selectable_dialog_text(p: Style<'_>, text: &str) -> View {
+    p.text().text(text).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).into()
 }
 
-fn card_title(title: String, p: &Palette) -> TextBlock {
-    TextBlock::new().text(title).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.text_primary))
+fn card_title(title: String, p: Style<'_>) -> TextBlock {
+    p.text().text(title).font_weight(FontWeight::SEMI_BOLD)
 }
 
-fn legend_text(text: &str, p: &Palette) -> TextBlock {
-    TextBlock::new().text(text).font_size(12.0).foreground(brush(p.text_secondary)).vertical_alignment(VerticalAlignment::Center)
+fn legend_text(text: &str, p: Style<'_>) -> TextBlock {
+    p.text_at(12.).text(text).foreground(brush(p.text_secondary)).vertical_alignment(VerticalAlignment::Center)
 }
 
 /// A WinUI-style card: card fill, hairline stroke, 8 px corners, a title line.
-fn card(row: i32, p: &Palette, title: impl Into<View>, content: impl Into<View>) -> View {
+fn card(row: i32, p: Style<'_>, title: impl Into<View>, content: impl Into<View>) -> View {
     Border::new()
         .grid_row(row)
         .background(brush(p.card_background))
         .border_brush(brush(p.card_stroke))
         .border_thickness(1.0)
         .corner_radius(8.0)
-        .padding(Thickness::new(CARD_PADDING_X, 10.0, CARD_PADDING_X, 12.0))
+        .padding(p.appearance.group_spacing)
         .content(
             Grid::new()
                 .rows([GridLength::Auto, GridLength::STAR])
-                .row_spacing(8.0)
+                .row_spacing(p.appearance.item_spacing)
                 .children((Border::new().grid_row(0).content(title), Border::new().grid_row(1).content(content))),
         )
         .into()
@@ -2626,8 +2674,8 @@ const COMPACT: [usize; 3] = [0, 1, 2];
 /// red, semi-bold (egui's `.strong()`). `compact`, beside a report: the cycle, the step and the label alone, the label flagged when any
 /// count is. `selected`: its report is the one open, an accent outline.
 fn table_row(
-    cells: &[String; StepRow::COLUMNS], p: &Palette, stripe: Option<Brush>, header: bool, flagged: [bool; StepRow::COLUMNS], compact: bool,
-    selected: bool,
+    cells: &[String; StepRow::COLUMNS], p: Style<'_>, stripe: Option<Brush>, header: bool, flagged: [bool; StepRow::COLUMNS],
+    compact: bool, selected: bool,
 ) -> View {
     let weight = if header { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL };
     let text = if header { p.text_secondary } else { p.text_primary };
@@ -2636,7 +2684,8 @@ fn table_row(
     let any_flagged = flagged.contains(&true);
     let cell = |(at, &column): (usize, &usize)| -> KeyedView {
         let flag = if compact && column == 2 { any_flagged } else { flagged[column] };
-        let block = TextBlock::new()
+        let block = p
+            .text()
             .text(cells[column].clone())
             .font_weight(if flag { FontWeight::SEMI_BOLD } else { weight })
             .foreground(brush(if flag { p.error } else { text }))
@@ -2657,7 +2706,7 @@ fn table_row(
         .border_thickness(outline)
         .corner_radius(4.0)
         .padding(padding)
-        .content(Grid::new().columns(columns).column_spacing(12.0).keyed_children(shown.iter().enumerate().map(cell)))
+        .content(Grid::new().columns(columns).column_spacing(p.appearance.group_spacing).keyed_children(shown.iter().enumerate().map(cell)))
         .into()
 }
 
@@ -2666,15 +2715,18 @@ mod ui_fixture;
 
 #[cfg(test)]
 mod tests {
-    use super::largest_png;
+    use super::{Style, largest_png};
+    use crate::settings::Appearance;
 
     #[test]
     fn minimum_window_reserves_both_control_rows_beside_the_gauges() {
+        let appearance = Appearance::default();
+        let style = Style::new(&appearance, false);
         for width in [720., 760., 850., 1040., 1200.] {
-            let inner = width - 2. * super::PAGE_MARGIN_X;
-            let system = super::system_panel_width(width);
+            let inner = width - 2. * appearance.outer_margin;
+            let system = super::system_panel_width(width, style);
             assert!(system > 0. && system <= inner * 0.45);
-            assert!(inner - 2. * super::HEADER_COLUMN_GAP - 1. - system >= super::resources::CONTROLS_WIDTH);
+            assert!(inner - 2. * appearance.group_spacing - 1. - system >= super::resources::controls_width(style));
         }
     }
 

@@ -1,6 +1,6 @@
 //! The colour palette (TODO 7, the owner's note 1: colours are a setting): built-in defaults per light/dark, overridable from the
-//! `colours` of the window's settings, `window.json` in TMR's settings folder (`settings.rs`, TODO 109). The file is read once, when the
-//! window opens; a missing file means the defaults, and a bad key or value goes in the errors list and that one colour keeps its default.
+//! `colours` of the window's settings, `window.json` in TMR's settings folder (`settings.rs`, TODO 109), or from Settings → Appearance.
+//! A missing file means the defaults, and a bad key or value goes in the errors list and that one colour keeps its default.
 //!
 //! `colours` holds a `"dark"` and/or a `"light"` object, each mapping a key below to a colour string, `"#RRGGBB"` or `"#AARRGGBB"` (alpha
 //! first, as XAML writes it). Keys starting with `_` are ignored, so it can carry notes. Any key left out keeps its default.
@@ -8,6 +8,8 @@
 //!
 //! | key               | used for                                                             |
 //! |-------------------|----------------------------------------------------------------------|
+//! | `window_background` | window surface (transparent by default to retain its backdrop)      |
+//! | `control_background` | fill for standard action buttons                                  |
 //! | `text_primary`    | most text (the title, table cells, error lines, card titles, CPU)    |
 //! | `text_secondary`  | the info line, table headings, empty-state lines, chart axis labels, |
 //! |                   | the chart's stage lines and their labels                             |
@@ -35,6 +37,8 @@ use windows_reactor::{Brush, Color};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
+    pub window_background: Color,
+    pub control_background: Color,
     pub text_primary: Color,
     pub text_secondary: Color,
     pub error: Color,
@@ -51,13 +55,17 @@ pub struct Palette {
     pub progress_track: Color,
     pub progress_fill: Color,
     pub progress_text: Color,
+    /// A key explicitly set to its displayed default still overrides WinUI's system brush (including its accent).
+    overrides: u32,
 }
 
 /// Picks one colour field out of a palette.
 type Field = fn(&mut Palette) -> &mut Color;
 
 /// Every key, in file order, with the field it sets.
-const KEYS: [(&str, Field); 16] = [
+pub const KEYS: &[(&str, Field)] = &[
+    ("window_background", |p| &mut p.window_background),
+    ("control_background", |p| &mut p.control_background),
     ("text_primary", |p| &mut p.text_primary),
     ("text_secondary", |p| &mut p.text_secondary),
     ("error", |p| &mut p.error),
@@ -86,11 +94,13 @@ const fn argb(a: u8, r: u8, g: u8, b: u8) -> Color {
 
 impl Palette {
     pub const DARK: Self = Self {
-        text_primary: rgb(0xFF, 0xFF, 0xFF),          // TextFillColorPrimary
-        text_secondary: argb(0xC5, 0xFF, 0xFF, 0xFF), // TextFillColorSecondary
-        error: rgb(0xFF, 0x00, 0x00),                 // egui error_fg_color
-        critical: rgb(0xFF, 0x99, 0xA4),              // SystemFillColorCritical
-        success: rgb(0x6C, 0xCB, 0x5F),               // SystemFillColorSuccess
+        window_background: argb(0, 0, 0, 0),
+        control_background: argb(0x0F, 0xFF, 0xFF, 0xFF), // ControlFillColorDefault
+        text_primary: rgb(0xFF, 0xFF, 0xFF),              // TextFillColorPrimary
+        text_secondary: argb(0xC5, 0xFF, 0xFF, 0xFF),     // TextFillColorSecondary
+        error: rgb(0xFF, 0x00, 0x00),                     // egui error_fg_color
+        critical: rgb(0xFF, 0x99, 0xA4),                  // SystemFillColorCritical
+        success: rgb(0x6C, 0xCB, 0x5F),                   // SystemFillColorSuccess
         neutral: rgb(0x9D, 0x9D, 0x9D),
         on_status: rgb(0x00, 0x00, 0x00), // TextOnAccentFillColorPrimary
         accent: rgb(0x39, 0x87, 0xE5),
@@ -103,9 +113,12 @@ impl Palette {
         progress_track: rgb(0x0A, 0x0A, 0x0A),         // egui extreme_bg_color
         progress_fill: rgb(0x00, 0x5C, 0x80),          // egui selection.bg_fill
         progress_text: rgb(0xC0, 0xDE, 0xFF),          // egui selection.stroke
+        overrides: 0,
     };
 
     pub const LIGHT: Self = Self {
+        window_background: argb(0, 0, 0, 0),
+        control_background: argb(0xB3, 0xFF, 0xFF, 0xFF),
         text_primary: argb(0xE4, 0x00, 0x00, 0x00),
         text_secondary: argb(0x9E, 0x00, 0x00, 0x00),
         error: rgb(0xFF, 0x00, 0x00),
@@ -122,7 +135,18 @@ impl Palette {
         progress_track: rgb(0xFF, 0xFF, 0xFF),
         progress_fill: rgb(0x90, 0xD1, 0xFF),
         progress_text: rgb(0x00, 0x53, 0x7D),
+        overrides: 0,
     };
+
+    pub fn colour(&self, key: &str) -> Option<Color> {
+        let (_, field) = KEYS.iter().find(|(name, _)| *name == key)?;
+        let mut palette = *self;
+        Some(*field(&mut palette))
+    }
+
+    pub fn is_overridden(&self, key: &str) -> bool {
+        KEYS.iter().position(|(name, _)| *name == key).is_some_and(|index| self.overrides & (1 << index) != 0)
+    }
 }
 
 /// Shorthand for a solid brush from a palette colour.
@@ -130,7 +154,7 @@ pub fn brush(color: Color) -> Brush {
     Brush::Solid(color)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palettes {
     pub light: Palette,
     pub dark: Palette,
@@ -143,6 +167,23 @@ impl Palettes {
 
     pub const DEFAULT: Self = Self { light: Palette::LIGHT, dark: Palette::DARK };
 
+    /// `None` restores inheritance, including the native WinUI brush for roles that have one.
+    pub fn set_colour(&mut self, dark: bool, key: &str, value: Option<Color>) {
+        let Some((index, (_, field))) = KEYS.iter().enumerate().find(|(_, (name, _))| *name == key) else { return };
+        let palette = if dark { &mut self.dark } else { &mut self.light };
+        match value {
+            Some(colour) => {
+                palette.overrides |= 1 << index;
+                *field(palette) = colour;
+            }
+            None => {
+                palette.overrides &= !(1 << index);
+                let mut default = *Self::DEFAULT.get(dark);
+                *field(palette) = *field(&mut default);
+            }
+        }
+    }
+
     /// The settings' `colours` over the defaults; what they get wrong into `problems`, each keeping its default
     pub fn parse(colours: &serde_json::Value, problems: &mut Vec<String>) -> Self {
         let mut palettes = Self::DEFAULT;
@@ -151,9 +192,9 @@ impl Palettes {
             return palettes;
         };
         for (scheme, value) in root {
-            let palette = match scheme.as_str() {
-                "dark" => &mut palettes.dark,
-                "light" => &mut palettes.light,
+            let dark = match scheme.as_str() {
+                "dark" => true,
+                "light" => false,
                 s if s.starts_with('_') => continue,
                 s => {
                     problems.push(format!("colours.{s} is not a scheme (dark or light)"));
@@ -168,12 +209,12 @@ impl Palettes {
                 if key.starts_with('_') {
                     continue;
                 }
-                let Some((_, field)) = KEYS.iter().find(|(k, _)| k == key) else {
+                if !KEYS.iter().any(|(k, _)| k == key) {
                     problems.push(format!("colours.{scheme}.{key} is not a colour key"));
                     continue;
-                };
+                }
                 match value.as_str().and_then(parse_colour) {
-                    Some(colour) => *field(palette) = colour,
+                    Some(colour) => palettes.set_colour(dark, key, Some(colour)),
                     None => problems.push(format!("colours.{scheme}.{key} = {value} is not #RRGGBB or #AARRGGBB")),
                 }
             }
@@ -183,7 +224,7 @@ impl Palettes {
 }
 
 /// `#RRGGBB` (opaque) or `#AARRGGBB`.
-fn parse_colour(text: &str) -> Option<Color> {
+pub fn parse_colour(text: &str) -> Option<Color> {
     let hex = text.trim().strip_prefix('#')?;
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -198,7 +239,9 @@ fn parse_colour(text: &str) -> Option<Color> {
 
 /// What each key colours, for the example file (same order as `KEYS`).
 #[cfg(test)]
-const ABOUT: [&str; 16] = [
+const ABOUT: [&str; 18] = [
+    "window surface, transparent for the Windows backdrop",
+    "standard action button background",
     "most text: title, table cells, error lines, card titles, CPU name",
     "info line, table headings, empty-state lines, chart axis labels, the chart's stage lines and labels",
     "error bullets, a non-zero error count, the chart's error marks",
@@ -217,8 +260,7 @@ const ABOUT: [&str; 16] = [
     "the percentage inside the progress bar",
 ];
 
-#[cfg(test)]
-fn format_colour(c: Color) -> String {
+pub fn format_colour(c: Color) -> String {
     if c.a == 0xFF { format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b) } else { format!("#{:02X}{:02X}{:02X}{:02X}", c.a, c.r, c.g, c.b) }
 }
 

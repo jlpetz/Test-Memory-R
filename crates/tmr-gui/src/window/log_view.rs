@@ -5,12 +5,9 @@ use std::rc::Rc;
 use tmr::language::{Language, Phrase as P};
 use windows_reactor::*;
 
-use super::LOG_SHOWN;
+use super::{LOG_SHOWN, Style};
 use crate::model::Lines;
-use crate::palette::{Palette, brush};
-
-// WinUI tries these families in order, including for glyphs missing from the first face.
-pub(super) const FONT: &str = "Cascadia Mono, Consolas";
+use crate::palette::brush;
 
 #[derive(Default)]
 pub(super) struct LogScroll {
@@ -53,13 +50,13 @@ impl LogScroll {
         let block = TextBlock::new()
             .automation_id("tmr-log-selection")
             .text(&text)
-            .font_family(FONT)
             .text_wrapping(TextWrapping::NoWrap)
             .is_text_selection_enabled(true);
         self.selection = Some(Selection { text, block, total: log.total(), position: self.metrics.get() });
     }
 
-    pub(super) fn view<C: Component>(&self, context: &mut ViewContext<C>, log: &Lines, palette: &Palette) -> View {
+    pub(super) fn view<C: Component>(&self, context: &mut ViewContext<C>, log: &Lines, style: Style<'_>) -> View {
+        let size = style.appearance.mono_size;
         if let Some(snapshot) = &self.selection {
             let reference = self.reference.clone();
             let old = snapshot.position;
@@ -78,7 +75,7 @@ impl LogScroll {
                     }
                 })
             });
-            return self.scroll_view().content(snapshot.block.clone().foreground(brush(palette.text_primary))).into();
+            return self.scroll_view().content(style.mono(snapshot.block.clone(), size).foreground(brush(style.text_primary))).into();
         }
         let first = log.last(LOG_SHOWN).next().map_or(0, |(number, _)| number);
         let count = log.total() - first;
@@ -120,12 +117,12 @@ impl LogScroll {
         });
         let rows = log.last(LOG_SHOWN).map(|(number, text)| {
             let alarm = text.get(10..).is_some_and(|rest| rest.starts_with("WARN") || rest.starts_with("ERROR"));
-            let line = TextBlock::new()
+            let line = style
+                .mono(TextBlock::new(), size)
                 .text(text)
-                .font_family(FONT)
                 .max_lines(1)
                 .is_text_selection_enabled(true)
-                .foreground(brush(if alarm { palette.error } else { palette.text_primary }));
+                .foreground(brush(if alarm { style.error } else { style.text_primary }));
             keyed(number, line)
         });
         self.scroll_view().vertical_anchor_ratio(1.).content(StackPanel::new().keyed_children(rows)).into()
@@ -142,13 +139,14 @@ impl LogScroll {
 }
 
 pub(super) fn heading(
-    title: TextBlock, language: Language, frozen: bool, enabled: bool, copy: Callback<()>, toggle: Callback<()>, feedback: Option<P>,
+    style: Style<'_>, title: TextBlock, language: Language, frozen: bool, enabled: bool, (copy, toggle): (Callback<()>, Callback<()>),
+    feedback: Option<P>,
 ) -> Grid {
-    let copy = Button::new().automation_id("tmr-log-copy").is_enabled(enabled).on_click(copy).content(language.text(P::Copy));
-    let mode = Button::new().automation_id("tmr-log-select-text").is_enabled(enabled).on_click(toggle).content(language.text(if frozen {
-        P::ResumeLive
-    } else {
-        P::AsText
-    }));
-    super::output_heading(title, feedback.map(|phrase| language.text(phrase)), copy, mode)
+    let copy =
+        style.button_when(Button::new(), language.text(P::Copy), ButtonStyle::Subtle, enabled).automation_id("tmr-log-copy").on_click(copy);
+    let mode = style
+        .button_when(Button::new(), language.text(if frozen { P::ResumeLive } else { P::AsText }), ButtonStyle::Subtle, enabled)
+        .automation_id("tmr-log-select-text")
+        .on_click(toggle);
+    super::output_heading(style, title, feedback.map(|phrase| language.text(phrase)), copy, mode)
 }

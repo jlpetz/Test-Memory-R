@@ -1,16 +1,17 @@
-# TODO 141. Edit GUI colours and fonts in Settings
+# TODO 141. Edit GUI colours, fonts and spacing in Settings
 
-Target 0.1.4. Give users an **Appearance** page in **Menu → Settings** where they can try colour and font changes in the running window and keep their choices for the next launch.
+Implemented for 0.1.4 in **Menu → Settings → Appearance**. The old window left 20 DIPs at each side, 14 at the top and 16 at the bottom. The new default leaves 8 DIPs on all four sides. These are Windows device-independent pixels and scale with display DPI.
 
-## Existing settings
+| Layout setting | Default | Range | Applies to |
+| --- | ---: | ---: | --- |
+| Window margin | 8 | 0–32 | Space between the client edge and the entire app, including the title and bottom of the tab content |
+| Section spacing | 8 | 0–24 | Gaps between panels and groups, including their main padding |
+| Control spacing | 6 | 0–16 | Gaps between related controls, labels and rows |
 
-The GUI reads `settings\window.json` in TMR's home, with an account-specific filename for elevated runs. It already accepts up to 16 named colours for each of `colours.light` and `colours.dark`, in `#RRGGBB` or `#AARRGGBB` format. An omitted colour inherits its theme default. The theme selector is in General. Individual colours currently come from the file at startup. [Example with all colour keys](../../crates/tmr-gui/window.example.json)
+General text and formatted tables share an installed font family and base size (14 DIPs). Headings and captions scale from it. The Log, plain-text reports and timer share a monospaced family. Log and report text default to 12 DIPs and the timer to 20. Windows DirectWrite enumerates installed fonts and identifies fixed-width families on a background thread when Appearance first opens. The interface falls back to Segoe UI Variable and Segoe UI. Monospaced text falls back to Cascadia Mono and Consolas.
 
-## Work for 0.1.4
+Each theme has 18 colour roles. Windows light/dark selection stays under General. Appearance lets you edit either palette with a colour picker, opacity and hex input. The preview shows the selected palette, font groups and spacing. Window surfaces, cards, text, standard buttons, status indicators, table stripes, progress and chart colours share these roles. Windows owns the title bar, input text and fill, focus and disabled states. Native text fields and selectors keep their paired system brushes on a custom surface.
 
-- Expose the existing light and dark palette overrides in Settings. Show which theme is being edited and apply edits to the running window so the user can judge the result.
-- Add an installed monospaced font picker and size controls for the Log and report text. Include the timer and keep its larger display size independently adjustable. Show sample report columns, digits and symbols in the chosen face.
-- Persist the choices alongside colours in the existing window settings. Older files inherit the built-in appearance. Handle an unavailable font with the default fallback and keep Windows text scaling effective.
-- Let users restore the appearance defaults without resetting their recorder, integrations or run settings. Preserve hand-edited settings, unrelated keys and the per-account storage already used for elevated runs.
+Closing Settings saves the edits in the existing per-home, per-account window settings. An existing file can still supply `colours.light` and `colours.dark`; missing entries inherit their defaults. A single colour can be restored to its inherited value. **Restore appearance defaults** restores the fonts, sizes, spacing and both palettes. The settings writer merges changed appearance fields with the current file under the settings lock. During a test it can save appearance independently of pending run preferences. [Example settings file](../../crates/tmr-gui/window.example.json)
 
-The CLI inherits its terminal profile's font. Windows Terminal uses Cascadia Mono by default, with Consolas as its fallback. [Windows Terminal font settings](https://learn.microsoft.com/windows/terminal/customize-settings/profile-appearance#font-face)
+The native WinUI fixture changes the window margin and measures the heading's position, then changes the timer size and measures the preview clock. It enters a hex colour, reads the rendered foreground and verifies that both the per-colour and appearance resets work. The recorder keeps its separate preference. Focused settings tests cover legacy files, missing and invalid values, concurrent edits and appearance-only saves during a test.

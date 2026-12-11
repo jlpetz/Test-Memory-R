@@ -9,7 +9,8 @@
     "size: [width, height], as it last closed.",
     "position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.",
     "maximized: it closed maximized, and opens so; size and position are what it restores to.",
-    "colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to keep its default."
+    "appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.",
+    "colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush."
   ],
   "language": "system",
   "live_history": true,
@@ -30,9 +31,21 @@
   "keep_serials": false,
   "parameters": null,
   "maximized": false,
+  "appearance": {
+    "ui_font": "",
+    "mono_font": "",
+    "ui_size": 14,
+    "mono_size": 12,
+    "timer_size": 20,
+    "outer_margin": 8,
+    "group_spacing": 8,
+    "item_spacing": 6
+  },
   "colours": {
     "_note": "egui's grey text instead of WinUI's white: dark.text_primary #8C8C8C, light.text_primary #505050.",
     "_keys": {
+      "window_background": "window surface, transparent for the Windows backdrop",
+      "control_background": "standard action button background",
       "text_primary": "most text: title, table cells, error lines, card titles, CPU name",
       "text_secondary": "info line, table headings, empty-state lines, chart axis labels, the chart's stage lines and labels",
       "error": "error bullets, a non-zero error count, the chart's error marks",
@@ -51,6 +64,8 @@
       "progress_text": "the percentage inside the progress bar"
     },
     "dark": {
+      "window_background": "#00000000",
+      "control_background": "#0FFFFFFF",
       "text_primary": "#FFFFFF",
       "text_secondary": "#C5FFFFFF",
       "error": "#FF0000",
@@ -69,6 +84,8 @@
       "progress_text": "#C0DEFF"
     },
     "light": {
+      "window_background": "#00000000",
+      "control_background": "#B3FFFFFF",
       "text_primary": "#E4000000",
       "text_secondary": "#9E000000",
       "error": "#FF0000",

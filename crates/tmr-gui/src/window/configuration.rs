@@ -73,7 +73,7 @@ impl Window {
     pub(super) fn preset_menu(&self, context: &ViewContext<Self>, parameter: &'static str, label: String, choices: &[&str]) -> View {
         let items = std::iter::once(INHERIT).chain(choices.iter().copied()).map(|value| MenuItem::item(value, value));
         let select = context.callback(move |key: Key| Message::Preset(parameter, key.as_str().expect("preset menu uses text keys").into()));
-        Button::new().is_enabled(self.can_edit()).content(format!("{label} ▾")).menu(Menu::new(items, select))
+        self.style().button_when(Button::new(), format!("{label} ▾"), ButtonStyle::Default, self.can_edit()).menu(Menu::new(items, select))
     }
 
     pub(super) fn apply_preset(&mut self, key: &'static str, value: &str) {
@@ -106,7 +106,10 @@ impl Window {
             return self.demo_controls(context);
         }
         let arrow = if self.config_open && self.tab == Tab::Run { "▾" } else { "▸" };
-        Button::new().on_click(context.callback(|()| Message::ToggleConfig)).content(format!("{arrow} {}", self.tr(P::RunSetup))).into()
+        self.style()
+            .button(Button::new(), format!("{arrow} {}", self.tr(P::RunSetup)), ButtonStyle::Default)
+            .on_click(context.callback(|()| Message::ToggleConfig))
+            .into()
     }
 
     pub(super) fn config_caption(&self) -> View {
@@ -116,7 +119,8 @@ impl Window {
             let caption = summary(self.model.started_args.as_deref().unwrap_or(&self.model.args));
             if self.model.session_over() { format!("{} · {caption}", self.tr(P::LastRun)) } else { caption }
         };
-        TextBlock::new()
+        self.style()
+            .text()
             .text(&text)
             .text_trimming(TextTrimming::CharacterEllipsis)
             .vertical_alignment(VerticalAlignment::Center)
@@ -129,6 +133,7 @@ impl Window {
             return Border::new().into();
         }
         let args = args_of(&self.model.args);
+        let s = self.style();
         let takes = self.can_edit();
         let plan_name = setting(&args, "plan").unwrap_or_else(|| {
             if setting(&args, "config").is_some() {
@@ -140,14 +145,15 @@ impl Window {
             }
         });
         let preset = |key, label| format!("{label}: {}", setting(&args, key).unwrap_or("default"));
-        let primary = StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
+        let primary = StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children((
             self.preset_menu(
                 context,
                 "plan",
                 format!("{}: {plan_name}", self.tr(P::Plan)),
                 &tmr::frontend::plan_names().collect::<Vec<_>>(),
             ),
-            Button::new().is_enabled(takes).on_click(context.callback(|()| Message::LoadConfig)).content(self.tr(P::LoadConfig)),
+            s.button_when(Button::new(), self.tr(P::LoadConfig), ButtonStyle::Default, takes)
+                .on_click(context.callback(|()| Message::LoadConfig)),
             self.preset_menu(context, "cycles", preset("cycles", self.tr(P::Cycles)), &["1", "3", "5", "10"]),
             self.preset_menu(context, "errors", preset("errors", self.tr(P::Errors)), &["log", "halt", "halt:10", "halt:100"]),
         ));
@@ -159,19 +165,23 @@ impl Window {
         if let Some((mode, n)) = pct {
             items.push(keyed(
                 1u64,
-                Slider::new()
-                    .minimum(0.)
-                    .maximum(100.)
-                    .step_frequency(1.)
-                    .value(f64::from(n))
-                    .is_enabled(takes)
-                    .automation_name(mode)
-                    .on_value_changed(context.callback(|n: f64| Message::MemoryPercent(n.round() as u8)))
-                    .grid_column(1),
+                s.native_surface(
+                    Slider::new()
+                        .minimum(0.)
+                        .maximum(100.)
+                        .step_frequency(1.)
+                        .value(f64::from(n))
+                        .is_enabled(takes)
+                        .automation_name(mode)
+                        .on_value_changed(context.callback(|n: f64| Message::MemoryPercent(n.round() as u8))),
+                )
+                .grid_column(1),
             ));
         }
-        let memory = Grid::new().column_spacing(12.).columns([GridLength::Auto, GridLength::STAR]).keyed_children(items);
-        let parameters = TextBox::new()
+        let memory =
+            Grid::new().column_spacing(s.appearance.item_spacing).columns([GridLength::Auto, GridLength::STAR]).keyed_children(items);
+        let parameters = s
+            .field(TextBox::new())
             .text(self.model.args.clone())
             .is_enabled(takes)
             .automation_name(self.tr(P::CliArgs))
@@ -179,8 +189,8 @@ impl Window {
             .on_text_changed(context.callback(|text: std::rc::Rc<str>| Message::Args(text.to_string())));
         let title = if self.model.session_over() { self.tr(P::NextRun) } else { self.tr(P::CliArgs) };
         StackPanel::new()
-            .spacing(5.)
-            .children((primary, memory, self.cpu_controls(&args, context), TextBlock::new().text(title), parameters))
+            .spacing(s.appearance.item_spacing)
+            .children((primary, memory, self.cpu_controls(&args, context), s.text().text(title), s.native_surface(parameters)))
             .into()
     }
 }

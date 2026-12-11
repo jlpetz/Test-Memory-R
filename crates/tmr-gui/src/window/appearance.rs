@@ -1,0 +1,399 @@
+//! Settings → Appearance. Edits take effect in this window immediately. Closing Settings flushes the last slider or picker position.
+
+mod fonts;
+
+use std::rc::Rc;
+
+use self::fonts::Fonts;
+use super::appearance_style::{Style, preview_backdrop, surface_over};
+use super::*;
+use crate::settings::{Appearance, AppearanceNumber};
+
+/// The order in the picker groups surfaces, type, run status, chart and progress. The settings file keeps its stable machine keys.
+const COLOURS: &[(&str, P)] = &[
+    ("window_background", P::ColourWindow),
+    ("card_background", P::ColourCard),
+    ("control_background", P::ColourControl),
+    ("card_stroke", P::ColourBorder),
+    ("stripe", P::ColourStripe),
+    ("text_primary", P::ColourMainText),
+    ("text_secondary", P::ColourMutedText),
+    ("error", P::ColourError),
+    ("critical", P::ColourCritical),
+    ("success", P::ColourSuccess),
+    ("neutral", P::ColourNeutral),
+    ("on_status", P::ColourOnStatus),
+    ("accent", P::ColourAccent),
+    ("chart_seal", P::ColourSeal),
+    ("chart_grid", P::ColourGrid),
+    ("progress_track", P::ColourTrack),
+    ("progress_fill", P::ColourFill),
+    ("progress_text", P::ColourPercentage),
+];
+
+#[derive(Clone, Copy)]
+pub(crate) enum FontGroup {
+    Interface,
+    Mono,
+}
+
+impl FontGroup {
+    fn name(self, appearance: &Appearance) -> &str {
+        match self {
+            Self::Interface => &appearance.ui_font,
+            Self::Mono => &appearance.mono_font,
+        }
+    }
+}
+
+pub(crate) enum Edit {
+    FontsLoaded(Result<Fonts, String>),
+    Font(FontGroup, Option<usize>),
+    Number(AppearanceNumber, f64),
+    Section(usize, bool),
+    Scheme(Option<usize>),
+    Role(Option<usize>),
+    Colour { dark: bool, key: &'static str, value: Option<Color> },
+    Restore,
+}
+
+pub(super) struct Page {
+    edit_dark: bool,
+    role: usize,
+    loading_fonts: bool,
+    fonts: Option<FontChoices>,
+    expanded: [bool; 3],
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self { edit_dark: false, role: 0, loading_fonts: false, fonts: None, expanded: [true, false, false] }
+    }
+}
+
+#[derive(Default)]
+struct FontChoices {
+    all: Vec<Rc<str>>,
+    mono: Vec<Rc<str>>,
+}
+
+impl Page {
+    pub(super) fn open(&mut self, dark: bool, context: &ComponentContext<Window>) {
+        self.edit_dark = dark;
+        if self.fonts.is_none() && !self.loading_fonts {
+            self.loading_fonts = true;
+            context.spawn_background(|_| Message::Appearance(Edit::FontsLoaded(Fonts::installed())));
+        }
+    }
+
+    fn names(&self, group: FontGroup) -> &[Rc<str>] {
+        let Some(fonts) = &self.fonts else { return &[] };
+        match group {
+            FontGroup::Interface => &fonts.all,
+            FontGroup::Mono => &fonts.mono,
+        }
+    }
+}
+
+impl Window {
+    pub(super) fn edit_appearance(&mut self, edit: Edit) {
+        if let Edit::FontsLoaded(result) = edit {
+            match result {
+                Ok(fonts) => {
+                    self.appearance_page.fonts = Some(FontChoices {
+                        all: fonts.all.into_iter().map(Rc::from).collect(),
+                        mono: fonts.mono.into_iter().map(Rc::from).collect(),
+                    })
+                }
+                // Leave the inventory absent so opening Appearance again retries enumeration.
+                Err(error) => self.model.errors.push(format!("Windows fonts: {error}")),
+            }
+            self.appearance_page.loading_fonts = false;
+            return;
+        }
+        if !self.settings_open || self.settings_page != P::Appearance {
+            return;
+        }
+        let appearance = &mut self.settings.appearance;
+        match edit {
+            Edit::Font(group, Some(index)) => {
+                let name = match index.checked_sub(1) {
+                    None => "",
+                    Some(i) => {
+                        let Some(name) = self.appearance_page.names(group).get(i) else { return };
+                        name.as_ref()
+                    }
+                };
+                if group.name(appearance) == name {
+                    return;
+                }
+                match group {
+                    FontGroup::Interface => name.clone_into(&mut appearance.ui_font),
+                    FontGroup::Mono => name.clone_into(&mut appearance.mono_font),
+                }
+            }
+            Edit::Number(number, value) => {
+                let old = number.get(appearance);
+                number.set(appearance, value.round());
+                if number.get(appearance) == old {
+                    return;
+                }
+            }
+            Edit::Section(section, expanded) => {
+                if let Some(state) = self.appearance_page.expanded.get_mut(section) {
+                    *state = expanded;
+                }
+                return;
+            }
+            Edit::Scheme(Some(index @ 0..=1)) => {
+                self.appearance_page.edit_dark = index == 1;
+                return;
+            }
+            Edit::Role(Some(index)) if index < COLOURS.len() => {
+                self.appearance_page.role = index;
+                return;
+            }
+            Edit::Colour { dark, key, value } => {
+                // An old control can finish dispatching after the user switches roles or palettes.
+                if self.appearance_page.edit_dark != dark || COLOURS[self.appearance_page.role].0 != key {
+                    return;
+                }
+                let palette = appearance.palettes.get(dark);
+                if value.is_some() && palette.colour(key) == value || value.is_none() && !palette.is_overridden(key) {
+                    return;
+                }
+                appearance.palettes.set_colour(dark, key, value);
+            }
+            Edit::Restore => self.settings.reset_appearance(),
+            _ => return,
+        }
+        // Dragging a native slider/spectrum can send many changes. Share the regular Settings flush on close or on run completion.
+        self.settings_pending = true;
+    }
+
+    pub(super) fn appearance_settings(&self, context: &ViewContext<Self>) -> View {
+        let style = self.style();
+        let section = |index: usize, id, title, content: View| {
+            let expander = Expander::new()
+                .automation_id(id)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .is_expanded(self.appearance_page.expanded[index])
+                .on_is_expanded_changed(context.callback(move |expanded| Message::Appearance(Edit::Section(index, expanded))));
+            // Keep the wrappers mounted while the first edit changes an inherited brush, including a drag already in progress.
+            let heading = Border::new().content(style.text().text(self.tr(title)).font_weight(FontWeight::SEMI_BOLD));
+            let body = Border::new().content(content);
+            if style.is_overridden("window_background") || style.is_overridden("card_background") || style.is_overridden("text_primary") {
+                let surface = surface_over(style.card_background, surface_over(style.window_background, preview_backdrop(self.dark)));
+                let resources = ResourceOverrides::new()
+                    .set("ExpanderHeaderBackground", surface)
+                    .set("ExpanderContentBackground", surface)
+                    .set("ExpanderChevronForeground", style.text_primary)
+                    .set("ExpanderChevronPointerOverForeground", style.text_primary)
+                    .set("ExpanderChevronPressedForeground", style.text_primary);
+                // The two local brushes repaint immediately while the native template owns its header padding and chevron.
+                expander.resource_overrides(resources).header(heading.background(brush(surface))).content(body.background(brush(surface)))
+            } else {
+                expander.header(heading).content(body)
+            }
+        };
+        let layout = StackPanel::new().spacing(style.appearance.item_spacing).children((
+            self.appearance_slider(context, AppearanceNumber::OuterMargin, P::OuterMargin),
+            self.appearance_slider(context, AppearanceNumber::GroupSpacing, P::SectionSpacing),
+            self.appearance_slider(context, AppearanceNumber::ItemSpacing, P::ItemSpacing),
+        ));
+        let fonts = StackPanel::new().spacing(style.appearance.item_spacing).children((
+            self.font_picker(context, FontGroup::Interface, P::InterfaceFont),
+            self.appearance_slider(context, AppearanceNumber::UiSize, P::InterfaceSize),
+            self.font_picker(context, FontGroup::Mono, P::MonoFont),
+            self.appearance_slider(context, AppearanceNumber::MonoSize, P::ReportSize),
+            self.appearance_slider(context, AppearanceNumber::TimerSize, P::TimerSize),
+        ));
+        let restore = style.button(
+            Button::new().automation_id("tmr-appearance-restore").on_click(context.callback(|()| Message::Appearance(Edit::Restore))),
+            self.tr(P::RestoreAppearance),
+            ButtonStyle::Default,
+        );
+        let controls = StackPanel::new().spacing(style.appearance.group_spacing).children((
+            section(0, "tmr-appearance-layout", P::AppearanceSpacing, layout.into()),
+            section(1, "tmr-appearance-fonts", P::AppearanceFonts, fonts.into()),
+            section(2, "tmr-appearance-colours", P::AppearanceColours, self.colour_controls(context)),
+            restore,
+        ));
+        Grid::new()
+            .row_spacing(style.appearance.group_spacing)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                self.appearance_sample(),
+                ScrollViewer::new().grid_row(1).vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls),
+            ))
+            .into()
+    }
+
+    fn appearance_slider(&self, context: &ViewContext<Self>, setting: AppearanceNumber, phrase: P) -> View {
+        let style = self.style();
+        let label = self.tr(phrase);
+        let value = setting.get(style.appearance);
+        let (minimum, maximum) = setting.bounds();
+        let slider = Slider::new()
+            .automation_id(setting.key())
+            .automation_name(label)
+            .header(style.label().text(format!("{label} · {value}")))
+            .minimum(minimum)
+            .maximum(maximum)
+            .step_frequency(1.)
+            .value(value)
+            .on_value_changed(context.callback(move |v| Message::Appearance(Edit::Number(setting, v))));
+        style.native_surface(slider).into()
+    }
+
+    fn font_picker(&self, context: &ViewContext<Self>, group: FontGroup, phrase: P) -> View {
+        let style = self.style();
+        let label = self.tr(phrase);
+        let names = self.appearance_page.names(group);
+        let selected = group.name(style.appearance);
+        let mut items: Vec<Rc<str>> = Vec::with_capacity(names.len() + 2);
+        items.push(Rc::from(self.tr(P::DefaultFont)));
+        items.extend_from_slice(names);
+        let index = if selected.is_empty() {
+            0
+        } else if let Some(i) = names.iter().position(|name| name.eq_ignore_ascii_case(selected)) {
+            i + 1
+        } else {
+            // While the list loads, and if a hand-edited face disappeared, keep its saved name until the user deliberately replaces it.
+            let name = if self.appearance_page.loading_fonts {
+                selected.to_owned()
+            } else {
+                format!("{selected} · {}", self.tr(P::FontUnavailable))
+            };
+            items.push(Rc::from(name));
+            items.len() - 1
+        };
+        let picker = ComboBox::new()
+            .header(style.label().text(label))
+            .automation_name(label)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .items_source(items)
+            .selected_index(index)
+            .is_enabled(self.appearance_page.fonts.is_some())
+            .on_selection_changed(context.callback(move |index| Message::Appearance(Edit::Font(group, index))));
+        style.native_surface(picker).into()
+    }
+
+    fn colour_controls(&self, context: &ViewContext<Self>) -> View {
+        let style = self.style();
+        let page = &self.appearance_page;
+        let dark = page.edit_dark;
+        let (key, role) = COLOURS[page.role];
+        let palette = style.appearance.palettes.get(dark);
+        let choose = |label| ComboBox::new().header(style.label().text(self.tr(label))).automation_name(self.tr(label));
+        let theme = choose(P::EditPalette)
+            .items_source([self.tr(P::Light), self.tr(P::Dark)])
+            .selected_index(usize::from(dark))
+            .on_selection_changed(context.callback(|i| Message::Appearance(Edit::Scheme(i))));
+        let roles = choose(P::ColourRole)
+            .items_source(COLOURS.iter().map(|(_, role)| self.tr(*role)))
+            .selected_index(page.role)
+            .on_selection_changed(context.callback(|i| Message::Appearance(Edit::Role(i))));
+        let picker = ColorPicker::new()
+            .automation_name(self.tr(role))
+            .is_alpha_enabled(true)
+            .is_hex_input_visible(true)
+            .color(palette.colour(key).expect("every picker role is a palette key"))
+            .on_color_changed(context.callback(move |color| Message::Appearance(Edit::Colour { dark, key, value: Some(color) })));
+        let reset = style.button_when(
+            Button::new().on_click(context.callback(move |()| Message::Appearance(Edit::Colour { dark, key, value: None }))),
+            self.tr(P::RestoreColour),
+            ButtonStyle::Default,
+            palette.is_overridden(key),
+        );
+        StackPanel::new()
+            .spacing(style.appearance.item_spacing)
+            .children((style.native_surface(theme), style.native_surface(roles), style.native_surface(picker), reset))
+            .into()
+    }
+
+    /// An explicitly themed sample also previews the palette being edited when the application is using the other theme.
+    fn appearance_sample(&self) -> View {
+        let appearance = &self.settings.appearance;
+        let style = Style::new(appearance, self.appearance_page.edit_dark);
+        let clock = style.mono(TextBlock::new().text("00:12:48"), appearance.timer_size).foreground(brush(style.text_primary));
+        let digits = style
+            .mono(TextBlock::new().text("CPU    62.4 °C\nDIMM   48.0 °C"), appearance.mono_size)
+            .foreground(brush(style.text_secondary));
+        let metrics = Grid::new().column_spacing(appearance.group_spacing).columns([GridLength::STAR, GridLength::Auto]).children((
+            StackPanel::new().children((style.text().text(self.tr(P::Runtime)).foreground(brush(style.text_primary)), clock)),
+            digits.vertical_alignment(VerticalAlignment::Center).grid_column(1),
+        ));
+        let mut sample = vec![keyed("fonts", metrics)];
+        if self.appearance_page.expanded[2] {
+            let (key, role) = COLOURS[self.appearance_page.role];
+            sample.push(keyed("colour", self.colour_sample(style, key, role)));
+        }
+        let card = Border::new()
+            .border_thickness(1.)
+            .border_brush(brush(style.card_stroke))
+            .background(brush(style.card_background))
+            .padding(appearance.item_spacing)
+            .content(StackPanel::new().spacing(appearance.item_spacing).keyed_children(sample));
+        // Mica adapts to the real desktop. Compose an inactive theme's translucent surfaces onto its neutral backdrop in the preview.
+        Border::new()
+            .background(brush(preview_backdrop(self.appearance_page.edit_dark)))
+            .content(Border::new().background(brush(style.window_background)).padding(appearance.outer_margin).content(card))
+            .into()
+    }
+
+    /// One selected colour, at its real opacity, next to its use on the chosen palette. Only occupies a row while Colours is expanded.
+    fn colour_sample(&self, style: Style<'_>, key: &str, role: P) -> View {
+        let colour = style.colour(key).expect("every picker role is a palette key");
+        let label = self.tr(role);
+        let text = |label: &str, fg| style.text().text(label).foreground(brush(fg)).text_trimming(TextTrimming::CharacterEllipsis);
+        let chip = |fg, bg, label| -> View {
+            Border::new().background(brush(bg)).corner_radius(4.).padding(Thickness::xy(5., 1.)).content(text(label, fg)).into()
+        };
+        let example: View = match role {
+            P::ColourTrack | P::ColourFill | P::ColourPercentage => {
+                super::progress_bar(&Bar { fraction: 0.5, percent: 50, about: label }, false, 120., style)
+            }
+            P::ColourCritical => chip(style.on_status, colour, self.tr(P::Failed)),
+            P::ColourSuccess => chip(style.on_status, colour, self.tr(P::Passed)),
+            P::ColourNeutral | P::ColourOnStatus => chip(style.on_status, style.neutral, self.tr(P::Ready)),
+            P::ColourAccent | P::ColourSeal | P::ColourGrid | P::ColourBorder => {
+                Border::new().height(3.).background(brush(colour)).vertical_alignment(VerticalAlignment::Center).into()
+            }
+            P::ColourWindow | P::ColourCard | P::ColourControl | P::ColourStripe => chip(style.text_primary, colour, "Aa 123"),
+            _ => text("Aa 123", colour).into(),
+        };
+        let swatch = Border::new()
+            .width(18.)
+            .height(18.)
+            .corner_radius(3.)
+            .border_thickness(1.)
+            .border_brush(brush(style.text_secondary))
+            .background(brush(colour))
+            .vertical_alignment(VerticalAlignment::Center);
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::Star(2.), GridLength::STAR])
+            .column_spacing(6.)
+            .children((
+                swatch,
+                text(label, style.text_primary).grid_column(1).vertical_alignment(VerticalAlignment::Center),
+                Border::new().grid_column(2).content(example),
+            ))
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_editor_lists_every_palette_role_once() {
+        let mut offered: Vec<_> = COLOURS.iter().map(|(key, _)| *key).collect();
+        let mut supported: Vec<_> = crate::palette::KEYS.iter().map(|(key, _)| *key).collect();
+        offered.sort_unstable();
+        supported.sort_unstable();
+        assert_eq!(offered, supported);
+    }
+}

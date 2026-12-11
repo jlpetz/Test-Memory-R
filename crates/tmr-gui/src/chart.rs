@@ -8,7 +8,8 @@
 use windows_reactor::*;
 
 use crate::model::{SAMPLES, Sample, Series, axis_label};
-use crate::palette::{Palette, brush};
+use crate::palette::brush;
+use crate::window::Style;
 
 pub const HEIGHT: f64 = 200.0;
 /// Seconds ago, with the label shown under that point.
@@ -32,8 +33,9 @@ struct Plot {
 }
 
 impl Plot {
-    fn new(width: f64, height: f64, y_max: f64) -> Self {
-        Self { left: LEFT, top: TOP, width: (width - LEFT - RIGHT).max(1.0), height: (height - TOP - BOTTOM).max(1.0), y_max }
+    fn new(width: f64, height: f64, y_max: f64, scale: f64) -> Self {
+        let (left, top) = (LEFT * scale, TOP * scale);
+        Self { left, top, width: (width - left - RIGHT).max(1.0), height: (height - top - BOTTOM * scale).max(1.0), y_max }
     }
 
     fn y(&self, value: f64) -> f64 {
@@ -62,8 +64,9 @@ impl Plot {
 const LONE: f64 = 6.0;
 
 /// Each Canvas retains its shapes by position. The separate layers keep an arriving error or stage from shifting the series' segments.
-pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
-    let plot = Plot::new(width, HEIGHT, series.axis_top());
+pub(crate) fn shapes_chart(series: &Series, width: f64, p: Style<'_>) -> View {
+    let scale = p.appearance.ui_size / 14.;
+    let plot = Plot::new(width, HEIGHT, series.axis_top(), scale);
     let mut axes: Vec<View> = Vec::with_capacity(15);
 
     for k in 0..5u64 {
@@ -71,12 +74,11 @@ pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
         let y = plot.y(value);
         axes.push(Line::new().x1(plot.left).y1(y).x2(plot.right()).y2(y).stroke(brush(p.chart_grid)).stroke_thickness(1.0).into());
         axes.push(
-            TextBlock::new()
-                .width(LEFT - 6.0)
+            p.text_at(11.)
+                .width(plot.left - 6.0)
                 .canvas_left(0.0)
-                .canvas_top(y - 8.0)
+                .canvas_top(y - 8.0 * scale)
                 .text(axis_label(value))
-                .font_size(11.0)
                 .foreground(brush(p.text_secondary))
                 .text_alignment(TextAlignment::Right)
                 .into(),
@@ -86,18 +88,18 @@ pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
     let last = X_TICKS.len() - 1;
     for (k, &(ago, label)) in X_TICKS.iter().enumerate() {
         let x = plot.x_ago(ago);
+        let label_width = 60. * scale;
         let (left, align) = match k {
             0 => (x, TextAlignment::Left),
-            k if k == last => (x - 60.0, TextAlignment::Right),
-            _ => (x - 30.0, TextAlignment::Center),
+            k if k == last => (x - label_width, TextAlignment::Right),
+            _ => (x - label_width / 2., TextAlignment::Center),
         };
         axes.push(
-            TextBlock::new()
-                .width(60.0)
+            p.text_at(11.)
+                .width(label_width)
                 .canvas_left(left)
                 .canvas_top(plot.bottom() + 4.0)
                 .text(label)
-                .font_size(11.0)
                 .foreground(brush(p.text_secondary))
                 .text_alignment(align)
                 .into(),
@@ -113,12 +115,11 @@ pub fn shapes_chart(series: &Series, width: f64, p: &Palette) -> View {
         let room = stages.get(k + 1).map_or(plot.right(), |&(next, _)| next) - x - 6.0;
         if room >= LABEL_MIN {
             stage_shapes.push(
-                TextBlock::new()
+                p.text_at(11.)
                     .width(room)
                     .canvas_left(x + 3.0)
                     .canvas_top(plot.top)
                     .text(label)
-                    .font_size(11.0)
                     .foreground(brush(p.text_secondary))
                     .text_trimming(TextTrimming::CharacterEllipsis)
                     .into(),

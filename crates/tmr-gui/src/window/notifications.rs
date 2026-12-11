@@ -231,55 +231,52 @@ impl Page {
         }
     }
 
-    pub(super) fn content(&self, language: Language, elevated: bool, on_edit: Callback<Edit>) -> View {
+    pub(super) fn content(&self, s: Style<'_>, language: Language, elevated: bool, on_edit: Callback<Edit>) -> View {
         let scope = language.text(if elevated { P::NotifyAdminProfile } else { P::NotifyAccountProfile });
-        let mut rows = vec![keyed(0u64, TextBlock::new().text(scope).text_wrapping(TextWrapping::Wrap))];
+        let mut rows = vec![keyed(0u64, s.text().text(scope).text_wrapping(TextWrapping::Wrap))];
         if self.running {
-            rows.push(keyed(7u64, TextBlock::new().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap)));
+            rows.push(keyed(7u64, s.text().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap)));
         }
         if let Some(error) = &self.error {
-            rows.push(keyed(1u64, selectable_dialog_text(error)));
+            rows.push(keyed(1u64, selectable_dialog_text(s, error)));
         }
         if let Some(profile) = &self.profile {
             for (i, slot) in [SoundSlot::FirstError, SoundSlot::End, SoundSlot::Passed, SoundSlot::Failed].into_iter().enumerate() {
-                rows.push(keyed(2 + i as u64, self.controls(slot, profile, language, &on_edit)));
+                rows.push(keyed(2 + i as u64, self.controls(s, slot, profile, language, &on_edit)));
             }
         } else {
             rows.push(keyed(
                 6u64,
-                Button::new()
-                    .is_enabled(!self.running)
-                    .on_click(move || {
-                        on_edit.call(Edit::Reset);
-                    })
-                    .content(language.text(P::NotifyReset)),
+                s.button_when(Button::new(), language.text(P::NotifyReset), ButtonStyle::Default, !self.running).on_click(move || {
+                    on_edit.call(Edit::Reset);
+                }),
             ));
         }
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(StackPanel::new().spacing(12.).keyed_children(rows))
+            .content(StackPanel::new().spacing(s.appearance.group_spacing).keyed_children(rows))
             .into()
     }
 
-    fn controls(&self, slot: SoundSlot, profile: &NotificationSettings, language: Language, on_edit: &Callback<Edit>) -> View {
+    fn controls(
+        &self, s: Style<'_>, slot: SoundSlot, profile: &NotificationSettings, language: Language, on_edit: &Callback<Edit>,
+    ) -> View {
         let title = language.text(slot.title());
         let action = |label: P, enabled: bool, edit: Edit| -> View {
             let on_edit = on_edit.clone();
             let text = language.text(label);
-            Button::new()
+            s.button_when(Button::new(), text, ButtonStyle::Default, enabled && self.picking.is_none())
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .automation_name(format!("{title} · {text}"))
-                .is_enabled(enabled && self.picking.is_none())
                 .on_click(move || {
                     on_edit.call(edit.clone());
                 })
-                .content(TextBlock::new().text(text).text_wrapping(TextWrapping::Wrap))
                 .into()
         };
         let pair = |left: View, right: View| {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
-                .column_spacing(6.)
+                .column_spacing(s.appearance.item_spacing)
                 .children((left, Border::new().grid_column(1).content(right)))
         };
         let chosen = slot.chosen(profile);
@@ -325,17 +322,17 @@ impl Page {
             P::NotifyPlay
         };
         let mut rows = vec![
-            keyed(0u64, TextBlock::new().font_size(17.).font_weight(FontWeight::SEMI_BOLD).text(title)),
+            keyed(0u64, s.text_at(17.).font_weight(FontWeight::SEMI_BOLD).text(title)),
             keyed(
                 1u64,
                 pair(
-                    TextBlock::new().text(language.text(sound_label)).vertical_alignment(VerticalAlignment::Center).into(),
-                    selector.into(),
+                    s.text().text(language.text(sound_label)).vertical_alignment(VerticalAlignment::Center).into(),
+                    s.native_surface(selector).into(),
                 ),
             ),
         ];
         if let SoundChoice::File(path) = effective {
-            rows.push(keyed(2u64, selectable_dialog_text(&path.display().to_string())));
+            rows.push(keyed(2u64, selectable_dialog_text(s, &path.display().to_string())));
         }
         rows.push(keyed(
             3u64,
@@ -352,7 +349,7 @@ impl Page {
         if let Some(command) = command {
             let path = command.path(profile);
             let name = path.map_or_else(|| language.text(P::NotifyOff).to_owned(), |p| p.display().to_string());
-            rows.push(keyed(4u64, selectable_dialog_text(&format!("{} · {name}", language.text(P::NotifyCommand)))));
+            rows.push(keyed(4u64, selectable_dialog_text(s, &format!("{} · {name}", language.text(P::NotifyCommand)))));
             rows.push(keyed(
                 5u64,
                 pair(
@@ -361,7 +358,7 @@ impl Page {
                 ),
             ));
         }
-        StackPanel::new().spacing(5.).keyed_children(rows).into()
+        StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(rows).into()
     }
 }
 
@@ -457,59 +454,68 @@ impl Window {
         let demo = self.demo.as_ref();
         let scope = demo.map(|_| self.demo_generation);
         self.notifications.switch(
+            self.style(),
             self.language,
             demo.map(replay::Demo::notifications_enabled),
-            compact.then(|| self.palette()),
+            compact,
             context.callback(move |on| Message::NotificationMaster(scope, on)),
         )
     }
 }
 
 impl Page {
-    fn switch(&self, language: Language, demo: Option<bool>, compact: Option<&Palette>, change: impl IntoPayloadCallback<bool>) -> View {
+    fn switch(&self, s: Style<'_>, language: Language, demo: Option<bool>, compact: bool, change: impl IntoPayloadCallback<bool>) -> View {
         let label = language.text(if demo.is_some() { P::DemoNotifications } else { P::NotificationMaster });
         let enabled = demo.is_some() || self.running || self.profile.is_some();
         let on = demo.unwrap_or_else(|| self.gate.enabled());
-        if let Some(p) = compact {
+        if compact {
             let (mark, color, state) =
-                if on { (resources::Dot::Solid, p.success, P::ToggleOn) } else { (resources::Dot::Hollow, p.text_secondary, P::NotifyOff) };
+                if on { (resources::Dot::Solid, s.success, P::ToggleOn) } else { (resources::Dot::Hollow, s.text_secondary, P::NotifyOff) };
             let tip = format!("{label} · {}", language.text(state));
-            resources::dot(language.text(P::NotifyShort), mark, color, tip, enabled.then(|| (on, change.into_payload_callback())))
+            resources::dot(s, language.text(P::NotifyShort), mark, color, tip, enabled.then(|| (on, change.into_payload_callback())))
         } else {
-            switch_row(label, ToggleSwitch::new().is_enabled(enabled).is_on(on).on_toggled(change))
+            switch_row(s, label, ToggleSwitch::new().is_enabled(enabled).is_on(on).on_toggled(change))
         }
     }
 }
 
-pub(super) fn notification_page(master: View, controls: View) -> View {
+pub(super) fn notification_page(s: Style<'_>, master: View, controls: View) -> View {
     Grid::new()
         .rows([GridLength::Auto, GridLength::STAR])
-        .row_spacing(8.)
+        .row_spacing(s.appearance.group_spacing)
         .children((master, Border::new().grid_row(1).content(controls)))
         .into()
 }
 
 /// Keep the tabs visible above the scrollable settings page.
 pub(super) fn settings_pages(
-    language: Language, selected: P, select: impl IntoPayloadCallback<Option<std::rc::Rc<str>>>, page: View,
+    s: Style<'_>, language: Language, selected: P, select: impl IntoPayloadCallback<Option<std::rc::Rc<str>>>, page: View,
 ) -> View {
-    let items = [P::GeneralSettings, P::RunNotifications, P::Integrations]
+    let items = super::SETTINGS_PAGES
         .into_iter()
         .enumerate()
         .map(|(i, key)| keyed(i, SelectorBarItem::new().text(language.text(key)).is_selected(key == selected)));
     let tabs = SelectorBar::new().on_selected_text_changed(select).keyed_items(items);
-    Grid::new().row_spacing(8.).rows([GridLength::Auto, GridLength::STAR]).children((tabs, Border::new().grid_row(1).content(page))).into()
+    let tabs = ScrollViewer::new()
+        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+        .content(s.native_surface(tabs));
+    Grid::new()
+        .row_spacing(s.appearance.group_spacing)
+        .rows([GridLength::Auto, GridLength::STAR])
+        .children((tabs, Border::new().grid_row(1).content(page)))
+        .into()
 }
 
 #[cfg(test)]
-pub(super) fn fixture_control(on: bool, demo: Option<bool>, compact: bool, change: Callback<bool>) -> View {
+pub(super) fn fixture_control(s: Style<'_>, on: bool, demo: Option<bool>, compact: bool, change: Callback<bool>) -> View {
     let mut page = Page { profile: Some(NotificationSettings::default()), running: true, ..Default::default() };
     page.set_master(on);
-    page.switch(Language::English, demo, compact.then_some(&Palette::LIGHT), change)
+    page.switch(s, Language::English, demo, compact, change)
 }
 
 #[cfg(test)]
-pub(super) fn fixture_actions(revision: usize) -> View {
+pub(super) fn fixture_actions(s: Style<'_>, revision: usize) -> View {
     use tmr::notification_settings::EventSettings;
     let mut page = Page { profile: Some(NotificationSettings::default()), ..Default::default() };
     if revision == 1 {
@@ -520,7 +526,7 @@ pub(super) fn fixture_actions(revision: usize) -> View {
         page.profile = None;
         page.error = Some("Fixture settings error".into());
     }
-    page.content(Language::English, true, Callback::new(|_| {}))
+    page.content(s, Language::English, true, Callback::new(|_| {}))
 }
 
 #[cfg(test)]

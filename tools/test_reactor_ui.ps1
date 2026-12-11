@@ -175,11 +175,87 @@ if ($ProductionRoot) {
         }
         $selection.Select()
     }
+    function Margin-Range {
+        (Id 'outer_margin').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    }
+    function Expand-AppearanceSection($id) {
+        (Id $id).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    }
+    function Set-ColourRole($name) {
+        $combo = Named 'Colour to edit' $type::ComboBox
+        $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $option = Wait-For "colour role '$name'" {
+            foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                $item = Find $element::NameProperty $name $type::ListItem $top
+                if ($item) { return $item }
+            }
+        }
+        $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    function Preview-Foreground {
+        $text = (Named '00:12:48' $type::Text).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
+    }
+    function Restore-ButtonForeground {
+        $button = Id 'tmr-appearance-restore'
+        $caption = Find $element::ControlTypeProperty $type::Text $null $button
+        $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
+    }
     $null = Named 'Start' $type::Button
+    $originalHeading = (Id 'tmr-app-heading').Current.BoundingRectangle
     Choose-MainMenu 'Settings'
     Assert-Toggle 'Record live history' $true $true
     Toggle 'Record live history'
     Assert-Toggle 'Record live history' $false $true
+    Select-MainTab 'Appearance'
+    if ((Margin-Range).Current.Value -ne 8) { throw 'The fresh window did not start with the compact margin' }
+    (Margin-Range).SetValue(24)
+    $null = Wait-For 'margin slider at 24' { (Margin-Range).Current.Value -eq 24 }
+    Close-MainDialog
+    $null = Wait-For 'both heading edges to move inwards with the margin' {
+        $changed = (Id 'tmr-app-heading').Current.BoundingRectangle
+        $changed.Left -gt $originalHeading.Left + 8 -and $changed.Top -gt $originalHeading.Top + 8
+    }
+    Choose-MainMenu 'Settings'
+    if ((Margin-Range).Current.Value -ne 24) { throw 'Reopening Appearance lost the chosen margin' }
+    Expand-AppearanceSection 'tmr-appearance-fonts'
+    $null = Wait-For 'installed report fonts' { (Named 'Log, report text and timer' $type::ComboBox).Current.IsEnabled }
+    $clock = Named '00:12:48' $type::Text
+    $clockHeight = $clock.Current.BoundingRectangle.Height
+    (Id 'timer_size').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue(32)
+    $null = Wait-For 'the sample clock to grow' { $clock.Current.BoundingRectangle.Height -gt $clockHeight + 4 }
+    Expand-AppearanceSection 'tmr-appearance-colours'
+    Set-ColourRole 'Primary text'
+    $originalColour = Preview-Foreground
+    $originalButtonColour = Restore-ButtonForeground
+    $picker = Wait-For 'colour picker input or expander' {
+        $entry = Find $element::AutomationIdProperty 'HexTextBox'
+        if ($entry) { return $entry }
+        Find $element::AutomationIdProperty 'MoreButton'
+    }
+    if ($picker.Current.AutomationId -eq 'MoreButton') { $picker.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
+    $hex = (Id 'HexTextBox').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $originalHex = $hex.Current.Value
+    $hex.SetValue('#FF247D36')
+    $null = Wait-For 'the edited primary colour on the preview clock' { (Preview-Foreground) -eq 0x367D24 }
+    $null = Wait-For 'the edited primary colour on the mounted Restore button' { (Restore-ButtonForeground) -eq 0x367D24 }
+    Click (Named 'Use default colour' $type::Button)
+    $null = Wait-For 'the inherited primary colour in the picker and preview' {
+        $hex.Current.Value -eq $originalHex -and (Preview-Foreground) -eq $originalColour
+    }
+    $null = Wait-For 'the inherited colour on the mounted Restore button' { (Restore-ButtonForeground) -eq $originalButtonColour }
+    Click (Id 'tmr-appearance-restore')
+    $null = Wait-For 'restored outer margin' { (Margin-Range).Current.Value -eq 8 }
+    $null = Wait-For 'restored sample clock size' { [Math]::Abs($clock.Current.BoundingRectangle.Height - $clockHeight) -le 1 }
+    Select-MainTab 'General'
+    Assert-Toggle 'Record live history' $false $true
+    Close-MainDialog
+    $null = Wait-For 'original heading position after appearance reset' {
+        $restored = (Id 'tmr-app-heading').Current.BoundingRectangle
+        [Math]::Abs($restored.Left - $originalHeading.Left) -le 1 -and [Math]::Abs($restored.Top - $originalHeading.Top) -le 1
+    }
+    Choose-MainMenu 'Settings'
     $restore = "Restore defaults$([char]0x2026)"
     Click (Named $restore $type::Button)
     $null = Text-Matching 'Restore the default appearance, language'

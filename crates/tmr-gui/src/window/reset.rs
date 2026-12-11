@@ -36,11 +36,10 @@ impl Window {
             }
             Action::Finished(result) if matches!(self.reset, State::Saving) => {
                 if result.is_ok() {
-                    let (settings, palettes, problems) = Settings::load();
+                    let (settings, problems) = Settings::load();
                     self.settings = settings;
                     self.settings.allow_admin = tmr::home::window_consent();
                     self.launch_allows_admin = context.input().0.iter().any(|arg| arg == "--allow-admin");
-                    self.palettes = palettes;
                     self.settings_pending = false;
                     self.placement_at_reset = placement::last();
                     self.windows_language = system_language();
@@ -74,13 +73,13 @@ impl Window {
                 if let Some(path) = plan.admin_consent() {
                     scope.push_str(&format!("\n\n{}\n{}", self.tr(P::RestoreAdmin), path.display()));
                 }
-                let restore = Button::new()
-                    .content(self.tr(P::RestoreDefaults))
+                let style = self.style();
+                let restore = style
+                    .button(Button::new(), self.tr(P::RestoreDefaults), ButtonStyle::Default)
                     .on_click(context.callback(|()| Message::ResetSettings(Action::Restore)));
-                dialog
-                    .close_button_text(self.tr(P::Cancel))
-                    .default_button(ContentDialogButton::Close)
-                    .content(StackPanel::new().spacing(12.).children((selectable_dialog_text(&scope), restore)))
+                dialog.close_button_text(self.tr(P::Cancel)).default_button(ContentDialogButton::Close).content(style.surface(
+                    StackPanel::new().spacing(style.appearance.item_spacing).children((selectable_dialog_text(style, &scope), restore)),
+                ))
             }
             State::Saving => dialog.close_button_text("").content(ProgressRing::new().is_active(true)),
             State::Finished(Ok(copies)) => {
@@ -91,9 +90,9 @@ impl Window {
                         report.push_str(&format!("\n{}", path.display()));
                     }
                 }
-                dialog.content(selectable_dialog_text(&report))
+                dialog.content(self.style().surface(selectable_dialog_text(self.style(), &report)))
             }
-            State::Finished(Err(error)) => dialog.content(selectable_dialog_text(error)),
+            State::Finished(Err(error)) => dialog.content(self.style().surface(selectable_dialog_text(self.style(), error))),
             State::Idle => unreachable!("the settings page handles idle"),
         }
     }

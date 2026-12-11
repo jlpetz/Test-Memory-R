@@ -74,50 +74,53 @@ impl Fixture {
     }
 
     fn dialog_body(&self, ctx: &ViewContext<Self>) -> View {
+        let s = super::Style::new(&self.settings.appearance, false);
         let lang = Language::English;
         match self.page {
             Some(Page::General) => {
                 let lang = self.settings.language.resolve(Some(lang));
                 let general = super::settings_content(
+                    s,
                     (&self.settings, lang),
                     |_: bool| {},
                     |_: bool| {},
-                    true,
-                    |_: bool| {},
+                    (true, |_: bool| {}),
                     |_: Option<usize>| {},
                     |_: Option<usize>| {},
                 );
-                let history = super::history_controls(lang, &self.settings, true, |_: bool| {}, |_: bool| {});
+                let history = super::history_controls(s, lang, &self.settings, true, |_: bool| {}, |_: bool| {});
                 super::preference_panel(
+                    s,
                     (lang, self.settings.language, Language::English),
                     (self.settings.auto_update, false),
                     StackPanel::new().children((general, history)).into(),
                     Button::new().content(lang.text(P::RestoreDefaults)).into(),
                     |_: Option<usize>| {},
-                    |_: bool| {},
-                    || {},
+                    (|_: bool| {}, || {}),
                 )
             }
             Some(Page::Feeds) => notifications::settings_pages(
+                s,
                 lang,
                 P::Integrations,
                 |_: Option<std::rc::Rc<str>>| {},
-                integrations::fixture_controls(&self.feeds, ctx.callback(Msg::Edit)),
+                integrations::fixture_controls(s, &self.feeds, ctx.callback(Msg::Edit)),
             ),
             Some(Page::Alerts) => {
-                let master = notifications::fixture_control(self.notify, self.demo, false, ctx.callback(Msg::Notify));
+                let master = notifications::fixture_control(s, self.notify, self.demo, false, ctx.callback(Msg::Notify));
                 notifications::settings_pages(
+                    s,
                     lang,
                     P::RunNotifications,
                     |_: Option<std::rc::Rc<str>>| {},
-                    notifications::notification_page(master, notifications::fixture_actions(self.step)),
+                    notifications::notification_page(s, master, notifications::fixture_actions(s, self.step)),
                 )
             }
-            Some(Page::About) => about::content(lang, self.copied.as_ref().map(|_| P::ClipboardCopied), ctx.callback(Msg::Copy)),
+            Some(Page::About) => about::content(s, lang, self.copied.as_ref().map(|_| P::ClipboardCopied), ctx.callback(Msg::Copy)),
             Some(Page::Grant) => {
                 let mut words = crate::model::grant_dialog_for_tests();
                 words.chosen = self.chosen;
-                super::dialog_content(TextBlock::new().text(&words.text), &words, ctx.callback(Msg::Grant))
+                super::dialog_content(s, TextBlock::new().text(&words.text), &words, ctx.callback(Msg::Grant))
             }
             Some(Page::Bits) => {
                 let bits = if self.step == 0 {
@@ -125,9 +128,10 @@ impl Fixture {
                 } else {
                     serde_json::from_value(serde_json::json!([{"bit":31,"checks":4,"words_0to1":4,"words_1to0":0}])).unwrap()
                 };
-                heatmap::bit_details(&bits, lang)
+                heatmap::bit_details(s, &bits, lang)
             }
             Some(Page::Sanitize) => super::selectable_dialog_text(
+                s,
                 ["Sanitized pair\r\nresults.json\r\ntest.log", "Sanitized single\r\ntest.log", "Nothing was written"][self.step.min(2)],
             ),
             Some(Page::Selection) => {
@@ -136,7 +140,7 @@ impl Fixture {
                     .spacing(6.)
                     .children((
                         TextBlock::new().text("TextBlock (TMR selectable report)"),
-                        super::selectable_report(sample.join("\r\n")),
+                        s.mono(super::selectable_report(sample.join("\r\n")), s.appearance.mono_size),
                         TextBlock::new().text("Multiline read-only TextBox"),
                         TextBox::new()
                             .automation_id("test-textbox-probe")
@@ -152,13 +156,14 @@ impl Fixture {
             }
             Some(Page::Summary) => {
                 let mode = super::ReportMode {
+                    style: s,
                     text: self.report_text.as_ref().map(|snapshot| &snapshot.block),
                     language: lang,
                     copy: ctx.callback(|()| Msg::CopyOutput),
                     toggle: ctx.callback(|()| Msg::ToggleReportText),
                     feedback: self.copied.as_ref().map(|_| P::ClipboardCopied),
                 };
-                super::report_panel(&self.report(), &Palette::LIGHT, mode, ctx.callback(|()| Msg::Close))
+                super::report_panel(&self.report(), s, mode, ctx.callback(|()| Msg::Close))
             }
             Some(Page::Log) | None => Grid::new().into(),
         }
@@ -254,6 +259,7 @@ impl Component for Fixture {
     }
 
     fn view(&self, _: &(), ctx: &mut ViewContext<Self>) -> View {
+        let s = super::Style::new(&self.settings.appearance, false);
         ctx.window_visuals(WindowVisuals::new().client_size(820., 580.));
         let pages = [
             ("General", Page::General),
@@ -272,6 +278,7 @@ impl Component for Fixture {
         }));
         let demo = self.demo.is_some();
         let rec = resources::dot(
+            s,
             "Rec",
             if self.rec { resources::Dot::Solid } else { resources::Dot::Hollow },
             Palette::LIGHT.accent,
@@ -279,6 +286,7 @@ impl Component for Fixture {
             (!demo).then(|| (self.rec, ctx.callback(Msg::Rec))),
         );
         let feed = resources::dot(
+            s,
             "LHM",
             resources::Dot::Fault,
             Palette::LIGHT.error,
@@ -286,7 +294,7 @@ impl Component for Fixture {
             (!demo).then(|| (self.feeds.libre_sensors, ctx.callback(Msg::Feed))),
         );
         let controls = StackPanel::new().grid_row(1).orientation(Orientation::Horizontal).children((
-            notifications::fixture_control(self.notify, self.demo, true, ctx.callback(Msg::Notify)),
+            notifications::fixture_control(s, self.notify, self.demo, true, ctx.callback(Msg::Notify)),
             rec,
             feed,
             Button::new().content("Demo").automation_id("test-demo").on_click(ctx.callback(|()| Msg::Demo)),
@@ -297,12 +305,12 @@ impl Component for Fixture {
         let log = self.page == Some(Page::Log);
         let panel: View = if log {
             let header = super::log_view::heading(
+                s,
                 TextBlock::new().text("Log"),
                 Language::English,
                 self.scroll.selection_total().is_some(),
                 !self.lines.is_empty(),
-                ctx.callback(|()| Msg::CopyOutput),
-                ctx.callback(|()| Msg::LogSelection),
+                (ctx.callback(|()| Msg::CopyOutput), ctx.callback(|()| Msg::LogSelection)),
                 self.copied.as_ref().map(|_| P::ClipboardCopied),
             );
             Grid::new()
@@ -310,7 +318,7 @@ impl Component for Fixture {
                 .children((
                     header,
                     TextBlock::new().grid_row(1).automation_id("test-log-receipt").text(self.copied.as_deref().unwrap_or("")).max_lines(1),
-                    Border::new().grid_row(2).content(self.scroll.view(ctx, &self.lines, &Palette::LIGHT)),
+                    Border::new().grid_row(2).content(self.scroll.view(ctx, &self.lines, s)),
                 ))
                 .into()
         } else {
