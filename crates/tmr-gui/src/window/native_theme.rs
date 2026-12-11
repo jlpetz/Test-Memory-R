@@ -261,9 +261,11 @@ pub struct CompositionBrushVtbl {
     set_fallback: PutColour,
 }
 
-// SAFETY: each caller pairs the projected getter with its COM owner and the return type declared by that getter.
+/// The caller must pair the projected getter with its COM owner and the return type declared by that getter.
 unsafe fn object<T: Interface>(owner: &impl Interface, get: ObjectGetter) -> Result<T> {
     let mut raw = std::ptr::null_mut();
+    // SAFETY: The caller supplies the matching owner, getter and result type. The out pointer lives through the call.
+    // A successful getter transfers one interface reference to from_abi.
     unsafe {
         get(owner.as_raw(), &mut raw).ok()?;
         imp::from_abi(raw)
@@ -312,12 +314,16 @@ fn theme_brushes() -> Result<Vec<ThemeBrush>> {
     let class = HSTRING::from("Microsoft.UI.Xaml.Application");
     // SAFETY: Reactor has initialized the current XAML application and its merged dictionaries on this UI thread.
     let factory: ApplicationStatics = unsafe { RoGetActivationFactory(&class)? };
+    // SAFETY: IApplicationStatics::Current returns the default IApplication interface on this thread.
     let app: Application = unsafe { object(&factory, factory.vtable().current)? };
+    // SAFETY: IApplication::Resources returns the application's IResourceDictionary.
     let resources: Dictionary = unsafe { object(&app, app.vtable().resources)? };
+    // SAFETY: IResourceDictionary::MergedDictionaries returns an IVector of ResourceDictionary runtime objects.
     let merged: IVector<Dictionary> = unsafe { object(&resources, resources.vtable().merged)? };
     let mut result = Vec::new();
     for index in 0..merged.Size()? {
         let dict = merged.GetAt(index)?;
+        // SAFETY: IResourceDictionary::ThemeDictionaries returns an IMap<IInspectable, IInspectable>.
         let themes: BrushMap = unsafe { object(&dict, dict.vtable().themes)? };
         for (dark, name) in [(false, "Light"), (true, "Default")] {
             let key = IReference::from(name);

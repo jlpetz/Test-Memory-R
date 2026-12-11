@@ -127,7 +127,7 @@ unsafe extern "system" fn cancel_owned_dialog(dialog: HWND, owner: LPARAM) -> BO
     // SAFETY: Only inspect top-level dialogs enumerated on our picker STA. The name buffer lives through the call.
     if unsafe { GetClassNameW(dialog, &mut class) } == 6 && class[..6].iter().copied().eq("#32770".encode_utf16()) {
         let mut window = dialog;
-        // An invalid name or another prompt can open a modal dialog owned by the picker. Dismiss each dialog in this request's chain.
+        // SAFETY: Start with the enumerated HWND and traverse only the owner handles returned by GetWindow on this picker STA.
         while let Ok(parent) = unsafe { GetWindow(window, GW_OWNER) } {
             if parent.0 as isize == owner.0 {
                 // SAFETY: The enumerated dialog and its modal loop belong to this dedicated thread.
