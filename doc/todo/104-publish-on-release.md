@@ -329,3 +329,9 @@ The local release and the last successful hosted build used SDK `10.0.28000.2957
 and x64 `link.exe` `14.52.37029.0` with identical linker bytes. `tools/windows_sdk.json` now pins the
 toolset and linker alongside the SDK. Both workflows and the local release builder select that same
 toolchain. Rust nightly continues to roll. [GitHub build 46323373920](https://github.com/jlpetz/Test-Memory-R/actions/runs/46323373920)
+
+On December 11, 2026, the release toolchain moved to Visual Studio 18.13.0's x64 linker `14.52.37032.0`.
+MSVC uses the same `14.52.37025` toolset directory and Windows SDK `10.0.28000.2957`. The December 7
+`windows-latest` image lists Visual Studio 18.12. Both build workflows install the verified, fixed-version Build Tools
+bootstrapper when the matching linker is missing. [Microsoft's fixed downloads](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-history)
+· [December 7 runner inventory](https://github.com/actions/runner-images/blob/releases/win25-vs2026/20261207/images/windows/Windows2025-VS2026-Readme.md)

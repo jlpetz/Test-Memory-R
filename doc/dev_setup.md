@@ -22,7 +22,7 @@ python tools\ci_local.py                                              # CI's che
 |---|---|---|
 | Git, the GitHub CLI | the repository; CI's runs and the releases (`gh run watch`) | winget `Git.Git`, `GitHub.cli` |
 | Python 3.11+ | `tools\*.py` (the standard library only, including `tomllib` for the build manifest) | winget `Python.Python.3.13`, or any Python 3.11+ already there |
-| MSVC 14.52.37025, x64 linker 14.52.37029.0 | the toolset used by CI and the local release builder | the fixed Visual Studio Build Tools 18.12.1 installer with the MSVC 14.52 x64/x86 component |
+| MSVC 14.52.37025, x64 linker 14.52.37032.0 | the toolset used by CI and the local release builder | the fixed Visual Studio Build Tools 18.13.0 installer with the MSVC 14.52 x64/x86 component |
 | Windows SDK 10.0.28000.2957 | the same SDK libraries locally and in CI; its directory is named 10.0.28000.0 | Microsoft's installer, with the version and checksum in `tools/windows_sdk.json`; `setup_dev.ps1` installs it when missing |
 | rustup, the nightly with rustfmt and clippy, as the default toolchain | the engine uses nightly features (`portable_simd`, the CLFLUSHOPT and AMX intrinsics); the nightly isn't pinned (CLAUDE.md), so CI builds with each new one | winget `Rustlang.Rustup` |
 | cargo-nextest, cargo-audit | CI's tests (a process a test) and its advisory check | `cargo install --locked` |
@@ -82,7 +82,7 @@ and build manifest used by CI. The release builder and `ci_local.py` keep their 
 Each cache can need one initial build. Switching between commands then reuses the compiled dependencies.
 
 `powershell -File tools/setup_dev.ps1 -Check` verifies the installed SDK and linker. If Visual Studio servicing replaces
-the pinned linker, rerun setup. For a manual installation, select the **Build Tools** bootstrapper for **18.12.1**
+the pinned linker, rerun setup. For a manual installation, select the **Build Tools** bootstrapper for **18.13.0**
 and add the MSVC 14.52 x64/x86 component. If a machine already has a newer Build Tools installation on the same channel,
 follow Microsoft's version rollback or installation guidance. Update `tools/windows_sdk.json` when deliberately changing the tools for CI.
 [Microsoft's fixed-version bootstrappers and installation guidance](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-history)

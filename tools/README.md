@@ -47,7 +47,8 @@ application does not require Python. GitHub Actions selects Python explicitly be
 this preserves the selected Python, MSVC and SDK search order. The build-tool checks exercise
 that export and, in CI, verify which Python, linker and resource compiler actually resolve.
 Nightly stays unpinned. `windows_sdk.json` selects SDK directory **10.0.28000.0**, servicing release
-**10.0.28000.2957**. It also pins MSVC **14.52.37025** and x64 `link.exe` **14.52.37029.0** by version and SHA-256.
+**10.0.28000.2957**. It also pins MSVC **14.52.37025** and x64 `link.exe` **14.52.37032.0** from
+Visual Studio **18.13.0** by toolset version, linker version and linker SHA-256.
 Both GitHub workflows and `setup_dev.ps1` can install missing tools from the fixed Microsoft installers after verifying
 their checksums and signatures. To install just these tools locally, run `powershell -File tools/build_environment.ps1 -InstallSdk -InstallMsvc`
 elevated. Ordinary builds of TMR use the tools already installed.
