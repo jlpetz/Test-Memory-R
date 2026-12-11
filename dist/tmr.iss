@@ -20,8 +20,9 @@
 #ifndef Stage
   #error Pass the folder of staged files: iscc /DAppVersion=0.1.0 /DStage=<folder> dist\tmr.iss
 #endif
-; The file version Windows shows takes numbers only: 0.1.0 of 0.1.0-rc.1
-#define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)
+; Windows file versions take only the numeric components of a version such as 0.1.0-rc.1+build.2.
+#define VersionWithoutMetadata Copy(AppVersion, 1, Pos("+", AppVersion + "+") - 1)
+#define NumericVersion Copy(VersionWithoutMetadata, 1, Pos("-", VersionWithoutMetadata + "-") - 1)
 
 [Setup]
 ; The same for every release: how Windows knows a new one is an upgrade of the one installed
@@ -47,6 +48,11 @@ ChangesEnvironment=yes
 UninstallDisplayIcon={app}\tmr.exe
 UninstallDisplayName=TMR (Test Memory R) {#AppVersion}
 OutputBaseFilename=tmr-{#AppVersion}-setup
+; The release compiler exports its x64 uninstaller stub for external signing, then consumes the signed file on the second pass.
+#ifdef UninstallerTemplates
+SignedUninstaller=yes
+SignedUninstallerDir={#UninstallerTemplates}
+#endif
 SetupIconFile=..\crates\tmr-app\tmr.ico
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=TMR (Test Memory R)
