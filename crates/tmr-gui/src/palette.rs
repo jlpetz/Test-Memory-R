@@ -8,8 +8,8 @@
 //!
 //! | key               | used for                                                             |
 //! |-------------------|----------------------------------------------------------------------|
-//! | `window_background` | window surface (transparent by default to retain its backdrop)      |
-//! | `control_background` | fill for standard action buttons                                  |
+//! | `window_background` | window surface and caption (transparent by default for Mica)       |
+//! | `control_background` | fill for buttons and inputs                                        |
 //! | `text_primary`    | most text (the title, table cells, error lines, card titles, CPU)    |
 //! | `text_secondary`  | the info line, table headings, empty-state lines, chart axis labels, |
 //! |                   | the chart's stage lines and their labels                             |
@@ -18,7 +18,7 @@
 //! | `success`         | the "Passed" badge fill                                              |
 //! | `neutral`         | the other badges' fill: Ready, Stopping, Interrupted, Not run        |
 //! | `on_status`       | badge text, the Stop button's text                                   |
-//! | `accent`          | the chart's throughput line                                          |
+//! | `accent`          | the throughput line, selected tabs and active control values         |
 //! | `chart_seal`      | the chart's line where the figures are the seal's work               |
 //! | `chart_grid`      | the chart's gridlines, the header divider                            |
 //! | `card_background` | card fill                                                            |
@@ -240,8 +240,8 @@ pub fn parse_colour(text: &str) -> Option<Color> {
 /// What each key colours, for the example file (same order as `KEYS`).
 #[cfg(test)]
 const ABOUT: [&str; 18] = [
-    "window surface, transparent for the Windows backdrop",
-    "standard action button background",
+    "window and title bar background, transparent for the Windows backdrop",
+    "button and input background",
     "most text: title, table cells, error lines, card titles, CPU name",
     "info line, table headings, empty-state lines, chart axis labels, the chart's stage lines and labels",
     "error bullets, a non-zero error count, the chart's error marks",
@@ -249,7 +249,7 @@ const ABOUT: [&str; 18] = [
     "the 'Passed' badge fill",
     "the other badges' fill: 'Ready', 'Stopping', 'Interrupted', 'Not run'",
     "badge text, the Stop button's text",
-    "the chart's throughput line",
+    "the throughput line, selected tabs, slider range and selected controls",
     "the chart's line where the figures are the seal's work",
     "the chart's gridlines, the header divider",
     "card fill",

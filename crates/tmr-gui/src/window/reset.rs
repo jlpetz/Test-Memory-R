@@ -21,7 +21,7 @@ impl Window {
     pub(super) fn edit_reset(&mut self, action: Action, context: &ComponentContext<Self>) {
         match action {
             Action::Ask
-                if self.settings_open
+                if self.panel == Some(Panel::Settings)
                     && self.settings_page == P::GeneralSettings
                     && self.can_edit()
                     && !self.start_after_recovery_check
@@ -29,7 +29,7 @@ impl Window {
             {
                 self.reset = PreferencesReset::current().map_or_else(|error| State::Finished(Err(error)), State::Confirm);
             }
-            Action::Restore if self.settings_open && self.can_edit() && matches!(self.reset, State::Confirm(_)) => {
+            Action::Restore if self.panel == Some(Panel::Settings) && self.can_edit() && matches!(self.reset, State::Confirm(_)) => {
                 if let State::Confirm(plan) = std::mem::replace(&mut self.reset, State::Saving) {
                     context.spawn_background(move |_| Message::ResetSettings(Action::Finished(plan.restore())));
                 }
@@ -68,7 +68,7 @@ impl Window {
             .title(self.tr(P::RestoreDefaults))
             .close_button_text(self.tr(P::Close))
             .is_open(open)
-            .on_closed(context.callback(|_: ContentDialogResult| Message::SettingsClosed));
+            .on_closed(context.callback(|_: ContentDialogResult| Message::ClosePanel(Panel::Settings)));
         match &self.reset {
             State::Confirm(plan) => {
                 let mut scope = format!(

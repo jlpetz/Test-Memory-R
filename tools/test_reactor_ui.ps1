@@ -166,7 +166,7 @@ if ($ProductionRoot) {
         $close = Wait-For 'the dialog or Settings Close button' {
             $native = Find $element::AutomationIdProperty 'CloseButton'
             if ($native) { return $native }
-            Find $element::AutomationIdProperty 'tmr-settings-close'
+            Find $element::AutomationIdProperty 'tmr-panel-close'
         }
         $id = $close.Current.AutomationId
         Click $close
@@ -300,11 +300,11 @@ public static class TmrFixtureLayout {
             $r = [TmrFixtureLayout]::ClientBounds($hwnd)
             [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
         }
-        function Assert-SettingsBounds($at) {
-            $null = Wait-For "large centered Settings with its Close button in view $at" {
+        function Assert-PanelBounds($at, $id = 'tmr-settings-layout') {
+            $null = Wait-For "large centered $id with its Close button in view $at" {
                 $frame = Client-Frame
-                $surface = (Find $element::AutomationIdProperty 'tmr-settings-layout').Current.BoundingRectangle
-                $close = (Find $element::AutomationIdProperty 'tmr-settings-close').Current
+                $surface = (Find $element::AutomationIdProperty $id).Current.BoundingRectangle
+                $close = (Find $element::AutomationIdProperty 'tmr-panel-close').Current
                 if (!$surface -or $surface.IsEmpty -or !$close -or $close.IsOffscreen -or !$close.IsEnabled) { return $false }
                 $horizontalOffset = [Math]::Abs(($frame.Right - $surface.Right) - ($surface.Left - $frame.Left))
                 $verticalOffset = [Math]::Abs(($frame.Bottom - $surface.Bottom) - ($surface.Top - $frame.Top))
@@ -325,10 +325,10 @@ public static class TmrFixtureLayout {
         }
         Choose-MainMenu 'Settings'
         $null = Wait-For 'keyboard focus on the Settings Close button' {
-            (Find $element::AutomationIdProperty 'tmr-settings-close').Current.HasKeyboardFocus
+            (Find $element::AutomationIdProperty 'tmr-panel-close').Current.HasKeyboardFocus
         }
         Select-MainTab 'Appearance'
-        Assert-SettingsBounds 'at the launch size'
+        Assert-PanelBounds 'at the launch size'
         Assert-SkinRow
         foreach ($skin in 'ASUS ROG', 'Dracula', 'Black', 'Custom') {
             Select-ComboItem (Id 'tmr-appearance-skin') $skin
@@ -343,10 +343,10 @@ public static class TmrFixtureLayout {
             $r = Client-Frame
             [Math]::Abs($r.Width - $minWidth) -le 1 -and [Math]::Abs($r.Height - $minHeight) -le 1
         }
-        Assert-SettingsBounds 'at the minimum size'
+        Assert-PanelBounds 'at the minimum size'
         Assert-SkinRow
         $titleBounds = (Named 'Settings' $type::Text).Current.BoundingRectangle
-        $footerBounds = (Id 'tmr-settings-close').Current.BoundingRectangle
+        $footerBounds = (Id 'tmr-panel-close').Current.BoundingRectangle
         Expand-AppearanceSection 'tmr-appearance-fonts'
         Expand-AppearanceSection 'tmr-appearance-colours'
         $scroller = Wait-For 'a scrollable Appearance editor' {
@@ -363,7 +363,7 @@ public static class TmrFixtureLayout {
         }
         $null = Wait-For 'the Settings heading and Close button to stay fixed while the editor scrolls' {
             $title = (Find $element::NameProperty 'Settings' $type::Text).Current
-            $footer = (Find $element::AutomationIdProperty 'tmr-settings-close').Current
+            $footer = (Find $element::AutomationIdProperty 'tmr-panel-close').Current
             !$title.IsOffscreen -and !$footer.IsOffscreen -and $title.BoundingRectangle -eq $titleBounds -and $footer.BoundingRectangle -eq $footerBounds
         }
         # The Border's UIA group includes unclipped descendant extents when scrolled. Reset the editor before measuring it again.
@@ -373,9 +373,23 @@ public static class TmrFixtureLayout {
         }
         [TmrFixtureLayout]::ResizeClient($hwnd, $client.Width, $client.Height)
         $null = Wait-For 'the restored fixture size' { (Client-Frame).Size -eq $client.Size }
-        Assert-SettingsBounds 'after resizing back'
+        Assert-PanelBounds 'after resizing back'
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
+        Choose-MainMenu 'About TMR'
+        Assert-PanelBounds 'when reading build details' 'tmr-about-layout'
+        $null = Named 'Copy version/build info' $type::Button
+        Close-MainDialog
+        $null = Wait-For 'keyboard focus back on Menu after About' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
+        $strip = Wait-For 'the visible Word bits button' {
+            $node = Find $element::AutomationIdProperty 'tmr-word-bits' $type::Button
+            if ($node -and $node.Current.IsEnabled -and !$node.Current.IsOffscreen) { return $node }
+        }
+        Click $strip
+        Assert-PanelBounds 'when reading the bit report' 'tmr-word-bits-layout'
+        $null = Text-Matching '^No word bits reported'
+        Close-MainDialog
+        $null = Wait-For 'focus back on the Word bits strip' { (Find $element::AutomationIdProperty 'tmr-word-bits').Current.HasKeyboardFocus }
         $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
         return
     }

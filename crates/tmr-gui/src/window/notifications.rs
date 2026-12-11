@@ -380,7 +380,7 @@ fn picker_folder(previous: Option<&Path>, audio: bool) -> PathBuf {
 
 impl Window {
     pub(super) fn edit_notification(&mut self, edit: Edit, context: &ComponentContext<Self>) {
-        let open = self.settings_open && self.settings_page == P::RunNotifications && self.demo.is_none();
+        let open = self.panel == Some(Panel::Settings) && self.settings_page == P::RunNotifications && self.demo.is_none();
         let page = &mut self.notifications;
         match edit {
             Edit::Played(result) => {

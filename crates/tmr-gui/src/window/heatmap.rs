@@ -23,37 +23,20 @@ impl Window {
             keyed(u64::from(bit), mark)
         });
         let strip = StackPanel::new().vertical_alignment(VerticalAlignment::Center).orientation(Orientation::Horizontal).spacing(1.0);
-        p.button_base(Button::new(), ButtonStyle::Subtle)
+        Button::new()
+            .element_ref(&self.word_bits_focus)
+            .style(ButtonStyle::Subtle)
             .grid_column(1)
             .margin(Thickness::xy(0.0, -4.0))
             .automation_name(self.language.reported_bits(bits.entries().len()))
-            .on_click(context.callback(|()| Message::WordBits(true)))
+            .automation_id("tmr-word-bits")
+            .on_click(context.callback(|()| Message::OpenWordBits))
             .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
                 legend_text(self.tr(P::WordBits), p),
                 strip.keyed_children(marks),
                 legend_text("›", p),
             )))
             .tooltip("Bits 0–63, low bit on the left, grouped in eights. Brighter marks mean more failed checks. Click for exact counts.")
-    }
-
-    pub(super) fn word_bits_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
-        let open = self.word_bits_open
-            && !self.model.large_pages_pending()
-            && self.admin_answer.is_none()
-            && self.calibration_question.is_none()
-            && self.sanitized.is_none()
-            && !self.about
-            && !self.settings_open;
-        let dialog = ContentDialog::new()
-            .title(self.tr(P::FailedBits))
-            .close_button_text(self.tr(P::Close))
-            .is_open(open)
-            .on_closed(context.callback(|_: ContentDialogResult| Message::WordBits(false)));
-        if open {
-            dialog.content(self.style().surface(bit_details(self.style(), &self.model.failing_bits, self.language)))
-        } else {
-            dialog.content(TextBlock::new())
-        }
     }
 }
 
@@ -94,13 +77,14 @@ pub(super) fn bit_details(s: Style<'_>, bits: &FailingBits, language: Language) 
             row([b.bit.to_string(), b.checks.to_string(), b.words_0to1.to_string(), b.words_1to0.to_string()], FontWeight::NORMAL),
         )
     });
-    StackPanel::new()
-        .spacing(s.appearance.item_spacing)
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+        .row_spacing(s.appearance.item_spacing)
         .children((
             s.text().text("Word counts show the direction of each mismatch found on a rescan.").text_wrapping(TextWrapping::Wrap),
-            headings,
+            headings.grid_row(1),
             ScrollViewer::new()
-                .max_height(320.0)
+                .grid_row(2)
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(StackPanel::new().spacing(s.appearance.item_spacing / 3.).keyed_children(rows)),
         ))

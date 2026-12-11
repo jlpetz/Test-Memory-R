@@ -57,7 +57,8 @@ pub(super) fn dot(s: Style<'_>, label: &str, mark: Dot, color: Color, tip: Strin
         // A read-only status still shows its full health colour and tooltip during a run or demo.
         return content.tooltip(tip);
     };
-    s.button_base(Button::new(), ButtonStyle::Subtle)
+    Button::new()
+        .style(ButtonStyle::Subtle)
         .min_width(0.)
         .min_height(0.)
         .on_click(move || {
@@ -96,8 +97,8 @@ impl Window {
             let panel = StackPanel::new().width(width * s.appearance.ui_size / 14.);
             if mode == MeterDisplay::Text { panel.children((text,)) } else { panel.children((dial(value, s.palette), text)) }
         };
-        let meters = s
-            .button_base(Button::new(), ButtonStyle::Subtle)
+        let meters = Button::new()
+            .style(ButtonStyle::Subtle)
             .width(meter_width(s))
             .vertical_alignment(VerticalAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Left)

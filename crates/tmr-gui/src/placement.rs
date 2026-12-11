@@ -15,12 +15,14 @@
 use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, EnumThreadWindows, GWLP_WNDPROC, GetClassNameW, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed,
-    SW_MAXIMIZE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
-    WNDPROC,
+    SPI_GETHIGHCONTRAST, SW_MAXIMIZE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, WM_DWMCOLORIZATIONCOLORCHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WNDPROC,
 };
 use windows::core::BOOL;
 
@@ -103,6 +105,42 @@ thread_local! {
     static ATTACHED: Cell<bool> = const { Cell::new(false) };
     /// Where the window is, as its last move left it (`note`): none when it isn't followed
     static LAST: Cell<Option<Placement>> = const { Cell::new(None) };
+    static HIGH_CONTRAST: Cell<Option<bool>> = const { Cell::new(None) };
+    static CAPTION: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+    static THEME_REVISION: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn theme_revision() -> u64 {
+    THEME_REVISION.get()
+}
+
+pub(crate) fn high_contrast() -> bool {
+    if let Some(enabled) = HIGH_CONTRAST.get() {
+        return enabled;
+    }
+    let size = size_of::<HIGHCONTRASTW>() as u32;
+    let mut state = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    // SAFETY: SPI_GETHIGHCONTRAST writes a HIGHCONTRASTW of the indicated size during this call.
+    let result = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, Some((&raw mut state).cast()), Default::default()) };
+    let enabled = result.is_err() || state.dwFlags.contains(HCF_HIGHCONTRASTON);
+    HIGH_CONTRAST.set(Some(enabled));
+    enabled
+}
+
+/// DWM keeps the native caption buttons, system menu and window dragging. Passing DWMWA_COLOR_DEFAULT returns colour choice to Windows.
+pub(crate) fn caption_colours(colours: Option<(windows_reactor::Color, windows_reactor::Color)>) {
+    let Some(window) = WINDOW.get() else { return };
+    let colorref = |c: windows_reactor::Color| u32::from_le_bytes([c.r, c.g, c.b, 0]);
+    let colours = colours
+        .filter(|_| !high_contrast())
+        .map_or((DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT), |(fill, text)| (colorref(fill), colorref(text)));
+    if CAPTION.replace(Some(colours)) == Some(colours) {
+        return;
+    }
+    for (attribute, colour) in [(DWMWA_CAPTION_COLOR, colours.0), (DWMWA_TEXT_COLOR, colours.1)] {
+        // SAFETY: the HWND belongs to this thread; both attributes take one 32-bit COLORREF, read synchronously.
+        let _ = unsafe { DwmSetWindowAttribute(window, attribute, (&raw const colour).cast(), size_of_val(&colour) as u32) };
+    }
 }
 
 /// The window found, put where `saved` says when that is on a screen now (maximized again if it was), and followed from then on (`last`):
@@ -221,7 +259,16 @@ fn note(window: HWND) {
 unsafe extern "system" fn follow(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_WINDOWPOSCHANGED => note(window),
-        WM_NCDESTROY => WINDOW.set(None),
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            HIGH_CONTRAST.set(None);
+            CAPTION.set(None);
+            THEME_REVISION.set(THEME_REVISION.get().wrapping_add(1));
+        }
+        WM_NCDESTROY => {
+            WINDOW.set(None);
+            CAPTION.set(None);
+            HIGH_CONTRAST.set(None);
+        }
         _ => {}
     }
     match PREVIOUS.get() {

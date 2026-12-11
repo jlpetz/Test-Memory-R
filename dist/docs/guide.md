@@ -186,10 +186,13 @@ The Memory report's 4 KB column says which kind a run took.
   Cascadia Mono with Consolas as a fallback. The CLI uses your terminal profile's font.
 
   Under **Colours**, choose the light or dark palette and the role you want to edit. The sample shows the chosen
-  palette even when the window is using the other one. You can change the window, cards, table stripes, buttons,
-  text, status indicators, chart and progress bar. Windows draws the title bar, native input controls and focus cues
-  in its theme. Restore an individual colour or use **Restore appearance defaults** to reset fonts, spacing and both
-  palettes. Close Settings to save your edits.
+  palette even when the window is using the other one. **Window background** and **Primary text** also colour the
+  title bar. **Accent and throughput** colours the selected tab, slider range and selected controls as well as
+  the chart line. **Control background** colours buttons and inputs. When sharing a custom skin, keep the
+  light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
+  items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar
+  have their own roles. Restore an individual colour or use **Restore appearance defaults** to
+  reset fonts, spacing and both palettes. Close Settings to save your edits.
 
   The window keeps its settings in
   `settings\window.json` in TMR's home (beside tmr.exe, or as [below](#where-tmr-keeps-its-files);
@@ -206,8 +209,8 @@ The Memory report's 4 KB column says which kind a run took.
   ends calibration at its next checkpoint. The Log tab shows which completed measurements were saved.
 - **Copy build details for a bug report.** Open **Menu → About TMR → Copy version/build info**. The report includes the Windows edition,
   feature version and full build number, followed by the loaded VC++ and Windows App Runtime versions. The run log shows these under
-  **Startup Mode & Parameters**. CLI runs list Windows and VC++. To copy a few lines from About,
-  drag across the text and choose **Copy** from the right-click menu or press **Ctrl+C**.
+  **Startup Mode & Parameters**. CLI runs list Windows and VC++. About uses the main window's width for the report.
+  To copy a few lines, drag across the text and choose **Copy** from the right-click menu or press **Ctrl+C**.
 - **Choose workers in Run setup.** Pick **cores** for one worker per physical core or **threads**
   to include SMT siblings. **Skip cores** reserves whole physical cores, starting with the
   lowest-ranked ones. A built-in run reserves one by default. A TM5 import reserves zero.
@@ -237,8 +240,8 @@ The Memory report's 4 KB column says which kind a run took.
   The console's live ticker shows the load figures before Runtime.
 - **Read the Word bits strip** beside the Run tab's Errors heading. Each group of eight marks is
   one byte of the checked 64-bit word, with bit 0 at the left and bit 63 at the right. A brighter
-  mark means more failed checks reported that bit. Click the strip for exact counts and the number
-  of rescanned words that flipped each way. Error messages can arrive during a step. The strip
+  mark means more failed checks reported that bit. Click the strip for a full-window table of exact counts and the number
+  of rescanned words that flipped each way. The column headings stay visible as you scroll. Error messages can arrive during a step. The strip
   updates when a step or final seal check finishes. WHEA events have their own count.
 - **From a console**, type `tmr plan=stability` for the stability plan, 3 cycles of it: any
   setting starts a run, and `tmr` alone lists every setting and starts nothing. Press Ctrl+C to

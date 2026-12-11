@@ -5,7 +5,7 @@ mod fonts;
 use std::rc::Rc;
 
 use self::fonts::Fonts;
-use super::appearance_style::{Style, preview_backdrop, surface_over};
+use super::appearance_style::{Style, preview_backdrop};
 use super::*;
 use crate::settings::{Appearance, AppearanceNumber, Skin, theme_file};
 
@@ -128,7 +128,7 @@ impl Window {
             self.appearance_page.loading_fonts = false;
             return;
         }
-        if !self.settings_open || self.settings_page != P::Appearance {
+        if self.panel != Some(Panel::Settings) || self.settings_page != P::Appearance {
             return;
         }
         let appearance = self.settings.active_appearance();
@@ -254,7 +254,7 @@ impl Window {
         let skin = ComboBox::new()
             .automation_id("tmr-appearance-skin")
             .automation_name(self.tr(P::Skin))
-            .header(style.label().text(self.tr(P::Skin)))
+            .header(style.text().text(self.tr(P::Skin)))
             .items_source(Skin::ALL.map(skin_name))
             .selected_index(Skin::ALL.iter().position(|s| *s == self.settings.skin).expect("selectable skin"))
             .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -293,28 +293,14 @@ impl Window {
     pub(super) fn appearance_settings(&self, context: &ViewContext<Self>) -> View {
         let style = self.style();
         let section = |index: usize, id, title, content: View| {
-            let expander = Expander::new()
+            Expander::new()
                 .automation_id(id)
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .horizontal_content_alignment(HorizontalAlignment::Stretch)
                 .is_expanded(self.appearance_page.expanded[index])
-                .on_is_expanded_changed(context.callback(move |expanded| Message::Appearance(Edit::Section(index, expanded))));
-            // Keep the wrappers mounted while the first edit changes an inherited brush, including a drag already in progress.
-            let heading = Border::new().content(style.text().text(self.tr(title)).font_weight(FontWeight::SEMI_BOLD));
-            let body = Border::new().content(content);
-            if style.is_overridden("window_background") || style.is_overridden("card_background") || style.is_overridden("text_primary") {
-                let surface = surface_over(style.card_background, surface_over(style.window_background, preview_backdrop(self.dark)));
-                let resources = ResourceOverrides::new()
-                    .set("ExpanderHeaderBackground", surface)
-                    .set("ExpanderContentBackground", surface)
-                    .set("ExpanderChevronForeground", style.text_primary)
-                    .set("ExpanderChevronPointerOverForeground", style.text_primary)
-                    .set("ExpanderChevronPressedForeground", style.text_primary);
-                // The two local brushes repaint immediately while the native template owns its header padding and chevron.
-                expander.resource_overrides(resources).header(heading.background(brush(surface))).content(body.background(brush(surface)))
-            } else {
-                expander.header(heading).content(body)
-            }
+                .on_is_expanded_changed(context.callback(move |expanded| Message::Appearance(Edit::Section(index, expanded))))
+                .header(style.text().text(self.tr(title)).font_weight(FontWeight::SEMI_BOLD))
+                .content(content)
         };
         let layout = StackPanel::new().spacing(style.appearance.item_spacing).children((
             self.appearance_slider(context, AppearanceNumber::OuterMargin, P::OuterMargin),
@@ -358,7 +344,7 @@ impl Window {
         let slider = Slider::new()
             .automation_id(setting.key())
             .automation_name(label)
-            .header(style.label().text(format!("{label} · {value}")))
+            .header(style.text().text(format!("{label} · {value}")))
             .minimum(minimum)
             .maximum(maximum)
             .step_frequency(1.)
@@ -389,13 +375,15 @@ impl Window {
             items.push(Rc::from(name));
             items.len() - 1
         };
+        let enabled = self.appearance_page.fonts.is_some();
+        let header = if enabled { style.text() } else { style.label() };
         let picker = ComboBox::new()
-            .header(style.label().text(label))
+            .header(header.text(label))
             .automation_name(label)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .items_source(items)
             .selected_index(index)
-            .is_enabled(self.appearance_page.fonts.is_some())
+            .is_enabled(enabled)
             .on_selection_changed(context.callback(move |index| Message::Appearance(Edit::Font(group, index))));
         style.native_surface(picker).into()
     }
@@ -406,7 +394,7 @@ impl Window {
         let dark = page.edit_dark;
         let (key, role) = COLOURS[page.role];
         let palette = style.appearance.palettes.get(dark);
-        let choose = |label| ComboBox::new().header(style.label().text(self.tr(label))).automation_name(self.tr(label));
+        let choose = |label| ComboBox::new().header(style.text().text(self.tr(label))).automation_name(self.tr(label));
         let theme = choose(P::EditPalette)
             .items_source([self.tr(P::Light), self.tr(P::Dark)])
             .selected_index(usize::from(dark))

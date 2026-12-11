@@ -2,8 +2,9 @@
 
 use std::ops::Deref;
 
-use windows_reactor::{Border, Button, ButtonStyle, Color, ResourceOverrides, TextBlock, TextBox, ThemeBrush, View};
+use windows_reactor::{Border, Button, ButtonStyle, Color, ResourceOverrides, TextBlock, TextBox, View};
 
+use super::native_theme::Role;
 use crate::palette::{Palette, brush};
 use crate::settings::Appearance;
 
@@ -25,6 +26,16 @@ impl Deref for Style<'_> {
 impl<'a> Style<'a> {
     pub(crate) fn new(appearance: &'a Appearance, dark: bool) -> Self {
         Self { appearance, palette: appearance.palettes.get(dark), dark }
+    }
+
+    pub(super) fn caption_colours(self) -> Option<(Color, Color)> {
+        if !self.is_overridden("window_background") && !self.is_overridden("text_primary") {
+            return None;
+        }
+        // DWM takes opaque colours. Resolve alpha against the same neutral backdrop as the Appearance preview.
+        let background = surface_over(self.window_background, preview_backdrop(self.dark));
+        let text = if self.is_overridden("text_primary") { surface_over(self.text_primary, background) } else { contrasting(background) };
+        Some((background, text))
     }
 
     pub(crate) fn text(self) -> TextBlock {
@@ -56,78 +67,49 @@ impl<'a> Style<'a> {
             .into()
     }
 
-    /// A WinUI control with native foregrounds can be transparent over its parent. Keep its own theme behind it on a custom surface.
-    /// Keep the wrapper even at defaults so changing a palette doesn't replace the control under the keyboard or pointer.
+    /// Preserve the wrapper's layout while native controls share the surrounding skin and WinUI theme brushes.
     pub(super) fn native_surface(self, content: impl Into<View>) -> Border {
-        let surface = Border::new().content(content);
-        if self.is_overridden("window_background") || self.is_overridden("card_background") {
-            surface.background(ThemeBrush::SolidBackground)
-        } else {
-            surface
-        }
+        Border::new().content(content)
     }
 
     pub(super) fn button(self, button: Button, label: impl AsRef<str>, style: ButtonStyle) -> Button {
         self.button_when(button, label, style, true)
     }
 
-    /// Brush dictionaries affect a WinUI template when it is instantiated. Also set the enabled TextBlock foreground so an already
-    /// mounted caption repaints while a colour is edited. Disabled captions inherit WinUI's disabled text colour.
     pub(super) fn button_when(self, button: Button, label: impl AsRef<str>, style: ButtonStyle, enabled: bool) -> Button {
-        let (button, foreground) = self.styled_button(button, style);
-        let text = self.label().text(label);
-        let text = match foreground {
-            Some(colour) if enabled => text.foreground(brush(colour)),
-            _ => text,
-        };
-        button.is_enabled(enabled).content(text.text_wrapping(windows_reactor::TextWrapping::Wrap))
-    }
-
-    pub(super) fn button_base(self, button: Button, style: ButtonStyle) -> Button {
-        self.styled_button(button, style).0
-    }
-
-    fn styled_button(self, button: Button, style: ButtonStyle) -> (Button, Option<Color>) {
-        let button = button.style(style);
-        let (prefix, mut fill, mut foreground) = match style {
-            ButtonStyle::Default => (
-                "Button",
-                self.is_overridden("control_background").then_some(self.control_background),
-                self.is_overridden("text_primary").then_some(self.text_primary),
-            ),
-            ButtonStyle::Accent => (
-                "AccentButton",
-                self.is_overridden("accent").then_some(self.accent),
-                self.is_overridden("on_status").then_some(self.on_status),
-            ),
-            ButtonStyle::Subtle => ("SubtleButton", None, self.is_overridden("text_primary").then_some(self.text_primary)),
-            _ => return (button, None),
-        };
-        if style != ButtonStyle::Subtle {
-            // Changing just one side mustn't leave the user with, for example, black writing on their new black buttons.
-            match (fill, foreground) {
-                (Some(colour), None) => {
-                    let backdrop = surface_over(self.card_background, surface_over(self.window_background, preview_backdrop(self.dark)));
-                    foreground = Some(contrasting(surface_over(colour, backdrop)));
-                }
-                (None, Some(colour)) => fill = Some(contrasting(colour)),
-                _ => {}
+        let mut caption = self.label().text(label).text_wrapping(windows_reactor::TextWrapping::Wrap);
+        if enabled && !crate::placement::high_contrast() {
+            let colour = match style {
+                ButtonStyle::Default | ButtonStyle::Subtle => Role::Text.colour(self.palette, self.dark),
+                ButtonStyle::Accent => Role::OnAccent.colour(self.palette, self.dark),
+                _ => None,
+            };
+            if let Some(colour) = colour {
+                caption = caption.foreground(brush(colour));
             }
         }
-        let border = (style != ButtonStyle::Subtle && self.is_overridden("card_stroke")).then_some(self.card_stroke);
-        (button_colours(button, prefix, fill, foreground, border), foreground)
+        button.style(style).is_enabled(enabled).content(caption)
     }
 
     pub(super) fn stop_button(self, button: Button, label: impl AsRef<str>) -> Button {
         let text =
             if self.is_overridden("critical") && !self.is_overridden("on_status") { contrasting(self.critical) } else { self.on_status };
-        button_colours(button, "Button", Some(self.critical), Some(text), Some(self.critical))
-            .content(self.label().text(label).foreground(brush(text)))
+        let fill = self.critical;
+        let shade = |n: u16| {
+            let channel = |value| (u16::from(value) * n / 100) as u8;
+            Color::argb(fill.a, channel(fill.r), channel(fill.g), channel(fill.b))
+        };
+        let resources = ResourceOverrides::new()
+            .set("ButtonBackgroundPointerOver", shade(90))
+            .set("ButtonBackgroundPressed", shade(80))
+            .set("ButtonBorderBrush", fill)
+            .set("ButtonBorderBrushPointerOver", fill)
+            .set("ButtonBorderBrushPressed", fill);
+        button.background(brush(fill)).resource_overrides(resources).content(self.label().text(label).foreground(brush(text)))
     }
 
     pub(super) fn field(self, mut input: TextBox) -> TextBox {
-        // Reactor exposes the input background but not its matching text, placeholder or selection foregrounds.
-        // Place this control on native_surface and retain WinUI's matching input brushes in every interaction state.
+        // Native text, placeholder and selection brushes come from the same app theme as the other input controls.
         if self.is_overridden("card_stroke") {
             input = input.border_brush(brush(self.card_stroke));
         }
@@ -147,7 +129,7 @@ pub(super) fn surface_over(colour: Color, opaque: Color) -> Color {
 }
 
 /// Choose the higher of the black and white WCAG contrast ratios using linearised sRGB.
-fn contrasting(colour: Color) -> Color {
+pub(super) fn contrasting(colour: Color) -> Color {
     let linear = |byte: u8| {
         let value = f64::from(byte) / 255.;
         if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
@@ -156,48 +138,30 @@ fn contrasting(colour: Color) -> Color {
     if luminance > 0.179 { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) }
 }
 
-fn button_colours(mut button: Button, prefix: &str, fill: Option<Color>, foreground: Option<Color>, border: Option<Color>) -> Button {
-    if fill.is_none() && foreground.is_none() && border.is_none() {
-        return button;
-    }
-    let mut resources = ResourceOverrides::new();
-    if let Some(colour) = fill {
-        // A local Background also repaints already-mounted controls. Pointer and pressed states draw their own template brushes.
-        button = button.background(brush(colour));
-        let shade = |n: u16| {
-            let channel = |value: u8| (u16::from(value) * n / 100) as u8;
-            Color::argb(colour.a, channel(colour.r), channel(colour.g), channel(colour.b))
-        };
-        resources = resources
-            .set(format!("{prefix}Background"), colour)
-            .set(format!("{prefix}BackgroundPointerOver"), shade(90))
-            .set(format!("{prefix}BackgroundPressed"), shade(80));
-    }
-    if let Some(colour) = foreground {
-        for suffix in ["Foreground", "ForegroundPointerOver", "ForegroundPressed"] {
-            resources = resources.set(format!("{prefix}{suffix}"), colour);
-        }
-    }
-    if let Some(colour) = border {
-        for suffix in ["BorderBrush", "BorderBrushPointerOver", "BorderBrushPressed"] {
-            resources = resources.set(format!("{prefix}{suffix}"), colour);
-        }
-    }
-    button.resource_overrides(resources)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn appearance_preserves_native_input_text_and_background_as_a_pair() {
+    fn caption_follows_the_active_skin_and_resolves_partial_overrides() {
+        let mut appearance = Appearance::default();
+        assert_eq!(Style::new(&appearance, false).caption_colours(), None);
+        let black = Color::rgb(0, 0, 0);
+        appearance.palettes.set_colour(false, "window_background", Some(black));
+        assert_eq!(Style::new(&appearance, false).caption_colours(), Some((black, Color::rgb(255, 255, 255))));
+        assert_eq!(Style::new(&appearance, true).caption_colours(), None);
+        appearance.palettes.set_colour(false, "text_primary", Some(Color::argb(128, 222, 160, 80)));
+        assert_eq!(Style::new(&appearance, false).caption_colours(), Some((black, Color::rgb(111, 80, 40))));
+    }
+
+    #[test]
+    fn native_input_shows_its_parent_surface_through_its_transparent_wrapper() {
         let mut appearance = Appearance::default();
         let black = Color::rgb(0, 0, 0);
         appearance.palettes.set_colour(false, "window_background", Some(black));
         appearance.palettes.set_colour(false, "control_background", Some(black));
         let style = Style::new(&appearance, false);
-        let expected = Border::new().content(TextBox::new()).background(ThemeBrush::SolidBackground);
+        let expected = Border::new().content(TextBox::new());
         assert_eq!(style.native_surface(style.field(TextBox::new())), expected);
         assert_eq!(contrasting(surface_over(Color::argb(240, 0, 0, 0), Color::rgb(255, 255, 255))), Color::rgb(255, 255, 255));
         assert_eq!(contrasting(surface_over(Color::transparent(), Color::rgb(255, 255, 255))), black);

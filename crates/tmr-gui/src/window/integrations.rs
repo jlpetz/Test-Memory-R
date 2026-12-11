@@ -119,8 +119,8 @@ impl Window {
     }
 
     pub(super) fn edit_integration(&mut self, edit: Edit, context: &ComponentContext<Self>) {
-        let in_dialog = self.settings_open && self.settings_page == P::Integrations;
-        let header_switch = !self.settings_open && matches!(edit, Edit::Timings(_) | Edit::Zen(_) | Edit::Libre(_));
+        let in_dialog = self.panel == Some(Panel::Settings) && self.settings_page == P::Integrations;
+        let header_switch = self.panel.is_none() && matches!(edit, Edit::Timings(_) | Edit::Zen(_) | Edit::Libre(_));
         if !self.can_edit() || !(in_dialog || header_switch) {
             return;
         }

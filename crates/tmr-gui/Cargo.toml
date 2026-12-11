@@ -27,18 +27,21 @@ serde_json = "1.0"
 # the CLI's env_logger takes log's std, and the engine takes chrono.
 log = { version = "0.4", features = ["std"] }
 chrono = "0.4"
-# The Open dialog, for a config and for Compare's two results files, and the shell's open, for the
-# log, the results and their folders (TODO 109); and the window's place on the screen, found, moved
-# and followed (`placement.rs`): Reactor has none of them
+# Native integration beyond Reactor's controls: file pickers, shell links, clipboard, fonts, window placement,
+# caption colours and WinUI theme resources.
 windows = { workspace = true, features = [
     "ApplicationModel_DataTransfer",
+    "Foundation_Collections",
+    "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

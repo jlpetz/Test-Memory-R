@@ -11,6 +11,7 @@ mod cpus;
 mod heatmap;
 mod integrations;
 mod log_view;
+mod native_theme;
 mod notifications;
 pub(crate) use notifications::PendingMaster;
 mod replay;
@@ -86,7 +87,7 @@ pub(crate) enum Message {
     CpuSlider(cpus::SliderKind, usize),
     LoadSample(tmr::system_load::SystemMonitor, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
-    WordBits(bool),
+    OpenWordBits,
     Start,
     Stop,
     /// The parameters box's text, as typed
@@ -142,7 +143,7 @@ pub(crate) enum Message {
     Sanitized(Result<String, String>),
     SanitizedClosed,
     CopyBuildInfo(String),
-    AboutClosed,
+    ClosePanel(Panel),
     Language(Option<usize>),
     LiveHistory(bool),
     KeepEachRun(bool),
@@ -153,8 +154,6 @@ pub(crate) enum Message {
     Previous(Option<recovery::Observation>),
     PreviousFile(bool),
     DismissPrevious,
-    /// The Settings dialog (TODO 105): closed; its switches and the theme, each saved to window.json as it changes
-    SettingsClosed,
     SettingsPage(Option<String>),
     Appearance(appearance::Edit),
     ResetSettings(reset::Action),
@@ -214,7 +213,6 @@ pub(crate) struct Window {
     start_after_recovery_check: bool,
     config_open: bool,
     cpu_setup: cpus::Setup,
-    word_bits_open: bool,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
     tab: Tab,
@@ -222,13 +220,11 @@ pub(crate) struct Window {
     report_text: Option<ReportSnapshot>,
     /// Brief clipboard feedback beside the same output. Replacing or dropping its timer cancels the old message.
     copy_feedback: Option<(P, ComponentTimer)>,
-    /// The About dialog is open
-    about: bool,
     about_copy_feedback: Option<P>,
-    /// Settings occupies the main window.
-    settings_open: bool,
+    panel: Option<Panel>,
     menu_focus: ElementRef<Button>,
-    settings_close_focus: ElementRef<Button>,
+    word_bits_focus: ElementRef<Button>,
+    panel_close_focus: ElementRef<Button>,
     settings_page: P,
     appearance_page: appearance::Page,
     reset: reset::State,
@@ -245,10 +241,19 @@ pub(crate) struct Window {
     sanitized: Option<Result<String, String>>,
     /// `window.json`'s (TODO 109): the chart shown or hidden, the theme, the parameters, the size and where the window is
     settings: Settings,
+    native_theme: native_theme::NativeTheme,
     dark: bool,
     width: f64,
     /// The priority this thread, the UI's, was last set to (`follow_priority`): normal as it starts
     priority: ThreadPriority,
+}
+
+/// Pages which occupy the client area while the dashboard stays mounted underneath.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Settings,
+    About,
+    WordBits,
 }
 
 /// The window's tabs (TODO 109): Run, the one it opens on, then the log, the console's startup sections, and Compare
@@ -645,7 +650,7 @@ impl Window {
                         self.settings.language_windows.get_or_insert(current);
                     }
                 }
-                self.settings_open = true;
+                self.panel = Some(Panel::Settings);
                 if self.settings_page == P::Appearance {
                     self.appearance_page.open(self.dark, context);
                 }
@@ -655,7 +660,7 @@ impl Window {
                 None
             }
             P::About => {
-                self.about = true;
+                self.panel = Some(Panel::About);
                 None
             }
             _ => None,
@@ -745,16 +750,15 @@ impl Component for Window {
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             config_open: false,
             cpu_setup: Default::default(),
-            word_bits_open: false,
             log: None,
             tab: Tab::Run,
             report_text: None,
             copy_feedback: None,
-            about: false,
             about_copy_feedback: None,
-            settings_open: false,
+            panel: None,
             menu_focus: ElementRef::new(),
-            settings_close_focus: ElementRef::new(),
+            word_bits_focus: ElementRef::new(),
+            panel_close_focus: ElementRef::new(),
             settings_page: P::GeneralSettings,
             appearance_page: Default::default(),
             reset: Default::default(),
@@ -769,6 +773,7 @@ impl Component for Window {
             calibration_progress: None,
             sanitized: None,
             settings,
+            native_theme: Default::default(),
             dark,
             width,
             priority,
@@ -850,14 +855,17 @@ impl Component for Window {
             Message::KeepEachRun(on) => {
                 use tmr::live_history::Retention;
                 let keep = if on { Retention::Paired } else { Retention::Latest };
-                if self.settings_open && self.settings_writable() && keep != self.settings.live_keep {
+                if self.panel == Some(Panel::Settings) && self.settings_writable() && keep != self.settings.live_keep {
                     self.settings.live_keep = keep;
                     self.settings_pending = true;
                 }
             }
             Message::LiveHistory(on) => {
-                let editable =
-                    if self.settings_open { self.settings_page == P::GeneralSettings && self.settings_writable() } else { self.can_edit() };
+                let editable = match self.panel {
+                    Some(Panel::Settings) => self.settings_page == P::GeneralSettings && self.settings_writable(),
+                    None => self.can_edit(),
+                    _ => false,
+                };
                 if editable && on != self.settings.live_history {
                     match self.settings.set_live_history(on) {
                         Ok(()) if self.demo.is_none() => self.integration_preview.recorder_edited = self.model.session_over(),
@@ -903,7 +911,7 @@ impl Component for Window {
                 self.check_integrations(context);
                 resources::sample(sampler, Duration::from_secs(3), context);
             }
-            Message::WordBits(open) => self.word_bits_open = open,
+            Message::OpenWordBits => self.panel = Some(Panel::WordBits),
             Message::Meters(index) => {
                 if let Some(&(mode, _, _)) = index.and_then(|i| crate::settings::MeterDisplay::OPTIONS.get(i))
                     && self.settings.meters != mode
@@ -1071,23 +1079,26 @@ impl Component for Window {
             Message::CopyBuildInfo(text) => {
                 self.about_copy_feedback = Some(copy_to_clipboard(&text));
             }
-            Message::AboutClosed => {
-                self.about = false;
-                self.about_copy_feedback = None;
-            }
-            Message::SettingsClosed => {
-                if matches!(self.reset, reset::State::Saving) {
-                    return;
+            Message::ClosePanel(panel) if self.panel == Some(panel) => {
+                match panel {
+                    Panel::Settings => {
+                        if matches!(self.reset, reset::State::Saving) {
+                            return;
+                        }
+                        self.reset = reset::State::Idle;
+                        if self.settings_pending && self.settings_writable() {
+                            self.save_settings();
+                        } else if let Err(error) = self.settings.save_appearance() {
+                            self.model.errors.push(format!("window.json: {error}"));
+                        }
+                    }
+                    Panel::About => self.about_copy_feedback = None,
+                    Panel::WordBits => {}
                 }
-                self.reset = reset::State::Idle;
-                self.settings_open = false;
-                if self.settings_pending && self.settings_writable() {
-                    self.save_settings();
-                } else if let Err(error) = self.settings.save_appearance() {
-                    self.model.errors.push(format!("window.json: {error}"));
-                }
+                self.panel = None;
             }
-            Message::SettingsPage(Some(label)) if self.settings_open => {
+            Message::ClosePanel(_) => {}
+            Message::SettingsPage(Some(label)) if self.panel == Some(Panel::Settings) => {
                 if let Some(page) = SETTINGS_PAGES.into_iter().find(|p| self.tr(*p) == label) {
                     if page == P::Appearance && self.settings_page != page {
                         self.appearance_page.open(self.dark, context);
@@ -1200,6 +1211,8 @@ impl Component for Window {
         context.on_window_size(context.callback(Message::Size));
 
         let style = self.style();
+        self.native_theme.apply(&style.appearance.palettes, placement::high_contrast());
+        placement::caption_colours(style.caption_colours());
         // Closing an inline pane collapses its native controls without destroying the Log's scroll position or a selected report range.
         // The stock pane has an opaque fill. Paint the same Mica and skin layers behind the dashboard as the surrounding window.
         let dashboard = Grid::new().children((
@@ -1209,16 +1222,16 @@ impl Component for Window {
         let page = SplitView::new()
             .display_mode(SplitViewDisplayMode::Inline)
             .open_pane_length((self.width - 2. * style.appearance.outer_margin).max(0.))
-            .is_pane_open(!self.settings_open)
+            .is_pane_open(self.panel.is_none())
             .pane(dashboard)
-            .content(if self.settings_open { self.settings_panel(context) } else { Border::new().into() });
-        if self.settings_open {
-            let menu = self.menu_focus.clone();
-            let close = self.settings_close_focus.clone();
-            context.use_effect("settings-focus", (), move || {
+            .content(self.panel.map_or_else(|| Border::new().into(), |panel| self.panel_view(panel, context)));
+        if let Some(panel) = self.panel {
+            let opener = if panel == Panel::WordBits { &self.word_bits_focus } else { &self.menu_focus }.clone();
+            let close = self.panel_close_focus.clone();
+            context.use_effect("panel-focus", panel, move || {
                 let _ = close.request_focus();
                 Some(Box::new(move || {
-                    let _ = menu.request_focus();
+                    let _ = opener.request_focus();
                 }))
             });
         }
@@ -1230,10 +1243,8 @@ impl Component for Window {
             dialog_host(self.broad_dialog(context)),
             dialog_host(self.admin_dialog(context)),
             dialog_host(self.calibration_dialog(context)),
-            dialog_host(self.about_dialog(context)),
             dialog_host(self.reset_dialog(context)),
             dialog_host(self.sanitized_dialog(context)),
-            dialog_host(self.word_bits_dialog(context)),
         ));
         Border::new().background(brush(style.window_background)).padding(style.appearance.outer_margin).content(content).into()
     }
@@ -1533,7 +1544,8 @@ impl Window {
                     MenuItem::item(label.clone(), label)
                 });
                 let chevron = p.text().text("▾").foreground(brush(p.text_primary)).vertical_alignment(VerticalAlignment::Center);
-                p.button_base(Button::new(), ButtonStyle::Subtle)
+                Button::new()
+                    .style(ButtonStyle::Subtle)
                     .margin(Thickness::new(0.0, -5.0, -11.0, -6.0))
                     .vertical_alignment(VerticalAlignment::Center)
                     .content(
@@ -2047,8 +2059,7 @@ impl Window {
 }
 
 impl Window {
-    /// Use the main window's available space. The heading, tabs and Close button stay visible when the page body scrolls.
-    fn settings_panel(&self, context: &ViewContext<Self>) -> View {
+    fn settings_tabs(&self, context: &ViewContext<Self>) -> View {
         let style = self.style();
         let content = if self.settings_page == P::Appearance {
             self.appearance_settings(context)
@@ -2065,24 +2076,40 @@ impl Window {
             self.general_preferences(context)
         };
         let on_page = context.callback(|label: Option<std::rc::Rc<str>>| Message::SettingsPage(label.map(|s| s.to_string())));
-        let pages = notifications::settings_pages(style, self.language, self.settings_page, on_page, content);
+        notifications::settings_pages(style, self.language, self.settings_page, on_page, content)
+    }
+
+    /// A full-window page with a fixed heading and Close button. Each page owns its scrolling region.
+    fn panel_view(&self, panel: Panel, context: &ViewContext<Self>) -> View {
+        let style = self.style();
+        let (name, id, body) = match panel {
+            Panel::Settings => (P::Settings, "tmr-settings-layout", self.settings_tabs(context)),
+            Panel::About => {
+                let details = about::content(style, self.language, self.about_copy_feedback, context.callback(Message::CopyBuildInfo));
+                let content = ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(details);
+                (P::About, "tmr-about-layout", content.into())
+            }
+            Panel::WordBits => {
+                (P::FailedBits, "tmr-word-bits-layout", heatmap::bit_details(style, &self.model.failing_bits, self.language))
+            }
+        };
         let title = style
             .text_at(20.)
             .font_weight(FontWeight::SEMI_BOLD)
-            .text(self.tr(P::Settings))
+            .text(self.tr(name))
             .automation_heading_level(AutomationHeadingLevel::Level1);
-        let close = context.callback(|()| Message::SettingsClosed);
-        let button = Button::new().element_ref(&self.settings_close_focus);
+        let close = context.callback(move |()| Message::ClosePanel(panel));
+        let button = Button::new().element_ref(&self.panel_close_focus);
         let footer = style
             .button(button, self.tr(P::Close), ButtonStyle::Default)
             .grid_row(2)
             .horizontal_alignment(HorizontalAlignment::Right)
             .min_width(96.)
-            .automation_id("tmr-settings-close")
+            .automation_id("tmr-panel-close")
             .on_click(close.clone());
         Border::new()
-            .automation_id("tmr-settings-layout")
-            .automation_name(self.tr(P::Settings))
+            .automation_id(id)
+            .automation_name(self.tr(name))
             .background(brush(style.card_background))
             .border_brush(brush(style.card_stroke))
             .border_thickness(1.)
@@ -2099,7 +2126,7 @@ impl Window {
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .row_spacing(style.appearance.group_spacing)
-                    .children((title, Border::new().grid_row(1).content(pages), footer)),
+                    .children((title, Border::new().grid_row(1).content(body), footer)),
             )
             .into()
     }
@@ -2147,15 +2174,13 @@ impl Window {
     }
 
     /// The ••• menu's Sanitize, once it has run: the copies it wrote beside the pair (or the file alone) and what it replaced, or why it
-    /// wrote nothing, the text selectable for the copies' paths. Not open while the large-page question, About or Settings is, as WinUI
-    /// opens one dialog at a time.
+    /// wrote nothing, the text selectable for the copies' paths. Wait until any open page or higher-priority confirmation is closed.
     fn sanitized_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
         let open = self.sanitized.is_some()
             && !self.model.large_pages_pending()
             && self.admin_answer.is_none()
             && self.calibration_question.is_none()
-            && !self.about
-            && !self.settings_open;
+            && self.panel.is_none();
         let (title, text) = match &self.sanitized {
             Some(Ok(text)) => ("Sanitized", text.clone()),
             Some(Err(e)) => ("Not sanitized", format!("Nothing was written: {e}")),
@@ -2167,27 +2192,6 @@ impl Window {
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SanitizedClosed))
             .content(self.style().surface(selectable_dialog_text(self.style(), &text)))
-    }
-
-    /// About (TODO 109): the logo, what TMR is, its version and build, its licence and its GitHub page. Its content is built only while it
-    /// is open, so the logo isn't decoded at each redraw; and it isn't open while the large-page question is, as WinUI opens one dialog at
-    /// a time. In the dialog's own colours, as the large-page dialog's.
-    fn about_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
-        let open = self.about && !self.model.large_pages_pending() && self.admin_answer.is_none() && self.calibration_question.is_none();
-        let dialog = ContentDialog::new()
-            .title(self.tr(P::About))
-            .close_button_text(self.tr(P::Close))
-            .is_open(open)
-            .on_closed(context.callback(|_: ContentDialogResult| Message::AboutClosed));
-        if !open {
-            return dialog.content(self.style().text());
-        }
-        dialog.content(self.style().surface(about::content(
-            self.style(),
-            self.language,
-            self.about_copy_feedback,
-            context.callback(Message::CopyBuildInfo),
-        )))
     }
 
     /// The Compare tab (TODO 109): the baseline and the run to compare with it, each chosen in the Open dialog or the run's own results

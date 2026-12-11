@@ -1,4 +1,4 @@
-//! The About dialog's build details and the plain text a user can paste into a bug report.
+//! The About page's build details and the plain text a user can paste into a bug report.
 
 use tmr::language::{Language, Phrase as P};
 use windows::ApplicationModel::DataTransfer::{Clipboard, DataPackage};
