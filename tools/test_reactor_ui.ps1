@@ -356,8 +356,9 @@ public static class TmrFixtureLayout {
                 if ($scroll.Current.VerticallyScrollable) { return $scroll }
             }
         }
-        $scroller.SetScrollPercent(-1, 100)
         $null = Wait-For 'the last Appearance control onscreen at minimum size' {
+            # Expanding Fonts and Colours changes the scroll extent during their animations.
+            if ($scroller.Current.VerticalScrollPercent -lt 100) { $scroller.SetScrollPercent(-1, 100) }
             $restore = (Find $element::AutomationIdProperty 'tmr-appearance-restore').Current
             $restore -and !$restore.IsOffscreen -and (Client-Frame).Contains($restore.BoundingRectangle)
         }
