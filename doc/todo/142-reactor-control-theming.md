@@ -22,6 +22,9 @@ Windows UI Automation also exercised TMR's Appearance picker with a disposable s
 and modality, cancellation, loading a valid theme, reporting a malformed theme, and closing TMR with the picker's missing-file
 prompt open. Theme-file reads run in the background after the picker releases its owner.
 
+After the move to Reactor window handles, rendering the fixture's native title bar gave `#25171E` for dark Ember, `#282A36`
+for dark Dracula and `#202020` after returning to the system default on the test desktop.
+
 ## Control styling
 
 TMR 0.1.4 development uses `windows-reactor` 0.101.0. The Appearance picker changes skins while the window is open.

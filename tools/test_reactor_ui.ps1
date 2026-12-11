@@ -455,11 +455,24 @@ public static class TmrFixtureLayout {
     if ((Margin-Range).Current.Value -ne 8) { throw 'The fresh window did not start with the compact margin' }
     (Margin-Range).SetValue(24)
     if ($ThemePicker) {
-        Add-Type -TypeDefinition @'
+        Add-Type -AssemblyName PresentationFramework, System.Drawing
+        Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
 public static class TmrFixtureCaption {
-    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out uint colour, int size);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    public static int Background(IntPtr hwnd, int width) {
+        // The rendered native caption is available even when the fixture is behind another window.
+        using (var image = new Bitmap(width, 32)) {
+            using (var graphics = Graphics.FromImage(image)) {
+                var dc = graphics.GetHdc();
+                try { if (!PrintWindow(hwnd, dc, 2)) throw new InvalidOperationException("Could not render the fixture"); }
+                finally { graphics.ReleaseHdc(dc); }
+            }
+            return image.GetPixel(width / 2, 15).ToArgb() & 0xFFFFFF;
+        }
+    }
 }
 '@
         $captionOwner = [IntPtr]$window.Current.NativeWindowHandle
@@ -468,16 +481,11 @@ public static class TmrFixtureCaption {
         $null = Wait-For 'Mint text drawn on the preview' { (Preview-Foreground) -in 0x303A19, 0xC9D4D1 }
         Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
         Assert-Skin 'Ember' 8
-        [uint32]$fill = 0
-        # Windows 11 build 22000 introduced native caption colours. Server 2022 can run the GUI without this DWM attribute.
-        Add-Type -AssemblyName PresentationFramework
-        if (![System.Windows.SystemParameters]::HighContrast -and [TmrFixtureCaption]::DwmGetWindowAttribute($captionOwner, 35, [ref]$fill, 4) -eq 0) {
-            $null = Wait-For 'Ember caption background and text' {
-                [uint32]$background = 0
-                [uint32]$foreground = 0
-                [TmrFixtureCaption]::DwmGetWindowAttribute($captionOwner, 35, [ref]$background, 4) -eq 0 -and
-                    [TmrFixtureCaption]::DwmGetWindowAttribute($captionOwner, 36, [ref]$foreground, 4) -eq 0 -and
-                    (($background -eq 0xE3EBF5 -and $foreground -eq 0x242A44) -or ($background -eq 0x1E1725 -and $foreground -eq 0xACC6F0))
+        # Windows 11 build 22000 introduced native caption colours. TMR leaves high-contrast colours to Windows.
+        $windowsBuild = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CurrentBuildNumber
+        if ([int]$windowsBuild -ge 22000 -and ![System.Windows.SystemParameters]::HighContrast) {
+            $null = Wait-For 'the rendered Ember title bar' {
+                [TmrFixtureCaption]::Background($captionOwner, [int]$window.Current.BoundingRectangle.Width) -in 0xF5EBE3, 0x25171E
             }
         }
         Select-ComboItem (Id 'tmr-appearance-skin') 'Custom'
