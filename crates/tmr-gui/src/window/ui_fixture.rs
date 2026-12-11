@@ -74,7 +74,7 @@ impl Fixture {
     }
 
     fn dialog_body(&self, ctx: &ViewContext<Self>) -> View {
-        let s = super::Style::new(&self.settings.appearance, false);
+        let s = super::Style::new(self.settings.active_appearance(), false);
         let lang = Language::English;
         match self.page {
             Some(Page::General) => {
@@ -259,7 +259,7 @@ impl Component for Fixture {
     }
 
     fn view(&self, _: &(), ctx: &mut ViewContext<Self>) -> View {
-        let s = super::Style::new(&self.settings.appearance, false);
+        let s = super::Style::new(self.settings.active_appearance(), false);
         ctx.window_visuals(WindowVisuals::new().client_size(820., 580.));
         let pages = [
             ("General", Page::General),
@@ -372,16 +372,26 @@ fn desktop_controls() {
 #[test]
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_main_window() {
-    if std::env::var_os(CHILD).is_some() {
-        // Select disposable storage before Window::create loads any preferences, including the elevated per-account settings.
-        tmr::test_support::test_home();
-        let mut settings = crate::settings::Settings::default();
-        settings.save_integrations(Integrations { auto_detect: false, ..Default::default() }).unwrap();
-        let args = vec!["tmr-ui-test".into(), "--no-update-check".into()];
-        App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
+    drive_main_window("window::ui_fixture::desktop_main_window", &["-ProductionRoot"]);
+}
+
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_theme_picker() {
+    drive_main_window("window::ui_fixture::desktop_theme_picker", &["-ProductionRoot", "-ThemePicker"]);
+}
+
+fn drive_main_window(test: &str, driver_args: &[&str]) {
+    if std::env::var_os(CHILD).is_none() {
+        drive_window(test, driver_args);
         return;
     }
-    drive_window("window::ui_fixture::desktop_main_window", &["-ProductionRoot"]);
+    // Select disposable storage before Window::create loads any preferences, including the elevated per-account settings.
+    tmr::test_support::test_home();
+    let mut settings = crate::settings::Settings::default();
+    settings.save_integrations(Integrations { auto_detect: false, ..Default::default() }).unwrap();
+    let args = vec!["tmr-ui-test".into(), "--no-update-check".into()];
+    App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
 }
 
 const CHILD: &str = "TMR_TEST_REACTOR_WINDOW";

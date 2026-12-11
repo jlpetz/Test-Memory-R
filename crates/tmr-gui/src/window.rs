@@ -347,7 +347,7 @@ impl Window {
     }
 
     fn style(&self) -> Style<'_> {
-        Style::new(&self.settings.appearance, self.dark)
+        Style::new(self.settings.active_appearance(), self.dark)
     }
 
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
@@ -1095,7 +1095,7 @@ impl Component for Window {
                 }
             }
             Message::SettingsPage(_) => {}
-            Message::Appearance(edit) => self.edit_appearance(edit),
+            Message::Appearance(edit) => self.edit_appearance(edit, context),
             Message::ResetSettings(action) => self.edit_reset(action, context),
             Message::Integration(edit) => self.edit_integration(edit, context),
             Message::IntegrationPreview(source, generation, view) => self.integration_preview.complete(source, generation, *view),
@@ -1236,7 +1236,7 @@ impl Window {
         ));
         StackPanel::new()
             .grid_row(row)
-            .spacing(self.settings.appearance.item_spacing / 2.)
+            .spacing(self.settings.active_appearance().item_spacing / 2.)
             .children((self.style().text().text(self.language.windows_changed(current)), buttons))
             .into()
     }
@@ -1262,7 +1262,7 @@ impl Window {
         ));
         StackPanel::new()
             .grid_row(row)
-            .spacing(self.settings.appearance.item_spacing / 2.)
+            .spacing(self.settings.active_appearance().item_spacing / 2.)
             .children((self.style().text().text(&line).text_trimming(TextTrimming::CharacterEllipsis).tooltip(line), buttons))
             .into()
     }
@@ -1591,14 +1591,14 @@ impl Window {
             .automation_name(self.tr(P::MenuButton))
             .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))));
         let bar = Grid::new()
-            .column_spacing(self.settings.appearance.item_spacing)
+            .column_spacing(self.settings.active_appearance().item_spacing)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more));
         let mut rows = vec![keyed(0_u64, bar)];
         if let Some(notice) = self.demo.as_ref().and_then(|demo| demo.latest_notice(self.language)) {
             rows.push(keyed(1u64, self.style().text().text(notice).font_weight(FontWeight::SEMI_BOLD)));
         }
-        StackPanel::new().grid_row(row).spacing(self.settings.appearance.item_spacing / 2.).keyed_children(rows).into()
+        StackPanel::new().grid_row(row).spacing(self.settings.active_appearance().item_spacing / 2.).keyed_children(rows).into()
     }
 
     /// The run button (TODO 109): Start, then Stop in the error colour, Stopping… while the step ends, Finishing… while the session saves
@@ -1652,7 +1652,7 @@ impl Window {
         match self.tab {
             Tab::Run => Grid::new()
                 .grid_row(row)
-                .row_spacing(self.settings.appearance.group_spacing)
+                .row_spacing(self.settings.active_appearance().group_spacing)
                 .rows([
                     GridLength::Auto,      // expanded run configuration
                     GridLength::Auto,      // position + progress
@@ -2065,7 +2065,7 @@ impl Window {
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
             (self.settings.auto_update, matches!(self.version, update::Status::Checking)),
             StackPanel::new()
-                .spacing(self.settings.appearance.item_spacing)
+                .spacing(self.settings.active_appearance().item_spacing)
                 .children((
                     general,
                     history_controls(

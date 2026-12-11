@@ -9,6 +9,7 @@
     "size: [width, height], as it last closed.",
     "position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.",
     "maximized: it closed maximized, and opens so; size and position are what it restores to.",
+    "skin: selected preset. The appearance and colours below belong to Custom even when a built-in is selected.",
     "appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.",
     "colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush."
   ],
@@ -27,6 +28,7 @@
   "chart": true,
   "meters": "both",
   "theme": "system",
+  "skin": "custom",
   "start_on_open": false,
   "keep_serials": false,
   "parameters": null,

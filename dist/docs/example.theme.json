@@ -1,0 +1,8 @@
+{
+  "theme_version": 1,
+  "appearance": { "outer_margin": 4 },
+  "colours": {
+    "light": { "accent": "#006B63" },
+    "dark": { "accent": "#5DD9BE" }
+  }
+}

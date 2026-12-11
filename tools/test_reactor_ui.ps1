@@ -1,5 +1,5 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
-param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot)
+param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -181,16 +181,68 @@ if ($ProductionRoot) {
     function Expand-AppearanceSection($id) {
         (Id $id).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     }
-    function Set-ColourRole($name) {
-        $combo = Named 'Colour to edit' $type::ComboBox
+    function Select-ComboItem($combo, $name) {
         $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        $option = Wait-For "colour role '$name'" {
+        $option = Wait-For "list item '$name'" {
             foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
                 $item = Find $element::NameProperty $name $type::ListItem $top
                 if ($item) { return $item }
             }
         }
         $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    function Assert-Skin($name, $margin) {
+        $null = Wait-For "skin '$name' with margin $margin" {
+            $combo = Find $element::AutomationIdProperty 'tmr-appearance-skin'
+            if (!$combo) { return $false }
+            $selected = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $slider = Find $element::AutomationIdProperty 'outer_margin'
+            $slider -and $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $name -and
+                $slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq $margin
+        }
+    }
+    function Open-ThemeFile($path) {
+        if (-not ('TmrFixtureDialog' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TmrFixtureDialog {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+}
+'@
+        }
+        Click (Id 'tmr-appearance-load')
+        $dialog = Wait-For 'the fixture file picker' {
+            foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                if ($top.Current.ClassName -eq '#32770') { return $top }
+                $child = Find $element::ClassNameProperty '#32770' $type::Window $top
+                if ($child) { return $child }
+            }
+        }
+        # On Server, UIA reports the native file picker buttons and edit as plain panes without Value or Invoke patterns.
+        # Address the fixture's real Win32 controls directly to avoid sending keystrokes to another desktop window.
+        $buttonId = '2'
+        if ($path) {
+            $field = Wait-For 'the file name edit' {
+                foreach ($entry in $dialog.FindAll($scope, (Condition $element::AutomationIdProperty '1148'))) {
+                    if ($entry.Current.ClassName -eq 'Edit' -and $entry.Current.NativeWindowHandle) { return $entry }
+                }
+            }
+            $result = [IntPtr]::Zero
+            $sent = [TmrFixtureDialog]::SendMessageTimeout([IntPtr]$field.Current.NativeWindowHandle, 0x000C, [IntPtr]::Zero, $path, 2, 3000, [ref]$result)
+            if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) {
+                throw 'Could not set the file name for the fixture'
+            }
+            $buttonId = '1'
+        }
+        $button = Wait-For 'the native Open or Cancel button' { Find $element::AutomationIdProperty $buttonId $null $dialog }
+        if (!$button.Current.NativeWindowHandle -or ![TmrFixtureDialog]::PostMessage([IntPtr]$button.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Could not press the button on the fixture file picker'
+        }
+        $null = Wait-For 'the picker to release the Load button' { (Find $element::AutomationIdProperty 'tmr-appearance-load').Current.IsEnabled }
     }
     function Preview-Foreground {
         $text = (Named '00:12:48' $type::Text).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
@@ -211,6 +263,50 @@ if ($ProductionRoot) {
     Select-MainTab 'Appearance'
     if ((Margin-Range).Current.Value -ne 8) { throw 'The fresh window did not start with the compact margin' }
     (Margin-Range).SetValue(24)
+    if ($ThemePicker) {
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Mint'
+        Assert-Skin 'Mint' 8
+        $null = Wait-For 'Mint text drawn on the preview' { (Preview-Foreground) -in 0x303A19, 0xC9D4D1 }
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
+        Assert-Skin 'Ember' 8
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Custom'
+        Assert-Skin 'Custom' 24
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Retro'
+        Assert-Skin 'Retro' 8
+        (Margin-Range).SetValue(12)
+        Assert-Skin 'Custom' 12
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Retro'
+        Assert-Skin 'Retro' 8
+        Close-MainDialog
+        Choose-MainMenu 'Settings'
+        Assert-Skin 'Retro' 8
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Custom'
+        Assert-Skin 'Custom' 12
+
+        $themePath = Join-Path ([IO.Path]::GetTempPath()) ("tmr-test-theme-$([guid]::NewGuid().ToString('N')).json")
+        try {
+            Open-ThemeFile $null
+            Assert-Skin 'Custom' 12
+            [IO.File]::WriteAllText($themePath, '{broken')
+            Open-ThemeFile $themePath
+            $null = Wait-For 'a theme parse error' { (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name -like 'Couldn*load theme*' }
+            Assert-Skin 'Custom' 12
+            [IO.File]::WriteAllText($themePath, '{"appearance":{"outer_margin":17},"live_history":true}')
+            Open-ThemeFile $themePath
+            $null = Wait-For 'the name of the successfully loaded theme' {
+                $status = (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name
+                $status -match 'Theme loaded' -and $status.Contains([IO.Path]::GetFileName($themePath))
+            }
+            Assert-Skin 'Custom' 17
+        } finally {
+            [IO.File]::Delete($themePath)
+        }
+        Select-MainTab 'General'
+        Assert-Toggle 'Record live history' $false $true
+        Close-MainDialog
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
+    }
     $null = Wait-For 'margin slider at 24' { (Margin-Range).Current.Value -eq 24 }
     Close-MainDialog
     $null = Wait-For 'both heading edges to move inwards with the margin' {
@@ -226,7 +322,7 @@ if ($ProductionRoot) {
     (Id 'timer_size').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue(32)
     $null = Wait-For 'the sample clock to grow' { $clock.Current.BoundingRectangle.Height -gt $clockHeight + 4 }
     Expand-AppearanceSection 'tmr-appearance-colours'
-    Set-ColourRole 'Primary text'
+    Select-ComboItem (Named 'Colour to edit' $type::ComboBox) 'Primary text'
     $originalColour = Preview-Foreground
     $originalButtonColour = Restore-ButtonForeground
     $picker = Wait-For 'colour picker input or expander' {

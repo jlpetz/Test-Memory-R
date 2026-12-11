@@ -154,8 +154,26 @@ The Memory report's 4 KB column says which kind a run took.
   selection. **Resume live log** takes you to the latest line and restores warning and error colours.
   You can try both views under **Menu → Demo**.
 
-  **Menu → Settings → Appearance** changes the running window. Expand **Layout** to adjust the space around
-  the window content, between sections or between neighbouring controls. The defaults are 8, 8 and 6
+  **Menu → Settings → Appearance → Skin** lets you switch between **Custom**, **TMR default**, **Mint**,
+  **Ember** and **Retro**. The three coloured presets each have light and dark palettes and slightly tighter
+  spacing. **General → Theme** controls which palette the window uses. Select **Custom** to return to your
+  saved appearance. Editing a built-in copies that look and your edit into Custom, replacing the previous Custom.
+
+  **Load theme…** opens a shared JSON file and applies it as Custom. It accepts a TMR theme file or a saved
+  `window.json`. The latter supplies the sender's selected skin and both palettes. Recorder, integration and
+  other run preferences stay yours. If a font is missing, the window uses its usual fallback.
+
+  To share your Custom look, close Settings to save it, then copy the `appearance` and `colours` sections
+  from your window settings into a new `.json` file with `"theme_version": 1` at the top level. You can also
+  send a small theme with just the changes you want. The example shipped in `docs\` sets a 4-DIP margin and
+  a teal accent in both light and dark mode. [Loadable example theme](example.theme.json)
+
+  The theme format version is independent of the TMR release. Missing fields use TMR defaults, and version 1
+  readers skip unfamiliar fields. An unsupported format version or an invalid value for a recognised field
+  leaves your current appearance in place and shows the reason beside **Load theme…**.
+
+  Expand **Layout** to adjust the space around the window content, between sections or between neighbouring
+  controls. The TMR defaults are 8, 8 and 6
   device-independent pixels respectively. The window margin applies on all four sides and can go down to zero.
 
   Under **Fonts**, one installed family controls general text and formatted tables. The Log, plain-text reports

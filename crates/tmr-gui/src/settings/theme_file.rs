@@ -1,0 +1,146 @@
+//! A shared theme can be a standalone JSON document or the visual settings from another TMR window.
+
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use serde_json::{Map, Value};
+
+use super::{Appearance, AppearanceNumber, Skin};
+use crate::palette::KEYS;
+
+const THEME_VERSION: u64 = 1;
+const MAX_BYTES: usize = 256 * 1024;
+
+pub(crate) fn load(path: &Path) -> Result<Appearance, String> {
+    let io_error = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = File::open(path).map_err(io_error)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(io_error)?;
+    if bytes.len() > MAX_BYTES {
+        return Err("The theme exceeds the 256 KiB size limit.".into());
+    }
+    parse(&bytes)
+}
+
+fn parse(bytes: &[u8]) -> Result<Appearance, String> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let mut document: Map<String, Value> = serde_json::from_slice(bytes).map_err(|e| format!("Invalid theme JSON: {e}"))?;
+    if let Some(version) = document.get("theme_version") {
+        let version = version.as_u64().ok_or("theme_version must be an integer.")?;
+        if version != THEME_VERSION {
+            return Err(format!("Unsupported theme_version {version}. This TMR supports theme version {THEME_VERSION}."));
+        }
+    } else if !["appearance", "colours", "skin"].iter().any(|key| document.contains_key(*key)) {
+        // An older TMR writes these window preferences even when the user has never customised its appearance.
+        let window_preferences = matches!(document.get("theme").and_then(Value::as_str), Some("system" | "light" | "dark"))
+            && ["chart", "start_on_open"].iter().all(|key| document.get(*key).is_some_and(Value::is_boolean));
+        if !window_preferences {
+            return Err("The file contains no TMR appearance settings.".into());
+        }
+    }
+    let skin = match document.get("skin") {
+        None => Skin::Custom,
+        Some(id) => id.as_str().and_then(Skin::from_id).ok_or("The skin ID is unrecognised by this version of TMR.")?,
+    };
+
+    // Local settings flag unrecognised spellings. Portable themes admit additions within the same format version.
+    // Filter only unknown entries so malformed known sections and fields still pass through the shared validation.
+    if let Some(appearance) = document.get_mut("appearance").and_then(Value::as_object_mut) {
+        appearance.retain(|key, _| {
+            matches!(key.as_str(), "ui_font" | "mono_font") || AppearanceNumber::ALL.iter().any(|field| field.key() == key)
+        });
+    }
+    if let Some(palettes) = document.get_mut("colours").and_then(Value::as_object_mut) {
+        palettes.retain(|key, _| matches!(key.as_str(), "light" | "dark"));
+        for colours in palettes.values_mut().filter_map(Value::as_object_mut) {
+            colours.retain(|key, _| KEYS.iter().any(|(name, _)| name == key));
+        }
+    }
+    let mut problems = Vec::new();
+    let custom = Appearance::read(&document, &mut problems);
+    if let Some(problem) = problems.into_iter().next() {
+        // The settings validator includes the invalid JSON value. Keep an arbitrarily long value out of the Settings panel.
+        if problem.len() > 256
+            && let Some((field, _)) = problem.split_once(" = ")
+        {
+            return Err(format!("Invalid value for {field}."));
+        }
+        return Err(problem);
+    }
+    Ok(skin.appearance().cloned().unwrap_or(custom))
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_reactor::Color;
+
+    use super::*;
+
+    #[test]
+    fn shared_theme_uses_supported_fields_and_defaults_everything_else() {
+        let loaded = parse(
+            br##"{
+            "theme_version":1,"app_version":"99.0","start_on_open":true,"integrations":"ignored",
+            "appearance":{"outer_margin":4,"ui_font":"Missing Test Font","future_size":{"v":2}},
+            "colours":{"dark":{"accent":"#8022BBDD","future":"ignore"},"future":false}
+        }"##,
+        )
+        .unwrap();
+        let mut expected = Appearance { ui_font: "Missing Test Font".into(), outer_margin: 4., ..Appearance::default() };
+        expected.palettes.set_colour(true, "accent", Some(Color::argb(0x80, 0x22, 0xBB, 0xDD)));
+        assert_eq!(loaded, expected);
+        assert_eq!(loaded.ui_family(), "Missing Test Font, Segoe UI Variable, Segoe UI");
+        assert_eq!(parse(br#"{"theme_version":1}"#).unwrap(), Appearance::default());
+        let example = parse(include_bytes!("../../../../dist/docs/example.theme.json")).unwrap();
+        assert_eq!(example.outer_margin, 4.);
+        assert_eq!(example.palettes.dark.accent, Color::rgb(0x5D, 0xD9, 0xBE));
+    }
+
+    #[test]
+    fn shared_theme_accepts_existing_window_files_and_resolves_their_selected_skin() {
+        let legacy =
+            parse(b"\xEF\xBB\xBF{\"theme\":\"light\",\"colours\":{},\"appearance\":{\"timer_size\":27},\"keep_serials\":true}").unwrap();
+        assert_eq!(legacy, Appearance { timer_size: 27., ..Appearance::default() });
+        let preset = Skin::from_id("mint").unwrap().appearance().unwrap();
+        let uncustomised = br#"{"theme":"dark","chart":true,"start_on_open":false,"live_history":false}"#;
+        assert_eq!(parse(uncustomised).unwrap(), Appearance::default());
+        let loaded = parse(br#"{"skin":"mint","appearance":{"timer_size":27},"keep_serials":true}"#).unwrap();
+        assert_eq!(&loaded, preset);
+        assert_eq!(parse(br#"{"skin":"mint"}"#).unwrap(), *preset);
+        assert_eq!(parse(br#"{"skin":"custom"}"#).unwrap(), Appearance::default());
+        assert_eq!(parse(br#"{"appearance":{}}"#).unwrap(), Appearance::default());
+    }
+
+    #[test]
+    fn shared_theme_rejects_bad_versions_fields_and_unrelated_documents() {
+        for (json, expected) in [
+            (r#"{"theme_version":2,"appearance":{}}"#, "Unsupported theme_version 2"),
+            (r#"{"theme_version":"1"}"#, "theme_version must be an integer"),
+            (r#"{"skin":"missing","appearance":{}}"#, "skin ID"),
+            (r#"{"appearance":false}"#, "appearance is not an object"),
+            (r#"{"colours":[]}"#, "colours is not an object"),
+            (r#"{"colours":{"dark":12}}"#, "colours.dark is not an object"),
+            (r#"{"appearance":{"ui_size":9000}}"#, "appearance.ui_size"),
+            (r#"{"appearance":{"mono_font":"file:///share/font.ttf#Family"}}"#, "appearance.mono_font"),
+            (r#"{"appearance":{"outer_margin":2},"colours":{"light":{"error":"red"}}}"#, "colours.light.error"),
+            (r#"{"start_on_open":true}"#, "no TMR appearance settings"),
+            (r#"[]"#, "Invalid theme JSON"),
+            (r#"{"appearance":{"ui_size":12}"#, "Invalid theme JSON"),
+        ] {
+            assert!(parse(json.as_bytes()).unwrap_err().contains(expected), "{json}");
+        }
+    }
+
+    #[test]
+    fn shared_theme_file_accepts_the_size_limit_and_rejects_an_extra_byte() {
+        let path = tmr::test_support::test_home().join("size-limit-theme.json");
+        let mut theme = br#"{"colours":{}}"#.to_vec();
+        theme.resize(MAX_BYTES, b' ');
+        std::fs::write(&path, &theme).unwrap();
+        assert_eq!(load(&path).unwrap(), Appearance::default());
+        theme.push(b' ');
+        std::fs::write(&path, theme).unwrap();
+        assert!(load(&path).unwrap_err().contains("256 KiB"));
+    }
+}

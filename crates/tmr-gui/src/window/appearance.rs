@@ -7,7 +7,7 @@ use std::rc::Rc;
 use self::fonts::Fonts;
 use super::appearance_style::{Style, preview_backdrop, surface_over};
 use super::*;
-use crate::settings::{Appearance, AppearanceNumber};
+use crate::settings::{Appearance, AppearanceNumber, Skin, theme_file};
 
 /// The order in the picker groups surfaces, type, run status, chart and progress. The settings file keeps its stable machine keys.
 const COLOURS: &[(&str, P)] = &[
@@ -48,6 +48,9 @@ impl FontGroup {
 
 pub(crate) enum Edit {
     FontsLoaded(Result<Fonts, String>),
+    Skin(Option<usize>),
+    LoadTheme,
+    ThemeLoaded(u64, Result<Option<(String, Box<Appearance>)>, String>),
     Font(FontGroup, Option<usize>),
     Number(AppearanceNumber, f64),
     Section(usize, bool),
@@ -63,11 +66,23 @@ pub(super) struct Page {
     loading_fonts: bool,
     fonts: Option<FontChoices>,
     expanded: [bool; 3],
+    load_generation: u64,
+    pending_load: Option<u64>,
+    theme_feedback: Option<Result<String, String>>,
 }
 
 impl Default for Page {
     fn default() -> Self {
-        Self { edit_dark: false, role: 0, loading_fonts: false, fonts: None, expanded: [true, false, false] }
+        Self {
+            edit_dark: false,
+            role: 0,
+            loading_fonts: false,
+            fonts: None,
+            expanded: [true, false, false],
+            load_generation: 0,
+            pending_load: None,
+            theme_feedback: None,
+        }
     }
 }
 
@@ -80,6 +95,8 @@ struct FontChoices {
 impl Page {
     pub(super) fn open(&mut self, dark: bool, context: &ComponentContext<Window>) {
         self.edit_dark = dark;
+        self.pending_load = None;
+        self.theme_feedback = None;
         if self.fonts.is_none() && !self.loading_fonts {
             self.loading_fonts = true;
             context.spawn_background(|_| Message::Appearance(Edit::FontsLoaded(Fonts::installed())));
@@ -96,7 +113,7 @@ impl Page {
 }
 
 impl Window {
-    pub(super) fn edit_appearance(&mut self, edit: Edit) {
+    pub(super) fn edit_appearance(&mut self, edit: Edit, context: &ComponentContext<Self>) {
         if let Edit::FontsLoaded(result) = edit {
             match result {
                 Ok(fonts) => {
@@ -114,8 +131,37 @@ impl Window {
         if !self.settings_open || self.settings_page != P::Appearance {
             return;
         }
-        let appearance = &mut self.settings.appearance;
+        let appearance = self.settings.active_appearance();
         match edit {
+            Edit::LoadTheme => {
+                if self.appearance_page.pending_load.is_none() {
+                    self.choose_theme(context);
+                }
+                return;
+            }
+            Edit::ThemeLoaded(generation, result) => {
+                if self.appearance_page.pending_load != Some(generation) {
+                    return;
+                }
+                self.appearance_page.pending_load = None;
+                match result {
+                    Ok(Some((name, theme))) => {
+                        self.settings.replace_custom(*theme);
+                        self.appearance_page.theme_feedback = Some(Ok(name));
+                        self.settings_pending = true;
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.appearance_page.theme_feedback = Some(Err(error)),
+                }
+                return;
+            }
+            Edit::Skin(Some(index)) => {
+                let Some(&skin) = Skin::ALL.get(index) else { return };
+                if self.settings.skin == skin {
+                    return;
+                }
+                self.settings.select_skin(skin);
+            }
             Edit::Font(group, Some(index)) => {
                 let name = match index.checked_sub(1) {
                     None => "",
@@ -127,17 +173,17 @@ impl Window {
                 if group.name(appearance) == name {
                     return;
                 }
+                let appearance = self.settings.edit_custom();
                 match group {
                     FontGroup::Interface => name.clone_into(&mut appearance.ui_font),
                     FontGroup::Mono => name.clone_into(&mut appearance.mono_font),
                 }
             }
             Edit::Number(number, value) => {
-                let old = number.get(appearance);
-                number.set(appearance, value.round());
-                if number.get(appearance) == old {
+                if !value.is_finite() || number.get(appearance) == value.round() {
                     return;
                 }
+                number.set(self.settings.edit_custom(), value.round());
             }
             Edit::Section(section, expanded) => {
                 if let Some(state) = self.appearance_page.expanded.get_mut(section) {
@@ -162,13 +208,86 @@ impl Window {
                 if value.is_some() && palette.colour(key) == value || value.is_none() && !palette.is_overridden(key) {
                     return;
                 }
-                appearance.palettes.set_colour(dark, key, value);
+                self.settings.edit_custom().palettes.set_colour(dark, key, value);
             }
             Edit::Restore => self.settings.reset_appearance(),
             _ => return,
         }
-        // Dragging a native slider/spectrum can send many changes. Share the regular Settings flush on close or on run completion.
+        // An edit made while a file is being read takes precedence over its eventual result.
+        self.appearance_page.pending_load = None;
+        self.appearance_page.theme_feedback = None;
         self.settings_pending = true;
+    }
+
+    fn choose_theme(&mut self, context: &ComponentContext<Self>) {
+        let page = &mut self.appearance_page;
+        page.load_generation += 1;
+        let generation = page.load_generation;
+        page.pending_load = Some(generation);
+        page.theme_feedback = None;
+        let ask = Open {
+            title: self.tr(P::LoadTheme),
+            filter: (self.tr(P::ThemeFiles), "*.json"),
+            folder: tmr::home::dir().join(tmr::settings_file::FOLDER),
+            multiple: false,
+        };
+        let owner = dialogs::owner();
+        context.spawn_background(move |_| {
+            let result = dialogs::open(owner, ask).and_then(|paths| {
+                let Some(path) = paths.first() else { return Ok(None) };
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                theme_file::load(path)
+                    .map(|appearance| Some((name.to_string(), Box::new(appearance))))
+                    .map_err(|error| format!("{name} — {error}"))
+            });
+            Message::Appearance(Edit::ThemeLoaded(generation, result))
+        });
+    }
+
+    fn skin_controls(&self, context: &ViewContext<Self>) -> View {
+        let style = self.style();
+        let skin_name = |skin: Skin| match skin {
+            Skin::Custom => self.tr(P::CustomSkin),
+            Skin::Default => self.tr(P::TmrDefaultSkin),
+            _ => skin.name(),
+        };
+        let skin = ComboBox::new()
+            .automation_id("tmr-appearance-skin")
+            .automation_name(self.tr(P::Skin))
+            .header(style.label().text(self.tr(P::Skin)))
+            .items_source(Skin::ALL.map(skin_name))
+            .selected_index(Skin::ALL.iter().position(|s| *s == self.settings.skin).expect("selectable skin"))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .on_selection_changed(context.callback(|index| Message::Appearance(Edit::Skin(index))))
+            .tooltip(self.tr(P::SkinHint));
+        let load = style
+            .button_when(Button::new(), self.tr(P::LoadTheme), ButtonStyle::Default, self.appearance_page.pending_load.is_none())
+            .automation_id("tmr-appearance-load")
+            .grid_column(1)
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .on_click(context.callback(|()| Message::Appearance(Edit::LoadTheme)))
+            .tooltip(self.tr(P::SkinHint));
+        let row = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(style.appearance.item_spacing)
+            .children((style.native_surface(skin), load));
+        let mut parts = vec![keyed("choose", row)];
+        if let Some(feedback) = &self.appearance_page.theme_feedback {
+            let (phrase, detail, colour) = match feedback {
+                Ok(name) => (P::ThemeLoaded, name, style.text_secondary),
+                Err(error) => (P::ThemeLoadFailed, error, style.error),
+            };
+            parts.push(keyed(
+                "status",
+                style
+                    .text()
+                    .automation_id("tmr-appearance-theme-status")
+                    .text(format!("{} · {detail}", self.tr(phrase)))
+                    .foreground(brush(colour))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(parts).into()
     }
 
     pub(super) fn appearance_settings(&self, context: &ViewContext<Self>) -> View {
@@ -215,6 +334,7 @@ impl Window {
             ButtonStyle::Default,
         );
         let controls = StackPanel::new().spacing(style.appearance.group_spacing).children((
+            self.skin_controls(context),
             section(0, "tmr-appearance-layout", P::AppearanceSpacing, layout.into()),
             section(1, "tmr-appearance-fonts", P::AppearanceFonts, fonts.into()),
             section(2, "tmr-appearance-colours", P::AppearanceColours, self.colour_controls(context)),
@@ -315,7 +435,7 @@ impl Window {
 
     /// An explicitly themed sample also previews the palette being edited when the application is using the other theme.
     fn appearance_sample(&self) -> View {
-        let appearance = &self.settings.appearance;
+        let appearance = self.settings.active_appearance();
         let style = Style::new(appearance, self.appearance_page.edit_dark);
         let clock = style.mono(TextBlock::new().text("00:12:48"), appearance.timer_size).foreground(brush(style.text_primary));
         let digits = style
