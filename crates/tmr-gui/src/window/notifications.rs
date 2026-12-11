@@ -432,8 +432,7 @@ impl Window {
                 let folder = picker_folder(target.path(profile), audio);
                 let ask = Open { title, filter: (filter, pattern), folder, multiple: false };
                 page.picking = Some(target);
-                let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::Notification(Edit::Chosen(target, dialogs::open(owner, ask))));
+                dialogs::open(context, ask, move |paths| Message::Notification(Edit::Chosen(target, paths)));
             }
             Edit::Play(slot) if page.playing.is_none() => {
                 let (sound, status) = slot.preview(page.profile.as_ref().expect("profile is loaded while editing"));

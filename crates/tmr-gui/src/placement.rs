@@ -1,45 +1,28 @@
-//! Where the window is on the screen (the owner, from the forum, 2026-11-23: it kept its size and not its place): its frame's top-left as
-//! it closed, in screen pixels, and whether it was maximized, kept in `window.json` beside its size and put back as it opens, but only onto
-//! a screen that is there now. Reactor 0.100.0 sizes a window (`WindowVisuals::client_size`: AppWindow's ResizeClient, before it shows
-//! it) but can't place one, nor gives its handle (TODO 111), so this is Win32, on the window's own thread: the handle is the thread's WinUI
-//! window, found as the first size arrives (the window is there then, and shown: it may show for a moment where Windows put it);
-//! SetWindowPos moves it, as AppWindow's Move would; and a window procedure of ours in front of WinUI's notes each move, as the window is
-//! gone by the time it is dropped and its settings saved. User32's own subclassing, not comctl32's SetWindowSubclass: tmr.exe imports no
-//! comctl32, and would load it in every run, the console's too.
-//!
-//! Maximized is kept: closed maximized (or minimized from maximized), the window opens maximized on the screen it was on, as Windows' own
-//! placement does, and the size kept is the one it had before, which it restores to. Minimized isn't: it opens as it would restore, since a
-//! window opening minimized looks like one that didn't open. A placement that isn't mostly on a screen now (one unplugged, or its
-//! resolution or scaling changed) is dropped whole: the window opens where Windows puts it, at its size, not maximized.
+//! Reactor observes and restores the native window's outer bounds in physical pixels. TMR's settings store a client size in DIPs,
+//! a physical position and frame extent, and the maximized state. The monitor check keeps at least half the window and its title bar reachable.
 
 use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetProcessDpiAwareness,
+    MDT_EFFECTIVE_DPI, PROCESS_PER_MONITOR_DPI_AWARE, SetThreadDpiAwarenessContext,
+};
+use windows::Win32::UI::Shell::GetScaleFactorForMonitor;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumThreadWindows, GWLP_WNDPROC, GetClassNameW, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed,
-    SPI_GETHIGHCONTRAST, SW_MAXIMIZE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, WM_DWMCOLORIZATIONCOLORCHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WNDPROC,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetWindowPlacement, SPI_GETHIGHCONTRAST, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+    SW_SHOWNORMAL, SetWindowLongPtrW, SystemParametersInfoW, WINDOWPLACEMENT, WM_CLOSE, WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED,
+    WM_NCDESTROY, WM_SETTINGCHANGE, WM_THEMECHANGED, WNDPROC, WPF_RESTORETOMAXIMIZED, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::BOOL;
+use windows_reactor::{Color, WindowHandle, WindowPlacement};
 
-/// The class of a WinUI 3 window's own HWND, which Windows App SDK registers: TMR has one such window, on Reactor's thread
-const WINUI_WINDOW_CLASS: &str = "WinUIDesktopWin32WindowClass";
-/// How far below the window's top a point of its title bar is looked for on a screen: one there, the window can be dragged by it
 const TITLE_BAR: i32 = 8;
-
-/// Where the window was, as `window.json` keeps it
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Placement {
-    /// Its frame's top-left, in screen pixels (Windows' virtual screen: the primary screen's top-left is 0, 0), where it last was neither
-    /// maximized nor minimized
-    pub position: (i32, i32),
-    /// It was maximized, or minimized from maximized
-    pub maximized: bool,
-}
 
 /// A rectangle in screen pixels, as Win32's RECT has it: `right` and `bottom` just outside it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,18 +79,136 @@ pub fn on_screen(window: Rect, screens: &[Rect]) -> bool {
         && screens.iter().any(|screen| screen.contains(title_bar))
 }
 
+/// The non-client frame of the standard overlapped WinUI window at the restored monitor's scale.
+struct Frame {
+    dpi: u32,
+    width: i32,
+    height: i32,
+}
+
+/// Reactor's placement bounds are physical pixels even when an embedding host chose a different default DPI awareness.
+struct PhysicalCoordinates(DPI_AWARENESS_CONTEXT);
+
+impl PhysicalCoordinates {
+    fn enter() -> Option<Self> {
+        // SAFETY: changes only the current thread; the guard restores its previous context at the end of this synchronous query.
+        let previous = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        // A null return signals failure; -1 is a valid previous DPI_AWARENESS_CONTEXT_UNAWARE.
+        (!previous.0.is_null()).then(|| Self(previous))
+    }
+}
+
+impl Drop for PhysicalCoordinates {
+    fn drop(&mut self) {
+        // SAFETY: this is the context returned by the corresponding call on this thread.
+        let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
+    }
+}
+
+impl Frame {
+    fn at(rect: &RECT) -> Option<Self> {
+        let mut frame = RECT::default();
+        // SAFETY: the nearest monitor belongs to the current desktop; all outputs live through their calls. A zero-sized client
+        // measures the WinUI window's standard caption and resize borders.
+        let dpi = unsafe {
+            let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+            // GetDpiForMonitor uses the process awareness. In a host with a lower process default the shell exposes the monitor's scale.
+            let dpi = if GetProcessDpiAwareness(None).ok() == Some(PROCESS_PER_MONITOR_DPI_AWARE) {
+                let (mut x, mut y) = (0, 0);
+                GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).ok()?;
+                x
+            } else {
+                let percent = u32::try_from(GetScaleFactorForMonitor(monitor).ok()?.0).ok()?;
+                (percent * 96 + 50) / 100
+            };
+            AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, false, WS_EX_WINDOWEDGE, dpi).ok()?;
+            dpi
+        };
+        (dpi > 0).then_some(Self { dpi, width: frame.right - frame.left, height: frame.bottom - frame.top })
+    }
+
+    fn bounds(&self, (x, y): (i32, i32), (width, height): (f64, f64)) -> Option<RECT> {
+        let pixels = |dips: f64, border: i32| {
+            let v = (dips * f64::from(self.dpi) / 96.).round();
+            if !v.is_finite() || v <= 0. || v > f64::from(i32::MAX) {
+                return None;
+            }
+            (v as i32).checked_add(border)
+        };
+        Some(RECT {
+            left: x,
+            top: y,
+            right: x.checked_add(pixels(width, self.width)?)?,
+            bottom: y.checked_add(pixels(height, self.height)?)?,
+        })
+    }
+
+    fn dips(&self, placement: WindowPlacement) -> Option<(f64, f64)> {
+        let width = placement.width.checked_sub(self.width)?;
+        let height = placement.height.checked_sub(self.height)?;
+        (width > 0 && height > 0).then(|| (f64::from(width) * 96. / f64::from(self.dpi), f64::from(height) * 96. / f64::from(self.dpi)))
+    }
+}
+
+pub fn initial(position: Option<(i32, i32)>, size: (f64, f64), frame_size: Option<(i32, i32)>, maximized: bool) -> Option<WindowPlacement> {
+    let (x, y) = position?;
+    let _coordinates = PhysicalCoordinates::enter()?;
+    let monitor_rect = saved_frame((x, y), size, frame_size)?;
+    let physical = Frame::at(&monitor_rect)?.bounds((x, y), size)?;
+    let rect = Rect::from(physical);
+    on_screen(rect, &screens()).then(|| WindowPlacement { x, y, width: rect.width(), height: rect.height(), maximized })
+}
+
+/// Prefer the last physical bounds when choosing a monitor: assuming 96 DPI can put a straddling window's centre on the other screen.
+/// Files written before Reactor placement only have client DIPs, so those use the logical size as the estimate on first restore.
+fn saved_frame((x, y): (i32, i32), size: (f64, f64), frame_size: Option<(i32, i32)>) -> Option<RECT> {
+    match frame_size {
+        Some((width, height)) => Some(RECT { left: x, top: y, right: x.checked_add(width)?, bottom: y.checked_add(height)? }),
+        None => Frame { dpi: 96, width: 0, height: 0 }.bounds((x, y), size),
+    }
+}
+
+pub fn client_size(p: WindowPlacement) -> Option<(f64, f64)> {
+    let _coordinates = PhysicalCoordinates::enter()?;
+    let physical = RECT { left: p.x, top: p.y, right: p.x.checked_add(p.width)?, bottom: p.y.checked_add(p.height)? };
+    Frame::at(&physical)?.dips(p)
+}
+
 thread_local! {
-    /// The window, from `attach` until it is destroyed
-    static WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
-    /// The window's procedure before ours (`follow`), which takes every message after it
+    /// One GUI window per thread. Windows keeps the subclass until destruction; the borrowed Reactor HWND is never retained.
     static PREVIOUS: Cell<WNDPROC> = const { Cell::new(None) };
-    /// `attach` has run: once a window
-    static ATTACHED: Cell<bool> = const { Cell::new(false) };
-    /// Where the window is, as its last move left it (`note`): none when it isn't followed
-    static LAST: Cell<Option<Placement>> = const { Cell::new(None) };
+    static CLOSING_PLACEMENT: Cell<Option<WindowPlacement>> = const { Cell::new(None) };
     static HIGH_CONTRAST: Cell<Option<bool>> = const { Cell::new(None) };
-    static CAPTION: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
     static THEME_REVISION: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn take_closing_placement() -> Option<WindowPlacement> {
+    CLOSING_PLACEMENT.take()
+}
+
+/// Reactor 0.101 drops queued placement changes once Closed fires. Snapshot only at close, before the live owner leaves its window proc.
+fn read_closing_placement(window: HWND) -> Option<WindowPlacement> {
+    let _coordinates = PhysicalCoordinates::enter()?;
+    let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: the owner procedure received this live HWND; Windows fills both stack-owned output structures during these calls.
+    unsafe {
+        GetWindowPlacement(window, &mut placement).ok()?;
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info).ok().ok()?;
+    }
+    let maximized = match placement.showCmd as i32 {
+        state if state == SW_SHOWMAXIMIZED.0 => true,
+        state if state == SW_SHOWNORMAL.0 => false,
+        state if state == SW_SHOWMINIMIZED.0 => placement.flags.contains(WPF_RESTORETOMAXIMIZED),
+        _ => return None,
+    };
+    // A standard main window's normal bounds are workspace coordinates. Reactor publishes physical screen coordinates.
+    let rect = placement.rcNormalPosition;
+    let width = rect.right.checked_sub(rect.left)?;
+    let height = rect.bottom.checked_sub(rect.top)?;
+    let x = rect.left.checked_add(info.rcWork.left.checked_sub(info.rcMonitor.left)?)?;
+    let y = rect.top.checked_add(info.rcWork.top.checked_sub(info.rcMonitor.top)?)?;
+    (width > 0 && height > 0).then_some(WindowPlacement { x, y, width, height, maximized })
 }
 
 pub(crate) fn theme_revision() -> u64 {
@@ -127,90 +228,32 @@ pub(crate) fn high_contrast() -> bool {
     enabled
 }
 
-/// DWM keeps the native caption buttons, system menu and window dragging. Passing DWMWA_COLOR_DEFAULT returns colour choice to Windows.
-pub(crate) fn caption_colours(colours: Option<(windows_reactor::Color, windows_reactor::Color)>) {
-    let Some(window) = WINDOW.get() else { return };
-    let colorref = |c: windows_reactor::Color| u32::from_le_bytes([c.r, c.g, c.b, 0]);
-    let colours = colours
+/// Register the theme/picker notifications on the actual window while Reactor lends its handle on the owner thread.
+pub(crate) fn attach(window: &WindowHandle<'_>) -> bool {
+    if PREVIOUS.get().is_some() {
+        return true;
+    }
+    // SAFETY: Reactor owns this live HWND for the duration of this callback. Windows calls the installed static function on the same
+    // thread with a fresh HWND for each message. Store only the previous window procedure that must receive those messages.
+    let previous = unsafe { SetWindowLongPtrW(HWND(window.as_raw()), GWLP_WNDPROC, follow as *const () as isize) };
+    if previous == 0 {
+        return false;
+    }
+    // SAFETY: the previous GWLP_WNDPROC denotes a WNDPROC and must only be forwarded through CallWindowProcW.
+    PREVIOUS.set(unsafe { std::mem::transmute::<isize, WNDPROC>(previous) });
+    true
+}
+
+/// DWM keeps native caption buttons and dragging. DWMWA_COLOR_DEFAULT returns the colour choice to Windows.
+pub(crate) fn caption_colours(window: &WindowHandle<'_>, colours: Option<(Color, Color)>) {
+    let colorref = |c: Color| u32::from_le_bytes([c.r, c.g, c.b, 0]);
+    let (fill, text) = colours
         .filter(|_| !high_contrast())
         .map_or((DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT), |(fill, text)| (colorref(fill), colorref(text)));
-    if CAPTION.replace(Some(colours)) == Some(colours) {
-        return;
+    for (attribute, colour) in [(DWMWA_CAPTION_COLOR, fill), (DWMWA_TEXT_COLOR, text)] {
+        // SAFETY: Reactor lends the window on its owner thread. Each attribute reads one 32-bit COLORREF during this call.
+        let _ = unsafe { DwmSetWindowAttribute(HWND(window.as_raw()), attribute, (&raw const colour).cast(), size_of_val(&colour) as u32) };
     }
-    for (attribute, colour) in [(DWMWA_CAPTION_COLOR, colours.0), (DWMWA_TEXT_COLOR, colours.1)] {
-        // SAFETY: the HWND belongs to this thread; both attributes take one 32-bit COLORREF, read synchronously.
-        let _ = unsafe { DwmSetWindowAttribute(window, attribute, (&raw const colour).cast(), size_of_val(&colour) as u32) };
-    }
-}
-
-/// The window found, put where `saved` says when that is on a screen now (maximized again if it was), and followed from then on (`last`):
-/// once, as its first size arrives, on its thread. Not found (a later Windows App SDK might name its class otherwise), it stays where
-/// Windows put it, and `window.json` keeps the placement it had.
-pub fn attach(saved: Option<Placement>) {
-    if ATTACHED.replace(true) {
-        return;
-    }
-    let Some(window) = find() else { return };
-    WINDOW.set(Some(window));
-    // Where the saved position would put the window at the size Reactor gave it; none to restore when it would be off the screens, or
-    // when something else has maximized or minimized it already
-    let restore = saved.filter(|saved| {
-        let (x, y) = saved.position;
-        frame(window).is_some_and(|now| {
-            let there = Rect { left: x, top: y, right: x.saturating_add(now.width()), bottom: y.saturating_add(now.height()) };
-            restored() && on_screen(there, &screens())
-        })
-    });
-    if let Some(restore) = restore {
-        let (x, y) = restore.position;
-        // SAFETY: the window is this thread's; the size and the z-order are left as they are
-        let _ = unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
-    }
-    note(window);
-    // The procedure ours passes each message on to, kept before ours takes the first. SAFETY: the window is this thread's; a window's
-    // procedure, which GWLP_WNDPROC holds as an integer, is a WNDPROC, 0 being none
-    PREVIOUS.set(unsafe { std::mem::transmute::<isize, WNDPROC>(GetWindowLongPtrW(window, GWLP_WNDPROC)) });
-    // SAFETY: the window is this thread's; `follow` passes every message on to the procedure it replaces, until the window is destroyed
-    if PREVIOUS.get().is_none() || unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, follow as *const () as isize) } == 0 {
-        // Not followed, nothing is kept: `window.json` keeps what it had
-        LAST.set(None);
-        return;
-    }
-    // After the note: its restored position is the one moved to, and `follow` notes the maximize
-    if restore.is_some_and(|restore| restore.maximized) {
-        // SAFETY: the window is this thread's
-        let _ = unsafe { ShowWindow(window, SW_MAXIMIZE) };
-    }
-}
-
-/// Where the window was as its last move left it; none when it wasn't followed, and `window.json` keeps what it had
-pub fn last() -> Option<Placement> {
-    LAST.get()
-}
-
-/// The window is neither maximized nor minimized, or isn't known yet: the size it shows is the one to keep
-pub fn restored() -> bool {
-    // SAFETY: the window is this thread's, and `WINDOW` is cleared as it is destroyed
-    WINDOW.get().is_none_or(|window| unsafe { !IsZoomed(window).as_bool() && !IsIconic(window).as_bool() })
-}
-
-/// The calling thread's WinUI window, if it has one
-fn find() -> Option<HWND> {
-    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> BOOL {
-        let mut class = [0u16; 64];
-        // SAFETY: the enumeration's window; the buffer is this frame's, and the call writes within it
-        let length = usize::try_from(unsafe { GetClassNameW(window, &mut class) }).unwrap_or(0);
-        if !class[..length].iter().copied().eq(WINUI_WINDOW_CLASS.encode_utf16()) {
-            return true.into();
-        }
-        // SAFETY: `found` is `find`'s `Option<HWND>`, which outlives the enumeration, and the enumeration calls this on `find`'s thread
-        unsafe { *(found.0 as *mut Option<HWND>) = Some(window) };
-        false.into()
-    }
-    let mut found: Option<HWND> = None;
-    // SAFETY: `found` outlives the call, which calls `each` before it returns; FALSE from `each` only ends the enumeration
-    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(&mut found as *mut Option<HWND> as isize)) };
-    found
 }
 
 /// The work areas of the screens there now (each screen less its taskbar), in screen pixels
@@ -230,51 +273,33 @@ fn screens() -> Vec<Rect> {
     screens
 }
 
-/// The window's frame, in screen pixels
-fn frame(window: HWND) -> Option<Rect> {
-    let mut rect = RECT::default();
-    // SAFETY: the window is this thread's; `rect` is this frame's
-    unsafe { GetWindowRect(window, &mut rect) }.ok()?;
-    Some(rect.into())
-}
-
-/// Where the window is now, into `LAST`: its frame's top-left while it is neither maximized nor minimized; maximized, where it was before,
-/// flagged; minimized, nothing new, so it keeps what the window restores to
-fn note(window: HWND) {
-    // SAFETY: the window is this thread's
-    if unsafe { IsIconic(window) }.as_bool() {
-        return;
-    }
-    // SAFETY: as above
-    let maximized = unsafe { IsZoomed(window) }.as_bool();
-    let position = match frame(window) {
-        Some(frame) if !maximized => Some((frame.left, frame.top)),
-        _ => LAST.get().map(|last| last.position),
-    };
-    LAST.set(position.map(|position| Placement { position, maximized }));
-}
-
-/// Our window procedure, in front of WinUI's: each move noted (WM_WINDOWPOSCHANGED, which a resize, a maximize, a minimize and a DPI
-/// change send too), the window forgotten as it goes (WM_NCDESTROY, its last message), and every message passed on as it came
+/// Windows supplies this live HWND. Forward every message other than a close deferred by an owned picker.
 unsafe extern "system" fn follow(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let previous = PREVIOUS.get();
     match message {
-        WM_WINDOWPOSCHANGED => note(window),
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             HIGH_CONTRAST.set(None);
-            CAPTION.set(None);
             THEME_REVISION.set(THEME_REVISION.get().wrapping_add(1));
         }
+        WM_CLOSE if crate::dialogs::defer_close() => return LRESULT(0),
+        WM_CLOSE => CLOSING_PLACEMENT.set(read_closing_placement(window)),
+        WM_DESTROY => {
+            // Programmatic WinUI Close can reach Destroy directly. Preserve an earlier WM_CLOSE snapshot from before the window was hidden.
+            if CLOSING_PLACEMENT.get().is_none() {
+                CLOSING_PLACEMENT.set(read_closing_placement(window));
+            }
+            crate::dialogs::owner_destroyed();
+        }
         WM_NCDESTROY => {
-            WINDOW.set(None);
-            CAPTION.set(None);
+            PREVIOUS.set(None);
             HIGH_CONTRAST.set(None);
         }
         _ => {}
     }
-    match PREVIOUS.get() {
-        // SAFETY: the window's procedure before ours, on its thread, with the message as it came
+    match previous {
+        // SAFETY: this is the procedure replaced on the same window; Windows supplied the arguments for this message.
         Some(previous) => unsafe { CallWindowProcW(Some(previous), window, message, wparam, lparam) },
-        // SAFETY: as above; not reached, as `attach` installs `follow` only with a procedure to pass on to
+        // SAFETY: fallback for a message with no previously installed procedure.
         None => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
@@ -285,6 +310,38 @@ mod tests {
 
     fn rect(left: i32, top: i32, width: i32, height: i32) -> Rect {
         Rect { left, top, right: left + width, bottom: top + height }
+    }
+
+    #[test]
+    fn saved_client_dips_and_reactors_restored_physical_bounds_round_trip_at_150_percent() {
+        let frame = Frame { dpi: 144, width: 24, height: 59 };
+        let rect = frame.bounds((-1800, 20), (800., 720.)).expect("saved coordinates");
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (-1800, 20, -576, 1159));
+        for maximized in [false, true] {
+            let placement = WindowPlacement { x: -1800, y: 20, width: 1224, height: 1139, maximized };
+            assert_eq!(frame.dips(placement), Some((800., 720.)));
+        }
+        assert!(frame.bounds((i32::MAX, 20), (800., 720.)).is_none());
+        assert!(frame.bounds((0, 0), (f64::MAX, 720.)).is_none());
+    }
+
+    #[test]
+    fn a_window_straddling_two_scales_uses_its_last_physical_extent_to_choose_the_monitor() {
+        let left = rect(-2000, 0, 2000, 1600);
+        let right = rect(0, 0, 2000, 1600);
+        let pos = (-500, 20);
+        let frame = Frame { dpi: 144, width: 24, height: 59 };
+        // The 150% right display owns more of this window. Measuring the same client at 100% puts its centre on the left.
+        let p = WindowPlacement { x: pos.0, y: pos.1, width: 1225, height: 1139, maximized: true };
+        let size = frame.dips(p).unwrap();
+        let estimate = Rect::from(saved_frame(pos, size, None).unwrap());
+        assert!(estimate.overlap(left) > estimate.overlap(right));
+        let extent = Rect::from(saved_frame(pos, size, Some((p.width, p.height))).unwrap());
+        assert!(extent.overlap(right) > extent.overlap(left));
+        assert_eq!(Rect::from(frame.bounds(pos, size).unwrap()), extent);
+        // A change to the monitor's scale still respects the stored DIP preference.
+        let scaled = Frame { dpi: 192, width: 32, height: 78 }.bounds(pos, size).unwrap();
+        assert_eq!(Rect::from(scaled).width(), 1633);
     }
 
     /// A window is kept where it was while at least half of it, and its title bar, is on a screen there now; else it goes where Windows

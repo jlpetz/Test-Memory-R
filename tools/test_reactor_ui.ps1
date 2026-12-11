@@ -1,5 +1,5 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
-param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout)
+param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$Placement)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -207,7 +207,7 @@ if ($ProductionRoot) {
                 $slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq $margin
         }
     }
-    function Open-ThemeFile($path) {
+    function Open-ThemeFile($path, [switch]$CloseOwner) {
         if (-not ('TmrFixtureDialog' -as [type])) {
             Add-Type -TypeDefinition @'
 using System;
@@ -217,6 +217,8 @@ public static class TmrFixtureDialog {
     public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
 }
 '@
         }
@@ -227,6 +229,11 @@ public static class TmrFixtureDialog {
                 $child = Find $element::ClassNameProperty '#32770' $type::Window $top
                 if ($child) { return $child }
             }
+        }
+        $owner = [IntPtr]$window.Current.NativeWindowHandle
+        $picker = [IntPtr]$dialog.Current.NativeWindowHandle
+        $null = Wait-For 'the picker to be modal to the fixture window' {
+            [TmrFixtureDialog]::GetWindow($picker, 4) -eq $owner -and ![TmrFixtureDialog]::IsWindowEnabled($owner)
         }
         # On Server, UIA reports the native file picker buttons and edit as plain panes without Value or Invoke patterns.
         # Address the fixture's real Win32 controls directly to avoid sending keystrokes to another desktop window.
@@ -248,6 +255,14 @@ public static class TmrFixtureDialog {
         if (!$button.Current.NativeWindowHandle -or ![TmrFixtureDialog]::PostMessage([IntPtr]$button.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
             throw 'Could not press the button on the fixture file picker'
         }
+        if ($CloseOwner) {
+            $null = Wait-For 'the missing-file prompt to disable its picker' { ![TmrFixtureDialog]::IsWindowEnabled($picker) }
+            if (![TmrFixtureDialog]::PostMessage($owner, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'Could not close the fixture' }
+            $null = Wait-For 'the fixture, its picker and the missing-file prompt to close' {
+                $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition).Count -eq 0
+            }
+            return
+        }
         $null = Wait-For 'the picker to release the Load button' { (Find $element::AutomationIdProperty 'tmr-appearance-load').Current.IsEnabled }
     }
     function Preview-Foreground {
@@ -260,7 +275,7 @@ public static class TmrFixtureDialog {
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
     }
-    if ($SettingsLayout) {
+    if ($SettingsLayout -or $Placement) {
         # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
         Add-Type -AssemblyName WindowsBase
         Add-Type -TypeDefinition @'
@@ -274,6 +289,20 @@ public static class TmrFixtureLayout {
     [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint points);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    public static Rect OuterBounds(IntPtr hwnd) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            Rect rect;
+            if (!GetWindowRect(hwnd, out rect)) throw new InvalidOperationException("Could not measure the fixture frame");
+            return rect;
+        } finally { SetThreadDpiAwarenessContext(old); }
+    }
+    public static void Move(IntPtr hwnd, int x, int y) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            if (!SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x15)) throw new InvalidOperationException("Could not move the fixture");
+        } finally { SetThreadDpiAwarenessContext(old); }
+    }
     public static Rect ClientBounds(IntPtr hwnd) {
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
@@ -296,6 +325,28 @@ public static class TmrFixtureLayout {
 }
 '@
         $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+        if ($Placement) {
+            $presenter = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+            $null = Wait-For 'the saved maximized state' { $presenter.Current.WindowVisualState -eq 'Maximized' }
+            $presenter.SetWindowVisualState('Normal')
+            $null = Wait-For 'restored position and legacy client size' {
+                $frame = [TmrFixtureLayout]::OuterBounds($hwnd)
+                $client = [TmrFixtureLayout]::ClientBounds($hwnd)
+                $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
+                $frame.Left -eq 40 -and $frame.Top -eq 40 -and
+                    [Math]::Abs(($client.Right - $client.Left) - 800 * $scale) -le 1 -and
+                    [Math]::Abs(($client.Bottom - $client.Top) - 720 * $scale) -le 1
+            }
+            [TmrFixtureLayout]::Move($hwnd, 64, 72)
+            $null = Wait-For 'the moved window' {
+                $frame = [TmrFixtureLayout]::OuterBounds($hwnd)
+                $frame.Left -eq 64 -and $frame.Top -eq 72
+            }
+            $presenter.SetWindowVisualState('Maximized')
+            $null = Wait-For 'the maximized window before closing' { $presenter.Current.WindowVisualState -eq 'Maximized' }
+            $presenter.Close()
+            return
+        }
         function Client-Frame {
             $r = [TmrFixtureLayout]::ClientBounds($hwnd)
             [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
@@ -404,11 +455,31 @@ public static class TmrFixtureLayout {
     if ((Margin-Range).Current.Value -ne 8) { throw 'The fresh window did not start with the compact margin' }
     (Margin-Range).SetValue(24)
     if ($ThemePicker) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TmrFixtureCaption {
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out uint colour, int size);
+}
+'@
+        $captionOwner = [IntPtr]$window.Current.NativeWindowHandle
         Select-ComboItem (Id 'tmr-appearance-skin') 'Mint'
         Assert-Skin 'Mint' 8
         $null = Wait-For 'Mint text drawn on the preview' { (Preview-Foreground) -in 0x303A19, 0xC9D4D1 }
         Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
         Assert-Skin 'Ember' 8
+        [uint32]$fill = 0
+        # Windows 11 build 22000 introduced native caption colours. Server 2022 can run the GUI without this DWM attribute.
+        Add-Type -AssemblyName PresentationFramework
+        if (![System.Windows.SystemParameters]::HighContrast -and [TmrFixtureCaption]::DwmGetWindowAttribute($captionOwner, 35, [ref]$fill, 4) -eq 0) {
+            $null = Wait-For 'Ember caption background and text' {
+                [uint32]$background = 0
+                [uint32]$foreground = 0
+                [TmrFixtureCaption]::DwmGetWindowAttribute($captionOwner, 35, [ref]$background, 4) -eq 0 -and
+                    [TmrFixtureCaption]::DwmGetWindowAttribute($captionOwner, 36, [ref]$foreground, 4) -eq 0 -and
+                    (($background -eq 0xE3EBF5 -and $foreground -eq 0x242A44) -or ($background -eq 0x1E1725 -and $foreground -eq 0xACC6F0))
+            }
+        }
         Select-ComboItem (Id 'tmr-appearance-skin') 'Custom'
         Assert-Skin 'Custom' 24
         Select-ComboItem (Id 'tmr-appearance-skin') 'Retro'
@@ -443,8 +514,8 @@ public static class TmrFixtureLayout {
         }
         Select-MainTab 'General'
         Assert-Toggle 'Record live history' $false $true
-        Close-MainDialog
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Select-MainTab 'Appearance'
+        Open-ThemeFile $themePath -CloseOwner  # Deleted above, so the Shell opens an owned missing-file prompt.
         return
     }
     $null = Wait-For 'margin slider at 24' { (Margin-Range).Current.Value -eq 24 }

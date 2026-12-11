@@ -1,125 +1,172 @@
-//! Windows' own dialogs and the shell, for the window's command bar (TODO 109): the Open dialog, for a config and for the Compare tab's
-//! results files, and opening a file or a folder as Explorer does. Reactor 0.100.0 has no file dialog (nor has its master), so the
-//! `windows` crate's IFileOpenDialog, owned by the window.
-//!
-//! Each runs on a thread of its own, in a single-threaded apartment of its own, which the window's thread-pool waiter joins: on the
-//! window's thread the dialog's modal loop would pump the window's messages inside `update`, so Reactor's next message would arrive while
-//! it still handled the last, and ShellExecute may load shell extensions, which want an apartment, and take a while.
+//! Open files with Microsoft's Common Item Dialog wrapper. The picker pumps a modal loop, so give it a dedicated STA while Reactor
+//! continues rendering live data. Reactor supplies the actual owner. Its close is deferred until the picker returns.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, GW_OWNER, GetClassNameW, GetWindow, KillTimer, PostMessageW, SW_SHOWNORMAL, SetTimer, WM_CLOSE,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
-    SIGDN_FILESYSPATH, ShellExecuteW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows_pickers::OpenFilePicker;
+use windows_reactor::ComponentContext;
 
-/// The window's handle, for a dialog it owns: the active window of the window's thread, which asks from `update` as a button is clicked.
-/// An integer, to cross to the dialog's thread.
-pub fn owner() -> isize {
-    // SAFETY: no arguments; it reads the calling thread's own state
-    unsafe { GetActiveWindow() }.0 as isize
-}
+use crate::window::{Message, Window};
 
-/// What the Open dialog asks for
+/// The filters, starting folder and selection mode for one TMR file dialog.
 pub struct Open {
     pub title: &'static str,
-    /// The filter's name and its patterns: `("TMR and TM5 configs", "*.cfg;*.json")`
     pub filter: (&'static str, &'static str),
-    /// Where it opens
     pub folder: PathBuf,
     pub multiple: bool,
 }
 
-/// `work` on a thread of its own, `name`d, in a single-threaded apartment of its own; what it gave, or why it couldn't
-fn in_apartment<T: Send + 'static>(name: &str, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    let thread = std::thread::Builder::new().name(name.to_string()).spawn(move || {
-        // SAFETY: this thread's apartment, which `Apartment` ends with the thread's work
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().map_err(|e| e.message())?;
-        let _apartment = Apartment;
-        work()
+type Paths = Result<Vec<PathBuf>, String>;
+
+// A directory on a disconnected share can take time to open. The worker may set OWNER_IN_USE only before the UI requests close.
+const OWNER_IN_USE: u8 = 1;
+const CLOSE_REQUESTED: u8 = 2;
+
+thread_local! {
+    // The UI thread may close immediately during folder lookup. Once the STA uses the HWND, its lease lasts until the picker returns.
+    static ACTIVE: RefCell<Option<Arc<AtomicU8>>> = const { RefCell::new(None) };
+    // On the STA, the modal timer can see only this picker's owner and close state.
+    static WORKER: RefCell<Option<(HWND, Arc<AtomicU8>)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn defer_close() -> bool {
+    ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|state| state.fetch_or(CLOSE_REQUESTED, Ordering::AcqRel) & OWNER_IN_USE != 0))
+}
+
+pub(crate) fn owner_destroyed() {
+    if let Some(state) = ACTIVE.take() {
+        state.fetch_or(CLOSE_REQUESTED, Ordering::Release);
+    }
+}
+
+pub(crate) fn finished() -> bool {
+    ACTIVE.take().is_some_and(|state| state.load(Ordering::Acquire) & CLOSE_REQUESTED != 0)
+}
+
+/// Start one request. Errors, including another pending window operation, go to the original caller's normal result handler.
+pub(crate) fn open(context: &ComponentContext<Window>, ask: Open, map: impl FnOnce(Paths) -> Message + Copy + Send + 'static) {
+    let completion = context.completion();
+    let staged = context.run_window(move |window| {
+        if ACTIVE.with_borrow(Option::is_some) {
+            return map(Err("A file picker is already open.".into()));
+        }
+        if !crate::placement::attach(&window) {
+            return map(Err("Could not attach the file picker to the TMR window.".into()));
+        }
+        let state = Arc::new(AtomicU8::new(0));
+        ACTIVE.replace(Some(Arc::clone(&state)));
+        // This is a Win32 handle, not a COM pointer. The attached owner procedure defers WM_CLOSE, and TMR's own close request uses
+        // the same guard. No window operation waits for the worker. Completion releases the lease on the owner's thread.
+        let owner = window.as_raw() as usize;
+        let worker = std::thread::Builder::new().name("TMR file picker".into()).spawn(move || {
+            let paths = with_apartment(|| ask.show(HWND(owner as *mut _), state));
+            _ = completion.complete(Message::PickerFinished(Box::new(map(paths))));
+        });
+        match worker {
+            Ok(_) => Message::PickerStarted,
+            Err(error) => Message::PickerFinished(Box::new(map(Err(error.to_string())))),
+        }
     });
-    thread.map_err(|e| format!("{name} didn't start: {e}"))?.join().map_err(|_| format!("{name} failed"))?
+    if !staged {
+        _ = context.sender().send(map(Err("The window could not start a file picker.".into())));
+    }
 }
 
-/// The Open dialog, owned by `owner`, on a thread of its own: the files chosen, none when it was cancelled, or why it couldn't open
-pub fn open(owner: isize, ask: Open) -> Result<Vec<PathBuf>, String> {
-    in_apartment("the Open dialog", move || open_here(owner, &ask))
+impl Open {
+    fn show(self, owner: HWND, state: Arc<AtomicU8>) -> Paths {
+        let mut picker = OpenFilePicker::new().title(self.title).filter_patterns(self.filter.0, self.filter.1.split(';')).filter_all();
+        // The folder is a preference. Leave the Shell's remembered location in place when access is denied or a share is offline.
+        if self.folder.read_dir().and_then(|mut entries| entries.next().transpose()).is_ok() {
+            picker = picker.folder(self.folder);
+        }
+        if state.compare_exchange(0, OWNER_IN_USE, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Ok(Vec::new());
+        }
+        WORKER.replace(Some((owner, state)));
+        // SAFETY: This thread owns the modal loop. The callback is static and reads only the per-thread lease.
+        let timer = unsafe { SetTimer(None, 0, 125, Some(cancel_on_close)) };
+        if timer == 0 {
+            WORKER.take();
+            return Err("Could not watch the file picker's owner.".into());
+        }
+        let result = if self.multiple {
+            picker.show_multiple_for_hwnd(owner.0)
+        } else {
+            picker.show_for_hwnd(owner.0).map(|path| path.into_iter().collect())
+        };
+        // SAFETY: Release this thread's timer before releasing its lease and COM apartment.
+        let _ = unsafe { KillTimer(None, timer) };
+        WORKER.take();
+        result.map_err(|error| error.message())
+    }
 }
 
-/// The Open dialog, on this thread, which has an apartment
-fn open_here(owner: isize, ask: &Open) -> Result<Vec<PathBuf>, String> {
-    let failed = |e: windows::core::Error| e.message();
-    // SAFETY: COM is initialised on this thread
-    let dialog: IFileOpenDialog = unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.map_err(failed)?;
-    let (name, patterns, title) = (HSTRING::from(ask.filter.0), HSTRING::from(ask.filter.1), HSTRING::from(ask.title));
-    let filters = [COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(patterns.as_ptr()) }, COMDLG_FILTERSPEC {
-        pszName: w!("All files"),
-        pszSpec: w!("*.*"),
-    }];
-    // SAFETY: the filters' and the title's strings outlive the calls, which copy them; the dialog is this thread's
-    unsafe {
-        dialog.SetFileTypes(&filters).map_err(failed)?;
-        dialog.SetTitle(&title).map_err(failed)?;
-        let mut options = dialog.GetOptions().map_err(failed)? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM;
-        if ask.multiple {
-            options |= FOS_ALLOWMULTISELECT;
-        }
-        dialog.SetOptions(options).map_err(failed)?;
-        // A folder that isn't there leaves the dialog where it last was
-        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(ask.folder.as_os_str()), None) {
-            let _ = dialog.SetFolder(&folder);
-        }
+unsafe extern "system" fn cancel_on_close(_: HWND, _: u32, _: usize, _: u32) {
+    let owner = WORKER.with_borrow(|worker| {
+        worker.as_ref().and_then(|(owner, state)| (state.load(Ordering::Acquire) & CLOSE_REQUESTED != 0).then_some(*owner))
+    });
+    if let Some(owner) = owner {
+        // SAFETY: EnumThreadWindows invokes the callback synchronously on the STA that created this one dialog.
+        let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(cancel_owned_dialog), LPARAM(owner.0 as isize)) };
     }
-    // SAFETY: `owner` is the window's handle, or 0 for none; the dialog is this thread's
-    match unsafe { dialog.Show(Some(HWND(owner as *mut _))) } {
-        Ok(()) => {}
-        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(Vec::new()),
-        Err(e) => return Err(e.message()),
-    }
-    let mut paths = Vec::new();
-    // SAFETY: the dialog's results, read on its thread; each name is freed once, after it is copied
-    unsafe {
-        let items = dialog.GetResults().map_err(failed)?;
-        for i in 0..items.GetCount().map_err(failed)? {
-            let name = items.GetItemAt(i).and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH)).map_err(failed)?;
-            let path = name.to_string();
-            CoTaskMemFree(Some(name.0 as *const _));
-            paths.push(PathBuf::from(path.map_err(|e| e.to_string())?));
-        }
-    }
-    Ok(paths)
 }
 
-/// This thread's COM apartment, ended when the dialog is done
+unsafe extern "system" fn cancel_owned_dialog(dialog: HWND, owner: LPARAM) -> BOOL {
+    let mut class = [0u16; 16];
+    // SAFETY: Only inspect top-level dialogs enumerated on our picker STA. The name buffer lives through the call.
+    if unsafe { GetClassNameW(dialog, &mut class) } == 6 && class[..6].iter().copied().eq("#32770".encode_utf16()) {
+        let mut window = dialog;
+        // An invalid name or another prompt can open a modal dialog owned by the picker. Dismiss each dialog in this request's chain.
+        while let Ok(parent) = unsafe { GetWindow(window, GW_OWNER) } {
+            if parent.0 as isize == owner.0 {
+                // SAFETY: The enumerated dialog and its modal loop belong to this dedicated thread.
+                let _ = unsafe { PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                break;
+            }
+            window = parent;
+        }
+    }
+    true.into()
+}
+
+/// This thread's COM apartment, ended when the dialog or shell operation returns.
 struct Apartment;
 
 impl Drop for Apartment {
     fn drop(&mut self) {
-        // SAFETY: paired with the `CoInitializeEx` that made it, on the same thread
+        // SAFETY: paired with the successful CoInitializeEx on this thread.
         unsafe { CoUninitialize() };
     }
 }
 
-/// Opens `path` as Explorer does, on a thread of its own: a folder in Explorer, a file in the app Windows has for its kind (a `.log` or
-/// `.json` in Notepad unless the user chose another)
-pub fn shell_open(path: PathBuf) -> Result<(), String> {
-    in_apartment("opening a file", move || shell_open_here(&path))
+fn with_apartment<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    // SAFETY: both callers start a fresh thread for this STA.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().map_err(|error| error.message())?;
+    let _apartment = Apartment;
+    work()
 }
 
-/// `shell_open`, on this thread, which has an apartment
+/// Open a file or folder using Explorer's association on its own STA (shell extensions may block).
+pub fn shell_open(path: PathBuf) -> Result<(), String> {
+    let worker = std::thread::Builder::new().name("opening a file".into()).spawn(move || with_apartment(|| shell_open_here(&path)));
+    worker.map_err(|error| error.to_string())?.join().map_err(|_| "opening a file failed".to_string())?
+}
+
 fn shell_open_here(path: &Path) -> Result<(), String> {
     let file = HSTRING::from(path.as_os_str());
-    // SAFETY: the strings outlive the call; no owner window
+    // SAFETY: the strings outlive the call; no owner window.
     let result = unsafe { ShellExecuteW(None, w!("open"), &file, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    // Above 32 is success (ShellExecute's own convention)
     match result.0 as isize {
         code if code > 32 => Ok(()),
         code => Err(format!("Windows couldn't open {} (ShellExecute error {code})", path.display())),

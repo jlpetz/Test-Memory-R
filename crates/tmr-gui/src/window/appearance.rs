@@ -50,7 +50,8 @@ pub(crate) enum Edit {
     FontsLoaded(Result<Fonts, String>),
     Skin(Option<usize>),
     LoadTheme,
-    ThemeLoaded(u64, Result<Option<(String, Box<Appearance>)>, String>),
+    ThemeChosen(u64, Result<Option<PathBuf>, String>),
+    ThemeLoaded(u64, Result<(String, Box<Appearance>), String>),
     Font(FontGroup, Option<usize>),
     Number(AppearanceNumber, f64),
     Section(usize, bool),
@@ -139,18 +140,35 @@ impl Window {
                 }
                 return;
             }
+            Edit::ThemeChosen(generation, choice) => {
+                if self.appearance_page.pending_load != Some(generation) {
+                    return;
+                }
+                if let Ok(Some(path)) = choice {
+                    context.spawn_background(move |_| {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let result = theme_file::load(&path)
+                            .map(|appearance| (name.to_string(), Box::new(appearance)))
+                            .map_err(|error| format!("{name} — {error}"));
+                        Message::Appearance(Edit::ThemeLoaded(generation, result))
+                    });
+                } else {
+                    self.appearance_page.pending_load = None;
+                    self.appearance_page.theme_feedback = choice.err().map(Err);
+                }
+                return;
+            }
             Edit::ThemeLoaded(generation, result) => {
                 if self.appearance_page.pending_load != Some(generation) {
                     return;
                 }
                 self.appearance_page.pending_load = None;
                 match result {
-                    Ok(Some((name, theme))) => {
+                    Ok((name, theme)) => {
                         self.settings.replace_custom(*theme);
                         self.appearance_page.theme_feedback = Some(Ok(name));
                         self.settings_pending = true;
                     }
-                    Ok(None) => {}
                     Err(error) => self.appearance_page.theme_feedback = Some(Err(error)),
                 }
                 return;
@@ -231,16 +249,8 @@ impl Window {
             folder: tmr::home::dir().join(tmr::settings_file::FOLDER),
             multiple: false,
         };
-        let owner = dialogs::owner();
-        context.spawn_background(move |_| {
-            let result = dialogs::open(owner, ask).and_then(|paths| {
-                let Some(path) = paths.first() else { return Ok(None) };
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                theme_file::load(path)
-                    .map(|appearance| Some((name.to_string(), Box::new(appearance))))
-                    .map_err(|error| format!("{name} — {error}"))
-            });
-            Message::Appearance(Edit::ThemeLoaded(generation, result))
+        dialogs::open(context, ask, move |paths| {
+            Message::Appearance(Edit::ThemeChosen(generation, paths.map(|paths| paths.into_iter().next())))
         });
     }
 

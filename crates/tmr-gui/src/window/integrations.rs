@@ -140,8 +140,7 @@ impl Window {
             Edit::Browse => {
                 let title = self.tr(P::SnapshotFile);
                 let ask = Open { title, filter: (title, "*.json"), folder: tmr::home::dir().to_owned(), multiple: false };
-                let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::Integration(Edit::Chosen(dialogs::open(owner, ask))));
+                dialogs::open(context, ask, |paths| Message::Integration(Edit::Chosen(paths)));
                 return;
             }
             Edit::Chosen(Ok(paths)) => {

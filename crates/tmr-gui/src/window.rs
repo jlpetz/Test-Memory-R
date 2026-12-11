@@ -33,10 +33,9 @@ use crate::dialogs::{self, Open};
 use crate::logger::{self, LogLine, LogLines};
 use crate::model::{Bar, DialogButton, Model, Opened, Slot, Status, StepRow};
 use crate::palette::brush;
-use crate::placement::{self, Placement};
 use crate::report::{Block, Report};
 use crate::settings::{Settings, Theme};
-use crate::{Feed, GuiFrontend, chart, recovery, update};
+use crate::{Feed, GuiFrontend, chart, placement, recovery, update};
 
 const SETTINGS_PAGES: [P; 4] = [P::GeneralSettings, P::RunNotifications, P::Integrations, P::Appearance];
 /// egui's look: a tall, fully rounded bar with the percentage inside.
@@ -69,6 +68,8 @@ fn icon_path() -> Option<&'static str> {
 }
 
 pub(crate) enum Message {
+    PickerStarted,
+    PickerFinished(Box<Message>),
     Feed(Box<Batch>),
     DemoTick(u64),
     DemoSpeed(String),
@@ -168,6 +169,14 @@ pub(crate) enum Message {
     Theme(Option<usize>),
     Scheme(ColorScheme),
     Size(WindowSize),
+    Placement(WindowPlacement),
+    CaptionApplied(Caption),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct Caption {
+    colours: Option<(Color, Color)>,
+    revision: u64,
 }
 
 /// What the window waits on: the session's feed, and the warnings and errors it logs
@@ -228,7 +237,11 @@ pub(crate) struct Window {
     settings_page: P,
     appearance_page: appearance::Page,
     reset: reset::State,
-    placement_at_reset: Option<Placement>,
+    initial_client_size: (f64, f64),
+    initial_placement: Option<WindowPlacement>,
+    last_placement: Option<WindowPlacement>,
+    applied_caption: Option<Caption>,
+    caption_pending: bool,
     integration_preview: integrations::Preview,
     log_scroll: log_view::LogScroll,
     notifications: notifications::Page,
@@ -577,24 +590,26 @@ impl Window {
             return;
         }
         self.settings_pending = false;
-        self.keep_placement();
         if let Err(e) = self.settings.save() {
             self.model.errors.push(format!("window.json: {e}"));
         }
     }
 
-    fn settings_writable(&self) -> bool {
-        self.demo.is_some() || (self.model.takes_parameters() && !self.model.calibrating())
+    fn observe_placement(&mut self, placement: WindowPlacement) {
+        // Keep reset defaults until the restored geometry actually changes again.
+        if self.last_placement != Some(placement) {
+            self.last_placement = Some(placement);
+            self.settings.position = Some((placement.x, placement.y));
+            self.settings.maximized = placement.maximized;
+            if let Some(size) = placement::client_size(placement) {
+                self.settings.size = Some(size);
+                self.settings.frame_size = Some((placement.width, placement.height));
+            }
+        }
     }
 
-    /// Where the window is now, as `placement.rs` followed it, into the settings, for a save; not followed, they keep what they had
-    fn keep_placement(&mut self) {
-        if let Some(placement) = placement::last()
-            && self.placement_at_reset != Some(placement)
-        {
-            self.placement_at_reset = None;
-            (self.settings.position, self.settings.maximized) = (Some(placement.position), placement.maximized);
-        }
+    fn settings_writable(&self) -> bool {
+        self.demo.is_some() || (self.model.takes_parameters() && !self.model.calibrating())
     }
 
     /// The Compare tab's two files, compared on a pool thread once both are chosen, each pair once
@@ -638,8 +653,7 @@ impl Window {
                     folder: tmr::home::results(),
                     multiple: false,
                 };
-                let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::SanitizeChosen(single, dialogs::open(owner, ask)));
+                dialogs::open(context, ask, move |paths| Message::SanitizeChosen(single, paths));
                 None
             }
             P::Settings => {
@@ -690,10 +704,12 @@ const MENU_ACTIONS: [P; 10] = [
 /// The window's size and place, as it closes, into `window.json` (TODO 109): the next window opens as this one was
 impl Drop for Window {
     fn drop(&mut self) {
+        if let Some(placement) = placement::take_closing_placement() {
+            self.observe_placement(placement);
+        }
         if self.model.calibrating() {
             tmr::request_stop();
         }
-        self.keep_placement();
         if self.settings_writable() {
             let _ = self.settings.save();
         } else if let Err(error) = self.settings.save_appearance() {
@@ -734,7 +750,9 @@ impl Component for Window {
         model.stored_calibration = Some(crate::model::stored_calibration_text(tmr::session::stored_calibration().as_ref()));
         // Before Start there is no log file to take them, and maybe no console
         model.errors.extend(problems.into_iter().map(|problem| format!("window.json: {problem}")));
-        let (width, dark) = (settings.size.map_or(WIDTH, |(width, _)| width), settings.theme == Theme::Dark);
+        let initial_client_size = settings.size.unwrap_or((WIDTH, HEIGHT));
+        let initial_placement = placement::initial(settings.position, initial_client_size, settings.frame_size, settings.maximized);
+        let dark = settings.theme == Theme::Dark;
         let priority = ThreadPriority::Normal;
         let mut window = Self {
             model,
@@ -762,7 +780,11 @@ impl Component for Window {
             settings_page: P::GeneralSettings,
             appearance_page: Default::default(),
             reset: Default::default(),
-            placement_at_reset: None,
+            initial_client_size,
+            initial_placement,
+            last_placement: None,
+            applied_caption: None,
+            caption_pending: false,
             integration_preview: integrations::Preview::new(&settings.integrations),
             log_scroll: log_view::LogScroll::default(),
             notifications: notifications::Page::load(pending_master.clone()),
@@ -775,7 +797,7 @@ impl Component for Window {
             settings,
             native_theme: Default::default(),
             dark,
-            width,
+            width: initial_client_size.0,
             priority,
         };
         resources::sample(tmr::system_load::SystemMonitor::subscribe(), Duration::ZERO, context);
@@ -793,8 +815,18 @@ impl Component for Window {
     }
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
+        let message = if let Message::PickerFinished(result) = message {
+            if dialogs::finished() {
+                let _ = context.close_window();
+                return;
+            }
+            *result
+        } else {
+            message
+        };
         let (previous_tab, previous_report) = (self.tab, self.model.opened);
         match message {
+            Message::PickerStarted | Message::PickerFinished(_) => {}
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
                 if std::mem::take(&mut self.start_after_recovery_check) && self.previous.is_none() && self.can_edit() {
@@ -1006,8 +1038,7 @@ impl Component for Window {
                     folder: tmr::home::configs(),
                     multiple: false,
                 };
-                let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::ConfigChosen(dialogs::open(owner, ask)));
+                dialogs::open(context, ask, Message::ConfigChosen);
             }
             Message::LoadConfig => {}
             Message::ConfigChosen(Ok(paths)) => {
@@ -1025,8 +1056,7 @@ impl Component for Window {
                     Slot::Compared => self.tr(P::CompareOther),
                 };
                 let ask = Open { title, filter: RESULTS_FILES, folder: tmr::home::results(), multiple: false };
-                let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::Chosen(slot, dialogs::open(owner, ask)));
+                dialogs::open(context, ask, move |paths| Message::Chosen(slot, paths));
             }
             Message::Chosen(slot, Ok(paths)) => {
                 if let Some(path) = paths.into_iter().next() {
@@ -1036,8 +1066,7 @@ impl Component for Window {
             }
             Message::ChooseBoth => {
                 let ask = Open { title: self.tr(P::CompareBothTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
-                let owner = dialogs::owner();
-                context.spawn_background(move |_| Message::ChosenBoth(dialogs::open(owner, ask)));
+                dialogs::open(context, ask, Message::ChosenBoth);
             }
             Message::ChosenBoth(Ok(paths)) => match self.model.compare.set_both(paths) {
                 Ok(()) => self.compare(context),
@@ -1122,7 +1151,9 @@ impl Component for Window {
                     let _ = reply.send(yes);
                     if !yes {
                         crate::session_ended(&Err("Administrator run declined".into()));
-                        let _ = context.close_window();
+                        if !dialogs::defer_close() {
+                            let _ = context.close_window();
+                        }
                     }
                 }
             }
@@ -1164,20 +1195,27 @@ impl Component for Window {
                     Theme::Dark => true,
                 }
             }
-            // Saved as the window closes (`Drop`): maximized or minimized, the size it had before, which it restores to and opens at
             Message::Size(size) => {
                 self.width = size.width;
-                // The first: the window is there now, so it goes where it last closed, and is followed from then on (`placement.rs`)
-                let (position, maximized) = (self.settings.position, self.settings.maximized);
-                placement::attach(position.map(|position| Placement { position, maximized }));
-                if placement::restored() {
-                    self.settings.size = Some((size.width, size.height));
-                }
+            }
+            Message::Placement(placement) => self.observe_placement(placement),
+            Message::CaptionApplied(caption) => {
+                self.applied_caption = Some(caption);
+                self.caption_pending = false;
             }
         }
         // Finishing a run can open the summary automatically while the reader is selecting a completed step.
         if previous_tab != self.tab || (self.tab == Tab::Run && previous_report != self.model.opened) {
             self.clear_output_view();
+        }
+        // The first size/placement callback arrives with the live window. If Reactor declines the operation, a later update retries.
+        let caption = Caption { colours: self.style().caption_colours(), revision: placement::theme_revision() };
+        if !self.caption_pending && self.applied_caption != Some(caption) {
+            self.caption_pending = context.run_window(move |window| {
+                placement::attach(&window);
+                placement::caption_colours(&window, caption.colours);
+                Message::CaptionApplied(caption)
+            });
         }
     }
 
@@ -1192,7 +1230,7 @@ impl Component for Window {
             }
         }
         context.window_title(title);
-        let (width, height) = self.settings.size.unwrap_or((WIDTH, HEIGHT));
+        let (width, height) = self.initial_client_size;
         let theme = match self.settings.theme {
             Theme::System => WindowTheme::System,
             Theme::Light => WindowTheme::Light,
@@ -1203,16 +1241,20 @@ impl Component for Window {
             .theme(theme)
             .client_size(width, height)
             .constraints(WindowConstraints { min_width: Some(720.0), min_height: Some(680.0), ..Default::default() });
+        let visuals = match self.initial_placement {
+            Some(placement) => visuals.initial_placement(placement),
+            None => visuals,
+        };
         context.window_visuals(match icon_path() {
             Some(path) => visuals.icon(path),
             None => visuals,
         });
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Size));
+        context.on_window_placement(context.callback(Message::Placement));
 
         let style = self.style();
         self.native_theme.apply(&style.appearance.palettes, placement::high_contrast());
-        placement::caption_colours(style.caption_colours());
         // Closing an inline pane collapses its native controls without destroying the Log's scroll position or a selected report range.
         // The stock pane has an opaque fill. Paint the same Mica and skin layers behind the dashboard as the surrounding window.
         let dashboard = Grid::new().children((

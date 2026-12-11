@@ -13,6 +13,7 @@
 //! | `parameters`    | the parameters box's text when tmr.exe is given none: the last run's           | none      |
 //! | `size`          | the window's size, `[width, height]`, as it last closed                         | 860 × 960 |
 //! | `position`      | its frame's top-left, `[x, y]` in screen pixels, as it last closed             | Windows'  |
+//! | `frame_size`    | restored outer size in physical pixels, to identify its monitor at mixed DPI  | none      |
 //! | `maximized`     | it closed maximized and opens so, restoring to `size` and `position`           | `false`   |
 //! | `colours`       | the palette over its defaults, a `"dark"` and a `"light"` object (`palette.rs`) | none      |
 //! | `appearance`    | font families, sizes and spacing from Settings → Appearance                     | built-in  |
@@ -109,6 +110,7 @@ pub struct Settings {
     pub size: Option<(f64, f64)>,
     /// Its frame's top-left in screen pixels, and whether it was maximized, as it last closed (`placement.rs`)
     pub position: Option<(i32, i32)>,
+    pub frame_size: Option<(i32, i32)>,
     pub maximized: bool,
     /// Last loaded/saved file. Appearance edits are merged against this baseline on the next save.
     file: Map<String, Value>,
@@ -139,6 +141,7 @@ impl Default for Settings {
             parameters: None,
             size: None,
             position: None,
+            frame_size: None,
             maximized: false,
             file: Map::new(),
             replace_appearance: false,
@@ -299,6 +302,10 @@ impl Settings {
                     Some([Some(x), Some(y)]) => settings.position = Some((*x, *y)),
                     _ => problems.push(wrong("[x, y], in whole pixels")),
                 },
+                "frame_size" => match value.as_array().map(|at| at.iter().map(pixel).collect::<Vec<_>>()).as_deref() {
+                    Some([Some(w), Some(h)]) if *w > 0 && *h > 0 => settings.frame_size = Some((*w, *h)),
+                    _ => problems.push(wrong("[width, height], in positive whole pixels")),
+                },
                 "maximized" => match value.as_bool() {
                     Some(maximized) => settings.maximized = maximized,
                     None => problems.push(wrong("true or false")),
@@ -335,10 +342,13 @@ impl Settings {
         file.insert("keep_serials".to_string(), Value::Bool(self.keep_serials));
         file.insert("parameters".to_string(), self.parameters.clone().map_or(Value::Null, Value::String));
         if let Some((width, height)) = self.size {
-            file.insert("size".to_string(), serde_json::json!([width.round(), height.round()]));
+            file.insert("size".to_string(), serde_json::json!([width, height]));
         }
         if let Some((x, y)) = self.position {
             file.insert("position".to_string(), serde_json::json!([x, y]));
+        }
+        if let Some((width, height)) = self.frame_size {
+            file.insert("frame_size".into(), serde_json::json!([width, height]));
         }
         file.insert("maximized".to_string(), Value::Bool(self.maximized));
         file
@@ -490,6 +500,20 @@ impl Settings {
         let before = Self::over_defaults(self.file.clone(), &mut Vec::new());
         let previous = before.values();
         let local = self.values();
+        // A window's position, size, and restored state describe one observation. Mixing them across windows can select the wrong monitor.
+        let placement = ["size", "position", "frame_size", "maximized"];
+        if placement.iter().any(|key| local.get(*key) != previous.get(*key)) {
+            for key in placement {
+                match local.get(key) {
+                    Some(value) => {
+                        merged.insert(key.into(), value.clone());
+                    }
+                    None => {
+                        merged.remove(key);
+                    }
+                }
+            }
+        }
         // A settings or placement save should not revert changes made in another window. The recorder and integration switches use
         // their dedicated writers; their latest saved value wins even when the local window still displays the preceding state.
         for (key, value) in &local {
@@ -870,7 +894,7 @@ mod tests {
         let saved: Value = serde_json::from_str(&settings.text()).expect("JSON");
         assert_eq!(
             (&saved["_note"], &saved["chart"], &saved["size"], &saved["colours"]["dark"]["accent"]),
-            (&Value::from("mine"), &Value::from(true), &serde_json::json!([1600.0, 1000.0]), &Value::from("#FF0000"))
+            (&Value::from("mine"), &Value::from(true), &serde_json::json!([1600.0, 1000.4]), &Value::from("#FF0000"))
         );
 
         assert_eq!(Settings::parse("{", &mut Vec::new()).map(drop), Err("EOF while parsing an object at line 1 column 1".to_string()));
@@ -928,8 +952,12 @@ mod tests {
         let mut settings =
             Settings::parse(r#"{"position": [-1500, 40], "maximized": true, "chart": false}"#, &mut problems).expect("an object");
         assert_eq!((settings.position, settings.maximized, problems.len()), (Some((-1500, 40)), true, 0), "{problems:?}");
+        assert_eq!(settings.frame_size, None, "legacy files have only client DIPs and position");
+        settings.frame_size = Some((1225, 1139));
         settings.position = Some((2600, -8));
         let saved: Value = serde_json::from_str(&settings.text()).expect("JSON");
+        assert_eq!(Settings::parse(&saved.to_string(), &mut problems).unwrap().frame_size, settings.frame_size);
+        assert!(problems.is_empty());
         assert_eq!(
             (&saved["position"], &saved["maximized"], &saved["chart"]),
             (&serde_json::json!([2600, -8]), &Value::from(true), &Value::from(false))
@@ -949,6 +977,30 @@ mod tests {
 
         let saved: Value = serde_json::from_str(&Settings::default().text()).expect("JSON");
         assert_eq!((saved.get("position"), &saved["maximized"]), (None, &Value::from(false)));
+    }
+
+    #[test]
+    fn two_windows_keep_each_observed_placement_together() {
+        let path = tmr::test_support::test_home().join("placement-merge").join("window.json");
+        let original = br#"{"position":[10,20],"size":[800,720],"frame_size":[816,759],"maximized":false}"#;
+        tmr::settings_file::save(&path, original).unwrap();
+        let (mut moved, _) = Settings::load_from(&path);
+        let mut resized = moved.clone();
+        resized.size = Some((901., 750.));
+        resized.frame_size = Some((917, 789));
+        resized.save_to(&path).unwrap();
+        moved.position = Some((30, 40));
+        moved.maximized = true;
+        moved.save_to(&path).unwrap();
+        resized.chart = false;
+        resized.save_to(&path).unwrap();
+        let (result, problems) = Settings::load_from(&path);
+        assert!(problems.is_empty());
+        assert_eq!(
+            (result.position, result.size, result.frame_size, result.maximized),
+            (moved.position, moved.size, moved.frame_size, true)
+        );
+        assert!(!result.chart);
     }
 
     /// The serials are left out unless `keep_serials` (the owner, 2026-11-23). `serials`, which a window before it wrote to every

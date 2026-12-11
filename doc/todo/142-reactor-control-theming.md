@@ -5,7 +5,8 @@
 | Control skins | Waiting on Reactor. Replace each native brush override once the equivalent Reactor API can apply a skin to mounted controls and restore Windows colours. The follow-up also covers TMR's account list, menu flyouts and two possible future controls. [#5567 and additional controls](https://github.com/microsoft/windows-rs/issues/5567#issuecomment-7622634096) |
 | Native title-bar colours | Supplied the requested pre-show DWM example. A hidden WinUI window accepted both caption background and text colours, and their reset to the system default. On a release with the pre-show callback, check the first visible frame. The callback would let TMR apply its existing DWM colours earlier. [Feedback on #5401](https://github.com/microsoft/windows-rs/issues/5401#issuecomment-7623069882) |
 | Embedded window icon | Waiting on support for caller-provided `HICON` in the window-appearance tracker. When it ships, check its ownership rules and replace the extracted `tmr-icon.ico` path. The maintainer consolidated #4973 into #5402 for windows and #5404 for tray icons. TMR needs the window API. [#5402](https://github.com/microsoft/windows-rs/issues/5402#issuecomment-6928341670) |
-| File pickers | Tested Microsoft's `windows-pickers` 0.101.0. The Reactor request helper paused visible progress in an open picker. The same picker on a separate STA kept progress updates running. See the comparison below. [Microsoft picker API](https://github.com/microsoft/windows-rs/blob/101/crates/libs/pickers/readme.md) |
+| Final placement at close | Normal placement uses Reactor. Closing immediately after maximising can discard the last observation. TMR reads the final placement once during close. Remove that read when Reactor passes the desktop regression. [#5569](https://github.com/microsoft/windows-rs/issues/5569) · [TMR regression](111-reactor-scroll-anchoring.md#window-placement-2026-12-12) |
+| File pickers | Migrated the GUI's Open dialogs to Microsoft's `windows-pickers` 0.101.0. Reactor supplies the owner and receives the result. A separate STA keeps progress visible while the picker is open. Revisit the Reactor request helper if it gains equivalent behaviour. [Microsoft picker API](https://github.com/microsoft/windows-rs/blob/101/crates/libs/pickers/readme.md) |
 | Tab selection | Requested a stable selected-item key. When available, use it in the main and Settings tab bars and remove reverse lookup by translated caption. Check duplicate labels, renaming, reordering and clearing selection. [#5568](https://github.com/microsoft/windows-rs/issues/5568) |
 
 ## File picker comparison
@@ -16,6 +17,10 @@ single-threaded apartment (STA), the title advanced seven or eight ticks in the 
 disabled it during selection, and returned the selected single or multiple files. Cancel returned `None` or an empty list.
 The worker test also closed the owner with the picker open by cancelling the dialog first and then closing its owner.
 [Reactor helper implementation](https://github.com/microsoft/windows-rs/blob/101/crates/libs/pickers/src/reactor.rs)
+
+Windows UI Automation also exercised TMR's Appearance picker with a disposable settings directory. It verified the real owner
+and modality, cancellation, loading a valid theme, reporting a malformed theme, and closing TMR with the picker's missing-file
+prompt open. Theme-file reads run in the background after the picker releases its owner.
 
 ## Control styling
 

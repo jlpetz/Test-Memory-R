@@ -387,6 +387,12 @@ fn desktop_theme_picker() {
     drive_main_window("window::ui_fixture::desktop_theme_picker", &["-ProductionRoot", "-ThemePicker"]);
 }
 
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_window_placement() {
+    drive_main_window("window::ui_fixture::desktop_window_placement", &["-ProductionRoot", "-Placement"]);
+}
+
 fn drive_main_window(test: &str, driver_args: &[&str]) {
     if std::env::var_os(CHILD).is_none() {
         drive_window(test, driver_args);
@@ -396,8 +402,22 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
     tmr::test_support::test_home();
     let mut settings = crate::settings::Settings::default();
     settings.save_integrations(Integrations { auto_detect: false, ..Default::default() }).unwrap();
+    let check_placement = driver_args.contains(&"-Placement");
+    if check_placement {
+        settings.position = Some((40, 40));
+        settings.size = Some((800., 720.));
+        settings.maximized = true;
+        settings.save().unwrap();
+    }
     let args = vec!["tmr-ui-test".into(), "--no-update-check".into()];
     App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
+    if check_placement {
+        let (saved, problems) = crate::settings::Settings::load();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(saved.position, Some((64, 72)));
+        assert_eq!(saved.size, Some((800., 720.)));
+        assert!(saved.maximized);
+    }
 }
 
 const CHILD: &str = "TMR_TEST_REACTOR_WINDOW";

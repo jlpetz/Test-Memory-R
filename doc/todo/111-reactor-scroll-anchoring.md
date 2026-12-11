@@ -64,6 +64,25 @@ now prefer Cascadia Mono with Consolas as fallback. The narrower-window proposal
 
 On 2026-12-11 the owner confirmed that the Log tab auto-scrolls as new lines arrive on a connected desktop.
 
+## Window placement (2026-12-12)
+
+Reactor 0.101.0 now restores the window before showing it through `initial_placement` and reports subsequent moves, resizes and
+maximisation through `on_window_placement`. TMR supplies a saved position only if at least half the window fits on one connected
+display and the middle of its title bar is reachable. Windows chooses a fresh position when a monitor has disappeared.
+
+Existing `window.json` files keep their client size in device-independent pixels. TMR also saves the restored frame's physical size
+to identify the right monitor when a window straddles displays with different scale factors. The small native window procedure
+still receives Windows theme changes and close requests while an owned file picker is open. Reactor supplies the window handle
+for those operations and the native caption colours. [Upstream placement API](https://github.com/microsoft/windows-rs/pull/5040) · [Picker and caption follow-ups](142-reactor-control-theming.md)
+
+One native read remains at close. A Windows UI Automation fixture opened an old settings file maximised, restored its 800 × 720
+client, moved the window from (40, 40) to (64, 72), maximised it again and closed it as soon as Windows reported Maximized.
+Saving only the last Reactor observation kept the restored position and size but saved `maximized: false`. Reactor queues the
+placement callback and can discard it when the window closes. Reading `GetWindowPlacement` at close made the same
+fixture preserve all three values. The focused geometry tests also cover a window straddling displays at different scales.
+The current upstream revision has the same dispatch behaviour. Remove the close read once Reactor guarantees a final observation.
+[Upstream report with reproduction and source](https://github.com/microsoft/windows-rs/issues/5569)
+
 ## Windows binding choice (2026-12-07)
 
 All four workspace crates call Windows directly. The engine uses topology, memory allocation, LSA privileges, WHEA event handles,
