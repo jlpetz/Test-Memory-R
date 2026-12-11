@@ -62,6 +62,8 @@ The Run setup memory slider has since shipped. The Log and expanded reports offe
 now prefer Cascadia Mono with Consolas as fallback. The narrower-window proposal is still open.
 [Selection controls and tradeoffs](135-forum-feedback.md#selecting-log-lines-and-report-rows-item-5-2026-12-09) · [Runtime appearance settings for 0.1.4](141-gui-appearance-settings.md).
 
+On 2026-12-11 the owner confirmed that the Log tab auto-scrolls as new lines arrive on a connected desktop.
+
 ## Windows binding choice (2026-12-07)
 
 All four workspace crates call Windows directly. The engine uses topology, memory allocation, LSA privileges, WHEA event handles,
