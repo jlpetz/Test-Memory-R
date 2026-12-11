@@ -1,4 +1,23 @@
-# TODO 142. Replace TMR's WinUI brush workaround with Reactor control styling
+# TODO 142. Reactor follow-ups for the TMR window
+
+| Integration | Status and next step |
+| --- | --- |
+| Control skins | Waiting on Reactor. Replace each native brush override once the equivalent Reactor API can apply a skin to mounted controls and restore Windows colours. The follow-up also covers TMR's account list, menu flyouts and two possible future controls. [#5567 and additional controls](https://github.com/microsoft/windows-rs/issues/5567#issuecomment-7622634096) |
+| Native title-bar colours | Supplied the requested pre-show DWM example. A hidden WinUI window accepted both caption background and text colours, and their reset to the system default. On a release with the pre-show callback, check the first visible frame. The callback would let TMR apply its existing DWM colours earlier. [Feedback on #5401](https://github.com/microsoft/windows-rs/issues/5401#issuecomment-7623069882) |
+| Embedded window icon | Waiting on support for caller-provided `HICON` in the window-appearance tracker. When it ships, check its ownership rules and replace the extracted `tmr-icon.ico` path. The maintainer consolidated #4973 into #5402 for windows and #5404 for tray icons. TMR needs the window API. [#5402](https://github.com/microsoft/windows-rs/issues/5402#issuecomment-6928341670) |
+| File pickers | Tested Microsoft's `windows-pickers` 0.101.0. The Reactor request helper paused visible progress in an open picker. The same picker on a separate STA kept progress updates running. See the comparison below. [Microsoft picker API](https://github.com/microsoft/windows-rs/blob/101/crates/libs/pickers/readme.md) |
+| Tab selection | Requested a stable selected-item key. When available, use it in the main and Settings tab bars and remove reverse lookup by translated caption. Check duplicate labels, renaming, reordering and clearing selection. [#5568](https://github.com/microsoft/windows-rs/issues/5568) |
+
+## File picker comparison
+
+An isolated Reactor window on x64 Windows App Runtime 2.7.2.0 updated its title every 150 ms. With either `request` or
+`request_multiple`, the title stayed on tick 7 during 1.1 seconds with the modal picker open. With `show_for_hwnd` on a separate
+single-threaded apartment (STA), the title advanced seven or eight ticks in the same interval. Both paths used the correct owner,
+disabled it during selection, and returned the selected single or multiple files. Cancel returned `None` or an empty list.
+The worker test also closed the owner with the picker open by cancelling the dialog first and then closing its owner.
+[Reactor helper implementation](https://github.com/microsoft/windows-rs/blob/101/crates/libs/pickers/src/reactor.rs)
+
+## Control styling
 
 TMR 0.1.4 development uses `windows-reactor` 0.101.0. The Appearance picker changes skins while the window is open.
 TMR calls WinUI directly from `crates/tmr-gui/src/window/native_theme.rs` to recolour brushes used by tab underlines, sliders,
