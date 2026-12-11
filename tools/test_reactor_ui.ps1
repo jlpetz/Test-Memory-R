@@ -1,5 +1,5 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
-param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker)
+param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -163,8 +163,14 @@ if ($ProductionRoot) {
         Click $item
     }
     function Close-MainDialog {
-        Click (Id 'CloseButton')
-        $null = Wait-For 'main dialog to close' { -not (Find $element::AutomationIdProperty 'CloseButton') }
+        $close = Wait-For 'the dialog or Settings Close button' {
+            $native = Find $element::AutomationIdProperty 'CloseButton'
+            if ($native) { return $native }
+            Find $element::AutomationIdProperty 'tmr-settings-close'
+        }
+        $id = $close.Current.AutomationId
+        Click $close
+        $null = Wait-For 'main dialog to close' { -not (Find $element::AutomationIdProperty $id) }
     }
     function Select-MainTab($name) {
         $selection = Wait-For "selectable '$name' tab" {
@@ -253,6 +259,125 @@ public static class TmrFixtureDialog {
         $caption = Find $element::ControlTypeProperty $type::Text $null $button
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
+    }
+    if ($SettingsLayout) {
+        # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
+        Add-Type -AssemblyName WindowsBase
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TmrFixtureLayout {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint points);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    public static Rect ClientBounds(IntPtr hwnd) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            Rect rect;
+            if (!GetClientRect(hwnd, out rect)) throw new InvalidOperationException("Could not measure the fixture window");
+            MapWindowPoints(hwnd, IntPtr.Zero, ref rect, 2);
+            return rect;
+        } finally { SetThreadDpiAwarenessContext(old); }
+    }
+    public static void ResizeClient(IntPtr hwnd, int w, int h) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            Rect frame, client;
+            if (!GetWindowRect(hwnd, out frame) || !GetClientRect(hwnd, out client) ||
+                !SetWindowPos(hwnd, IntPtr.Zero, 0, 0, w + frame.Right - frame.Left - client.Right,
+                              h + frame.Bottom - frame.Top - client.Bottom, 0x16)) // keep position, Z-order and activation
+                throw new InvalidOperationException("Could not resize the fixture window");
+        } finally { SetThreadDpiAwarenessContext(old); }
+    }
+}
+'@
+        $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+        function Client-Frame {
+            $r = [TmrFixtureLayout]::ClientBounds($hwnd)
+            [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
+        }
+        function Assert-SettingsBounds($at) {
+            $null = Wait-For "large centered Settings with its Close button in view $at" {
+                $frame = Client-Frame
+                $surface = (Find $element::AutomationIdProperty 'tmr-settings-layout').Current.BoundingRectangle
+                $close = (Find $element::AutomationIdProperty 'tmr-settings-close').Current
+                if (!$surface -or $surface.IsEmpty -or !$close -or $close.IsOffscreen -or !$close.IsEnabled) { return $false }
+                $horizontalOffset = [Math]::Abs(($frame.Right - $surface.Right) - ($surface.Left - $frame.Left))
+                $verticalOffset = [Math]::Abs(($frame.Bottom - $surface.Bottom) - ($surface.Top - $frame.Top))
+                $frame.Contains($surface) -and $surface.Contains($close.BoundingRectangle) -and
+                    $surface.Width -ge 0.8 * $frame.Width -and $surface.Height -ge 0.75 * $frame.Height -and
+                    $horizontalOffset -le 4 -and $verticalOffset -le 4
+            }
+        }
+        function Assert-SkinRow {
+            $null = Wait-For 'the visible skin picker and Load button to use the wider editor' {
+                $skin = (Find $element::AutomationIdProperty 'tmr-appearance-skin').Current
+                $load = (Find $element::AutomationIdProperty 'tmr-appearance-load').Current
+                $frame = Client-Frame
+                $skin -and $load -and !$skin.IsOffscreen -and !$load.IsOffscreen -and
+                    $frame.Contains($skin.BoundingRectangle) -and $frame.Contains($load.BoundingRectangle) -and
+                    $load.BoundingRectangle.Right - $skin.BoundingRectangle.Left -ge 0.7 * $frame.Width
+            }
+        }
+        Choose-MainMenu 'Settings'
+        $null = Wait-For 'keyboard focus on the Settings Close button' {
+            (Find $element::AutomationIdProperty 'tmr-settings-close').Current.HasKeyboardFocus
+        }
+        Select-MainTab 'Appearance'
+        Assert-SettingsBounds 'at the launch size'
+        Assert-SkinRow
+        foreach ($skin in 'ASUS ROG', 'Dracula', 'Black', 'Custom') {
+            Select-ComboItem (Id 'tmr-appearance-skin') $skin
+            Assert-Skin $skin 8
+        }
+        $client = Client-Frame
+        $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
+        $minWidth = [Math]::Round(720 * $scale)
+        $minHeight = [Math]::Round(680 * $scale)
+        [TmrFixtureLayout]::ResizeClient($hwnd, $minWidth, $minHeight)
+        $null = Wait-For 'the minimum client size while Settings is open' {
+            $r = Client-Frame
+            [Math]::Abs($r.Width - $minWidth) -le 1 -and [Math]::Abs($r.Height - $minHeight) -le 1
+        }
+        Assert-SettingsBounds 'at the minimum size'
+        Assert-SkinRow
+        $titleBounds = (Named 'Settings' $type::Text).Current.BoundingRectangle
+        $footerBounds = (Id 'tmr-settings-close').Current.BoundingRectangle
+        Expand-AppearanceSection 'tmr-appearance-fonts'
+        Expand-AppearanceSection 'tmr-appearance-colours'
+        $scroller = Wait-For 'a scrollable Appearance editor' {
+            $surface = Find $element::AutomationIdProperty 'tmr-settings-layout'
+            foreach ($node in $surface.FindAll($scope, (Condition $element::IsScrollPatternAvailableProperty $true))) {
+                $scroll = $node.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+                if ($scroll.Current.VerticallyScrollable) { return $scroll }
+            }
+        }
+        $scroller.SetScrollPercent(-1, 100)
+        $null = Wait-For 'the last Appearance control onscreen at minimum size' {
+            $restore = (Find $element::AutomationIdProperty 'tmr-appearance-restore').Current
+            $restore -and !$restore.IsOffscreen -and (Client-Frame).Contains($restore.BoundingRectangle)
+        }
+        $null = Wait-For 'the Settings heading and Close button to stay fixed while the editor scrolls' {
+            $title = (Find $element::NameProperty 'Settings' $type::Text).Current
+            $footer = (Find $element::AutomationIdProperty 'tmr-settings-close').Current
+            !$title.IsOffscreen -and !$footer.IsOffscreen -and $title.BoundingRectangle -eq $titleBounds -and $footer.BoundingRectangle -eq $footerBounds
+        }
+        # The Border's UIA group includes unclipped descendant extents when scrolled. Reset the editor before measuring it again.
+        $scroller.SetScrollPercent(-1, 0)
+        foreach ($section in 'tmr-appearance-colours', 'tmr-appearance-fonts') {
+            (Id $section).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+        }
+        [TmrFixtureLayout]::ResizeClient($hwnd, $client.Width, $client.Height)
+        $null = Wait-For 'the restored fixture size' { (Client-Frame).Size -eq $client.Size }
+        Assert-SettingsBounds 'after resizing back'
+        Close-MainDialog
+        $null = Wait-For 'keyboard focus back on Menu' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     $null = Named 'Start' $type::Button
     $originalHeading = (Id 'tmr-app-heading').Current.BoundingRectangle
@@ -380,7 +505,11 @@ public static class TmrFixtureDialog {
     Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As text'
     Click (Id 'tmr-report-mode')
     Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As table'
-    $null = Select-Lines (Id 'tmr-report-text') 'System' 'logical CPUs'
+    $excerpt = Select-Lines (Id 'tmr-report-text') 'System' 'logical CPUs'
+    Choose-MainMenu 'Settings'
+    Close-MainDialog
+    $report = (Id 'tmr-report-text').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    if ((Selected-Text $report) -cne $excerpt) { throw 'Opening Settings lost the selected report text' }
     Select-MainTab 'Compare'
     $null = Named 'Swap' $type::Button
     Select-MainTab 'Run'

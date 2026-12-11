@@ -1,5 +1,5 @@
 //! Built-in skins use paired light/dark palettes so that General's Windows theme choice still applies.
-//! The colour inspiration for Mint, Ember and Retro is ZenTimings' DarkMint, BurntOrange and RetroWave respectively.
+//! The ZenTimings palette sources for these adaptations are linked in `doc/todo/141-gui-appearance-settings.md`.
 
 use std::sync::LazyLock;
 
@@ -15,10 +15,14 @@ pub(crate) enum Skin {
     Mint,
     Ember,
     Retro,
+    AsusRog,
+    Dracula,
+    Black,
 }
 
 impl Skin {
-    pub(crate) const ALL: [Self; 5] = [Self::Custom, Self::Default, Self::Mint, Self::Ember, Self::Retro];
+    pub(crate) const ALL: [Self; 8] =
+        [Self::Custom, Self::Default, Self::Mint, Self::Ember, Self::Retro, Self::AsusRog, Self::Dracula, Self::Black];
 
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -27,6 +31,9 @@ impl Skin {
             Self::Mint => "mint",
             Self::Ember => "ember",
             Self::Retro => "retro",
+            Self::AsusRog => "asus-rog",
+            Self::Dracula => "dracula",
+            Self::Black => "black",
         }
     }
 
@@ -41,6 +48,9 @@ impl Skin {
             Self::Mint => "Mint",
             Self::Ember => "Ember",
             Self::Retro => "Retro",
+            Self::AsusRog => "ASUS ROG",
+            Self::Dracula => "Dracula",
+            Self::Black => "Black",
         }
     }
 
@@ -49,17 +59,23 @@ impl Skin {
         static MINT: LazyLock<Appearance> = LazyLock::new(|| themed(MINT_COLOURS));
         static EMBER: LazyLock<Appearance> = LazyLock::new(|| themed(EMBER_COLOURS));
         static RETRO: LazyLock<Appearance> = LazyLock::new(|| themed(RETRO_COLOURS));
+        static ASUS_ROG: LazyLock<Appearance> = LazyLock::new(|| themed(ASUS_ROG_COLOURS));
+        static DRACULA: LazyLock<Appearance> = LazyLock::new(|| themed(DRACULA_COLOURS));
+        static BLACK: LazyLock<Appearance> = LazyLock::new(|| themed(BLACK_COLOURS));
         match self {
             Self::Custom => None,
             Self::Default => Some(&DEFAULT),
             Self::Mint => Some(&MINT),
             Self::Ember => Some(&EMBER),
             Self::Retro => Some(&RETRO),
+            Self::AsusRog => Some(&ASUS_ROG),
+            Self::Dracula => Some(&DRACULA),
+            Self::Black => Some(&BLACK),
         }
     }
 }
 
-/// Each row is (role, light RGB, dark RGB). Keep run verdicts recognisable across all three skins.
+/// Each row is (role, light RGB, dark RGB). Keep run verdicts recognisable across skins.
 type ColourPair = (&'static str, u32, u32);
 
 #[rustfmt::skip]
@@ -122,6 +138,57 @@ const RETRO_COLOURS: &[ColourPair] = &[
     ("progress_text",      0x3F2447, 0xF6E5FF),
 ];
 
+#[rustfmt::skip]
+const ASUS_ROG_COLOURS: &[ColourPair] = &[
+    ("window_background",  0xEEE9E9, 0x0F0D0E),
+    ("card_background",    0xFFFAFA, 0x1B1113),
+    ("control_background", 0xEDDDDD, 0x331A1E),
+    ("text_primary",       0x292325, 0xD4D2D2),
+    ("text_secondary",     0x604C50, 0xB6A8AB),
+    ("accent",             0xB32022, 0xFF555A),
+    ("chart_seal",         0x365A7B, 0xAEC5D6),
+    ("chart_grid",         0xD7C3C4, 0x50252B),
+    ("card_stroke",        0xA97F83, 0x8A1E1E),
+    ("stripe",             0xF3E7E8, 0x261619),
+    ("progress_track",     0xF6EBEC, 0x190E11),
+    ("progress_fill",      0xE6ADAF, 0x8A1E1E),
+    ("progress_text",      0x3C181F, 0xFFF3F3),
+];
+
+#[rustfmt::skip]
+const DRACULA_COLOURS: &[ColourPair] = &[
+    ("window_background",  0xEFEDF7, 0x282A36),
+    ("card_background",    0xFBFAFF, 0x333541),
+    ("control_background", 0xE7E0F4, 0x44475A),
+    ("text_primary",       0x422D66, 0xD9C7FF),
+    ("text_secondary",     0x60477E, 0xBD93F9),
+    ("accent",             0xA12775, 0xFF79C6),
+    ("chart_seal",         0x006375, 0x8BE9FD),
+    ("chart_grid",         0xCBC3DD, 0x535369),
+    ("card_stroke",        0xA89BBF, 0x75678B),
+    ("stripe",             0xEDE9F6, 0x383847),
+    ("progress_track",     0xF3EFF9, 0x262631),
+    ("progress_fill",      0xDFC1EB, 0x664162),
+    ("progress_text",      0x3D235A, 0xF5EAFF),
+];
+
+#[rustfmt::skip]
+const BLACK_COLOURS: &[ColourPair] = &[
+    ("window_background",  0xE9ECEF, 0x000000),
+    ("card_background",    0xFBFCFD, 0x141414),
+    ("control_background", 0xDDE3E8, 0x232528),
+    ("text_primary",       0x262D35, 0xC9CDD2),
+    ("text_secondary",     0x4E5964, 0x9A9FA7),
+    ("accent",             0x445F79, 0xAFC6DD),
+    ("chart_seal",         0x71542F, 0xD5B48B),
+    ("chart_grid",         0xC4CDD5, 0x44494F),
+    ("card_stroke",        0x97A2AE, 0x5F636B),
+    ("stripe",             0xE7EBEF, 0x1B1C1F),
+    ("progress_track",     0xF0F2F5, 0x16181B),
+    ("progress_fill",      0xBACAD8, 0x435364),
+    ("progress_text",      0x26303B, 0xF1F5FA),
+];
+
 fn themed(colours: &[ColourPair]) -> Appearance {
     let mut appearance = Appearance { group_spacing: 6., item_spacing: 4., ..Appearance::default() };
     for &(role, light, dark) in STATUS.iter().chain(colours) {
@@ -153,7 +220,7 @@ mod tests {
         for skin in Skin::ALL {
             assert_eq!(Skin::from_id(skin.id()), Some(skin));
         }
-        for skin in [Skin::Mint, Skin::Ember, Skin::Retro] {
+        for skin in Skin::ALL.into_iter().filter(|skin| !matches!(skin, Skin::Custom | Skin::Default)) {
             for dark in [false, true] {
                 let palette = skin.appearance().unwrap().palettes.get(dark);
                 assert!(KEYS.iter().all(|(role, _)| palette.is_overridden(role)));

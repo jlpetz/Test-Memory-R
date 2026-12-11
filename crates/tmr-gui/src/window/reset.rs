@@ -59,8 +59,16 @@ impl Window {
         }
     }
 
-    pub(super) fn reset_dialog(&self, dialog: ContentDialog, context: &ViewContext<Self>) -> ContentDialog {
-        let dialog = dialog.title(self.tr(P::RestoreDefaults));
+    pub(super) fn reset_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
+        let open = !matches!(self.reset, State::Idle)
+            && !self.model.large_pages_pending()
+            && self.admin_answer.is_none()
+            && self.calibration_question.is_none();
+        let dialog = ContentDialog::new()
+            .title(self.tr(P::RestoreDefaults))
+            .close_button_text(self.tr(P::Close))
+            .is_open(open)
+            .on_closed(context.callback(|_: ContentDialogResult| Message::SettingsClosed));
         match &self.reset {
             State::Confirm(plan) => {
                 let mut scope = format!(
@@ -93,7 +101,7 @@ impl Window {
                 dialog.content(self.style().surface(selectable_dialog_text(self.style(), &report)))
             }
             State::Finished(Err(error)) => dialog.content(self.style().surface(selectable_dialog_text(self.style(), error))),
-            State::Idle => unreachable!("the settings page handles idle"),
+            State::Idle => dialog.content(self.style().text()),
         }
     }
 }

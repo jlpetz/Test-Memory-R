@@ -225,8 +225,10 @@ pub(crate) struct Window {
     /// The About dialog is open
     about: bool,
     about_copy_feedback: Option<P>,
-    /// The Settings dialog is open
+    /// Settings occupies the main window.
     settings_open: bool,
+    menu_focus: ElementRef<Button>,
+    settings_close_focus: ElementRef<Button>,
     settings_page: P,
     appearance_page: appearance::Page,
     reset: reset::State,
@@ -751,6 +753,8 @@ impl Component for Window {
             about: false,
             about_copy_feedback: None,
             settings_open: false,
+            menu_focus: ElementRef::new(),
+            settings_close_focus: ElementRef::new(),
             settings_page: P::GeneralSettings,
             appearance_page: Default::default(),
             reset: Default::default(),
@@ -1195,26 +1199,39 @@ impl Component for Window {
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Size));
 
-        let offer_row = 2 + i32::from(self.previous.is_some());
-        let tabs = offer_row + i32::from(self.language_offer().is_some());
-        let mut rows = vec![GridLength::Auto; tabs as usize + 1];
-        rows.push(GridLength::STAR);
-        // A dialog attaches to one persistent visual. Its empty host takes no room when the dialog is closed.
-        let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
         let style = self.style();
-        let content = Grid::new().row_spacing(style.appearance.group_spacing).rows(rows).children((
-            self.header(0, context),
-            self.command_bar(1, context),
-            self.recovery_note(2, context),
-            self.language_note(offer_row, context),
-            self.tab_bar(tabs, context),
-            self.tab_view(tabs + 1, context),
+        // Closing an inline pane collapses its native controls without destroying the Log's scroll position or a selected report range.
+        // The stock pane has an opaque fill. Paint the same Mica and skin layers behind the dashboard as the surrounding window.
+        let dashboard = Grid::new().children((
+            SystemBackdropElement::new().system_backdrop(SystemBackdrop::Mica).is_hit_test_visible(false),
+            Border::new().background(brush(style.window_background)).content(self.dashboard(context)),
+        ));
+        let page = SplitView::new()
+            .display_mode(SplitViewDisplayMode::Inline)
+            .open_pane_length((self.width - 2. * style.appearance.outer_margin).max(0.))
+            .is_pane_open(!self.settings_open)
+            .pane(dashboard)
+            .content(if self.settings_open { self.settings_panel(context) } else { Border::new().into() });
+        if self.settings_open {
+            let menu = self.menu_focus.clone();
+            let close = self.settings_close_focus.clone();
+            context.use_effect("settings-focus", (), move || {
+                let _ = close.request_focus();
+                Some(Box::new(move || {
+                    let _ = menu.request_focus();
+                }))
+            });
+        }
+        // Keep native confirmation hosts mounted across page changes, including prompts arriving from a running test.
+        let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
+        let content = Grid::new().children((
+            page,
             dialog_host(self.large_page_dialog(context)),
             dialog_host(self.broad_dialog(context)),
             dialog_host(self.admin_dialog(context)),
             dialog_host(self.calibration_dialog(context)),
             dialog_host(self.about_dialog(context)),
-            dialog_host(self.settings_dialog(context)),
+            dialog_host(self.reset_dialog(context)),
             dialog_host(self.sanitized_dialog(context)),
             dialog_host(self.word_bits_dialog(context)),
         ));
@@ -1225,6 +1242,26 @@ impl Component for Window {
 // ---- view pieces -------------------------------------------------------------------------
 
 impl Window {
+    fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
+        let offer_row = 2 + i32::from(self.previous.is_some());
+        let tabs = offer_row + i32::from(self.language_offer().is_some());
+        let mut rows = vec![GridLength::Auto; tabs as usize + 1];
+        rows.push(GridLength::STAR);
+        let style = self.style();
+        Grid::new()
+            .row_spacing(style.appearance.group_spacing)
+            .rows(rows)
+            .children((
+                self.header(0, context),
+                self.command_bar(1, context),
+                self.recovery_note(2, context),
+                self.language_note(offer_row, context),
+                self.tab_bar(tabs, context),
+                self.tab_view(tabs + 1, context),
+            ))
+            .into()
+    }
+
     fn language_note(&self, row: i32, context: &ViewContext<Self>) -> View {
         let Some(current) = self.language_offer() else { return Border::new().grid_row(row).into() };
         let p = self.style();
@@ -1585,7 +1622,7 @@ impl Window {
         ];
         let more = self
             .style()
-            .button(Button::new(), "☰", ButtonStyle::Subtle)
+            .button(Button::new().element_ref(&self.menu_focus), "☰", ButtonStyle::Subtle)
             .grid_column(3)
             .vertical_alignment(VerticalAlignment::Center)
             .automation_name(self.tr(P::MenuButton))
@@ -2010,22 +2047,9 @@ impl Window {
 }
 
 impl Window {
-    /// Settings (TODO 105, the owner 2026-11-04): what the window keeps in window.json that a user sets, each saved as it changes; not open
-    /// while the large-page question is, as WinUI opens one dialog at a time
-    fn settings_dialog(&self, context: &ViewContext<Self>) -> ContentDialog {
-        let open =
-            self.settings_open && !self.model.large_pages_pending() && self.admin_answer.is_none() && self.calibration_question.is_none();
-        let dialog = ContentDialog::new()
-            .title(self.tr(P::Settings))
-            .close_button_text(self.tr(P::Close))
-            .is_open(open)
-            .on_closed(context.callback(|_: ContentDialogResult| Message::SettingsClosed));
-        if !open {
-            return dialog.content(self.style().text());
-        }
-        if !matches!(self.reset, reset::State::Idle) {
-            return self.reset_dialog(dialog, context);
-        }
+    /// Use the main window's available space. The heading, tabs and Close button stay visible when the page body scrolls.
+    fn settings_panel(&self, context: &ViewContext<Self>) -> View {
+        let style = self.style();
         let content = if self.settings_page == P::Appearance {
             self.appearance_settings(context)
         } else if self.settings_page == P::Integrations {
@@ -2041,13 +2065,43 @@ impl Window {
             self.general_preferences(context)
         };
         let on_page = context.callback(|label: Option<std::rc::Rc<str>>| Message::SettingsPage(label.map(|s| s.to_string())));
-        dialog.content(self.style().surface(notifications::settings_pages(
-            self.style(),
-            self.language,
-            self.settings_page,
-            on_page,
-            content,
-        )))
+        let pages = notifications::settings_pages(style, self.language, self.settings_page, on_page, content);
+        let title = style
+            .text_at(20.)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text(self.tr(P::Settings))
+            .automation_heading_level(AutomationHeadingLevel::Level1);
+        let close = context.callback(|()| Message::SettingsClosed);
+        let button = Button::new().element_ref(&self.settings_close_focus);
+        let footer = style
+            .button(button, self.tr(P::Close), ButtonStyle::Default)
+            .grid_row(2)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .min_width(96.)
+            .automation_id("tmr-settings-close")
+            .on_click(close.clone());
+        Border::new()
+            .automation_id("tmr-settings-layout")
+            .automation_name(self.tr(P::Settings))
+            .background(brush(style.card_background))
+            .border_brush(brush(style.card_stroke))
+            .border_thickness(1.)
+            .corner_radius(8.)
+            .padding(style.appearance.group_spacing)
+            .on_key_up(RoutedCallback::new(move |event: KeyEventInfo| {
+                if event.key == VirtualKey::ESCAPE {
+                    close.call(());
+                    return true;
+                }
+                false
+            }))
+            .content(
+                Grid::new()
+                    .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .row_spacing(style.appearance.group_spacing)
+                    .children((title, Border::new().grid_row(1).content(pages), footer)),
+            )
+            .into()
     }
 
     fn general_preferences(&self, context: &ViewContext<Self>) -> View {

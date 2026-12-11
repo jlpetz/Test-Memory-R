@@ -53,7 +53,7 @@ Windows Server 2022 doesn't ship winget: install App Installer first, or the lis
 
 ## Testing the window
 
-On an interactive x64 Windows desktop, install the optional `-Window` tools, then run both native tests serially.
+On an interactive x64 Windows desktop, install the optional `-Window` tools, then run the native tests serially.
 
 ```powershell
 cargo test -p test-memory-r-gui --lib window::ui_fixture::desktop_ -- --ignored --test-threads=1 --nocapture

@@ -8,6 +8,8 @@ Implemented for 0.1.4 in **Menu → Settings → Appearance**. The old window le
 | Section spacing | 8 | 0–24 | Gaps between panels and groups, including their main padding |
 | Control spacing | 6 | 0–16 | Gaps between related controls, labels and rows |
 
+All four Settings tabs share a panel that follows the main window as it resizes. Its heading, tabs and Close button stay visible as the selected page scrolls. The native layout fixture opens Appearance at the default 860 × 960 DIPs, resizes to the 720 × 680 minimum with Settings open and reaches the last control with Fonts and Colours expanded.
+
 General text and formatted tables share an installed font family and base size (14 DIPs). Headings and captions scale from it. The Log, plain-text reports and timer share a monospaced family. Log and report text default to 12 DIPs and the timer to 20. Windows DirectWrite enumerates installed fonts and identifies fixed-width families on a background thread when Appearance first opens. The interface falls back to Segoe UI Variable and Segoe UI. Monospaced text falls back to Cascadia Mono and Consolas.
 
 Each theme has 18 colour roles. Windows light/dark selection stays under General. Appearance lets you edit either palette with a colour picker, opacity and hex input. The preview shows the selected palette, font groups and spacing. Window surfaces, cards, text, standard buttons, status indicators, table stripes, progress and chart colours share these roles. Windows owns the title bar, input text and fill, focus and disabled states. Native text fields and selectors keep their paired system brushes on a custom surface.
@@ -18,7 +20,9 @@ The native WinUI fixture changes the window margin and measures the heading's po
 
 ## Built-in skins and shared themes
 
-The Skin picker offers Custom, TMR default, Mint, Ember and Retro. Mint takes its green accents from ZenTimings DarkMint, Ember its warm colours from BurntOrange, and Retro its violet and pink from RetroWave. The TMR adaptations define all 18 roles for both light and dark mode, use distinct chart lines, keep error and verdict colours consistent, and use 6-DIP section and 4-DIP control spacing. They use TMR's existing font defaults. [Upstream ZenTimings theme definitions](https://github.com/irusanov/ZenTimings/tree/1bd72988d6d3164a3202a5d39144f1d665d04806/WPF/Themes)
+The Skin picker offers Custom, TMR default and six ZenTimings-inspired skins. Mint takes its green accents from DarkMint, Ember its warm colours from BurntOrange, and Retro its violet and pink from RetroWave. ASUS ROG uses a near-black surface, red accents and silver text. Dracula combines slate, lavender and pink. Black pairs a black background with silver-blue accents. ASUS ROG is the only motherboard-branded theme in the upstream picker reviewed on December 11, 2026. [ZenTimings theme picker](https://github.com/irusanov/ZenTimings/blob/1bd72988d6d3164a3202a5d39144f1d665d04806/WPF/Windows/OptionsDialog.xaml) · [ASUS ROG](https://github.com/irusanov/ZenTimings/blob/1bd72988d6d3164a3202a5d39144f1d665d04806/WPF/Themes/AsusRog.xaml) · [Dracula](https://github.com/irusanov/ZenTimings/blob/1bd72988d6d3164a3202a5d39144f1d665d04806/WPF/Themes/Dracula.xaml) · [Black](https://github.com/irusanov/ZenTimings/blob/1bd72988d6d3164a3202a5d39144f1d665d04806/WPF/Themes/Black.xaml)
+
+The TMR adaptations define all 18 roles for both light and dark mode, use distinct chart lines, keep error and verdict colours consistent, and use 6-DIP section and 4-DIP control spacing. They use TMR's existing font defaults.
 
 The active skin ID lives separately from the saved Custom fields. Browsing built-ins preserves Custom across restarts. The first edit to a built-in copies its displayed values to Custom. Loading a file replaces Custom with the imported look. Both the native file picker and reading the JSON run off the GUI thread.
 

@@ -154,9 +154,14 @@ The Memory report's 4 KB column says which kind a run took.
   selection. **Resume live log** takes you to the latest line and restores warning and error colours.
   You can try both views under **Menu → Demo**.
 
-  **Menu → Settings → Appearance → Skin** lets you switch between **Custom**, **TMR default**, **Mint**,
-  **Ember** and **Retro**. The three coloured presets each have light and dark palettes and slightly tighter
-  spacing. **General → Theme** controls which palette the window uses. Select **Custom** to return to your
+  **Menu → Settings** uses the main window's available space. You can resize the window while editing.
+  The tabs and **Close** button stay visible as you scroll. **Esc** also closes Settings.
+
+  **Appearance → Skin** lets you switch between **Custom**, **TMR default**, **Mint**,
+  **Ember**, **Retro**, **ASUS ROG**, **Dracula** and **Black**. For the red-on-black ROG look, select
+  **ASUS ROG** and set **General → Theme** to **Dark**. Dracula uses lavender and pink. Black pairs a
+  black background with silver-blue accents. All six coloured skins have a light variant and slightly tighter spacing.
+  **General → Theme** controls which palette the window uses. Select **Custom** to return to your
   saved appearance. Editing a built-in copies that look and your edit into Custom, replacing the previous Custom.
 
   **Load theme…** opens a shared JSON file and applies it as Custom. It accepts a TMR theme file or a saved
