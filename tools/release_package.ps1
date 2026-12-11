@@ -261,3 +261,5 @@ switch ($Mode) {
         Copy-Item -LiteralPath $signedSetup -Destination (Join-Path $installerDir $installerName) -Force
     }
 }
+# GitHub's pwsh wrapper forwards the last native exit code. A validated external-signing preparation intentionally returns 2 from ISCC.
+exit 0
