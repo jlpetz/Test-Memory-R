@@ -1,32 +1,38 @@
 name: Release Build
 
 on:
+  workflow_dispatch:  # Unpublished signing rehearsal from main
   push:
     tags:
       - 'v*.*.*'  # Matches tags like v0.1.0, and v0.1.0-rc.1 (a pre-release)
 
-# Creating the release and uploading to it writes to the repository, and its workflows get a read-only token by default
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      state: ${{ steps.state.outputs.artifact-id }}
+      input: ${{ steps.input.outputs.artifact-id }}
 
     steps:
     - name: 📥 Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     # The shared local/CI build and manifest tools need Python's standard library, including 3.11's tomllib.
     # Select it explicitly; build_environment.ps1 must preserve this PATH precedence when adding the SDK tools.
     - name: 🐍 Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
       with:
         python-version: '>=3.11 <4'
 
     - name: 🦀 Install Rust Nightly
-      uses: dtolnay/rust-toolchain@nightly
+      uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # installs rolling nightly
       with:
+        toolchain: nightly
         components: clippy
 
     - name: Select the Windows SDK and C++ tools
@@ -39,16 +45,18 @@ jobs:
     # A tag that isn't the workspace's version would ship a tmr.exe that names another (TODO 104). Its release notes, written with
     # the version bump (dist/release-notes/README.md), are the release's text: without them the release stops here, before the build
     - name: 🏷️ Check the tag is the version, with its release notes
+      id: version
       shell: pwsh
       run: |
         $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'test-memory-r').version
-        if ("v$version" -ne "${{ github.ref_name }}") { throw "The tag ${{ github.ref_name }} isn't the workspace's version, v$version" }
+        if ($env:GITHUB_EVENT_NAME -eq 'push' -and "v$version" -cne $env:GITHUB_REF_NAME) { throw "The tag must match v$version." }
         $notes = "dist/release-notes/$version.md"
         if (-not (Test-Path -LiteralPath $notes) -or -not (Get-Content -LiteralPath $notes -Raw).Trim()) { throw "No release notes for $version in $notes (dist/release-notes/README.md)" }
         "VERSION=$version" >> $env:GITHUB_ENV
+        "version=$version" >> $env:GITHUB_OUTPUT
 
     - name: ⚙️ Install cargo-nextest and cargo-about
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
       with:
         tool: cargo-nextest,cargo-about
 
@@ -97,23 +105,128 @@ jobs:
         Compress-Archive -LiteralPath "$stage\sounds" -DestinationPath "target\tmr-$env:VERSION-sounds.zip" -Force
         Get-ChildItem $stage -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
 
-    # Inno Setup 7.1, for its 64-bit setup (SetupArchitecture=x64). The runners and Chocolatey have only 6.7, so its own release, pinned
-    # by its SHA-256 (winget-pkgs' manifest for JRSoftware.InnoSetup.7 7.1.0), into a folder of the job's temp. Not 7.1.1 yet (checked
-    # 2026-11-01): its installers' setup data is version 7.1.1 where 7.1.0's is 7.0.0.3, and Komac's reader (the inno crate, 0.7.2 and
-    # its main) takes at most 7.0.x, so the winget step below would fail. Bump when an inno release raises its MAX_SUPPORTED_VERSION and
-    # a Komac release takes it; nothing in 7.1.1 is needed here meanwhile (TODO 104's detail).
-    - name: 📦 Build the installer
+    - name: Prepare the Inno uninstaller for external signing
+      shell: pwsh
+      run: ./tools/release_package.ps1 -Mode Prepare -Version $env:VERSION
+
+    - name: Keep the original build and packaging inputs
+      id: state
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: build-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          target/release/tmr.exe
+          target/release/tmr.pdb
+          target/release/tmr.build.json
+          target/stage/
+          target/signing-template/
+          target/input-app/
+          target/tmr-*-sounds.zip
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Upload the two executables for signing
+      id: input
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: input-app-${{ github.run_id }}-${{ github.run_attempt }}
+        path: target/input-app/
+        if-no-files-found: error
+        retention-days: 30
+    - name: Record signing input ${{ steps.input.outputs.artifact-id }}
+      run: Write-Output 'Application and uninstaller ready for signing'
+
+  sign-app:
+    needs: build
+    uses: ./.github/workflows/request-signatures.yml
+    with:
+      batch: app
+      artifact-id: ${{ needs.build.outputs.input }}
+
+  package:
+    needs: [build, sign-app]
+    runs-on: windows-latest
+    outputs:
+      state: ${{ steps.state.outputs.artifact-id }}
+      input: ${{ steps.input.outputs.artifact-id }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ needs.build.outputs.state }}
+        merge-multiple: true
+        path: target
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ needs.sign-app.outputs.signed-id }}
+        merge-multiple: true
+        path: target/signed-app
+    - name: Package the signed app and uninstaller
+      shell: pwsh
+      env:
+        VERSION: ${{ needs.build.outputs.version }}
+        CERTIFICATE_SHA256: ${{ needs.sign-app.outputs.certificate-sha256 }}
+      run: ./tools/release_package.ps1 -Mode Package -Version $env:VERSION -CertificateSha256 $env:CERTIFICATE_SHA256
+    - name: Save packaging outputs for verification
+      id: state
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: package-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          target/release/tmr.exe
+          target/release/tmr.pdb
+          target/release/tmr.build.json
+          target/input-app/
+          target/signed-app/
+          target/input-setup/
+          target/stage/docs/THIRD-PARTY-NOTICES.html
+          target/tmr-*-sounds.zip
+        if-no-files-found: error
+        retention-days: 30
+    - name: Upload the installer for signing
+      id: input
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: input-setup-${{ github.run_id }}-${{ github.run_attempt }}
+        path: target/input-setup/
+        if-no-files-found: error
+        retention-days: 30
+    - name: Record signing input ${{ steps.input.outputs.artifact-id }}
+      run: Write-Output 'Installer ready for signing'
+
+  sign-setup:
+    needs: package
+    uses: ./.github/workflows/request-signatures.yml
+    with:
+      batch: setup
+      artifact-id: ${{ needs.package.outputs.input }}
+
+  verify:
+    needs: [build, sign-app, package, sign-setup]
+    runs-on: windows-latest
+    outputs:
+      assets: ${{ steps.assets.outputs.artifact-id }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      CERTIFICATE_SHA256: ${{ needs.sign-app.outputs.certificate-sha256 }}
+      SETUP_CERTIFICATE_SHA256: ${{ needs.sign-setup.outputs.certificate-sha256 }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ needs.package.outputs.state }}
+        merge-multiple: true
+        path: target
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ needs.sign-setup.outputs.signed-id }}
+        merge-multiple: true
+        path: target/signed-setup
+    - name: Verify the distributed and installed files
       shell: pwsh
       run: |
-        $setup = "$env:RUNNER_TEMP\innosetup-7.1.0-x64.exe"
-        Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe -OutFile $setup
-        if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne '0362A383ED217D4C4239B5933866DD96D3EB2102737DA92F80F6057A4B40DF2F') { throw "Inno Setup's download isn't 7.1.0's" }
-        $dir = "$env:RUNNER_TEMP\InnoSetup7"
-        Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$dir`"" -Wait
-        $iscc = "$dir\ISCC.exe"
-        if (-not (Test-Path $iscc)) { throw "Inno Setup didn't install" }
-        & $iscc /DAppVersion=$env:VERSION /DStage="$PWD\target\stage" /O"$PWD\target\installer" dist\tmr.iss
-        if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+        if ($env:CERTIFICATE_SHA256 -ne $env:SETUP_CERTIFICATE_SHA256) { throw 'Signing certificate changed between batches.' }
+        ./tools/release_package.ps1 -Mode Verify -Version $env:VERSION -CertificateSha256 $env:CERTIFICATE_SHA256
 
     # The checksums, for the winget manifest and for anyone checking a download
     - name: 🔢 Checksums
@@ -124,8 +237,41 @@ jobs:
         Get-Content target\SHA256SUMS.txt
         Get-Content target\SHA256SUMS.txt | Out-File -Append $env:GITHUB_STEP_SUMMARY
 
+    - name: Keep the verified downloads
+      id: assets
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: verified-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          target/installer/tmr-*-setup.exe
+          target/release/tmr.exe
+          target/release/tmr.pdb
+          target/release/tmr.build.json
+          target/tmr-*-sounds.zip
+          target/stage/docs/THIRD-PARTY-NOTICES.html
+          target/SHA256SUMS.txt
+        if-no-files-found: error
+        retention-days: 30
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [build, verify]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ needs.verify.outputs.assets }}
+        merge-multiple: true
+        path: target
     - name: 📦 Upload the release
-      uses: softprops/action-gh-release@v3
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
       # tmr.pdb beside tmr.exe: only the PDB from the same build matches it, and the runner's is gone when the job ends. A file
       # missing fails the job, rather than publishing a release without it. A tag with a '-' (v0.1.0-rc.1) is a pre-release.
       with:
@@ -156,7 +302,7 @@ jobs:
   # four in one `cargo publish`. Off until the owner sets the PUBLISH_CRATES variable, once each crate has its trusted publisher (which
   # needs the crate published by hand first: trusted publishing can't create one); a pre-release (a '-' in the tag) stays off crates.io.
   crates-io:
-    needs: build
+    needs: publish
     if: vars.PUBLISH_CRATES == 'true' && !contains(github.ref_name, '-')
     runs-on: windows-latest
     # Only a tag may deploy to it (its rule), and the crates' trusted publishers name it, so no other ref's run gets a token
@@ -168,10 +314,10 @@ jobs:
 
     steps:
     - name: 📥 Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: 🦀 Install Rust Nightly
-      uses: dtolnay/rust-toolchain@nightly
+      uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # installs rolling nightly
 
     # The token is the action's `token` output; its post step revokes it when the job ends
     - name: 🔑 Get a crates.io token
@@ -203,7 +349,7 @@ jobs:
   # adds to a package, taking its latest version as the base, so this waits for the WINGET_TOKEN secret, which the owner adds once
   # Petz.TMR's first version is merged. A pre-release stays out of winget.
   winget:
-    needs: build
+    needs: publish
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: windows-latest
     # Only a tag may deploy to it, so only a tag's run reads its WINGET_TOKEN

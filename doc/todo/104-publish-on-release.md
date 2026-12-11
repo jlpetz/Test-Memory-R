@@ -142,6 +142,64 @@ the installer. Verify both Authenticode signatures and generate `SHA256SUMS.txt`
 provenance distinguishable from signed download hashes. Track the first signed release independently of Microsoft's package review.
 [Foundation application](https://signpath.org/apply) and [certificate conditions](https://signpath.org/terms).
 
+## Signing releases with the SSL.com EV YubiKey
+
+The owner chose attended hardware signing with PowerShell 7.6. TMR still builds and packages on GitHub's Windows runners.
+The [private signing repository](https://github.com/jlpetz/release-signing) holds the trusted worker, the public
+leaf-certificate SHA-256 fingerprint in `signing-policy.json`, and the instructions for setting up or moving the worker.
+
+1. The build checks the crate versions and notes, builds and stages the application, and runs the pinned Inno Setup compiler
+   with external uninstaller signing enabled. Its first pass produces an unsigned uninstaller template. The build saves a separate
+   signing artifact containing only `tmr.exe` and that template.
+2. The protected `signing` environment dispatches the private workflow and waits for that exact run. Its hosted intake verifies
+   the source run, release ref, main ancestry, successful producer and immutable artifact. Daddy-petz takes the private signing
+   job in the signing user's desktop. It signs and RFC 3161 timestamps both files with SHA-256.
+3. A fresh hosted packaging job verifies the signatures and compares the executable contents with the original build. The public
+   manifest records the signed EXE's hash and size, the original record in `unsigned_tmr_exe`, and the matching build's PDB.
+   Inno embeds the signed application and uses the signed uninstaller template. The second private request signs the finished setup.
+4. Another hosted Windows job verifies both batches, silently installs setup, and compares the installed app, manifest and
+   uninstaller with the signed inputs. It calculates `SHA256SUMS.txt` and keeps the seven final downloads in a workflow artifact.
+   A tag push publishes them and enables the existing downstream crates.io and winget jobs.
+
+### One-time GitHub setup
+
+- Register the GitHub App under the owner's account, disable its webhook, grant repository **Actions: read and write** and
+  **Contents: read**, and install it only on `jlpetz/release-signing`. Its short-lived installation token dispatches/cancels the
+  private job, retrieves the result, and reads the expected leaf SHA-256 fingerprint from the private workflow's exact commit.
+  [Open the prefilled App registration](https://github.com/settings/apps/new?name=jlpetz-release-signing&url=https%3A%2F%2Fgithub.com%2Fjlpetz%2Frelease-signing&public=false&webhook_active=false&actions=write&contents=read).
+- Under the public TMR repository's **Settings → Environments → signing**, allow branch `main` and release tags `v*.*.*`.
+  Set the environment variable `SIGNING_APP_CLIENT_ID` and the environment secret `SIGNING_APP_PRIVATE_KEY` (the App's PEM).
+  Keep main, release tags and this environment under the release owner's control. The crates.io and winget environment is `release`.
+- In the private signing repository configure the hosted intake's `SIGNING_SOURCE_READ_TOKEN` with read access to TMR's Actions
+  artifacts. Match the configured SHA-256 fingerprint to the certificate in the Windows signing account and follow the worker
+  setup guide. The PIN is entered through Windows on the machine with the key. Renewals update the private policy. A new host can
+  use the same policy and runner label.
+
+The worker displays the certificate's age and remaining validity. The private policy defaults to a renewal reminder at
+12 calendar months after the certificate's start date or 75 days before expiry, whichever comes first. The operator acknowledges
+the reminder locally before signing. Certificate validity is checked for every batch. SSL.com currently limits new issuances to
+458 days. Eligibility to reuse earlier EV identity checks depends on the CA's validation dates and what it needs to verify.
+[SSL.com certificate lifetime](https://www.ssl.com/article/reminder-reduced-code-signing-certificate-lifecycles/) and
+[CA/Browser Forum Code Signing Requirements](https://cabforum.org/working-groups/code-signing/requirements/).
+
+### Rehearse, release or recover
+
+With the workflow on `main`, start the worker and choose **Actions → Release Build → Run workflow → main**, or use
+`gh workflow run release.yml --ref main --repo jlpetz/Test-Memory-R`. This performs both real signing batches, verifies the installed
+files and leaves the downloads in the run's `verified-…` artifact. Signed-in GitHub users with read access to this public repository
+can download its rehearsal artifacts during the 30-day retention period. Creating a GitHub Release requires a version tag push. During the first rehearsal,
+record the number of PIN/touch prompts for each batch. The persistent runner launches separate SignTool processes and the provider
+and key policy determine when Windows prompts. Subsequent version tags follow “Each release, in order” above.
+
+Each signing request defaults to a 45-minute deadline from private dispatch. The public job links its private run. To adjust the
+deadline, set `SIGNING_WAIT_MINUTES` (5–50) to the same value in both repositories. To retry, use **Re-run failed jobs** on the
+public release run, or `gh run rerun RUN_ID --failed --repo jlpetz/Test-Memory-R`. A failure during the second signing request
+reuses the packaged installer from the successful job. Inputs are retained for 30 days. For a cancelled run you can rerun the
+specific signing job. Cancel the public run with **Cancel workflow** or `gh run cancel RUN_ID --repo jlpetz/Test-Memory-R`.
+The bridge requests cancellation of an outstanding private run. Its link also allows direct cancellation if the hosted runner
+disconnects. If the dispatch response was lost, find the private run titled `TMR <public run ID>/<attempt> <batch>`.
+Only successful verified outputs reach the publishing job.
+
 ## Runtime versions at startup and on upgrade
 
 Both frontends capture the file version of the loaded `vcruntime140.dll` at startup. When Reactor creates the window, the GUI
