@@ -54,14 +54,38 @@ if ($Mode -eq 'Cancel') {
 
 $minutes = $env:SIGNING_WAIT_MINUTES ? [int]$env:SIGNING_WAIT_MINUTES : 45
 if ($minutes -lt 5 -or $minutes -gt 50) { throw 'SIGNING_WAIT_MINUTES must be between 5 and 50.' }
+$expectedIdentity = [ordered]@{
+    id = [string]$SigningRun
+    event = 'workflow_dispatch'
+    head_branch = 'main'
+    path = '.github/workflows/sign.yml'
+    display_title = "TMR $env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT $Batch"
+    run_attempt = '1'
+}
+$identityConfirmed = $false
+$initialRetries = 0
 do {
     $run = Get-Api $path
-    if ($run.event -ne 'workflow_dispatch' -or $run.head_branch -ne 'main' -or $run.path -ne '.github/workflows/sign.yml' -or
-        $run.display_title -cne "TMR $env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT $Batch" -or $run.run_attempt -ne 1) {
-        throw 'The private run does not match this signing request. Retry from the public workflow.'
+    $mismatch = @(foreach ($field in $expectedIdentity.Keys) {
+        if ([string]$run.$field -cne $expectedIdentity[$field]) { $field }
+    })
+    if ($mismatch.Count) {
+        # The dispatch response can precede the complete run metadata. Poll only the ID it returned.
+        # Once its identity matches, any subsequent change immediately invalidates this signing request.
+        if ($identityConfirmed -or $initialRetries -ge 6 -or ($run.id -and 'id' -in $mismatch)) {
+            throw "Private signing run $SigningRun does not match this request. Mismatched fields: $($mismatch -join ', ')."
+        }
+        if ($run.created_at -and [DateTimeOffset]::UtcNow -ge ([DateTimeOffset]$run.created_at).AddMinutes($minutes)) {
+            throw "Signing exceeded the $minutes-minute window."
+        }
+        if (!$initialRetries) { Write-Host "Waiting for GitHub to confirm private run $SigningRun. Pending fields: $($mismatch -join ', ')." }
+        $initialRetries++
+        Start-Sleep -Seconds 5
+        continue
     }
+    $identityConfirmed = $true
     $deadline = ([DateTimeOffset]$run.created_at).AddMinutes($minutes)
-    if ($run.status -eq 'completed' -and ([DateTimeOffset]$run.updated_at) -le $deadline) { break }
+    if ($run.status -eq 'completed' -and $run.updated_at -and ([DateTimeOffset]$run.updated_at) -le $deadline) { break }
     if ([DateTimeOffset]::UtcNow -ge $deadline) {
         throw "Signing exceeded the $minutes-minute window."
     }

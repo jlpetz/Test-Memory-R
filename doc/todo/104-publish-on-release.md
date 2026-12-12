@@ -200,6 +200,12 @@ The bridge requests cancellation of an outstanding private run. Its link also al
 disconnects. If the dispatch response was lost, find the private run titled `TMR <public run ID>/<attempt> <batch>`.
 Only successful verified outputs reach the publishing job.
 
+Rehearsal #7 attempts 1 and 3 stopped on the first read of the dispatched private run. Its recorded identity later matched.
+Attempt 3 cancelled both private jobs before either received a runner. The bridge now polls that same ID up to six more times
+at five-second intervals for its initial identity. It reports the differing fields and requires the complete match before using
+a result. A later change to a confirmed identity stops the bridge immediately. A rerun uses its original bridge revision.
+[Attempt 3 log](https://github.com/jlpetz/Test-Memory-R/actions/runs/48837923175/job/150539740495)
+
 ## Runtime versions at startup and on upgrade
 
 Both frontends capture the file version of the loaded `vcruntime140.dll` at startup. When Reactor creates the window, the GUI
