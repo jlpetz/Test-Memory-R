@@ -30,6 +30,7 @@ if ($Mode -eq 'Dispatch') {
             source_attempt = $env:GITHUB_RUN_ATTEMPT
             artifact_id = "$ArtifactId"
             batch = $Batch
+            format = 'digest-v1'
         }
     } | ConvertTo-Json
     # A dispatch is non-idempotent. GETs may be retried, but never submit a second signing request automatically.

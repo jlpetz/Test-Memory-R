@@ -149,16 +149,20 @@ The [private signing repository](https://github.com/jlpetz/release-signing) hold
 leaf-certificate SHA-256 fingerprint in `signing-policy.json`, and the instructions for setting up or moving the worker.
 
 1. The build checks the crate versions and notes, builds and stages the application, and runs the pinned Inno Setup compiler
-   with external uninstaller signing enabled. Its first pass produces an unsigned uninstaller template. The build saves a separate
-   signing artifact containing only `tmr.exe` and that template.
+   with external uninstaller signing enabled. Its first pass produces an unsigned uninstaller template. The source workflow uses
+   SignTool `/dg` and the publisher's public [certificate](../../dist/signing-certificate.cer) to prepare both executables. It keeps the
+   originals and digests in its own build state. The signing request artifact contains only the two unsigned PKCS#7 templates (`.p7u`).
 2. The protected `signing` environment dispatches the private workflow and waits for that exact run. Its hosted intake verifies
-   the source run, release ref, main ancestry, successful producer and immutable artifact. Daddy-petz takes the private signing
-   job in the signing user's desktop. It signs and RFC 3161 timestamps both files with SHA-256.
-3. A fresh hosted packaging job verifies the signatures and compares the executable contents with the original build. The public
+   the source run, release ref, main ancestry, successful producer, immutable artifact, Authenticode PE request structure and pinned
+   signer. It derives each SHA-256 signing digest independently. Daddy-petz receives only two base64 digests, signs them in one
+   SignTool `/ds` process and returns only their `.dig.signed` signatures.
+3. The hosted packaging job verifies each returned signature against its original digest. It runs `/dg` again on fresh copies to create
+   the PE signature placeholders and checks that the digests match. It attaches the signatures with SignTool `/di` and obtains
+   a SHA-256 RFC 3161 timestamp from SSL.com. It verifies the signatures and compares the executable bytes with the original build. The public
    manifest records the signed EXE's hash and size, the original record in `unsigned_tmr_exe`, and the matching build's PDB.
-   Inno embeds the signed application and uses the signed uninstaller template. The second private request signs the finished setup.
-4. Another hosted Windows job verifies both batches, silently installs setup, and compares the installed app, manifest and
-   uninstaller with the signed inputs. It calculates `SHA256SUMS.txt` and keeps the seven final downloads in a workflow artifact.
+   Inno embeds the signed application and uses the signed uninstaller template. The second private request signs the installer's digest.
+4. Another hosted Windows job attaches and timestamps the installer signature, verifies both batches, silently installs setup, and compares the
+   installed app, manifest and uninstaller with the signed inputs. It calculates `SHA256SUMS.txt` and keeps the seven final downloads in a workflow artifact.
    A tag push publishes them and enables the existing downstream crates.io and winget jobs.
 
 ### One-time GitHub setup
@@ -172,7 +176,8 @@ leaf-certificate SHA-256 fingerprint in `signing-policy.json`, and the instructi
   Keep main, release tags and this environment under the release owner's control. The crates.io and winget environment is `release`.
 - In the private signing repository configure the hosted intake's `SIGNING_SOURCE_READ_TOKEN` with read access to TMR's Actions
   artifacts. Match the configured SHA-256 fingerprint to the certificate in the Windows signing account and follow the worker
-  setup guide. The PIN is entered through Windows on the machine with the key. Renewals update the private policy. A new host can
+  setup guide. The PIN is entered through Windows on the machine with the key. Renewals update the private policy and the source
+  repository's public DER certificate. A newly prepared build must use the matching leaf. A new host can
   use the same policy and runner label.
 
 The worker displays the certificate's age and remaining validity. The private policy defaults to a renewal reminder at
@@ -187,9 +192,11 @@ the reminder locally before signing. Certificate validity is checked for every b
 With the workflow on `main`, start the worker and choose **Actions → Release Build → Run workflow → main**, or use
 `gh workflow run release.yml --ref main --repo jlpetz/Test-Memory-R`. This performs both real signing batches, verifies the installed
 files and leaves the downloads in the run's `verified-…` artifact. Signed-in GitHub users with read access to this public repository
-can download its rehearsal artifacts during the 30-day retention period. Creating a GitHub Release requires a version tag push. During the first rehearsal,
-record the number of PIN/touch prompts for each batch. The persistent runner launches separate SignTool processes and the provider
-and key policy determine when Windows prompts. Subsequent version tags follow “Each release, in order” above.
+can download its rehearsal artifacts during the 30-day retention period. Creating a GitHub Release requires a version tag push.
+[Rehearsal #8](https://github.com/jlpetz/Test-Memory-R/actions/runs/48946297986) passed both hardware signing batches and installed-file
+verification on 12 December 2026 using the original full-file transport. The owner observed two PIN entries and no touch. Each batch
+starts its own SignTool process. The detached-signature transport was tested with temporary credentials and an SSL.com timestamp.
+Subsequent version tags follow “Each release, in order” above.
 
 Each signing request defaults to a 45-minute deadline from private dispatch. The public job links its private run. To adjust the
 deadline, set `SIGNING_WAIT_MINUTES` (5–50) to the same value in both repositories. To retry, use **Re-run failed jobs** on the

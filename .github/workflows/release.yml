@@ -109,6 +109,12 @@ jobs:
       shell: pwsh
       run: ./tools/release_package.ps1 -Mode Prepare -Version $env:VERSION
 
+    - name: Test signing request identity and detached signature attachment
+      shell: pwsh
+      run: |
+        ./tools/test_signing_request.ps1
+        ./tools/test_authenticode_files.ps1
+
     - name: Keep the original build and packaging inputs
       id: state
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -119,18 +125,19 @@ jobs:
           target/release/tmr.pdb
           target/release/tmr.build.json
           target/stage/
+          !target/stage/tmr.exe
           target/signing-template/
-          target/input-app/
+          target/request-app/
           target/tmr-*-sounds.zip
         if-no-files-found: error
         retention-days: 30
 
-    - name: Upload the two executables for signing
+    - name: Upload the app and uninstaller Authenticode requests
       id: input
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: input-app-${{ github.run_id }}-${{ github.run_attempt }}
-        path: target/input-app/
+        path: target/request-app/*.p7u
         if-no-files-found: error
         retention-days: 30
     - name: Record signing input ${{ steps.input.outputs.artifact-id }}
@@ -162,8 +169,8 @@ jobs:
       with:
         artifact-ids: ${{ needs.sign-app.outputs.signed-id }}
         merge-multiple: true
-        path: target/signed-app
-    - name: Package the signed app and uninstaller
+        path: target/signatures-app
+    - name: Attach and timestamp the signatures, then package the signed app and uninstaller
       shell: pwsh
       env:
         VERSION: ${{ needs.build.outputs.version }}
@@ -179,18 +186,19 @@ jobs:
           target/release/tmr.pdb
           target/release/tmr.build.json
           target/input-app/
-          target/signed-app/
+          target/signed-app/uninstaller.exe
           target/input-setup/
+          target/request-setup/
           target/stage/docs/THIRD-PARTY-NOTICES.html
           target/tmr-*-sounds.zip
         if-no-files-found: error
         retention-days: 30
-    - name: Upload the installer for signing
+    - name: Upload the installer Authenticode request
       id: input
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: input-setup-${{ github.run_id }}-${{ github.run_attempt }}
-        path: target/input-setup/
+        path: target/request-setup/*.p7u
         if-no-files-found: error
         retention-days: 30
     - name: Record signing input ${{ steps.input.outputs.artifact-id }}
@@ -225,7 +233,7 @@ jobs:
       with:
         artifact-ids: ${{ needs.sign-setup.outputs.signed-id }}
         merge-multiple: true
-        path: target/signed-setup
+        path: target/signatures-setup
     - name: Verify the distributed and installed files
       shell: pwsh
       run: |

@@ -51,7 +51,7 @@ jobs:
           BATCH: ${{ inputs.batch }}
           INPUT_ARTIFACT: ${{ inputs.artifact-id }}
         run: ./tools/signing_request.ps1 -Mode Dispatch -Batch $env:BATCH -ArtifactId $env:INPUT_ARTIFACT
-      - name: Wait for this exact signing run
+      - name: Wait for this exact signing run ${{ steps.dispatch.outputs.run }}
         id: wait
         shell: pwsh
         env:
@@ -70,7 +70,7 @@ jobs:
           digest-mismatch: error
           merge-multiple: true
           path: result
-      - name: Keep the signed batch for subsequent jobs and retries
+      - name: Keep the detached signatures for subsequent jobs and retries
         id: keep
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,6 +1,5 @@
 #Requires -Version 7.6
-# Hosted release jobs only. Prepare emits the app and Inno's uninstaller for signing. Package uses the returned pair to
-# compile the final setup for the second signing request. Verify checks the downloads and the files installed from them.
+# Hosted release jobs own the executable files, prepare Authenticode templates, attach the signatures and verify the installed result.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Prepare', 'Package', 'Verify')][string]$Mode,
@@ -9,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'authenticode_files.ps1')
 # ISCC intentionally returns 2 when it emits the external signing template. Inspect every native exit code ourselves.
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
@@ -22,6 +22,8 @@ $inputApp = Join-Path $target 'input-app'
 $signedApp = Join-Path $target 'signed-app'
 $inputSetup = Join-Path $target 'input-setup'
 $signedSetup = Join-Path $target 'signed-setup/setup.exe'
+$leafPath = Join-Path $root 'dist/signing-certificate.cer'
+$appNames = @('tmr.exe', 'uninstaller.exe')
 
 function Get-Sha256([string]$File) {
     (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -170,6 +172,12 @@ function Get-Template([string]$Directory) {
     $templates[0]
 }
 
+function Copy-AppSigningInputs([IO.FileInfo]$Template) {
+    [void][IO.Directory]::CreateDirectory($inputApp)
+    Copy-Item -LiteralPath (Join-Path $release 'tmr.exe') -Destination $inputApp -Force
+    Copy-Item -LiteralPath $Template.FullName -Destination (Join-Path $inputApp 'uninstaller.exe') -Force
+}
+
 function Invoke-Inno([string]$Compiler, [string]$Templates, [string]$Output, [switch]$Prepare) {
     $arguments = @('--no-ide-signtools', "/DAppVersion=$Version", "/DStage=$stage", "/DUninstallerTemplates=$Templates",
         "/O$Output", (Join-Path $root 'dist/tmr.iss'))
@@ -194,10 +202,8 @@ function Invoke-Inno([string]$Compiler, [string]$Templates, [string]$Output, [sw
 $manifestPath = Join-Path $release 'tmr.build.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
 Assert-BuildArtifacts $manifest
-if ($Mode -ne 'Prepare') {
-    if (-not $CertificateSha256) { throw 'Package and Verify require the approved SHA-256 certificate fingerprint.' }
-    $signTool = Get-SignTool
-}
+if ($Mode -ne 'Prepare' -and !$CertificateSha256) { throw 'Package and Verify require the approved SHA-256 certificate fingerprint.' }
+$signTool = Get-SignTool
 if ($Mode -in 'Prepare', 'Package') {
     $work = [IO.Directory]::CreateTempSubdirectory('tmr-package-').FullName
     $compiler = Install-Inno $work
@@ -212,15 +218,15 @@ switch ($Mode) {
         [void][IO.Directory]::CreateDirectory($templateDir)
         Copy-Item -LiteralPath $template.FullName -Destination $templateDir
         $null = Get-Template $templateDir
-        [void][IO.Directory]::CreateDirectory($inputApp)
-        Copy-Item -LiteralPath (Join-Path $release 'tmr.exe') -Destination $inputApp
-        Copy-Item -LiteralPath $template.FullName -Destination (Join-Path $inputApp 'uninstaller.exe')
+        Copy-AppSigningInputs $template
+        New-ReleaseSigningTemplates -SignTool $signTool -Names $appNames -Originals $inputApp -Templates (Join-Path $target 'request-app') -Certificate $leafPath
     }
     'Package' {
         $template = Get-Template $templateDir
-        Assert-SameFile $template.FullName (Join-Path $inputApp 'uninstaller.exe')
-        Assert-SameFile (Join-Path $release 'tmr.exe') (Join-Path $inputApp 'tmr.exe')
-        foreach ($name in 'tmr.exe', 'uninstaller.exe') {
+        Copy-AppSigningInputs $template
+        Complete-ReleaseSigningBatch -SignTool $signTool -Names $appNames -Originals $inputApp -Templates (Join-Path $target 'request-app') `
+            -Signatures (Join-Path $target 'signatures-app') -Destination $signedApp -Certificate $leafPath -CertificateSha256 $CertificateSha256
+        foreach ($name in $appNames) {
             $signed = Join-Path $signedApp $name
             Assert-SigningOnlyChange (Join-Path $inputApp $name) $signed
             Assert-TrustedSignature $signed
@@ -234,9 +240,12 @@ switch ($Mode) {
         Invoke-Inno $compiler $templates $output
         [void][IO.Directory]::CreateDirectory($inputSetup)
         Copy-Item -LiteralPath (Join-Path $output $installerName) -Destination (Join-Path $inputSetup 'setup.exe')
+        New-ReleaseSigningTemplates -SignTool $signTool -Names @('setup.exe') -Originals $inputSetup -Templates (Join-Path $target 'request-setup') -Certificate $leafPath
         Copy-Item -LiteralPath (Join-Path $stage 'tmr.exe'), (Join-Path $stage 'tmr.build.json') -Destination $release -Force
     }
     'Verify' {
+        Complete-ReleaseSigningBatch -SignTool $signTool -Names @('setup.exe') -Originals $inputSetup -Templates (Join-Path $target 'request-setup') `
+            -Signatures (Join-Path $target 'signatures-setup') -Destination (Split-Path -Parent $signedSetup) -Certificate $leafPath -CertificateSha256 $CertificateSha256
         Assert-SigningOnlyChange (Join-Path $inputSetup 'setup.exe') $signedSetup
         Assert-TrustedSignature $signedSetup
         $originalApp = Get-Item -LiteralPath (Join-Path $inputApp 'tmr.exe')
@@ -246,7 +255,6 @@ switch ($Mode) {
         }
         Assert-SigningOnlyChange $originalApp.FullName (Join-Path $release 'tmr.exe')
         Assert-TrustedSignature (Join-Path $release 'tmr.exe')
-        Assert-SameFile (Join-Path $signedApp 'tmr.exe') (Join-Path $release 'tmr.exe')
         Assert-SigningOnlyChange (Join-Path $inputApp 'uninstaller.exe') (Join-Path $signedApp 'uninstaller.exe')
         $installDir = Join-Path ([IO.Directory]::CreateTempSubdirectory('tmr-installed-').FullName) 'TMR'
         $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', '/TASKS=""', "/DIR=""$installDir""")
