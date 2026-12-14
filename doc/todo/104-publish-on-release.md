@@ -118,8 +118,9 @@ closed one: resubmit by hand, `--skip-pr-check`).
    (`ci_local.py --quick` and every CI run) fails while the version has no notes, so a bump without them is caught at the bump.
 2. `python tools/ci_local.py --release`, push, GitHub's CI green.
 3. The owner's hand checks for the release (TODO 104's entry lists the current ones).
-4. Tag `v<version>`. release.yml refuses a tag that isn't the version, or has no notes, before it builds; it titles the release
-   "TMR <version>" and publishes the notes with GitHub's "Full Changelog" link after them.
+4. Tag `v<version>`. The workflow checks that the tag matches the version and has release notes. In SignBouncer, approve the TMR
+   build and confirm the application/uninstaller and installer signing rounds. After verification, the workflow publishes
+   "TMR <version>" with its notes and GitHub's "Full Changelog" link.
 5. After it: crates.io and winget as in the 0.1.1 list above. Starting with TMR 0.1.4, check the
    installer manifest in the winget PR before merge. For `Microsoft.WindowsAppRuntime.2`, set
    `MinimumVersion: 2.6.4` if Komac copied `2.4.0` from the previous catalog entry. Later PRs inherit
@@ -135,16 +136,13 @@ Of those, 2,279 were created before TMR (`2026-11-05T15:13:01Z`), putting it abo
 review submissions in a different order. [TMR submission](https://github.com/microsoft/winget-pkgs/pull/471507) and
 [Microsoft's queue and policy](https://github.com/microsoft/winget-pkgs/blob/master/doc/Moderation.md#before-you-request-assistance).
 
-Proposed for 0.1.4: start SignPath onboarding in parallel with the GUI migration. The project has published the bare executable,
-installer and README privacy section. SignPath approval and credentials are still unverified. Once approved, sign and timestamp
-`tmr.exe`, record the signed executable's hash in the public build manifest, package that same executable, then sign and timestamp
-the installer. Verify both Authenticode signatures and generate `SHA256SUMS.txt` from the final downloads. Keep local build
-provenance distinguishable from signed download hashes. Track the first signed release independently of Microsoft's package review.
+The December 4 proposal considered SignPath's OSS program. The owner subsequently chose the attended EV signing workflow below.
 [Foundation application](https://signpath.org/apply) and [certificate conditions](https://signpath.org/terms).
 
 ## Signing releases with the SSL.com EV YubiKey
 
-The owner chose attended hardware signing with PowerShell 7.6. TMR still builds and packages on GitHub's Windows runners.
+The owner confirmed on 2026-12-14 that release signing is ready. SignBouncer is the Windows GUI for reviewing and approving
+releases from TMR and the owner's other projects. TMR builds and packages on GitHub's Windows runners. [SignBouncer](https://github.com/jlpetz/SignBouncer)
 The [private signing repository](https://github.com/jlpetz/release-signing) holds the trusted worker, the public
 leaf-certificate SHA-256 fingerprint in `signing-policy.json`, and the instructions for setting up or moving the worker.
 
@@ -189,8 +187,9 @@ the reminder locally before signing. Certificate validity is checked for every b
 
 ### Rehearse, release or recover
 
-With the workflow on `main`, start the worker and choose **Actions → Release Build → Run workflow → main**, or use
-`gh workflow run release.yml --ref main --repo jlpetz/Test-Memory-R`. This performs both real signing batches, verifies the installed
+For an optional rehearsal, choose **Actions → Release Build → Run workflow → main**, or use
+`gh workflow run release.yml --ref main --repo jlpetz/Test-Memory-R`. On the signing PC, open **Waiting** in SignBouncer,
+select the TMR build and approve it. Confirm use of the key for each signing round. The workflow verifies the installed
 files and leaves the downloads in the run's `verified-…` artifact. Signed-in GitHub users with read access to this public repository
 can download its rehearsal artifacts during the 30-day retention period. Creating a GitHub Release requires a version tag push.
 [Rehearsal #8](https://github.com/jlpetz/Test-Memory-R/actions/runs/48946297986) passed both hardware signing batches and installed-file
