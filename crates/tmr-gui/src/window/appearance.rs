@@ -265,7 +265,7 @@ impl Window {
             .automation_id("tmr-appearance-skin")
             .automation_name(self.tr(P::Skin))
             .header(style.text().text(self.tr(P::Skin)))
-            .items_source(Skin::ALL.map(skin_name))
+            .items_source(Skin::ALL.iter().copied().map(skin_name))
             .selected_index(Skin::ALL.iter().position(|s| *s == self.settings.skin).expect("selectable skin"))
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .on_selection_changed(context.callback(|index| Message::Appearance(Edit::Skin(index))))

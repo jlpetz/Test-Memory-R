@@ -1,5 +1,6 @@
-//! Built-in skins use paired light/dark palettes so that General's Windows theme choice still applies.
-//! The ZenTimings palette sources for these adaptations are linked in `doc/todo/141-gui-appearance-settings.md`.
+//! Built-in skins supply paired light/dark palettes. Sources are in `doc/todo/141-gui-appearance-settings.md`.
+
+mod branded;
 
 use std::sync::LazyLock;
 
@@ -7,71 +8,101 @@ use windows_reactor::Color;
 
 use super::Appearance;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Skin {
-    #[default]
-    Custom,
-    Default,
-    Mint,
-    Ember,
-    Retro,
-    AsusRog,
-    Dracula,
-    Black,
+// Picker order, persistent IDs, display names and colours are defined together.
+macro_rules! skins {
+    ($( $variant:ident, $id:literal, $name:literal, $colours:path; )+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub(crate) enum Skin {
+            #[default]
+            Custom,
+            Default,
+            $( $variant, )+
+        }
+
+        impl Skin {
+            pub(crate) const ALL: &'static [Self] = &[Self::Custom, Self::Default, $(Self::$variant,)+];
+
+            pub(crate) fn id(self) -> &'static str {
+                match self {
+                    Self::Custom => "custom",
+                    Self::Default => "default",
+                    $(Self::$variant => $id,)+
+                }
+            }
+
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    Self::Custom => "Custom",
+                    Self::Default => "TMR Default",
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            pub(crate) fn appearance(self) -> Option<&'static Appearance> {
+                match self {
+                    Self::Custom => None,
+                    Self::Default => {
+                        static DEFAULT: LazyLock<Appearance> = LazyLock::new(Appearance::default);
+                        Some(&DEFAULT)
+                    }
+                    $(Self::$variant => {
+                        static APPEARANCE: LazyLock<Appearance> = LazyLock::new(|| themed($colours));
+                        Some(&APPEARANCE)
+                    },)+
+                }
+            }
+        }
+    };
+}
+
+#[rustfmt::skip]
+skins! {
+    Mint,    "mint",    "Mint",    MINT_COLOURS;
+    Ember,   "ember",   "Ember",   EMBER_COLOURS;
+    Retro,   "retro",   "Retro",   RETRO_COLOURS;
+    Dracula, "dracula", "Dracula", DRACULA_COLOURS;
+    Black,   "black",   "Black",   BLACK_COLOURS;
+
+    AsusRog,     "asus-rog",        "PC · ASUS ROG",                        ASUS_ROG_COLOURS;
+    Radeon,      "pc-radeon",       "PC · AMD Radeon · Adrenalin",          branded::RADEON;
+    Msi,         "pc-msi",          "PC · MSI · Dragon Center",             branded::MSI;
+    Ryzen,       "pc-ryzen",        "PC · AMD · Ryzen Master",              branded::RYZEN;
+    Taichi,      "pc-taichi",       "PC · ASRock · Taichi",                 branded::TAICHI;
+    SteelLegend, "pc-steel-legend", "PC · ASRock · Steel Legend",           branded::STEEL_LEGEND;
+    Nova,        "pc-nova",         "PC · ASRock · Phantom Gaming Nova",    branded::NOVA;
+    Riptide,     "pc-riptide",      "PC · ASRock · Phantom Gaming Riptide", branded::RIPTIDE;
+    Corsair,     "pc-corsair",      "PC · Corsair · iCUE",                  branded::CORSAIR;
+    Nzxt,        "pc-nzxt",         "PC · NZXT · CAM",                      branded::NZXT;
+    Kingston,    "pc-kingston",     "PC · Kingston · FURY CTRL",            branded::KINGSTON;
+    Royal,       "pc-royal",        "PC · G.SKILL · Trident Z5 Royal",      branded::ROYAL;
+    Noctua,      "pc-noctua",       "PC · Noctua · NF-A12x25",              branded::NOCTUA;
+    Aorus,       "pc-aorus",        "PC · Gigabyte · AORUS",                branded::AORUS;
+    Nvidia,      "pc-nvidia",       "PC · NVIDIA App",                      branded::NVIDIA;
+    Razer,       "pc-razer",        "PC · Razer · Synapse",                 branded::RAZER;
+    Intel,       "pc-intel",        "PC · Intel · Extreme Tuning Utility",  branded::INTEL;
+
+    F1Ferrari,  "f1-ferrari",  "F1 · Ferrari · SF-26",        branded::F1_FERRARI;
+    F1Mclaren,  "f1-mclaren",  "F1 · McLaren · MCL40",        branded::F1_MCLAREN;
+    F1Aston,    "f1-aston",    "F1 · Aston Martin · AMR26",   branded::F1_ASTON;
+    F1Mercedes, "f1-mercedes", "F1 · Mercedes · W17",         branded::F1_MERCEDES;
+    F1Alpine,   "f1-alpine",   "F1 · Alpine · A526",          branded::F1_ALPINE;
+    F1Audi,     "f1-audi",     "F1 · Audi · R26",             branded::F1_AUDI;
+    F1Cadillac, "f1-cadillac", "F1 · Cadillac · 2026 livery", branded::F1_CADILLAC;
+
+    MotoDucati,   "moto-ducati",   "Moto · Ducati · Panigale V4 Tricolore", branded::MOTO_DUCATI;
+    MotoKawasaki, "moto-kawasaki", "Moto · Kawasaki · Ninja ZX-10R",        branded::MOTO_KAWASAKI;
+    MotoYamaha,   "moto-yamaha",   "Moto · Yamaha · YZF-R1",                branded::MOTO_YAMAHA;
+    MotoSuzuki,   "moto-suzuki",   "Moto · Suzuki · RM-Z450",               branded::MOTO_SUZUKI;
+    MotoKtm,      "moto-ktm",      "Moto · KTM · 990 RC R",                 branded::MOTO_KTM;
+
+    CarFord,    "car-ford",    "Car · Ford · GT Gulf Heritage",       branded::CAR_FORD;
+    CarPorsche, "car-porsche", "Car · Porsche · 911 Pearl Pink",      branded::CAR_PORSCHE;
+    CarMazda,   "car-mazda",   "Car · Mazda · MX-5 35th Anniversary", branded::CAR_MAZDA;
 }
 
 impl Skin {
-    pub(crate) const ALL: [Self; 8] =
-        [Self::Custom, Self::Default, Self::Mint, Self::Ember, Self::Retro, Self::AsusRog, Self::Dracula, Self::Black];
-
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::Custom => "custom",
-            Self::Default => "default",
-            Self::Mint => "mint",
-            Self::Ember => "ember",
-            Self::Retro => "retro",
-            Self::AsusRog => "asus-rog",
-            Self::Dracula => "dracula",
-            Self::Black => "black",
-        }
-    }
-
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|skin| skin.id() == id)
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Custom => "Custom",
-            Self::Default => "TMR Default",
-            Self::Mint => "Mint",
-            Self::Ember => "Ember",
-            Self::Retro => "Retro",
-            Self::AsusRog => "ASUS ROG",
-            Self::Dracula => "Dracula",
-            Self::Black => "Black",
-        }
-    }
-
-    pub(crate) fn appearance(self) -> Option<&'static Appearance> {
-        static DEFAULT: LazyLock<Appearance> = LazyLock::new(Appearance::default);
-        static MINT: LazyLock<Appearance> = LazyLock::new(|| themed(MINT_COLOURS));
-        static EMBER: LazyLock<Appearance> = LazyLock::new(|| themed(EMBER_COLOURS));
-        static RETRO: LazyLock<Appearance> = LazyLock::new(|| themed(RETRO_COLOURS));
-        static ASUS_ROG: LazyLock<Appearance> = LazyLock::new(|| themed(ASUS_ROG_COLOURS));
-        static DRACULA: LazyLock<Appearance> = LazyLock::new(|| themed(DRACULA_COLOURS));
-        static BLACK: LazyLock<Appearance> = LazyLock::new(|| themed(BLACK_COLOURS));
-        match self {
-            Self::Custom => None,
-            Self::Default => Some(&DEFAULT),
-            Self::Mint => Some(&MINT),
-            Self::Ember => Some(&EMBER),
-            Self::Retro => Some(&RETRO),
-            Self::AsusRog => Some(&ASUS_ROG),
-            Self::Dracula => Some(&DRACULA),
-            Self::Black => Some(&BLACK),
-        }
+        Self::ALL.iter().copied().find(|skin| skin.id() == id)
     }
 }
 
@@ -217,17 +248,19 @@ mod tests {
     fn skin_ids_cover_the_picker_and_each_coloured_preset_keeps_text_readable() {
         assert!(Skin::Custom.appearance().is_none());
         assert_eq!(Skin::Default.appearance(), Some(&Appearance::default()));
-        for skin in Skin::ALL {
+        assert_eq!(Skin::from_id("asus-rog"), Some(Skin::AsusRog));
+        for &skin in Skin::ALL {
             assert_eq!(Skin::from_id(skin.id()), Some(skin));
         }
-        for skin in Skin::ALL.into_iter().filter(|skin| !matches!(skin, Skin::Custom | Skin::Default)) {
+        for &skin in Skin::ALL.iter().filter(|skin| !matches!(skin, Skin::Custom | Skin::Default)) {
             for dark in [false, true] {
                 let palette = skin.appearance().unwrap().palettes.get(dark);
                 assert!(KEYS.iter().all(|(role, _)| palette.is_overridden(role)));
-                let readable = |text: Color, background: Color| {
+                let check_contrast = |text: Color, background: Color, minimum: f64| {
                     let (a, b) = (luminance(text), luminance(background));
-                    assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{skin:?} dark={dark}: {text:?} on {background:?}");
+                    assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= minimum, "{skin:?} dark={dark}: {text:?} on {background:?}");
                 };
+                let readable = |text, background| check_contrast(text, background, 4.5);
                 for surface in [palette.window_background, palette.card_background, palette.stripe] {
                     for text in [palette.text_primary, palette.text_secondary, palette.error, palette.success] {
                         readable(text, surface);
@@ -239,6 +272,9 @@ mod tests {
                 }
                 readable(palette.progress_text, palette.progress_track);
                 readable(palette.progress_text, palette.progress_fill);
+                for trace in [palette.accent, palette.chart_seal] {
+                    check_contrast(trace, palette.card_background, 3.0);
+                }
             }
         }
     }
