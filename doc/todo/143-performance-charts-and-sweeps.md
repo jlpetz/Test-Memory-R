@@ -38,8 +38,11 @@ from three different tests on the same machine. TMR's Memory row uses 1.875 GiB 
 A dash is a field hidden in the AIDA64 trial. Preserve AIDA's printed units until its scale and traffic accounting
 are confirmed. TMR counts source and destination bytes for Copy. External captures give insufficient method details
 to attribute the L3 discrepancies. TMR used 9.66 MiB per thread at L3, with an estimated 19% served by L2. Its
-two-thread clean L3 read was 31.87 ns and its one-thread clean memory read was 145.94 ns. Cache residency in a VM
-and differences in footprint, core count and loop design are hypotheses to test using an explicit working-set sweep.
+two-thread clean L3 read was 31.87 ns and its one-thread clean memory read was 145.94 ns. Neighbouring VMs can change how
+much shared L3 a guest can use between calibration and testing. Neither capture establishes what else was using the host.
+Show VM status, the footprint actually tested and the number of active threads alongside the L3 figure. A repeated size
+sweep can show where latency rises towards DRAM. TMR's optional [calibration recheck](../../src/calibration.rs) already
+probes the stored L3 sizes and larger ones to see whether the edge has moved.
 
 Use the 13:17:58 run as a same-build, same-plan repeat in Compare. L1 copy rose from 1,350.5 to 1,684.8 GiB/s (+24.8%)
 while the primary DRAM read P50 went from 142.19 to 140.69 ns (−1.1%). Show the run conditions, signed change and
@@ -65,7 +68,13 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    with the captured ZenTimings changes already available to Compare. Show material differences in thread count, page size,
    footprint or method beside the comparison. For turnaround, compare at the same traffic rate when reporting a delta.
    Independently chosen 75% targets can represent different MiB/s. Keep their original points visible.
-   **Check** identical runs, changed settings, unequal load targets and an older result with a missing series.
+   Keep the picker at two local runs for 0.1.4. Pass the renderer a list of labelled series with stable identities and an
+   explicit baseline, so a later [community reference catalogue](145-community-performance-references.md) can supply
+   additional series without changing saved run files. Resolve series colours through the [skin palette](../../crates/tmr-gui/src/palette.rs).
+   Offer baseline and current colours in Appearance with light/dark defaults for older skins. Keep A/B labels and
+   distinguish sweep lines by style as well as colour. Preserve the existing error, pass and seal colour meanings.
+   **Check** identical runs, changed settings, unequal load targets, an older result with a missing series, and an imported
+   skin that omits the comparison colours. Both series must remain identifiable in monochrome.
 
 3. **Show what the memory slider will allocate.** Keep Performance and Stability as the entry points. Add a single line
    beside or below the existing reserve/target control showing estimated test GiB, currently used GiB and GiB left for Windows.
