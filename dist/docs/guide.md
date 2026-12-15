@@ -304,6 +304,12 @@ codes have the same meaning in every language. Try `tmr --language=es --help`.
 
 ### Release checks and interrupted runs
 
+**Settings → General → Open TMR when I sign in to Windows** opens the window for the current Windows account after
+interactive sign-in. The setting starts off. Windows launches this copy of `tmr.exe --gui` with the account's normal
+desktop permissions. To also begin testing, turn on **Start the run as the window opens**. The usual recovery notice
+still holds an automatic test after an interrupted session. Windows can independently disable TMR in **Settings → Apps →
+Startup**. If you move a portable copy, enable the sign-in option from its new location.
+
 The window checks once at startup by default. Its title shows **Checking version…**, then
 **Up to date**, **Update available** with the release number, or **Offline** if it could not
 establish the latest version. A development build ahead of the published version is up to date.
@@ -451,10 +457,9 @@ A script can read the exit code: 0 passed, 1 failed or found errors, 2 stopped b
 
 ## Run notifications
 
-**Notify** beside the CPU and free-memory gauges switches all real-run sounds and
-commands on or off together. The same switch appears at the top of **Menu → Settings →
+**Notify** beside the CPU and free-memory gauges enables the account's event actions. The same switch appears at the top of **Menu → Settings →
 Run notifications**. On a fresh profile it starts off, with the built-in first-error and end
-chimes ready for the first time you turn it on. Muting keeps your chosen sounds and commands.
+chimes ready for the first time you turn it on. Muting keeps your chosen actions.
 An existing profile keeps the actions you had enabled.
 
 While idle, TMR saves the switch immediately. During a test or calibration the switch takes effect
@@ -464,10 +469,12 @@ to future events. A first error already observed while muted stays silent. Mutin
 sound that is playing. A built-in chime already playing can finish, and a command already running
 keeps its original timeout.
 
-**First error** and **End of run** each have a **Sound** and a **Command**. Choose either action,
-both or neither for each event. Those choices apply to the next real GUI or CLI run under the
-same Windows account and elevation.
+Each of the four events has independent **Sound** and **Command** choices for the active Windows account and elevation.
 
+- **When TMR starts** fires once when the normal GUI opens, even if it stays idle. For a CLI test it fires when the
+  invocation has been accepted as a real run. Help, settings commands and Demo leave startup actions idle.
+- **When a test plan starts** fires once per accepted plan, before the workload. An automatic launch can trigger both
+  startup events. **Run again** triggers only the test-start event.
 - **First error** fires once, even if the first sample contains hundreds of errors. Test
   mismatches, seal errors and WHEA hardware events all count, including corrected WHEA events.
   The monitor checks every half second. A first error found during the final WHEA check still
@@ -483,15 +490,27 @@ same Windows account and elevation.
   You can choose a separate end sound for a pass or failure. Each initially uses the common
   end sound. Clean stops and runs that did not start always use the common end sound.
   The Windows mixer controls TMR’s volume and output device, including Remote Audio in an RDP
-  session. Each custom clip can play for up to 60 seconds. Two cues for a run play in order.
+  session. Each custom clip can play for up to 60 seconds. The run's cues play in event order.
   [Windows codec support](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/supported-codecs)
 - **Command** accepts an absolute path to a `.ps1` or `.exe`. Windows PowerShell runs the
   script noninteractively with profiles disabled, under its normal execution policy.
   Scripts can send a message or read the run artifacts if you configure them to do so.
   Each event can start its command while the other command or a sound is still running.
-  After 60 seconds TMR terminates the command and its remaining descendants. TMR allows
-  up to 65 seconds total for notifications at process exit. Delivery failures appear in
+  After 60 seconds TMR terminates the command and its remaining descendants. Delivery failures appear in
   diagnostics and leave the run verdict intact.
+
+For **First error**, **Passed** or **Failed**, choose **Shut down**, **Restart**, **Sleep**, **Hibernate** or
+**Restart to UEFI setup (BIOS)**. A first-error power action ends the run in an orderly way. TMR attempts the configured
+result save, flushes the log and gives the selected notifications time to finish. If both first error and failed end match,
+the first-error action takes precedence. Cancel a pending action in the window or press **Ctrl+C** in the CLI.
+`tmr --notifications capabilities` checks which actions Windows makes available to this account.
+
+Either start event can also **arm the next boot to enter UEFI setup**. Windows keeps running. Choose **While TMR is open**
+or **While this test plan runs** to clear TMR's request when that scope ends normally. Choose **Leave armed after exit**
+to keep it until the next boot. Muting after a start event keeps the lifetime already chosen for that request.
+When both events arm it, TMR shares the request. A pre-existing firmware request stays in place. Arming needs firmware
+support and the Windows firmware-environment privilege. If the PC crashes or freezes
+while armed, the next automatic restart or manual reset should enter setup once the board gets through POST.
 
 Two optional recordings are in `sounds\` beside the installed executable. Portable users can
 extract the release’s `tmr-<version>-sounds.zip` beside `tmr.exe`. Choose `Failure-siren.flac`
@@ -510,11 +529,21 @@ tmr --notifications end 'command=C:\Program Files\TMR Hooks\Notify.ps1'
 tmr --notifications on
 ```
 
+For an overnight test, these commands select a start chime, arm UEFI during the test, and shut down after a pass.
+Each choice can be turned off separately.
+
+```powershell
+tmr --notifications app-start sound=built-in
+tmr --notifications test-start uefi=scoped
+tmr --notifications end pass-power=shutdown
+tmr --notifications on
+```
+
 `tmr --notifications end pass-sound=inherit fail-sound=inherit` restores the common end sound
 for both verdicts. Using `off` for either verdict silences just that end sound.
 `tmr --notifications end sound=off` mutes the default end sound while keeping any explicit
 pass or failure sound.
-`tmr --notifications off` mutes the profile and preserves both events’ choices for next time.
+`tmr --notifications off` mutes the profile and preserves the events’ choices for next time.
 `sound=off` or `command=off` disables that action alone. `tmr --notifications reset` restores
 the quiet factory profile with built-in cues and no commands. Ordinary settings live in the account’s
 `%LOCALAPPDATA%\TMR\notifications.json`. Administrator settings live in
@@ -526,7 +555,7 @@ cannot configure these actions.
 
 | Child environment variable | Value |
 | --- | --- |
-| `TMR_EVENT` | `first_error` or `end` |
+| `TMR_EVENT` | `app_start`, `test_start`, `first_error` or `end` |
 | `TMR_ERRORS`, `TMR_RUNTIME_SECS` | Total errors observed when the event fired and elapsed whole seconds |
 | `TMR_OUTCOME`, `TMR_EXIT_CODE` | End only. `passed` (0), `failed` (1), `not_run` (2), or `interrupted` (3) |
 | `TMR_END_REASON` | End only, when known. `completed`, `time_limit`, `halted`, or `interrupted` |
@@ -767,7 +796,8 @@ TMR 0.1.3 cannot read a notification profile that a newer build has stamped with
 
 To recover from a bad preference, choose **Settings → General → Restore defaults…** or run
 `tmr --reset-settings`. The confirmation identifies the affected settings files. It resets the window and run preferences,
-recorder, integrations, and the account’s notification sounds and commands. For an administrator launch it also clears
+recorder, integrations, and the account’s event actions. Manage the Windows sign-in registration separately in General.
+For an administrator launch it also clears
 that account’s saved permission to start a test without asking. TMR keeps recoverable copies of the previous settings.
 The CLI works with damaged preferences and accepts `--reset-settings --yes` for unattended recovery. Saved test profiles,
 measured calibrations, logs, results and recordings stay in place.

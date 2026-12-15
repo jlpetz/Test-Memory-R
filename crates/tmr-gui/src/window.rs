@@ -17,6 +17,7 @@ pub(crate) use notifications::PendingMaster;
 mod replay;
 mod reset;
 mod resources;
+mod startup;
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -161,7 +162,11 @@ pub(crate) enum Message {
     Integration(integrations::Edit),
     IntegrationPreview(tmr::frontend::Companion, u64, Box<tmr::frontend::HardwareView>),
     Notification(notifications::Edit),
+    CancelPower,
+    DismissActionNotice,
+    PowerTick,
     StartOnOpen(bool),
+    OpenAtSignIn(bool),
     AllowAdmin(bool),
     AdminAnswer(ContentDialogResult),
     SaveCalibration(ContentDialogResult),
@@ -245,6 +250,12 @@ pub(crate) struct Window {
     integration_preview: integrations::Preview,
     log_scroll: log_view::LogScroll,
     notifications: notifications::Page,
+    _app_notifications: Option<tmr::session::AppNotifications>,
+    power_countdown: Option<(tmr::power_actions::PowerAction, u64)>,
+    last_action_message: Option<String>,
+    power_timer: Option<ComponentTimer>,
+    startup_registered: bool,
+    startup_error: Option<String>,
     launch_allows_admin: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
     calibration_question: Option<(String, mpsc::SyncSender<bool>)>,
@@ -373,6 +384,7 @@ impl Window {
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
     /// the window's logger, so its name pairs with the run's results.
     fn start(&mut self, context: &ComponentContext<Self>, save_parameters: bool) {
+        tmr::session::cancel_pending_power();
         self.clear_output_view();
         self.model.prepare_run(self.feeds_awaiting_discovery());
         if save_parameters {
@@ -665,11 +677,14 @@ impl Window {
                     }
                 }
                 self.panel = Some(Panel::Settings);
+                if self.settings_page == P::GeneralSettings {
+                    self.refresh_startup();
+                }
                 if self.settings_page == P::Appearance {
                     self.appearance_page.open(self.dark, context);
                 }
                 if self.settings_page == P::RunNotifications && self.demo.is_none() {
-                    self.notifications.reload();
+                    self.notifications.open();
                 }
                 None
             }
@@ -704,6 +719,7 @@ const MENU_ACTIONS: [P; 10] = [
 /// The window's size and place, as it closes, into `window.json` (TODO 109): the next window opens as this one was
 impl Drop for Window {
     fn drop(&mut self) {
+        tmr::session::cancel_run_power();
         if let Some(placement) = placement::take_closing_placement() {
             self.observe_placement(placement);
         }
@@ -739,12 +755,7 @@ impl Component for Window {
         let mut args: Vec<String> =
             args.iter().filter(|arg| *arg != START && *arg != "--demo" && *arg != "--no-update-check").cloned().collect();
         let launch_allows_admin = tmr::session::take_admin_flag(&mut args);
-        // Given no parameters, the last run's (TODO 109)
-        if args.len() <= 1
-            && let Some(parameters) = &settings.parameters
-        {
-            args.extend(crate::model::args_of(parameters).into_iter().filter(|arg| arg != "--allow-admin"));
-        }
+        let (args, app_launch) = initial_plan(args, settings.parameters.as_deref());
         let mut model = Model::new(&args);
         // The cache calibration a run finds, from tmr-cfg.json (TODO 110): the info line says it before Start
         model.stored_calibration = Some(crate::model::stored_calibration_text(tmr::session::stored_calibration().as_ref()));
@@ -754,6 +765,8 @@ impl Component for Window {
         let initial_placement = placement::initial(settings.position, initial_client_size, settings.frame_size, settings.maximized);
         let dark = settings.theme == Theme::Dark;
         let priority = ThreadPriority::Normal;
+        let notifications = notifications::Page::load(pending_master.clone());
+        let app_notifications = (!cfg!(test) && !demo && app_launch).then(|| notifications.app_started());
         let mut window = Self {
             model,
             demo: None,
@@ -787,7 +800,13 @@ impl Component for Window {
             caption_pending: false,
             integration_preview: integrations::Preview::new(&settings.integrations),
             log_scroll: log_view::LogScroll::default(),
-            notifications: notifications::Page::load(pending_master.clone()),
+            notifications,
+            _app_notifications: app_notifications,
+            power_timer: None,
+            power_countdown: None,
+            last_action_message: None,
+            startup_registered: false,
+            startup_error: None,
             launch_allows_admin,
             admin_answer: None,
             calibration_question: None,
@@ -1129,11 +1148,14 @@ impl Component for Window {
             Message::ClosePanel(_) => {}
             Message::SettingsPage(Some(label)) if self.panel == Some(Panel::Settings) => {
                 if let Some(page) = SETTINGS_PAGES.into_iter().find(|p| self.tr(*p) == label) {
+                    if page == P::GeneralSettings && self.settings_page != page {
+                        self.refresh_startup();
+                    }
                     if page == P::Appearance && self.settings_page != page {
                         self.appearance_page.open(self.dark, context);
                     }
                     if page == P::RunNotifications && self.settings_page != page && self.demo.is_none() {
-                        self.notifications.reload();
+                        self.notifications.open();
                     }
                     self.settings_page = page;
                 }
@@ -1144,6 +1166,21 @@ impl Component for Window {
             Message::Integration(edit) => self.edit_integration(edit, context),
             Message::IntegrationPreview(source, generation, view) => self.integration_preview.complete(source, generation, *view),
             Message::Notification(edit) => self.edit_notification(edit, context),
+            Message::CancelPower => {
+                tmr::session::cancel_pending_power();
+            }
+            Message::DismissActionNotice => self.last_action_message = None,
+            Message::PowerTick => self.power_timer = None,
+            Message::OpenAtSignIn(on) => {
+                if self.panel == Some(Panel::Settings)
+                    && self.settings_page == P::GeneralSettings
+                    && !cfg!(test)
+                    && self.demo.is_none()
+                    && on != self.startup_registered
+                {
+                    self.show_startup(startup::set(on));
+                }
+            }
             Message::AdminAnswer(result) => {
                 if let Some(reply) = self.admin_answer.take() {
                     let yes = result == ContentDialogResult::Secondary;
@@ -1204,6 +1241,17 @@ impl Component for Window {
                 self.caption_pending = false;
             }
         }
+        self.power_countdown = tmr::session::pending_power();
+        if self.power_countdown.is_some() && self.power_timer.is_none() {
+            self.power_timer = Some(context.set_timeout(Duration::from_secs(1), Message::PowerTick));
+        }
+        let messages = tmr::session::take_action_messages();
+        if self.power_countdown.is_some() {
+            self.last_action_message = None;
+        } else if let Some(last) = messages.last() {
+            self.last_action_message = Some(last.clone());
+        }
+        self.model.log.extend(messages);
         // Finishing a run can open the summary automatically while the reader is selecting a completed step.
         if previous_tab != self.tab || (self.tab == Tab::Run && previous_report != self.model.opened) {
             self.clear_output_view();
@@ -1280,7 +1328,9 @@ impl Component for Window {
         // Keep native confirmation hosts mounted across page changes, including prompts arriving from a running test.
         let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
         let content = Grid::new().children((
-            page,
+            Grid::new()
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((self.power_banner(context), Border::new().grid_row(1).content(page))),
             dialog_host(self.large_page_dialog(context)),
             dialog_host(self.broad_dialog(context)),
             dialog_host(self.admin_dialog(context)),
@@ -1294,7 +1344,57 @@ impl Component for Window {
 
 // ---- view pieces -------------------------------------------------------------------------
 
+/// Only the arguments that opened the window classify the application-start event. Saved parameters populate the next test's editor.
+fn initial_plan(mut args: Vec<String>, saved: Option<&str>) -> (Vec<String>, bool) {
+    let app_launch = tmr::commands::allows_app_start(&args);
+    if args.len() <= 1
+        && let Some(parameters) = saved
+    {
+        args.extend(crate::model::args_of(parameters).into_iter().filter(|arg| arg != "--allow-admin"));
+    }
+    (args, app_launch)
+}
+
 impl Window {
+    fn refresh_startup(&mut self) {
+        if !cfg!(test) && self.demo.is_none() {
+            self.show_startup(startup::read());
+        }
+    }
+
+    fn show_startup(&mut self, result: Result<bool, String>) {
+        self.startup_error = match result {
+            Ok(on) => {
+                self.startup_registered = on;
+                None
+            }
+            Err(error) => Some(error),
+        };
+    }
+
+    fn power_banner(&self, context: &ViewContext<Self>) -> View {
+        let cancel = self.power_countdown.is_some();
+        let (label, button) = if let Some((action, seconds)) = self.power_countdown {
+            (format!("{} · {} · {seconds} s", self.tr(P::PowerCountdown), self.tr(notifications::power_label(action))), P::Cancel)
+        } else if let Some(message) = &self.last_action_message {
+            (message.clone(), P::Dismiss)
+        } else {
+            return Border::new().into();
+        };
+        let style = self.style();
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(style.appearance.group_spacing)
+            .children((
+                style.text().text(label).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+                style
+                    .button(Button::new(), self.tr(button), if cancel { ButtonStyle::Accent } else { ButtonStyle::Default })
+                    .grid_column(1)
+                    .on_click(context.callback(move |()| if cancel { Message::CancelPower } else { Message::DismissActionNotice })),
+            ))
+            .into()
+    }
+
     fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
         let offer_row = 2 + i32::from(self.previous.is_some());
         let tabs = offer_row + i32::from(self.language_offer().is_some());
@@ -2191,6 +2291,7 @@ impl Window {
                 .spacing(self.settings.active_appearance().item_spacing)
                 .children((
                     general,
+                    self.startup_control(context),
                     history_controls(
                         self.style(),
                         self.language,
@@ -2213,6 +2314,20 @@ impl Window {
             context.callback(Message::Language),
             (context.callback(Message::AutoUpdate), context.callback(|()| Message::CheckVersion)),
         )
+    }
+
+    fn startup_control(&self, context: &ViewContext<Self>) -> View {
+        let p = self.style();
+        let toggle = switch_row(
+            p,
+            self.tr(P::OpenAtSignIn),
+            ToggleSwitch::new()
+                .is_on(self.startup_registered)
+                .is_enabled(self.demo.is_none() && !cfg!(test))
+                .on_toggled(context.callback(Message::OpenAtSignIn)),
+        );
+        let note = self.startup_error.as_deref().unwrap_or_else(|| self.tr(P::OpenAtSignInAdmin));
+        StackPanel::new().spacing(p.appearance.item_spacing).children((toggle, selectable_dialog_text(p, note))).into()
     }
 
     /// The ••• menu's Sanitize, once it has run: the copies it wrote beside the pair (or the file alone) and what it replaced, or why it
@@ -2817,6 +2932,16 @@ mod ui_fixture;
 mod tests {
     use super::{Style, largest_png};
     use crate::settings::Appearance;
+
+    #[test]
+    fn a_saved_plan_preview_does_not_turn_an_ordinary_launch_into_a_utility_invocation() {
+        let (plan, app_launch) = super::initial_plan(vec!["tmr".into()], Some("--startup-debug --allow-admin"));
+        assert!(app_launch);
+        assert_eq!(plan, ["tmr", "--startup-debug"]);
+        let (plan, app_launch) = super::initial_plan(plan, Some("cycles=2"));
+        assert!(!app_launch);
+        assert_eq!(plan, ["tmr", "--startup-debug"]);
+    }
 
     #[test]
     fn minimum_window_reserves_both_control_rows_beside_the_gauges() {

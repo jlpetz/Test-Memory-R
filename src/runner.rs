@@ -1191,6 +1191,9 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     // visibility that our verify reads cannot have (DDR5 on-die ECC corrections, faults during non-verifying tests), but testing works
     // without it. See whea.rs for the transport choice.
     fe.event(Run::WheaMonitoring(progress.whea.start()).into());
+    if let Some(run) = notifications.as_deref_mut() {
+        run.test_started();
+    }
     let setup_started = Instant::now();
 
     let thread_totals: Arc<Mutex<ThreadTotals>> = Arc::new(Mutex::new(HashMap::new()));

@@ -5,12 +5,15 @@ use std::sync::{Mutex, PoisonError};
 
 use tmr::frontend::RunStatus;
 use tmr::notification_settings::{AUDIO_PICKER_PATTERN, NotificationSettings, SoundChoice};
+use tmr::power_actions::{PowerAction, UefiArm};
 use tmr::session::NotificationGate;
 
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SoundSlot {
+    AppStart,
+    TestStart,
     FirstError,
     End,
     Passed,
@@ -20,6 +23,8 @@ pub(crate) enum SoundSlot {
 impl SoundSlot {
     fn title(self) -> P {
         match self {
+            Self::AppStart => P::NotifyAppStart,
+            Self::TestStart => P::NotifyTestStart,
             Self::FirstError => P::NotifyFirstError,
             Self::End => P::NotifyEnd,
             Self::Passed => P::Passed,
@@ -29,6 +34,8 @@ impl SoundSlot {
 
     fn chosen(self, profile: &NotificationSettings) -> Option<&SoundChoice> {
         match self {
+            Self::AppStart => Some(&profile.app_start.sound),
+            Self::TestStart => Some(&profile.test_start.sound),
             Self::FirstError => Some(&profile.first_error.sound),
             Self::End => Some(&profile.end.sound),
             Self::Passed => profile.pass_sound.as_ref(),
@@ -38,17 +45,21 @@ impl SoundSlot {
 
     fn set(self, profile: &mut NotificationSettings, choice: Option<SoundChoice>) {
         match (self, choice) {
+            (Self::AppStart, Some(sound)) => profile.app_start.sound = sound,
+            (Self::TestStart, Some(sound)) => profile.test_start.sound = sound,
             (Self::FirstError, Some(sound)) => profile.first_error.sound = sound,
             (Self::End, Some(sound)) => profile.end.sound = sound,
             (Self::Passed, sound) => profile.pass_sound = sound,
             (Self::Failed, sound) => profile.fail_sound = sound,
-            (Self::FirstError | Self::End, None) => (),
+            (Self::AppStart | Self::TestStart | Self::FirstError | Self::End, None) => (),
         }
     }
 
     fn preview(self, profile: &NotificationSettings) -> (&SoundChoice, Option<RunStatus>) {
         // An interrupted run always uses the common end sound, even with both verdicts customized.
         let status = match self {
+            Self::AppStart => return (&profile.app_start.sound, Some(RunStatus::Passed)),
+            Self::TestStart => return (&profile.test_start.sound, Some(RunStatus::Passed)),
             Self::FirstError => return (&profile.first_error.sound, None),
             Self::End => RunStatus::Interrupted,
             Self::Passed => RunStatus::Passed,
@@ -61,6 +72,8 @@ impl SoundSlot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
     Sound(SoundSlot),
+    AppCommand,
+    TestCommand,
     FirstCommand,
     EndCommand,
 }
@@ -72,6 +85,8 @@ impl Target {
                 Some(SoundChoice::File(path)) => Some(path),
                 _ => None,
             },
+            Self::AppCommand => profile.app_start.command.as_deref(),
+            Self::TestCommand => profile.test_start.command.as_deref(),
             Self::FirstCommand => profile.first_error.command.as_deref(),
             Self::EndCommand => profile.end.command.as_deref(),
         }
@@ -80,6 +95,8 @@ impl Target {
     fn set_file(self, profile: &mut NotificationSettings, path: Option<PathBuf>) {
         match self {
             Self::Sound(slot) => slot.set(profile, Some(path.map_or(SoundChoice::Off, SoundChoice::File))),
+            Self::AppCommand => profile.app_start.command = path,
+            Self::TestCommand => profile.test_start.command = path,
             Self::FirstCommand => profile.first_error.command = path,
             Self::EndCommand => profile.end.command = path,
         }
@@ -89,6 +106,8 @@ impl Target {
 #[derive(Clone)]
 pub(crate) enum Edit {
     Choose(SoundSlot, Option<SoundChoice>),
+    Power(SoundSlot, PowerAction),
+    NextBoot(SoundSlot, UefiArm),
     Clear(Target),
     Browse(Target),
     Chosen(Target, Result<Vec<PathBuf>, String>),
@@ -142,6 +161,8 @@ impl PendingMaster {
 pub(super) struct Page {
     profile: Option<NotificationSettings>,
     error: Option<String>,
+    unavailable: Vec<(PowerAction, String)>,
+    uefi_unavailable: Option<String>,
     picking: Option<Target>,
     playing: Option<SoundSlot>,
     gate: NotificationGate,
@@ -150,6 +171,21 @@ pub(super) struct Page {
 }
 
 impl Page {
+    pub(super) fn open(&mut self) {
+        self.reload();
+        if !cfg!(test) {
+            self.unavailable = PowerAction::ALL
+                .into_iter()
+                .filter_map(|action| tmr::power_actions::availability(action).err().map(|reason| (action, reason)))
+                .collect();
+            self.uefi_unavailable = tmr::power_actions::firmware_availability().err();
+        }
+    }
+
+    pub(super) fn app_started(&self) -> tmr::session::AppNotifications {
+        tmr::session::app_started(self.gate.clone())
+    }
+
     pub(super) fn load(pending: PendingMaster) -> Self {
         let mut page = Self { pending, ..Default::default() };
         page.reload();
@@ -240,9 +276,25 @@ impl Page {
         if let Some(error) = &self.error {
             rows.push(keyed(1u64, selectable_dialog_text(s, error)));
         }
+        if !self.unavailable.is_empty() {
+            let reasons = self
+                .unavailable
+                .iter()
+                .map(|(action, reason)| format!("{} · {reason}", language.text(power_label(*action))))
+                .collect::<Vec<_>>()
+                .join("\n");
+            rows.push(keyed(10u64, selectable_dialog_text(s, &reasons)));
+        }
         if let Some(profile) = &self.profile {
-            for (i, slot) in [SoundSlot::FirstError, SoundSlot::End, SoundSlot::Passed, SoundSlot::Failed].into_iter().enumerate() {
-                rows.push(keyed(2 + i as u64, self.controls(s, slot, profile, language, &on_edit)));
+            for (key, slot) in [
+                (8, SoundSlot::AppStart),
+                (9, SoundSlot::TestStart),
+                (2, SoundSlot::FirstError),
+                (3, SoundSlot::End),
+                (4, SoundSlot::Passed),
+                (5, SoundSlot::Failed),
+            ] {
+                rows.push(keyed(key as u64, self.controls(s, slot, profile, language, &on_edit)));
             }
         } else {
             rows.push(keyed(
@@ -342,6 +394,8 @@ impl Page {
             ),
         ));
         let command = match slot {
+            SoundSlot::AppStart => Some(Target::AppCommand),
+            SoundSlot::TestStart => Some(Target::TestCommand),
             SoundSlot::FirstError => Some(Target::FirstCommand),
             SoundSlot::End => Some(Target::EndCommand),
             _ => None,
@@ -358,8 +412,79 @@ impl Page {
                 ),
             ));
         }
+        let power = match slot {
+            SoundSlot::FirstError => Some(profile.first_error_power),
+            SoundSlot::Passed => Some(profile.pass_power),
+            SoundSlot::Failed => Some(profile.fail_power),
+            _ => None,
+        };
+        if let Some(power) = power {
+            let options = PowerAction::ALL
+                .into_iter()
+                .filter(|p| *p == power || !self.unavailable.iter().any(|(blocked, _)| p == blocked))
+                .map(|p| (p, power_label(p)))
+                .collect();
+            let change = on_edit.clone();
+            let selector = system_selector(s, language, slot, P::NotifyPower, power, options, move |p| {
+                change.call(Edit::Power(slot, p));
+            });
+            rows.push(keyed(6u64, pair(s.text().text(language.text(P::NotifyPower)).into(), selector)));
+        }
+        if matches!(slot, SoundSlot::AppStart | SoundSlot::TestStart) {
+            let (mode, scoped) =
+                if slot == SoundSlot::AppStart { (profile.app_uefi, P::UefiAppScoped) } else { (profile.test_uefi, P::UefiTestScoped) };
+            let change = on_edit.clone();
+            let options = [(UefiArm::Off, P::NotifyOff), (UefiArm::Scoped, scoped), (UefiArm::Keep, P::UefiKeep)]
+                .into_iter()
+                .filter(|(option, _)| *option == UefiArm::Off || *option == mode || self.uefi_unavailable.is_none())
+                .collect();
+            let selector =
+                system_selector(s, language, slot, P::NotifyNextBoot, mode, options, move |m| change.call(Edit::NextBoot(slot, m)));
+            rows.push(keyed(
+                6u64,
+                pair(s.text().text(language.text(P::NotifyNextBoot)).text_wrapping(TextWrapping::Wrap).into(), selector),
+            ));
+            if let Some(reason) = &self.uefi_unavailable {
+                rows.push(keyed(7u64, selectable_dialog_text(s, reason)));
+            }
+        }
         StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(rows).into()
     }
+}
+
+pub(super) fn power_label(action: PowerAction) -> P {
+    match action {
+        PowerAction::Off => P::NotifyOff,
+        PowerAction::Shutdown => P::PowerShutdown,
+        PowerAction::Restart => P::PowerRestart,
+        PowerAction::Sleep => P::PowerSleep,
+        PowerAction::Hibernate => P::PowerHibernate,
+        PowerAction::Firmware => P::PowerFirmware,
+    }
+}
+
+fn system_selector<T: Copy + Eq + 'static>(
+    style: Style<'_>, lang: Language, slot: SoundSlot, label: P, current: T, options: Vec<(T, P)>, select: impl Fn(T) + 'static,
+) -> View {
+    let labels = options.iter().map(|(_, phrase)| lang.text(*phrase).to_owned()).collect::<Vec<_>>();
+    let index = options.iter().position(|(option, _)| *option == current).expect("all action modes are listed");
+    style
+        .native_surface(
+            ComboBox::new()
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .automation_name(format!("{} · {}", lang.text(slot.title()), lang.text(label)))
+                .is_enabled(options.len() > 1)
+                .items_source(labels)
+                .selected_index(index)
+                .on_selection_changed(move |chosen: Option<usize>| {
+                    if let Some((value, _)) = chosen.and_then(|i| options.get(i))
+                        && *value != current
+                    {
+                        select(*value);
+                    }
+                }),
+        )
+        .into()
 }
 
 fn picker_folder(previous: Option<&Path>, audio: bool) -> PathBuf {
@@ -418,6 +543,32 @@ impl Window {
             },
             _ if !open || page.profile.is_none() || page.picking.is_some() => {}
             Edit::Choose(slot, sound) => page.save(|profile| slot.set(profile, sound)),
+            Edit::Power(slot, power) => match tmr::power_actions::availability(power) {
+                Ok(()) => page.save(|profile| match slot {
+                    SoundSlot::FirstError => profile.first_error_power = power,
+                    SoundSlot::Passed => profile.pass_power = power,
+                    SoundSlot::Failed => profile.fail_power = power,
+                    _ => (),
+                }),
+                Err(error) => {
+                    page.open();
+                    page.error = Some(error);
+                }
+            },
+            Edit::NextBoot(slot, mode) => {
+                if mode != UefiArm::Off
+                    && let Err(error) = tmr::power_actions::firmware_availability()
+                {
+                    page.open();
+                    page.error = Some(error);
+                } else {
+                    page.save(|profile| match slot {
+                        SoundSlot::AppStart => profile.app_uefi = mode,
+                        SoundSlot::TestStart => profile.test_uefi = mode,
+                        _ => (),
+                    });
+                }
+            }
             Edit::Clear(target) => page.save(|profile| target.set_file(profile, None)),
             Edit::Browse(target) => {
                 let profile = page.profile.as_ref().expect("profile is loaded while editing");
@@ -531,6 +682,23 @@ pub(super) fn fixture_actions(s: Style<'_>, revision: usize) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_start_events_have_independent_commands_and_sound_previews() {
+        let mut profile = NotificationSettings::default();
+        let sound = SoundChoice::File(r"C:\sounds\ready.wav".into());
+        Target::AppCommand.set_file(&mut profile, Some(r"C:\hooks\open.exe".into()));
+        Target::TestCommand.set_file(&mut profile, Some(r"C:\hooks\run.ps1".into()));
+        SoundSlot::AppStart.set(&mut profile, Some(sound.clone()));
+        SoundSlot::TestStart.set(&mut profile, Some(SoundChoice::BuiltIn));
+        assert_eq!(SoundSlot::AppStart.preview(&profile), (&sound, Some(RunStatus::Passed)));
+        assert_eq!(SoundSlot::TestStart.preview(&profile), (&SoundChoice::BuiltIn, Some(RunStatus::Passed)));
+        Target::TestCommand.set_file(&mut profile, None);
+        assert_eq!(Target::AppCommand.path(&profile), Some(Path::new(r"C:\hooks\open.exe")));
+        assert_eq!(Target::TestCommand.path(&profile), None);
+        assert_eq!(Target::FirstCommand.path(&profile), None);
+        assert_eq!(Target::EndCommand.path(&profile), None);
+    }
 
     #[test]
     fn verdict_previews_use_the_matching_chime_or_file_and_keep_the_end_command() {

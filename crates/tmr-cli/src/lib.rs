@@ -251,6 +251,10 @@ fn install_ctrl_c(calibrating: bool) {
     // SHUTDOWN_REQUESTED: a halt sets that too, and the first CTRL+C after a halt must still be the graceful one.
     let mut pressed = false;
     ctrlc::set_handler(move || {
+        if tmr::session::cancel_pending_power() {
+            crate::console::print_above("\nPending system action cancelled.\n");
+            return;
+        }
         if pressed {
             // Second press: the graceful stop is stuck or too slow. Windows frees every page the process holds, large pages included, when
             // it exits. stderr rather than print_above, because a stuck shutdown may be one that is holding the console lock.

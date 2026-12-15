@@ -13,6 +13,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use crate::frontend::RunStatus;
+use crate::power_actions::{PowerAction, UefiArm};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredProfile")]
@@ -22,6 +23,13 @@ pub struct NotificationSettings {
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
     pub enabled: bool,
+    pub app_start: EventSettings,
+    pub test_start: EventSettings,
+    pub app_uefi: UefiArm,
+    pub test_uefi: UefiArm,
+    pub first_error_power: PowerAction,
+    pub pass_power: PowerAction,
+    pub fail_power: PowerAction,
     pub first_error: EventSettings,
     pub end: EventSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,6 +45,13 @@ impl Default for NotificationSettings {
             reset_id: None,
             extra: Default::default(),
             enabled: false,
+            app_start: EventSettings::default(),
+            test_start: EventSettings::default(),
+            app_uefi: UefiArm::Off,
+            test_uefi: UefiArm::Off,
+            first_error_power: PowerAction::Off,
+            pass_power: PowerAction::Off,
+            fail_power: PowerAction::Off,
             first_error: cue.clone(),
             end: cue,
             pass_sound: None,
@@ -48,18 +63,35 @@ impl Default for NotificationSettings {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum StoredProfile {
-    Current {
-        enabled: bool,
-        first_error: EventSettings,
-        end: EventSettings,
-        pass_sound: Option<SoundChoice>,
-        fail_sound: Option<SoundChoice>,
-        #[serde(rename = "_reset_id")]
-        reset_id: Option<String>,
-        #[serde(flatten)]
-        extra: serde_json::Map<String, serde_json::Value>,
-    },
+    Current(Box<CurrentProfile>),
     Legacy(LegacyProfile),
+}
+
+#[derive(Deserialize)]
+struct CurrentProfile {
+    enabled: bool,
+    #[serde(default)]
+    app_start: EventSettings,
+    #[serde(default)]
+    test_start: EventSettings,
+    #[serde(default)]
+    app_uefi: UefiArm,
+    #[serde(default)]
+    test_uefi: UefiArm,
+    #[serde(default)]
+    first_error_power: PowerAction,
+    #[serde(default)]
+    pass_power: PowerAction,
+    #[serde(default)]
+    fail_power: PowerAction,
+    first_error: EventSettings,
+    end: EventSettings,
+    pass_sound: Option<SoundChoice>,
+    fail_sound: Option<SoundChoice>,
+    #[serde(rename = "_reset_id")]
+    reset_id: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Only the original two-event format implied consent. A misspelled master switch must never turn an action on.
@@ -73,8 +105,39 @@ struct LegacyProfile {
 impl From<StoredProfile> for NotificationSettings {
     fn from(stored: StoredProfile) -> Self {
         match stored {
-            StoredProfile::Current { reset_id, extra, enabled, first_error, end, pass_sound, fail_sound } => {
-                Self { reset_id, extra, enabled, first_error, end, pass_sound, fail_sound }
+            StoredProfile::Current(current) => {
+                let CurrentProfile {
+                    reset_id,
+                    extra,
+                    enabled,
+                    first_error,
+                    end,
+                    pass_sound,
+                    fail_sound,
+                    app_start,
+                    test_start,
+                    app_uefi,
+                    test_uefi,
+                    first_error_power,
+                    pass_power,
+                    fail_power,
+                } = *current;
+                Self {
+                    reset_id,
+                    extra,
+                    enabled,
+                    first_error,
+                    end,
+                    pass_sound,
+                    fail_sound,
+                    app_start,
+                    test_start,
+                    app_uefi,
+                    test_uefi,
+                    first_error_power,
+                    pass_power,
+                    fail_power,
+                }
             }
             StoredProfile::Legacy(LegacyProfile { first_error, end }) => {
                 let mut profile = Self { first_error, end, ..Default::default() };
@@ -120,16 +183,24 @@ impl NotificationSettings {
         .unwrap_or(&self.end.sound)
     }
 
-    fn sounds(&self) -> [Option<&SoundChoice>; 4] {
-        [Some(&self.first_error.sound), Some(&self.end.sound), self.pass_sound.as_ref(), self.fail_sound.as_ref()]
+    fn events(&self) -> [&EventSettings; 4] {
+        [&self.app_start, &self.test_start, &self.first_error, &self.end]
+    }
+
+    fn sounds(&self) -> impl Iterator<Item = Option<&SoundChoice>> {
+        self.events().into_iter().map(|event| Some(&event.sound)).chain([self.pass_sound.as_ref(), self.fail_sound.as_ref()])
     }
 
     pub(crate) fn has_sounds(&self) -> bool {
-        self.sounds().into_iter().flatten().any(|sound| *sound != SoundChoice::Off)
+        self.sounds().flatten().any(|sound| *sound != SoundChoice::Off)
     }
 
     pub fn has_actions(&self) -> bool {
-        self.has_sounds() || self.first_error.command.is_some() || self.end.command.is_some()
+        self.has_sounds()
+            || self.events().iter().any(|event| event.command.is_some())
+            || self.app_uefi != UefiArm::Off
+            || self.test_uefi != UefiArm::Off
+            || [self.first_error_power, self.pass_power, self.fail_power].iter().any(|action| *action != PowerAction::Off)
     }
 
     /// The current account's location, including its elevation boundary.
@@ -148,12 +219,12 @@ impl NotificationSettings {
         };
         let parse = || -> Result<Self, String> {
             let settings: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            for choice in settings.sounds().into_iter().flatten() {
+            for choice in settings.sounds().flatten() {
                 if let SoundChoice::File(sound) = choice {
                     sound_path(sound)?;
                 }
             }
-            for command in [&settings.first_error.command, &settings.end.command].into_iter().flatten() {
+            for command in settings.events().iter().filter_map(|event| event.command.as_ref()) {
                 command_path(command)?;
             }
             Ok(settings)
@@ -204,14 +275,14 @@ impl NotificationSettings {
 
     /// Verify newly selected targets at save. A missing older target must not prevent disabling or changing the other action.
     fn write(&self, path: &Path, before: &Self) -> Result<(), String> {
-        for (old, new) in before.sounds().into_iter().zip(self.sounds()) {
+        for (old, new) in before.sounds().zip(self.sounds()) {
             if old != new
                 && let Some(SoundChoice::File(sound)) = new
             {
                 check_sound(sound)?;
             }
         }
-        for (old, new) in [(&before.first_error, &self.first_error), (&before.end, &self.end)] {
+        for (old, new) in before.events().into_iter().zip(self.events()) {
             if old.command != new.command
                 && let Some(command) = &new.command
             {
@@ -391,6 +462,23 @@ mod tests {
         assert!(reset.get("enabeld").is_none());
         assert!(reset["_reset_id"].is_string());
         assert_eq!(reset["enabled"], false);
+    }
+
+    #[test]
+    fn earlier_enabled_profiles_leave_new_actions_off_and_malformed_modes_fail_closed() {
+        let older = serde_json::json!({
+            "enabled": true, "first_error": {"sound":"off"}, "end": {"sound":"off"}
+        });
+        let p: NotificationSettings = serde_json::from_value(older.clone()).unwrap();
+        assert!(p.enabled && !p.has_actions());
+        for (field, invalid) in [("pass_power", "reboot-now"), ("app_uefi", "yes")] {
+            let mut bad = older.clone();
+            bad[field] = invalid.into();
+            assert!(serde_json::from_value::<NotificationSettings>(bad).is_err());
+        }
+        let mut newer = older;
+        newer["test_uefi"] = "scoped".into();
+        assert!(serde_json::from_value::<NotificationSettings>(newer).unwrap().has_actions());
     }
 
     #[test]

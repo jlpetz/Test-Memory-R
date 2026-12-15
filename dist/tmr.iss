@@ -104,6 +104,7 @@ FinishedLabel=TMR is installed. Ordinary runs keep their files beside tmr.exe. A
 const
   SystemEnvironment = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
   UserEnvironment = 'Environment';
+  StartupRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   VCRedistKey = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
 
 { Grant ordinary users access only when creating shared data folders. Preserve per-user and existing folder permissions. }
@@ -174,6 +175,12 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
 begin
-  if CurUninstallStep = usPostUninstall then RemoveFromPath(ExpandConstant('{app}'));
+  if CurUninstallStep <> usPostUninstall then exit;
+  RemoveFromPath(ExpandConstant('{app}'));
+  if RegQueryStringValue(HKEY_CURRENT_USER, StartupRunKey, 'TMR', Command)
+    and (CompareText(Command, '"' + ExpandConstant('{app}\tmr.exe') + '" --gui') = 0) then
+    RegDeleteValue(HKEY_CURRENT_USER, StartupRunKey, 'TMR');
 end;

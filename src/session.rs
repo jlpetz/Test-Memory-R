@@ -76,6 +76,7 @@ pub enum Stopped {
 /// and before the run's log file opens, which takes the stamp; the console runs one a process. Only between sessions: the last one's thread
 /// has ended.
 pub fn reset_run() {
+    crate::run_notifications::next_run();
     crate::pattern::reset_run_settings();
     crate::simd::reset_width();
     crate::seal::reset_calibrated_width();
@@ -143,7 +144,10 @@ fn session(command_line: Vec<String>, fe: Arc<dyn Frontend>, gate: Option<Notifi
     result
 }
 
-pub use crate::run_notifications::drain as drain_notifications;
+pub use crate::run_notifications::{
+    AppNotifications, app_started, cancel_pending_power, cancel_run_power, drain as drain_notifications, pending_power,
+    take_action_messages,
+};
 
 fn run_session(
     command_line: Vec<String>, fe: Arc<dyn Frontend>, notifications: &mut Option<crate::run_notifications::RunNotifications>,

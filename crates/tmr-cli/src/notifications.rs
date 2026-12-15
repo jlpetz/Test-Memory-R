@@ -1,25 +1,58 @@
 use std::path::PathBuf;
 
 use tmr::notification_settings::{EventSettings, NotificationSettings, SoundChoice};
+use tmr::power_actions::{PowerAction, UefiArm, availability, firmware_availability};
 
 const USAGE: &str = concat!(
-    "Usage: tmr --notifications [on | off | reset | <first-error|end> [sound=off|built-in|<media path>] [command=off|<EXE/PS1 path>]]\n",
-    "For end, pass-sound= and fail-sound= each accept inherit, off, built-in or an absolute audio path."
+    "Usage: tmr --notifications [on | off | reset | capabilities | <app-start|test-start|first-error|end> <settings>]\n",
+    "All events accept sound=off|built-in|PATH and command=off|PATH. Start events accept uefi=off|scoped|keep.\n",
+    "First-error accepts power=. End accepts pass-power=, fail-power=, pass-sound= and fail-sound=.\n",
+    "Power choices: off, shutdown, restart, sleep, hibernate, restart-uefi. End sounds also accept inherit."
 );
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Event {
+    AppStart,
+    TestStart,
+    FirstError,
+    End,
+}
+
+impl Event {
+    fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "app-start" => Ok(Self::AppStart),
+            "test-start" => Ok(Self::TestStart),
+            "first-error" => Ok(Self::FirstError),
+            "end" => Ok(Self::End),
+            _ => Err(USAGE.into()),
+        }
+    }
+}
 
 pub(super) fn run(args: &[String]) -> Result<String, String> {
     let profile = match args {
         [] => NotificationSettings::load()?,
+        [show] if show == "capabilities" => {
+            let mut lines = Vec::new();
+            for action in PowerAction::ALL.into_iter().filter(|action| *action != PowerAction::Off) {
+                let status = availability(action).err().unwrap_or_else(|| "available".to_string());
+                lines.push(format!("{}: {status}", action.name()));
+            }
+            let arm = firmware_availability().err().unwrap_or_else(|| "available".to_string());
+            lines.push(format!("arm next boot to UEFI: {arm}"));
+            return Ok(format!("{}\n", lines.join("\n")));
+        }
         [switch] if matches!(switch.as_str(), "on" | "off") => NotificationSettings::update(|profile| profile.enabled = switch == "on")?,
         [reset] if reset == "reset" => {
             let quiet = NotificationSettings::default();
             quiet.save()?;
             quiet
         }
-        [event, fields @ ..] if matches!(event.as_str(), "first-error" | "end") && !fields.is_empty() => {
-            let end = event == "end";
-            let edit = Edit::parse(fields, end)?;
-            NotificationSettings::update(|profile| edit.apply(profile, end))?
+        [event, fields @ ..] if !fields.is_empty() => {
+            let event = Event::parse(event)?;
+            let edit = Edit::parse(fields, event)?;
+            NotificationSettings::update(|profile| edit.apply(profile, event))?
         }
         _ => return Err(USAGE.into()),
     };
@@ -27,12 +60,19 @@ pub(super) fn run(args: &[String]) -> Result<String, String> {
     let path = NotificationSettings::path()?;
     let switch = if profile.enabled { "on" } else { "off" };
     Ok(format!(
-        "{elevation}\n{}\nNotifications: {switch}\n{}\n{}  pass-sound={}  fail-sound={}\n",
+        "{elevation}\n{}\nNotifications: {switch}\n{}  uefi={}\n{}  uefi={}\n{}  power={}\n{}  pass-sound={}  fail-sound={}  pass-power={}  fail-power={}\n",
         path.display(),
+        describe("app-start", &profile.app_start),
+        profile.app_uefi.name(),
+        describe("test-start", &profile.test_start),
+        profile.test_uefi.name(),
         describe("first-error", &profile.first_error),
+        profile.first_error_power.name(),
         describe("end", &profile.end),
         sound_name(profile.pass_sound.as_ref()),
         sound_name(profile.fail_sound.as_ref()),
+        profile.pass_power.name(),
+        profile.fail_power.name(),
     ))
 }
 
@@ -57,10 +97,15 @@ struct Edit {
     command: Option<Option<PathBuf>>,
     pass_sound: Option<Option<SoundChoice>>,
     fail_sound: Option<Option<SoundChoice>>,
+    uefi: Option<UefiArm>,
+    first_error_power: Option<PowerAction>,
+    pass_power: Option<PowerAction>,
+    fail_power: Option<PowerAction>,
 }
 
 impl Edit {
-    fn parse(fields: &[String], end: bool) -> Result<Self, String> {
+    fn parse(fields: &[String], event: Event) -> Result<Self, String> {
+        let end = event == Event::End;
         let parse_sound = |value: &str| {
             if value.eq_ignore_ascii_case("off") {
                 SoundChoice::Off
@@ -79,6 +124,14 @@ impl Edit {
                 }
                 Some(("pass-sound", value)) if end && edit.pass_sound.is_none() => edit.pass_sound = Some(override_sound(value)),
                 Some(("fail-sound", value)) if end && edit.fail_sound.is_none() => edit.fail_sound = Some(override_sound(value)),
+                Some(("uefi", value)) if matches!(event, Event::AppStart | Event::TestStart) && edit.uefi.is_none() => {
+                    edit.uefi = Some(value.parse()?)
+                }
+                Some(("power", value)) if event == Event::FirstError && edit.first_error_power.is_none() => {
+                    edit.first_error_power = Some(value.parse()?)
+                }
+                Some(("pass-power", value)) if end && edit.pass_power.is_none() => edit.pass_power = Some(value.parse()?),
+                Some(("fail-power", value)) if end && edit.fail_power.is_none() => edit.fail_power = Some(value.parse()?),
                 Some(("command", value)) if edit.command.is_none() => {
                     edit.command = Some((!value.eq_ignore_ascii_case("off")).then(|| PathBuf::from(value)));
                 }
@@ -88,8 +141,13 @@ impl Edit {
         Ok(edit)
     }
 
-    fn apply(self, settings: &mut NotificationSettings, end: bool) {
-        let event = if end { &mut settings.end } else { &mut settings.first_error };
+    fn apply(self, settings: &mut NotificationSettings, target: Event) {
+        let event = match target {
+            Event::AppStart => &mut settings.app_start,
+            Event::TestStart => &mut settings.test_start,
+            Event::FirstError => &mut settings.first_error,
+            Event::End => &mut settings.end,
+        };
         if let Some(sound) = self.sound {
             event.sound = sound;
         }
@@ -101,6 +159,22 @@ impl Edit {
         }
         if let Some(choice) = self.fail_sound {
             settings.fail_sound = choice;
+        }
+        if let Some(arm) = self.uefi {
+            if target == Event::AppStart {
+                settings.app_uefi = arm;
+            } else {
+                settings.test_uefi = arm;
+            }
+        }
+        if let Some(power) = self.first_error_power {
+            settings.first_error_power = power;
+        }
+        if let Some(power) = self.pass_power {
+            settings.pass_power = power;
+        }
+        if let Some(power) = self.fail_power {
+            settings.fail_power = power;
         }
     }
 }
@@ -120,7 +194,9 @@ mod tests {
             (vec!["sound=off"], (SoundChoice::Off, Some(r"C:\two words\notify.ps1".into()))),
             (vec!["sound=built-in", "command=off"], (SoundChoice::BuiltIn, None)),
         ] {
-            Edit::parse(&input.into_iter().map(String::from).collect::<Vec<_>>(), false).unwrap().apply(&mut profile, false);
+            Edit::parse(&input.into_iter().map(String::from).collect::<Vec<_>>(), Event::FirstError)
+                .unwrap()
+                .apply(&mut profile, Event::FirstError);
             let event = &profile.first_error;
             assert_eq!((event.sound.clone(), event.command.clone()), expected);
         }
@@ -128,11 +204,35 @@ mod tests {
 
     #[test]
     fn invalid_input_cannot_partially_edit_the_profile() {
-        assert!(Edit::parse(&["sound=off".into(), "sound=built-in".into()], true).is_err());
-        assert!(Edit::parse(&["command=".into()], true).is_err());
-        assert!(Edit::parse(&["config=plan.json".into()], true).is_err());
-        assert!(Edit::parse(&["pass-sound=off".into()], false).is_err());
-        assert!(Edit::parse(&["fail-sound=inherit".into(), "fail-sound=off".into()], true).is_err());
+        assert!(Edit::parse(&["sound=off".into(), "sound=built-in".into()], Event::End).is_err());
+        assert!(Edit::parse(&["command=".into()], Event::End).is_err());
+        assert!(Edit::parse(&["config=plan.json".into()], Event::End).is_err());
+        assert!(Edit::parse(&["pass-sound=off".into()], Event::FirstError).is_err());
+        assert!(Edit::parse(&["fail-sound=inherit".into(), "fail-sound=off".into()], Event::End).is_err());
+        assert!(Edit::parse(&["power=shutdown".into()], Event::AppStart).is_err());
+        assert!(Edit::parse(&["uefi=keep".into()], Event::End).is_err());
+        assert!(Edit::parse(&["uefi=restart".into()], Event::TestStart).is_err());
+    }
+
+    #[test]
+    fn each_start_and_power_action_has_its_own_slot() {
+        let mut p = NotificationSettings::default();
+        for (target, fields) in [
+            (Event::AppStart, vec!["sound=built-in", "uefi=scoped"]),
+            (Event::TestStart, vec!["uefi=keep"]),
+            (Event::FirstError, vec!["power=restart-uefi"]),
+            (Event::End, vec!["pass-power=shutdown", "fail-power=hibernate"]),
+        ] {
+            Edit::parse(&fields.into_iter().map(str::to_owned).collect::<Vec<_>>(), target).unwrap().apply(&mut p, target);
+        }
+        assert_eq!(p.app_start.sound, SoundChoice::BuiltIn);
+        assert_eq!(p.test_start.sound, SoundChoice::Off);
+        assert_eq!((p.app_uefi, p.test_uefi), (UefiArm::Scoped, UefiArm::Keep));
+        assert_eq!(
+            (p.first_error_power, p.pass_power, p.fail_power),
+            (PowerAction::Firmware, PowerAction::Shutdown, PowerAction::Hibernate)
+        );
+        assert!(!p.enabled);
     }
 
     #[test]

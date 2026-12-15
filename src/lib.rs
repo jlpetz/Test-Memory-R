@@ -57,6 +57,7 @@ pub mod live_history;
 pub mod logfile; // the log file, which every frontend's logger writes (TODO 29)
 mod notification_actions;
 pub mod notification_settings;
+pub mod power_actions;
 mod run_notifications;
 pub mod runtime_versions;
 pub mod sanitize; // copies of a run's results file and log without its serials, accounts and names, to post (--sanitize)

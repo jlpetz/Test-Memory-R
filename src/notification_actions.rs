@@ -1,31 +1,44 @@
-//! A real run publishes at most two messages. All playback, process creation and waits belong to notification threads.
+//! Application and run events. All playback, process creation and waits belong to notification threads.
 mod command;
 mod sound;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub(crate) use command::system_directory;
 pub use sound::{play_notification_chime, preview_notification_sound};
 
 use crate::frontend::{RunOutcome, RunStatus};
 use crate::notification_settings::{NotificationSettings, SoundChoice};
+use crate::run_notifications::RunPower;
 
 const ACTION_LIMIT: Duration = Duration::from_secs(60);
 pub(crate) const DRAIN_LIMIT: Duration = Duration::from_secs(65);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EventKind {
+    AppStart,
+    TestStart,
     FirstError,
     End(RunStatus, Option<RunOutcome>),
 }
 
 impl EventKind {
+    fn report(self, log: Option<&crate::logfile::OpenLog>, level: log::Level, message: std::fmt::Arguments<'_>) {
+        if level <= log::Level::Warn && matches!(self, Self::AppStart | Self::TestStart) {
+            crate::run_notifications::remember_message(message.to_string());
+        }
+        crate::logfile::notification(log, level, message);
+    }
+
     fn name(self) -> &'static str {
         match self {
+            Self::AppStart => "app_start",
+            Self::TestStart => "test_start",
             Self::FirstError => "first_error",
             Self::End(..) => "end",
         }
@@ -60,7 +73,7 @@ impl NotificationGate {
             self.0.try_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| (enabled != (epoch & 1 != 0)).then(|| epoch.wrapping_add(1)));
     }
 
-    fn epoch(&self) -> u64 {
+    pub(crate) fn epoch(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
 }
@@ -77,6 +90,10 @@ pub(crate) struct NotificationPublisher {
 }
 
 impl NotificationPublisher {
+    pub(crate) fn gate(&self) -> &NotificationGate {
+        &self.gate
+    }
+
     pub(crate) fn publish(&self, event: NotificationEvent) {
         // The latch observes the first error even while muted. Only events observed while enabled enter the delivery queue.
         let epoch = self.gate.epoch();
@@ -95,12 +112,52 @@ pub(crate) struct NotificationWorker {
     done: Receiver<()>,
 }
 
+#[derive(Default)]
+struct Signal {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Signal {
+    fn wait(&self) {
+        let guard = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.changed.wait_while(guard, |done| !*done).unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn finish(&self) {
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+}
+
+/// A GUI opened directly into a plan keeps command launch and sound playback in event order, while commands can still overlap.
+#[derive(Default)]
+pub(crate) struct AppDelivery {
+    launched: Signal,
+    audio: Signal,
+    finished: Signal,
+}
+
 impl NotificationWorker {
-    pub(crate) fn start(settings: NotificationSettings, gate: NotificationGate) -> Option<(Self, NotificationPublisher)> {
+    pub(crate) fn start(
+        settings: NotificationSettings, gate: NotificationGate, preceding_app: Option<Arc<AppDelivery>>, app: Option<Arc<AppDelivery>>,
+        power: Option<Arc<RunPower>>,
+    ) -> Option<(Self, NotificationPublisher)> {
         let (publisher, events) = NotificationPublisher::channel(gate.clone());
         let (finished, done) = mpsc::channel();
         match thread::Builder::new().name("tmr-notifications".into()).spawn(move || {
-            dispatch(events, settings, &gate);
+            dispatch(events, settings, &gate, preceding_app.as_deref(), app.as_deref());
+            if let Some(app) = app {
+                app.finished.finish();
+            }
+            if let Some(power) = power {
+                if power.pending().is_some()
+                    && let Some(previous) = preceding_app
+                {
+                    previous.finished.wait();
+                }
+                power.dispatch();
+            }
             drop(finished);
         }) {
             Ok(_) => Some((Self { done }, publisher)),
@@ -122,28 +179,42 @@ impl NotificationWorker {
     }
 }
 
-fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &NotificationGate) {
+fn dispatch(
+    events: Receiver<Delivery>, settings: NotificationSettings, gate: &NotificationGate, preceding_app: Option<&AppDelivery>,
+    app: Option<&AppDelivery>,
+) {
     thread::scope(|scope| {
         let (sounds, queue) = mpsc::channel::<(EventKind, SoundChoice, Option<Arc<crate::logfile::OpenLog>>, u64)>();
         if settings.has_sounds() {
             let player = thread::Builder::new().name("tmr-notification-audio".into()).spawn_scoped(scope, move || {
+                if let Some(previous) = preceding_app {
+                    previous.audio.wait();
+                }
                 for (kind, choice, log, epoch) in queue {
                     let status = match kind {
+                        EventKind::AppStart | EventKind::TestStart => Some(RunStatus::Passed),
                         EventKind::FirstError => None,
                         EventKind::End(status, _) => Some(status),
                     };
                     if let Err(e) = sound::play(choice, status, &|| gate.epoch() == epoch) {
-                        crate::logfile::notification(
-                            log.as_deref(),
-                            log::Level::Warn,
-                            format_args!("Couldn't play {} notification: {e}", kind.name()),
-                        );
+                        kind.report(log.as_deref(), log::Level::Warn, format_args!("Couldn't play {} notification: {e}", kind.name()));
                     }
+                }
+                if let Some(app) = app {
+                    app.audio.finish();
                 }
             });
             if let Err(e) = player {
                 log::warn!("Couldn't start notification audio: {e}");
+                if let Some(app) = app {
+                    app.audio.finish();
+                }
             }
+        } else if let Some(app) = app {
+            app.audio.finish();
+        }
+        if let Some(previous) = preceding_app {
+            previous.launched.wait();
         }
         for Delivery { event, epoch } in events {
             if gate.epoch() != epoch {
@@ -151,6 +222,8 @@ fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &N
             }
             let kind = event.kind;
             let (sound, command) = match kind {
+                EventKind::AppStart => (&settings.app_start.sound, &settings.app_start.command),
+                EventKind::TestStart => (&settings.test_start.sound, &settings.test_start.command),
                 EventKind::FirstError => (&settings.first_error.sound, &settings.first_error.command),
                 EventKind::End(status, _) => (settings.end_sound(status), &settings.end.command),
             };
@@ -159,17 +232,18 @@ fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &N
             }
             if let Some(target) = command {
                 let origin = event.log.clone();
+                let (launch, launched) = mpsc::channel();
                 let task =
                     thread::Builder::new().name(format!("tmr-notification-{}", kind.name())).spawn_scoped(
                         scope,
-                        move || match command::run(target, &event, &|| gate.epoch() == epoch) {
+                        move || match command::run(target, &event, &|| gate.epoch() == epoch, launch) {
                             Ok(None) => (),
-                            Ok(Some(status)) => crate::logfile::notification(
+                            Ok(Some(status)) => kind.report(
                                 event.log.as_deref(),
                                 if status.success() { log::Level::Info } else { log::Level::Warn },
                                 format_args!("{} notification command exited with {status}", kind.name()),
                             ),
-                            Err(e) => crate::logfile::notification(
+                            Err(e) => kind.report(
                                 event.log.as_deref(),
                                 log::Level::Warn,
                                 format_args!("{} notification command '{}': {e}", kind.name(), target.display()),
@@ -177,11 +251,14 @@ fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &N
                         },
                     );
                 if let Err(e) = task {
-                    crate::logfile::notification(
+                    kind.report(
                         origin.as_deref(),
                         log::Level::Warn,
                         format_args!("Couldn't start {} notification command: {e}", kind.name()),
                     );
+                } else {
+                    // Process creation is ordered; each job's supervision continues independently until its original deadline.
+                    let _ = launched.recv();
                 }
             }
             if matches!(kind, EventKind::End(..)) {
@@ -189,6 +266,9 @@ fn dispatch(events: Receiver<Delivery>, settings: NotificationSettings, gate: &N
             }
         }
         drop(sounds);
+        if let Some(app) = app {
+            app.launched.finish();
+        }
     });
 }
 

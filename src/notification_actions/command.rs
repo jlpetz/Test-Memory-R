@@ -18,7 +18,9 @@ use windows::Win32::System::Threading::{CREATE_NO_WINDOW, PROC_THREAD_ATTRIBUTE_
 use super::{ACTION_LIMIT, EventKind, NotificationEvent};
 use crate::notification_settings::check_command;
 
-pub(super) fn run(target: &Path, event: &NotificationEvent, active: &dyn Fn() -> bool) -> Result<Option<ExitStatus>, String> {
+pub(super) fn run(
+    target: &Path, event: &NotificationEvent, active: &dyn Fn() -> bool, launch: std::sync::mpsc::Sender<()>,
+) -> Result<Option<ExitStatus>, String> {
     if !active() {
         return Ok(None);
     }
@@ -52,10 +54,10 @@ pub(super) fn run(target: &Path, event: &NotificationEvent, active: &dyn Fn() ->
         cmd.current_dir(target.parent().ok_or("The command needs an absolute path")?);
     }
     event_environment(&mut cmd, event);
-    supervise(&mut cmd, ACTION_LIMIT, active).map_err(|e| e.to_string())
+    supervise(&mut cmd, ACTION_LIMIT, active, || drop(launch)).map_err(|e| e.to_string())
 }
 
-fn system_directory() -> io::Result<PathBuf> {
+pub(crate) fn system_directory() -> io::Result<PathBuf> {
     let mut buffer = vec![0; 32768];
     // SAFETY: the binding passes the writable slice and its length. Resolve the host from Windows, independent of parent environment.
     let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
@@ -90,7 +92,7 @@ fn event_environment(cmd: &mut Command, event: &NotificationEvent) {
     }
 }
 
-fn supervise(cmd: &mut Command, limit: Duration, active: &dyn Fn() -> bool) -> io::Result<Option<ExitStatus>> {
+fn supervise(cmd: &mut Command, limit: Duration, active: &dyn Fn() -> bool, launched: impl FnOnce()) -> io::Result<Option<ExitStatus>> {
     // SAFETY: an unnamed job with default security is private to this launcher and its handle is not inheritable.
     let handle = unsafe { CreateJobObjectW(None, None) }?;
     // SAFETY: CreateJobObjectW returned a fresh owned handle. No other code closes it.
@@ -114,6 +116,7 @@ fn supervise(cmd: &mut Command, limit: Duration, active: &dyn Fn() -> bool) -> i
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn_with_attributes(&attributes)?;
+    launched();
     let deadline = Instant::now() + limit;
     loop {
         let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
@@ -151,6 +154,19 @@ mod tests {
     use crate::frontend::{RunOutcome, RunStatus};
 
     #[test]
+    fn startup_commands_identify_their_scope_without_inheriting_a_previous_verdict() {
+        for (kind, name) in [(EventKind::AppStart, "app_start"), (EventKind::TestStart, "test_start")] {
+            let mut cmd = Command::new("unused.exe");
+            let event = NotificationEvent { kind, errors: 0, runtime: Duration::ZERO, log: None, results: None };
+            event_environment(&mut cmd, &event);
+            assert!(cmd.get_envs().any(|(key, value)| key == "TMR_EVENT" && value == Some(OsStr::new(name))));
+            for key in ["TMR_RESULTS", "TMR_LOG", "TMR_OUTCOME", "TMR_END_REASON", "TMR_EXIT_CODE"] {
+                assert!(cmd.get_envs().any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_none()));
+            }
+        }
+    }
+
+    #[test]
     fn first_error_omits_inherited_artifacts_and_verdict_and_end_uses_final_status() {
         let mut cmd = Command::new("unused.exe");
         let mut event =
@@ -183,12 +199,12 @@ mod tests {
         let shell = system_directory().unwrap().join("cmd.exe");
         let mut immediate = Command::new(&shell);
         immediate.args(["/d", "/c", "exit 23"]);
-        assert_eq!(supervise(&mut immediate, Duration::from_secs(10), &|| false).unwrap(), None);
-        assert_eq!(supervise(&mut immediate, Duration::from_secs(10), &|| true).unwrap().unwrap().code(), Some(23));
+        assert_eq!(supervise(&mut immediate, Duration::from_secs(10), &|| false, || {}).unwrap(), None);
+        assert_eq!(supervise(&mut immediate, Duration::from_secs(10), &|| true, || {}).unwrap().unwrap().code(), Some(23));
 
         // cmd exits as soon as the background ping starts. A supervisor that only waits on cmd would incorrectly return success.
         let mut descendant = Command::new(shell);
         descendant.args(["/d", "/c"]).raw_arg(r#"start "" /b "%SystemRoot%\system32\ping.exe" -n 30 127.0.0.1"#);
-        assert_eq!(supervise(&mut descendant, Duration::from_millis(800), &|| true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(supervise(&mut descendant, Duration::from_millis(800), &|| true, || {}).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }

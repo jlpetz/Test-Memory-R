@@ -1,4 +1,4 @@
-# TODO 144. Built-in actions on first error and at run end
+# TODO 144. Actions on TMR start, test start, first error and finish
 
 For an overnight stability test, let the user choose **Shut down on pass** and **Restart on first error** without writing a script.
 RunMemTestPro offers shutdown or restart when a coverage or time target is reached. It also offers a screenshot when errors cross
@@ -41,9 +41,9 @@ documents `shutdown.exe /r /fw /t 0` for this purpose. Keep the countdown in TMR
 implies forced application closure. Report a rejected request without falling back to an ordinary restart.
 [Windows shutdown options](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown#parameters)
 
-### Enter setup if the PC resets during a test
+### Enter setup if the PC resets while TMR is open or testing
 
-Propose a separate, explicit option for this run. After the real run is authorized and before it puts the machine under load,
+The app-start and test-start events each have their own UEFI choice. At the selected event, before the workload,
 read `OsIndications` on a machine that advertises support. If that request variable is confirmed absent, start with zero.
 Preserve the other bits and set the firmware-UI bit with `SetFirmwareEnvironmentVariableExW` using the specified nonvolatile,
 boot-service and runtime attributes. The call requires the firmware-environment privilege. Read it back before displaying
@@ -57,7 +57,7 @@ Any reboot while armed qualifies, including a Windows crash followed by automati
 A frozen machine still needs a reset, and the board must get through POST far enough to enter setup. If only TMR crashes,
 Windows keeps running with the request pending. Firmware has one machine-wide bit and cannot tell why the PC rebooted.
 
-For crash recovery, propose disarming on an orderly finish, Stop, cancellation or setup failure after arming. Do this
+For crash recovery, the test scope disarms on an orderly finish, Stop, cancellation or setup failure after arming. Do this
 before dispatching an ordinary end action such as Restart. Keep the request for an explicitly selected UEFI restart and
 clean it up if that restart is cancelled or rejected. For the unconditional case, offer **Leave next boot set to UEFI**
 as a deliberate choice that survives an orderly finish.
@@ -74,6 +74,19 @@ a cleanup failure so the user knows the next boot may still enter setup.
 | Save a first-error report | Keep the failing step, time, test/seal/WHEA counts and nearby sensor readings together for the next BIOS change. Use the recorder samples when available. [First-error readings tool](../../tools/first_error_readings.py) |
 | Send a phone alert | An overnight rig in another room can send the verdict or first error to a user-configured webhook. A short message with the run name, elapsed time and error count is enough. |
 
+## App start, plan start and Windows sign-in
+
+The normal GUI fires **When TMR starts** once, including an idle window. A CLI test fires the app event for an authorized
+test invocation. **When a test plan starts** fires for each accepted plan before allocation and in-run calibration.
+An automatic start can fire both. **Run again** fires only the plan event. Each start event can play a sound, run a
+command and arm the next firmware boot. Fresh and migrated profiles leave all new actions off. Utility invocations,
+standalone calibration and Demo do not fire the plan event. The CLI options and script event names are in the
+[user guide](../../dist/docs/guide.md#run-notifications).
+
+The GUI's **Open TMR when I sign in to Windows** setting registers this copy for the current account. It launches
+`tmr.exe --gui` at interactive Windows sign-in. **Start on open** separately controls whether the window starts a plan.
+The crash-recovery notice can hold an automatic start while the user inspects the previous run.
+
 ## Checks for the first implementation
 
 Use a fake power action in GUI/CLI session tests. Cover a clean pass, a failed end, first error followed by failed end,
@@ -87,3 +100,8 @@ a failed write or read-back, a rejected restart, a pre-existing request, unrelat
 crash by skipping cleanup and reading the pending bit on the next boot. Check both the run-scoped and leave-armed choices on
 an orderly exit. Confirm actual setup entry later on an owner-run machine with a normal restart and a manual reset after
 arming. Record the board and firmware version.
+
+The workspace suite passed on 2026-12-15 (855 passed, 11 skipped). The tests cover startup event order, profile migration,
+sign-in command construction, power cancellation and the firmware request's lifetime using a fake store. Workspace
+Clippy passed with warnings denied. The installer script compiled with Inno Setup 7 and output disabled. Interactive
+Windows sign-in and physical power and firmware transitions remain owner-run checks.

@@ -94,6 +94,13 @@ impl Command {
     }
 }
 
+/// An idle GUI launch can publish an app-start event. Utility, preview and settings invocations must remain usable with hooks enabled.
+pub fn allows_app_start(args: &[String]) -> bool {
+    Command::parse(args).is_none()
+        && Command::named_later(args).is_none()
+        && !args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--demo" | "--notifications" | "--reset-settings" | "--startup-debug"))
+}
+
 /// Runs `command`, writing what it shows to `out`; a calibration asks `confirm` whether to save what it measured, and `--show-results` has
 /// `text` give the final summary's text, the text the caller shows for that event at a run's end (the CLI's `transcript`). Returns
 /// `Passed` when it did what it was asked, `NotRun` when it failed: exit statuses 0 and 2 (`RunStatus::exit_code`), as `--help` gives them.
@@ -158,12 +165,18 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "--create-demo-configs", "Create demo configuration files")?;
     cmd(out, "--reset-settings [--yes]", "Restore preferences and keep a recoverable copy. Use --yes to skip confirmation.")?;
     cmd(out, "--notifications", "Show this account's notification switch and the actions for each event")?;
-    cmd(out, "--notifications on|off", "Enable or mute notifications and keep the selected sounds and commands")?;
-    cmd(out, "--notifications reset", "Restore both built-in sounds, clear commands and turn notifications off")?;
-    writeln!(out, "  {program_name} --notifications <first-error|end> [sound=off|built-in|PATH] [command=off|PATH]")?;
+    cmd(out, "--notifications on|off", "Enable or mute the account's selected actions")?;
+    cmd(out, "--notifications reset", "Restore default sounds, clear all other actions and turn notifications off")?;
+    cmd(out, "--notifications capabilities", "Show available Windows power actions for this account and machine")?;
+    writeln!(out, "  {program_name} --notifications <app-start|test-start|first-error|end> [sound=off|built-in|PATH] [command=off|PATH]")?;
     more(out, "Use an absolute local media path for sound or an EXE/PS1 path for a command. Quote paths containing spaces.")?;
     writeln!(out, "  {program_name} --notifications end [pass-sound=inherit|off|built-in|PATH] [fail-sound=inherit|off|built-in|PATH]")?;
     more(out, "Override the end sound for a pass or failure. Inherit uses the usual end sound, which also plays for a stop or no test.")?;
+    writeln!(out, "  {program_name} --notifications <app-start|test-start> uefi=off|scoped|keep")?;
+    more(out, "Enter UEFI on the next boot. Scoped clears TMR's request on orderly exit, keep leaves it armed.")?;
+    writeln!(out, "  {program_name} --notifications first-error power=ACTION")?;
+    writeln!(out, "  {program_name} --notifications end [pass-power=ACTION] [fail-power=ACTION]")?;
+    more(out, "ACTION: off, shutdown, restart, sleep, hibernate or restart-uefi.")?;
     writeln!(out, "  {program_name} --check-config <settings|plan> <file> [unknown=accept|warn|halt]")?;
     more(out, "Check a JSON file without running tests or saving changes (default: accept)")?;
     writeln!(out, "  {} --compare-results baseline.json current.json [output.json]", program_name)?;
@@ -1230,6 +1243,25 @@ fn format_calibration_size(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_normal_gui_launch_can_fire_app_start() {
+        for (tail, allowed) in [
+            (vec![], true),
+            (vec!["--start", "plan=stability"], true),
+            (vec!["--demo"], false),
+            (vec!["plan=quick", "--startup-debug"], false),
+            (vec!["--help"], false),
+            (vec!["--notifications", "off"], false),
+            (vec!["--reset-settings"], false),
+            (vec!["--calibrate-all"], false),
+            (vec!["--show-results", "run.json"], false),
+            (vec!["--start", "--show-topology"], false),
+        ] {
+            let args = std::iter::once("tmr").chain(tail).map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(super::allows_app_start(&args), allowed, "{args:?}");
+        }
+    }
+
     use super::*;
 
     /// TODO 7: `--show-results` sums each thread's records over every step, as the live run sums its totals (bytes, timed ms, errors), its
