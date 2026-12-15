@@ -6,10 +6,14 @@ a threshold. [RunMemTestPro settings](https://github.com/rictirse/RunMemtestStar
 
 ## Power actions
 
-Start with **Restart** and **Shut down**. Offer a separate choice for **First error**, **End of run · Passed** and
-**End of run · Failed** in Run notifications and `tmr --notifications`. Keep all three choices off by default, including for
-existing profiles that already play sounds or run commands. Use the same account, elevation and Notify switch as those actions.
-Shared test plans cannot select a power action. [Current run notifications](../../dist/docs/guide.md#run-notifications)
+Offer **Shut down**, **Restart**, **Sleep**, **Hibernate** and **Restart to UEFI setup (BIOS)**. Let the user choose one or
+leave it off for each of **First error**, **End of run · Passed** and **End of run · Failed** in Run notifications and
+`tmr --notifications`. Check which sleep states are available in the current Windows configuration, including whether
+hibernation is enabled. Show the reason when a state is unavailable. [Windows sleep states](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options#option_availablesleepstates)
+
+Keep power actions off by default, including for existing profiles that already play sounds or run commands. Use the same
+account, elevation and Notify switch as those actions. Shared test plans cannot select a power action.
+[Current run notifications](../../dist/docs/guide.md#run-notifications)
 
 - **First error.** Use the existing once-per-run trigger for test, seal and WHEA errors, including corrected WHEA events.
   A selected power action requests an orderly stop. Let the final WHEA check, configured result save and log flush finish
@@ -22,8 +26,45 @@ Shared test plans cannot select a power action. [Current run notifications](../.
   clears it for that run, including a matching end event. **Run again** cancels the old run's pending action before starting
   the next workload. Log a rejected Windows request and preserve the stability verdict.
 
-Consider **Sleep** and **Hibernate** where Windows supports them. **Restart to UEFI setup** is a separate candidate for the
-overclocker who wants to change timings immediately after a failure. Offer it only on machines that can enter firmware setup.
+## Restart to UEFI setup (BIOS)
+
+Use `GetFirmwareType` to identify a legacy BIOS boot. On a UEFI boot, use `GetFirmwareEnvironmentVariableExW` to read the
+64-bit `OsIndicationsSupported` variable in the EFI global namespace. Bit 0 (`EFI_OS_INDICATIONS_BOOT_TO_FW_UI`) means
+the firmware advertises entry to its setup UI. A missing capability variable or a clear bit means the feature is unadvertised.
+Windows requires `SeSystemEnvironmentPrivilege` to read firmware variables. Report access failures or malformed values as
+support unknown. Detection only reads the capability. [GetFirmwareType](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfirmwaretype)
+· [Windows firmware variable reads](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfirmwareenvironmentvariableexw)
+· [UEFI OS indications](https://uefi.org/specs/UEFI/2.11/08_Services_Runtime_Services.html#exchanging-information-between-the-os-and-firmware)
+
+For an orderly end action, finish the cancellable TMR countdown before asking Windows to restart into setup. Windows
+documents `shutdown.exe /r /fw /t 0` for this purpose. Keep the countdown in TMR because a positive Windows timeout
+implies forced application closure. Report a rejected request without falling back to an ordinary restart.
+[Windows shutdown options](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown#parameters)
+
+### Enter setup if the PC resets during a test
+
+Propose a separate, explicit option for this run. After the real run is authorized and before it puts the machine under load,
+read `OsIndications` on a machine that advertises support. If that request variable is confirmed absent, start with zero.
+Preserve the other bits and set the firmware-UI bit with `SetFirmwareEnvironmentVariableExW` using the specified nonvolatile,
+boot-service and runtime attributes. The call requires the firmware-environment privilege. Read it back before displaying
+**Next boot to UEFI armed**. If the write succeeds but verification fails, report that the machine may be armed and track
+the change for cleanup. Windows keeps running. The request survives resets and power cycles. On the next boot, firmware
+should enter setup and consume the request.
+[UEFI global variables](https://uefi.org/specs/UEFI/2.11/03_Boot_Manager.html#globally-defined-variables)
+· [Windows firmware variable writes](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setfirmwareenvironmentvariableexw)
+
+Any reboot while armed qualifies, including a Windows crash followed by automatic restart or a manual reset after a freeze.
+A frozen machine still needs a reset, and the board must get through POST far enough to enter setup. If only TMR crashes,
+Windows keeps running with the request pending. Firmware has one machine-wide bit and cannot tell why the PC rebooted.
+
+For crash recovery, propose disarming on an orderly finish, Stop, cancellation or setup failure after arming. Do this
+before dispatching an ordinary end action such as Restart. Keep the request for an explicitly selected UEFI restart and
+clean it up if that restart is cancelled or rejected. For the unconditional case, offer **Leave next boot set to UEFI**
+as a deliberate choice that survives an orderly finish.
+
+Show any pre-existing request and leave it in place. Coordinate overlapping TMR sessions. On cleanup re-read the current
+value and clear only the bit this run set. Another program setting the same bit carries no distinguishable owner ID. Surface
+a cleanup failure so the user knows the next boot may still enter setup.
 
 ## Other actions worth considering
 
@@ -40,3 +81,9 @@ a clean Stop, setup failure, cancellation and Run again during the countdown. Wi
 the final save before dispatch. With `record=off`, exercise the same actions without a result path. Demo, preview and
 standalone calibration must never dispatch a power action.
 The existing event order and verdict cases are in [TODO 130](130-on-end-command.md).
+
+Use a fake firmware store for legacy boot, advertised and missing support, denied access, an absent request variable,
+a failed write or read-back, a rejected restart, a pre-existing request, unrelated flags and two TMR sessions. Simulate a
+crash by skipping cleanup and reading the pending bit on the next boot. Check both the run-scoped and leave-armed choices on
+an orderly exit. Confirm actual setup entry later on an owner-run machine with a normal restart and a manual reset after
+arming. Record the board and firmware version.
