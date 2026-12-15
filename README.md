@@ -241,7 +241,8 @@ builds, CI checks and the published crates.
 
 ## Privacy
 
-The window checks GitHub's latest TMR release once at startup by default. GitHub receives a
+TMR stores hardware data and test results locally. Versions 0.1.1 and 0.1.2 run offline.
+Starting with 0.1.3, the window checks GitHub's latest TMR release once at startup by default. GitHub receives a
 single HTTPS request, the connection's IP address and the `TMR` user-agent. Test results,
 settings and hardware details stay on your PC. Turn off **Menu → Settings → Check for
 updates when the window opens**, or use `tmr --gui --no-update-check` even on the first launch.
@@ -251,40 +252,53 @@ available file paths. A script you choose can read those files and send informat
 destination. These commands start off in each account’s ordinary and administrator profiles.
 See [Run notifications](dist/docs/guide.md#run-notifications).
 
-**What TMR records.** Every run's console output, log and results file include the system it ran on:
-the CPU, the BIOS, the motherboard, and each memory module's manufacturer, part number, speed and
-capacity. They leave out, by default, each DIMM's serial number, the motherboard's system UUID, and
-two short hashes TMR computes to recognise the machine later: `machine_id` (from the CPU and BIOS) and
-`memory_id` (from the memory modules, including their serial numbers). `--serials` (the window's
-Settings has the same toggle, off by default) keeps all four of those in the console, the log and the
-results file. The module manufacturer and part number are always recorded. Neither hash is a strong
-cryptographic hash, so don't treat a file that has them, from a run with `--serials` or from the 0.1.2
-release or earlier, which kept them by default, as anonymous; a file that left them out has
-`(left out: --serials keeps it)` for its `machine_id` and `memory_id`. Without the hashes,
-`--compare-results` tells two runs' machines apart by the CPU and its cache sizes, the BIOS, and each
-memory module's part number and speed.
+**What TMR records and why.** Run output, logs and results describe the CPU, BIOS, motherboard and
+each memory module's manufacturer, part number, speed, capacity and slot when the firmware reports it.
+This lets you compare stability before and after a BIOS change or a DIMM swap. If you test several
+DIMMs with the same part number, recording their serial numbers shows which physical stick occupied each
+reported slot for that run.
+
+**Since 0.1.3, recording identifiers in run output is opt-in and off by default.** Enable it in Settings
+or pass `--serials` to include the DIMM serials, system UUID and hardware fingerprints in run output.
+The fingerprints are short hashes of the CPU and BIOS (`machine_id`) and the memory modules, including
+their serials (`memory_id`). Someone with two results can use them to link runs to the same hardware.
+When omitted, the results show `(left out: --serials keeps it)` for both hashes. `--compare-results`
+can still compare the CPU, cache sizes, BIOS, DIMM part numbers and speeds.
+
+**In 0.1.1 and 0.1.2, the default was on.** In 0.1.1, `--no-serials` hid the raw DIMM serials and
+system UUID from run output, but the fingerprints remained. In 0.1.2, the same option also hid the
+fingerprints. Check older files before sharing them.
 
 **Sharing a flight recording.** The JSONL file can contain test names, sensor labels and a hardware snapshot. Review it
 before sharing. TMR’s **Sanitize** commands process the ordinary log and results. [Flight recorder and optional sensors](#flight-recorder-and-optional-sensors)
 
-**No results, no log.** `record=off` disables the results file, run log and live history. An explicit
+**Recording controls in 0.1.3 and later.** `record=off` disables the results file, run log and live history. An explicit
 `record=off live=on` keeps just the history. The console still shows the run. `calibrate=off` also
 disables the separate calibration cache update.
 
-**The calibration cache.** TMR keeps a small local file, `settings\tmr-cfg.json` (beside the exe, or
-under `TMR_HOME`; run as administrator, in its own home, `%ProgramFiles%\TMR Admin` by default), with the real system UUID and the real per-DIMM serial and part numbers, so it can
-tell when the hardware has changed and a fresh calibration is needed; `tmr-cfg.json.bak` beside it is
-a copy of its last save. Leaving the serials out doesn't reach them; that only affects what a run
-displays or writes out. These files stay on your machine and are never sent anywhere.
+**The calibration cache.** TMR uses the system UUID, DIMM serials and part numbers to detect when
+the hardware has changed and needs a fresh calibration. Saving a calibration can write those identifiers
+to the local `settings\tmr-cfg.json` and its backup even when identifiers are off for run output.
 
-**Sharing a log or results file.** Both describe your system as above. A run's files have no DIMM
-serial numbers, system UUID or fingerprint hashes unless it was given `--serials`, but the log names
+**Retention and deletion.** Dated logs, JSON results and paired flight recordings stay on disk until
+you delete them. With **Keep latest**, the next run recorded in that mode replaces `logs\Live.jsonl`.
+Turning recording off or uninstalling TMR leaves previously saved files in place.
+
+To delete a run, close TMR and remove its files from `logs\` and `results\` in the TMR home you used.
+The ordinary home is beside `tmr.exe` or under `TMR_HOME`. Since 0.1.3, administrator runs use a
+separate home, normally `%ProgramFiles%\TMR Admin`. To delete cached identifiers, also remove
+`settings\tmr-cfg.json` and any `.bak` or `.unreadable` copies beside it. On 0.1.2 or earlier,
+and after an upgrade, check for the old `tmr-cfg.json` at the top of the home. An upgrade can leave
+that copy in place. Delete any copies you exported or backed up separately.
+[Where TMR keeps its files](dist/docs/guide.md#where-tmr-keeps-its-files)
+
+**Sharing a log or results file.** Even with identifiers off, the log names
 the Windows account TMR ran as (`PC\name`) and, when that account lacks the right large pages need,
 every account and group the security policy gives it to, with their SIDs (other people's accounts on
 the PC among them). A hardware error's Windows event, which the log records when Windows has no
 message for it (and always at `RUST_LOG=debug`), names the PC by its full name, DNS domain included.
 Paths in either file can have your user folder in them (`C:\Users\<name>\...`).
-`tmr --sanitize <results file or log>` (**Menu → Sanitize results and log…** in the window) writes copies of the pair beside them, `<name>.sanitized.json` and `<name>.sanitized.log`,
+From 0.1.3, `tmr --sanitize <results file or log>` (**Menu → Sanitize results and log…** in the window) writes copies of the pair beside them, `<name>.sanitized.json` and `<name>.sanitized.log`,
 with each of those replaced by `<removed>`: the DIMM serials, the system UUID, both hashes, the user
 folders, the accounts, the PC's and the users' names, and the machine's SIDs. Either file names the
 pair; the other must be beside it (in TMR's `results\` and `logs\`, or in the same folder) and carry
