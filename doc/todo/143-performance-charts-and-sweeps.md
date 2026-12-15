@@ -1,6 +1,6 @@
 # TODO 143. Performance and Compare charts, working-set sweeps and random bandwidth
 
-**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Planned.
+**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Charts planned. Copy-method probe built, desktop trials pending.
 
 Give an overclocker two ways to read a Performance run. “How fast was each tier?” calls for
 bars at the working sets actually tested. “At what size did performance change?” calls for a
@@ -20,6 +20,32 @@ for two runs and show which captured memory timings changed.
 The existing [summary](../../src/reporting/perf.rs), [step results](../../dist/docs/tests/bandwidth.md),
 [calibration data types](../../src/calibration.rs) and [Compare](../../src/results.rs) supply the starting data.
 [TODO 119](119-summary-grid.md) retains the outstanding hardware checks for the shipped summary.
+
+### Xeon 6975P-C reference comparison, 2026-12-15
+
+The owner's 14:06:35 AEDT run and its JSON result used TMR 0.1.3 release build `33aa4074`, four pinned physical cores,
+512-bit speed tests and 24 GiB of 2 MiB pages in a VM. OCCT Personal 18.0.1 finished its separate test that afternoon.
+OCCT's log says it paused monitoring. The screenshot identifies AIDA64 Extreme 8.50.8600. These are reported values
+from three different tests on the same machine. TMR's Memory row uses 1.875 GiB per thread.
+
+| Tier | TMR read / write / copy (GiB/s) | OCCT read / write (GiB/s) | TMR P50 / OCCT latency (ns) | AIDA64 visible read / write / copy | AIDA64 latency (ns) |
+| --- | --- | --- | --- | --- | --- |
+| L1 | 1,530.4 / 907.8 / 1,684.8 | 1,207.05 / 925.41 | 1.30 / 4.16 | — / 965.66 / 1,911.4 GB/s | 1.3 |
+| L2 | 693.8 / 226.2 / 355.3 | 595.10 / 230.41 | 3.99 / 27.65 | 681.85 / 240.02 / 404.63 GB/s | — |
+| L3 | 78.3 / 77.8 / 81.5 | 68.81 / 48.15 | 29.18 / 176.89 | 76,224 / 60,145 / 75,343 MB/s | — |
+| Memory | 56.9 / 87.5 / 67.9 | 63.21 / 94.00 | 140.69 / 196.47 | 53,096 MB/s / — / — | 135.5 |
+
+A dash is a field hidden in the AIDA64 trial. Preserve AIDA's printed units until its scale and traffic accounting
+are confirmed. TMR counts source and destination bytes for Copy. External captures give insufficient method details
+to attribute the L3 discrepancies. TMR used 9.66 MiB per thread at L3, with an estimated 19% served by L2. Its
+two-thread clean L3 read was 31.87 ns and its one-thread clean memory read was 145.94 ns. Cache residency in a VM
+and differences in footprint, core count and loop design are hypotheses to test using an explicit working-set sweep.
+
+Use the 13:17:58 run as a same-build, same-plan repeat in Compare. L1 copy rose from 1,350.5 to 1,684.8 GiB/s (+24.8%)
+while the primary DRAM read P50 went from 142.19 to 140.69 ns (−1.1%). Show the run conditions, signed change and
+available within-run percentiles. More independent launches are needed to quantify run-to-run uncertainty. For another
+person's TMR results, open their saved JSON locally and show both machine descriptions and footprints. Keep a method
+or unit mismatch visible and compute a numeric difference only for compatible measurements.
 
 ## Implementation order
 
@@ -92,8 +118,9 @@ destination. Copy streams each value read to a consecutive destination. The next
 and stores can overlap it. A close result to the read-only chase is expected. These remain useful mixed workloads.
 [Latency methods](../../dist/docs/tests/latency.md#lat-l1-to-lat-dramfull-read-write-and-copy)
 
-TMR already has a distinct **Fenced write (ns per 64 B line)** in Performance. `Lat-DRAM-NTStore-SFence` issues two
-32-byte non-temporal stores to each selected line, executes SFENCE per line and closes the timed batch with MFENCE.
+TMR already has a distinct **Fenced write (ns per 64 B line)** in Performance. The [shipping kernel](../../src/latency_tests.rs)
+generates the line index with register arithmetic, issues two 32-byte non-temporal stores to each selected line, executes
+SFENCE per line and closes the timed batch with MFENCE. There is no dependent load, target-index table or destination readback.
 The CPU observes the cost of issuing and ordering the writes. It has no timestamp for the DIMM finishing an individual
 write. In the precursor probe the 5700X at DDR4-3600 measured 90.2–91.8 ns per fenced line and 64.8–65.8 ns per chained
 read across boots. On the 8600G at DDR5-6000 the figures were 61.8–62.3 and 65.7–66.5 ns. The individual timings tried
@@ -107,15 +134,38 @@ Two published methods illustrate what other tools can establish.
 - **Intel PCM** estimates average time in the memory controller's write-pending queue from occupancy and insertions on
   supported Intel server CPUs. Intel documents that the request can complete from the system's perspective when posted
   to the controller and leave the queue after issue to DRAM. These are socket-level counters across observed traffic.
-  This method would need platform-specific counter access and would not cover the two Ryzen systems.
+  Desktop overclocking is the target. Performance and Stability must work without vendor-specific counters. Revisit a future
+  Intel desktop event only as an optional diagnostic once its documented endpoint, availability across the intended client
+  CPUs and reproducibility are established. Measure collection overhead on and off with the same workload. Counting in hardware
+  and collecting interrupt-driven samples can have different costs. [Windows PMU collection](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/recording-pmu-events)
   [PCM implementation](https://github.com/intel/pcm/blob/0fe632f6bde267eb1fa3102d5af982197f130a9d/src/pcm-latency.cpp#L125-L158)
   · [Intel's counter definitions](https://github.com/intel/perfmon/blob/94d1e01c02612cad89f4911751bd9481fd797afe/CLX/events/cascadelakex_uncore.json#L1615-L1635)
 - **glibc** warms up `memcpy` and times repeated calls of a specified length and alignment over the same buffers.
-  Elapsed time divided by iterations answers “how much does this N-byte copy cost on average?” TMR could independently
-  implement that experiment if users need small-copy cost. Specify the copy implementation, payload, alignment, cache
-  state and completion criterion. Repeated warm calls can overlap pending stores. For this release, the copy comparison
-  is useful bytes per second under matched sequential and random access.
+  Elapsed time divided by iterations answers “how much does this N-byte copy cost on average?” The standalone experiment below
+  adapts this methodology using the Windows runtime. Repeated warm calls can overlap pending stores. Fixed-size copy cost and
+  matched sequential/random bandwidth are separate experiments.
   [glibc benchmark](https://github.com/bminor/glibc/blob/04e750e75b73957cf1c791535a3f4319534a52fc/benchtests/bench-memcpy.c#L37-L91)
+
+## Standalone fixed-size copy experiment
+
+The workspace probe lives in `../copy-latency-test/`, beside TODO 117's write probe. It is an independent Rust crate with
+no third-party dependencies. Its readme, release executable, `trial.ps1` and `summarize.py` form the local trial kit.
+
+| Timed operation | One drain per batch | Additional MFENCE per copy |
+| --- | --- | --- |
+| Windows CRT memcpy | Average elapsed ns per completed call, including the final drain amortised across the batch | Call plus fence cost per copy |
+| Explicit x86 REP MOVSB | Same batch boundary and dispatch overhead | Same per-copy boundary |
+
+Measure 64, 256, 1,024 and 4,096 bytes using a hot pair and a sequential rotation over separate ordinary-page buffers
+(32 MiB each by default). Record exact lengths, footprint, CPU group and logical processor. Each method warms up first.
+Every measured batch copies known data into a poisoned destination and verifies the full destination outside the timer.
+The rotating set can fit in last-level cache on some systems. The CRT can also choose REP MOVSB internally.
+
+When the lab is online, run the same hashed release binary at least twice at unchanged settings on each participating system.
+Keep desktop results separate from virtual machines, fix the core on hybrid CPUs, and record any controlled timing change
+alongside its baseline. Compare medians and repeat ranges within a run and between independent launches. A change within
+run-to-run variation is inconclusive. Port a named metric only if it answers a useful question and repeats on the target
+desktops. The charts for measurements TMR already records can proceed independently. No trial measurements have been collected.
 
 ## Design references and release checks
 
