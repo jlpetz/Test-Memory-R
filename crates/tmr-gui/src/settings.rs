@@ -5,7 +5,7 @@
 //! | key             | what it is                                                                     | default   |
 //! |-----------------|--------------------------------------------------------------------------------|-----------|
 //! | `chart`         | the throughput chart shows; its ▾ hides it, leaving its title line             | `true`    |
-//! | `meters`        | CPU and available RAM shown as `"both"`, `"text"` or `"gauges"`                 | `both`    |
+//! | `meters`        | CPU and RAM usage shown as `"both"`, `"text"` or `"gauges"`                     | `both`    |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
 //! | `start_on_open` | the run starts as the window opens, as `--start` does                          | `false`   |
 //! | `keep_serials`  | the DIMMs' serials, the system's UUID and fingerprints in the run's output, log | `false`   |

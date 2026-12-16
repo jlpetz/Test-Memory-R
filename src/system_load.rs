@@ -58,15 +58,29 @@ impl SystemLoad {
     }
 
     pub fn available_gib(self) -> Option<f64> {
-        self.memory.map(|(available, _)| available as f64 / (1u64 << 30) as f64)
+        self.memory.map(|(available, _)| crate::constants::bytes_to_gib_f64(available))
+    }
+
+    /// Physical bytes in use by the whole machine. Windows excludes hardware-reserved RAM from total physical memory.
+    pub fn used_bytes(self) -> Option<u64> {
+        let (available, total) = self.memory?;
+        if total == 0 { None } else { total.checked_sub(available) }
+    }
+
+    pub fn used_percent(self) -> Option<u8> {
+        Some((100.0 * self.used_bytes()? as f64 / self.memory?.1 as f64).round() as u8)
     }
 
     pub fn ticker(self) -> String {
+        self.ticker_for(crate::language::Language::English)
+    }
+
+    pub fn ticker_for(self, language: crate::language::Language) -> String {
         let percent = |value: Option<u8>| value.map_or_else(|| " --".into(), |n| format!("{n:3}"));
-        let amount = self.available_gib().map_or_else(|| "--".into(), |n| format!("{n:.1}"));
-        // Use installed capacity to reserve enough space even when free memory crosses 10 or 100 GiB.
-        let width = self.memory.map_or(3, |(_, total)| format!("{:.1}", total as f64 / (1u64 << 30) as f64).len());
-        format!("CPU {}% Mem {}% ({amount:>width$} GiB)", percent(self.cpu_percent), percent(self.available_percent()))
+        let amount = self.used_bytes().map_or_else(|| "--".into(), |n| format!("{:.1}", crate::constants::bytes_to_gib_f64(n)));
+        let width = self.memory.map_or(3, |(_, total)| format!("{:.1}", crate::constants::bytes_to_gib_f64(total)).len());
+        let label = language.text(crate::language::Phrase::MemoryUsed);
+        format!("CPU {}% {label} {}% ({amount:>width$} GiB)", percent(self.cpu_percent), percent(self.used_percent()))
     }
 }
 
@@ -124,12 +138,16 @@ mod tests {
 
     #[test]
     fn changing_figures_keep_runtime_in_the_same_column() {
-        let render = |busy, gib| SystemLoad { cpu_percent: Some(busy), memory: Some((gib, 128 << 30)) }.ticker();
+        let render = |busy, available| SystemLoad { cpu_percent: Some(busy), memory: Some((available, 128 << 30)) }.ticker();
         let low = render(5, 3 << 30);
         let high = render(100, 128 << 30);
-        assert_eq!(low, "CPU   5% Mem   2% (  3.0 GiB)");
-        assert_eq!(high, "CPU 100% Mem 100% (128.0 GiB)");
+        assert_eq!(low, "CPU   5% RAM used  98% (125.0 GiB)");
+        assert_eq!(high, "CPU 100% RAM used   0% (  0.0 GiB)");
         assert_eq!(low.len(), high.len());
-        assert_eq!(render(50, 0), "CPU  50% Mem   0% (  0.0 GiB)");
+        assert_eq!(render(50, 0), "CPU  50% RAM used 100% (128.0 GiB)");
+        for memory in [None, Some((0, 0)), Some((129, 128))] {
+            let unavailable = SystemLoad { cpu_percent: None, memory };
+            assert_eq!((unavailable.used_bytes(), unavailable.used_percent()), (None, None));
+        }
     }
 }

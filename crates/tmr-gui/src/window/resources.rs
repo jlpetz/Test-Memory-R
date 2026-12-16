@@ -84,10 +84,10 @@ impl Window {
         let s = self.style();
         let mode = self.settings.meters;
         let next = (mode.index() + 1) % MeterDisplay::OPTIONS.len();
-        let amount = self.load.available_gib().map(|n| format!(" ({n:.1} GiB)")).unwrap_or_default();
+        let amount = self.load.used_bytes().map(|n| format!(" ({:.1} GiB)", n as f64 / (1u64 << 30) as f64)).unwrap_or_default();
         let pct = |v: Option<u8>| v.map_or_else(|| "—".into(), |n| format!("{n}%"));
         let cpu = format!("CPU {}", pct(self.load.cpu_percent));
-        let mem = format!("{} {}{amount}", self.tr(P::Available), pct(self.load.available_percent()));
+        let mem = format!("{} {}{amount}", self.tr(P::MemoryUsed), pct(self.load.used_percent()));
         let about = format!("This PC · {cpu} · {mem}. Click to switch to {}.", MeterDisplay::OPTIONS[next].2);
         let meter = |key: &str, value, full: String, width: f64| {
             let label = if mode == MeterDisplay::Gauges { key.to_string() } else { full };
@@ -106,7 +106,7 @@ impl Window {
             .on_click(context.callback(move |()| Message::Meters(Some(next))))
             .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children((
                 meter("CPU", self.load.cpu_percent, cpu, 58.0),
-                meter(self.tr(P::Available), self.load.available_percent(), mem, 144.0),
+                meter(self.tr(P::MemoryUsed), self.load.used_percent(), mem, 144.0),
             )))
             .tooltip(about);
         let (rec, feeds) = self.integration_indicators(context, hardware, now);

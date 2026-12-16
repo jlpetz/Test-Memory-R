@@ -138,9 +138,11 @@ The Memory report's 4 KB column says which kind a run took.
 - **Double-click TMR** (or its Start menu entry) for its window. The header and **System** tab
   show the CPU, caches, RAM and DIMMs before you press Start. Open **Run setup** for the plan,
   cycles, error action, CPU and memory controls, **Load config…** and the command-line box. The memory slider
-  can reserve a percentage of currently available RAM or target a percentage of total RAM. Loading
-  a config inherits its settings until you choose an override. Press **Start** to test. Setup
-  collapses and becomes read-only during the run. The caption keeps the plan or config filename
+  can reserve a percentage of currently available RAM or target a percentage of installed RAM. The estimate
+  shows the test allocation after rounding each worker's share, RAM already in use, and how much would
+  remain available to Windows. If the allocation exceeds current availability, it shows the shortfall.
+  TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
+  Press **Start** to test. Setup collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
   A finished step's row opens its report, and the final summary opens itself as the run ends. **Copy**
   copies the whole displayed report as aligned plain text from either view. For an excerpt, choose
@@ -224,14 +226,15 @@ The Memory report's 4 KB column says which kind a run took.
   an example CPU temperature and DIMM A2 temperature. Hover over **Rec** for recording status, `ZT-T` for the example
   timings, or `ZT-S` and `LHM` for the simulated feeds. The three steps replay quietly in 30 seconds by default.
   The speed menu offers 15, 30 or 60 seconds.
-  Turn on **Notify** beside the CPU and free-memory gauges to replay the same demo with
+  Turn on **Notify** beside the CPU and RAM usage gauges to replay the same demo with
   a Windows sound and a visible notice at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
   Volume mixer, including Remote Audio in a redirected desktop session. All six sample errors still appear
   with notifications off. Each new demo starts muted. **Exit demo** restores your real notification
   preference and your previous run or setup. The demo uses simulated observations, allocates no test memory and
   creates no run log or results file.
-- **Read the header** to see this PC's CPU busy percentage and currently available physical RAM,
-  as a percentage of total physical RAM and in GiB. They refresh about every three seconds, including
+- **Read the header** to see this PC's CPU busy percentage and physical RAM in use. **RAM used** gives
+  the percentage of Windows-usable physical RAM and the corresponding GiB. Both needles rise as load increases.
+  They refresh about every three seconds, including
   before Start and during a demo. Click the gauges to cycle between gauges and text, text only,
   and gauges only. Settings offers the same choice. Display changes during a test are saved when
   the run finishes. Beside the gauges, **Notify** and **Rec** sit above the three feed dots. Between runs, click **Rec** to
@@ -338,7 +341,7 @@ sources, their discovery status, the ordered sensor columns and any captured sta
 Each sample carries the run ID, sequence (`seq`), UTC and elapsed times, cycle, step, work,
 error counts, system load and one `values` array covering every registered sensor. The array
 has the same length and order throughout the run. A missing reading is JSON `null`. The CLI,
-window gauges and recorder share the same observations.
+window gauges and recorder share the same observations. The recording stores available and total physical bytes.
 
 | Run settings | Run log | Results | Live history |
 |---|---|---|---|
@@ -460,7 +463,7 @@ A script can read the exit code: 0 passed, 1 failed or found errors, 2 stopped b
 
 ## Run notifications
 
-**Notify** beside the CPU and free-memory gauges enables the account's event actions. The same switch appears at the top of **Menu → Settings →
+**Notify** beside the CPU and RAM usage gauges enables the account's event actions. The same switch appears at the top of **Menu → Settings →
 Run notifications**. On a fresh profile it starts off, with the built-in first-error and end
 chimes ready for the first time you turn it on. Muting keeps your chosen actions.
 An existing profile keeps the actions you had enabled.

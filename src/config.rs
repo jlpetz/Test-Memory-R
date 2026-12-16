@@ -2862,8 +2862,9 @@ impl LegacyConfig {
     }
 }
 
-/// CPU settings for Run setup. Reading a .cfg here does not convert or log its test plan.
-pub(crate) fn read_cpu_settings(path: &str) -> Result<crate::cpu_selection::CpuSettings, String> {
+/// CPU and memory settings for Run setup. Reading a .cfg here does not convert or log its test plan.
+pub(crate) fn read_setup_settings(path: &str) -> Result<crate::frontend::preflight::SetupSettings, String> {
+    use crate::frontend::preflight::SetupSettings;
     let found = crate::home::config_path(path).map_err(|looked| format!("Config file does not exist: {path} ({looked})"))?;
     let file = found.to_string_lossy();
     let extension = found.extension().and_then(|e| e.to_str()).unwrap_or_default();
@@ -2871,15 +2872,28 @@ pub(crate) fn read_cpu_settings(path: &str) -> Result<crate::cpu_selection::CpuS
         match ModernConfig::load_from_file(&file) {
             Ok(config) => {
                 config.validate_system()?;
-                return Ok(config.system.cpu_settings());
+                return Ok(SetupSettings {
+                    cpu: config.system.cpu_settings(),
+                    memory: config.to_memory_strategy(),
+                    blocks: config.system.memory_allocation,
+                });
             }
             Err(e) if extension.eq_ignore_ascii_case("json") => return Err(e),
             Err(_) => {}
         }
     }
     let (parsed, _) = LegacyConfig::read_file(&file)?;
-    let (cpu, pinning) = parsed?.cpu_settings();
-    Ok(crate::cpu_selection::CpuSettings { cpus: cpu.cpus(), cpu_type: cpu.cpu_type, pinning })
+    let legacy = parsed?;
+    let (cpu, pinning) = legacy.cpu_settings();
+    Ok(SetupSettings {
+        cpu: crate::cpu_selection::CpuSettings { cpus: cpu.cpus(), cpu_type: cpu.cpu_type, pinning },
+        memory: EnhancedMemoryStrategy {
+            allocation_mode: AllocationMode::ReserveFromAvailable {
+                reserve: ReserveAmount::Bytes(u64::from(legacy.memory_setup.reserved_memory_mb) * BYTES_PER_MIB),
+            },
+        },
+        blocks: legacy.memory_allocation(),
+    })
 }
 
 // Configuration loader that handles both formats. `path` as typed, from the current folder; a relative one not there, from the configs

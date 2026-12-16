@@ -1,4 +1,4 @@
-use tmr::frontend::preflight::{CpuInventory, CpuPreview, CpuSettings};
+use tmr::frontend::preflight::{CpuInventory, CpuPreview, CpuSettings, MemoryEstimate, MemoryRequest, SetupSettings};
 
 use super::configuration::{edit, setting};
 use super::*;
@@ -36,49 +36,60 @@ impl Input {
     }
 
     fn read(self) -> Result<Source, String> {
-        let cpu = match self.file {
-            Some(path) => CpuSettings::from_file(&path).map_err(|e| format!("CPU settings from {path}: {e}"))?,
-            None => CpuSettings::default(),
+        let settings = match self.file {
+            Some(path) => SetupSettings::from_file(&path).map_err(|e| format!("Run settings from {path}: {e}"))?,
+            None => SetupSettings::default(),
         };
         let topology = if self.method.is_some() || self.priority.is_some() {
             Some(CpuInventory::detect(self.method.as_deref().unwrap_or("auto"), self.priority.as_deref().unwrap_or("equal"))?)
         } else {
             None
         };
-        Ok(Source { cpu, topology })
+        Ok(Source { settings, topology })
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Source {
-    cpu: CpuSettings,
+    settings: SetupSettings,
     topology: Option<CpuInventory>,
 }
 
 #[derive(Default)]
 pub(super) struct Setup {
     pub(super) host: Option<CpuInventory>,
+    pub(super) installed_bytes: Option<u64>,
     input: Input,
     pub(super) generation: u64,
     pub(super) source: Option<Result<Source, String>>,
     settings: Option<CpuSettings>,
+    memory: Option<Result<MemoryRequest, String>>,
     selected: Option<CpuPreview>,
     max_workers: Option<usize>,
     problem: Option<String>,
 }
 
 impl Setup {
+    pub(super) fn memory_estimate(&self, load: tmr::system_load::SystemLoad) -> Option<Result<MemoryEstimate, &str>> {
+        match self.memory.as_ref()? {
+            Ok(request) => request.estimate(self.selected.as_ref()?.workers, self.installed_bytes?, load).map(Ok),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
     fn inventory(&self) -> Option<&CpuInventory> {
         self.source.as_ref().and_then(|r| r.as_ref().ok()).and_then(|s| s.topology.as_ref()).or(self.host.as_ref())
     }
 
     fn update(&mut self, args: &[String]) {
         self.settings = None;
+        self.memory = None;
         self.selected = None;
         self.max_workers = None;
         self.problem = None;
         let Some(source) = &self.source else { return };
-        let settings = match source.as_ref().map_err(Clone::clone).and_then(|s| s.cpu.with_args(args)) {
+        self.memory = source.as_ref().ok().map(|s| s.settings.memory_request(args));
+        let settings = match source.as_ref().map_err(Clone::clone).and_then(|s| s.settings.cpu.with_args(args)) {
             Ok(settings) => settings,
             Err(e) => {
                 self.problem = Some(e);
@@ -281,10 +292,9 @@ mod tests {
 
     #[test]
     fn showing_an_inherited_share_preserves_it_and_dragging_overrides_only_cpus() {
-        let mut setup = Setup {
-            source: Some(Ok(Source { cpu: CpuSettings::default().with_args(&["cpus=51%".into()]).unwrap(), ..Default::default() })),
-            ..Default::default()
-        };
+        let mut source = Source::default();
+        source.settings.cpu = CpuSettings::default().with_args(&["cpus=51%".into()]).unwrap();
+        let mut setup = Setup { source: Some(Ok(source)), ..Default::default() };
         let typed = r#""config=C:\My plans\TM5.cfg" skip-cores=2-4 cycles=5"#;
         let mut text = typed.to_owned();
         setup.update(&args_of(&text));

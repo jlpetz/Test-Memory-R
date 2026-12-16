@@ -1,8 +1,10 @@
-//! Read-only machine information and CPU selection for the idle window. A preview does not change the live session's typing or settings.
+//! Read-only machine information, CPU selection and memory sizing for the idle window.
 use super::{CacheInfo, CpuInfo, MemoryModule};
+use crate::config::MemoryAllocationConfig;
 pub use crate::cpu_selection::CpuSettings;
 use crate::cpu_selection::{self, Core};
 use crate::cpu_topology::{CorePriority, TopologyDetectionMethod, detect_for};
+use crate::memory::allocation_strategy::{AllocationMode, EnhancedMemoryStrategy, ShareRounding, SystemMemoryInfo};
 use crate::session::{CACHE_DEFAULTS, MODE_FLAGS, QUICK_DEFAULTS, RAM_DEFAULTS};
 
 pub struct CpuInventory(Vec<Core>);
@@ -62,6 +64,7 @@ pub struct Host {
     pub cache: CacheInfo,
     pub modules: Vec<MemoryModule>,
     pub ram_bytes: Option<u64>,
+    pub installed_bytes: Option<u64>,
     pub inventory: CpuInventory,
 }
 
@@ -80,29 +83,94 @@ impl Host {
             modules: crate::smbios::preview_modules(),
             inventory,
             ram_bytes: crate::runner::memory_status().map(|m| m.total_phys),
+            installed_bytes: SystemMemoryInfo::installed_bytes().ok(),
         }
     }
 }
 
+#[derive(Default)]
+pub struct SetupSettings {
+    pub cpu: CpuSettings,
+    pub(crate) memory: EnhancedMemoryStrategy,
+    pub(crate) blocks: MemoryAllocationConfig,
+}
+
+impl SetupSettings {
+    pub fn from_file(path: &str) -> Result<Self, String> {
+        crate::config::read_setup_settings(path)
+    }
+
+    pub fn memory_request(&self, args: &[String]) -> Result<MemoryRequest, String> {
+        let values = preview_params(args, |key| key == "memory" || MemoryAllocationConfig::BLOCK_PARAMS.contains(&key))?;
+        let mut blocks = self.blocks.clone();
+        for key in MemoryAllocationConfig::BLOCK_PARAMS {
+            if let Some(crate::params::ParamValue::String(value)) = values.get(key) {
+                blocks.set_block_param(key, value);
+            }
+        }
+        let mode = match values.get("memory") {
+            Some(crate::params::ParamValue::String(spec)) => AllocationMode::parse(spec)?,
+            _ => self.memory.allocation_mode.clone(),
+        };
+        Ok(MemoryRequest { mode, rounding: blocks.share_rounding()? })
+    }
+}
+
+pub struct MemoryRequest {
+    mode: AllocationMode,
+    rounding: ShareRounding,
+}
+
+pub struct MemoryEstimate {
+    pub test_bytes: u64,
+    pub used_bytes: u64,
+    pub headroom_bytes: u64,
+    pub shortfall_bytes: u64,
+}
+
+impl MemoryRequest {
+    pub fn estimate(&self, workers: usize, installed: u64, load: crate::system_load::SystemLoad) -> Option<MemoryEstimate> {
+        let used_bytes = load.used_bytes()?;
+        let (available, _) = load.memory?;
+        if workers == 0 || installed == 0 {
+            return None;
+        }
+        let test_bytes = self.mode.estimate_allocation(installed, available, workers, self.rounding).allocation_bytes;
+        Some(MemoryEstimate {
+            test_bytes,
+            used_bytes,
+            headroom_bytes: available.saturating_sub(test_bytes),
+            shortfall_bytes: test_bytes.saturating_sub(available),
+        })
+    }
+}
+
+fn preview_params(
+    args: &[String], takes: impl Fn(&str) -> bool,
+) -> Result<std::collections::HashMap<String, crate::params::ParamValue>, String> {
+    let selected: Vec<_> = args.iter().filter(|arg| arg.split_once('=').is_some_and(|(key, _)| takes(key))).cloned().collect();
+    let mut values = crate::params::parse_and_validate_args(&selected)?;
+    for (flag, defaults) in MODE_FLAGS.into_iter().zip([RAM_DEFAULTS, CACHE_DEFAULTS, QUICK_DEFAULTS]) {
+        if args.iter().any(|arg| arg == flag) {
+            for &(key, value) in defaults {
+                if takes(key) {
+                    values.entry(key.into()).or_insert_with(|| crate::params::ParamValue::String(value.into()));
+                }
+            }
+        }
+    }
+    Ok(values)
+}
+
 impl CpuSettings {
     pub fn from_file(path: &str) -> Result<Self, String> {
-        crate::config::read_cpu_settings(path)
+        Ok(SetupSettings::from_file(path)?.cpu)
     }
 
     /// An override is validated by the same parameter registry as Start, even while it is being typed.
     pub fn with_args(&self, args: &[String]) -> Result<Self, String> {
         let keys = ["cpus", "cputype", "skip-cores", "cpu-stride"];
-        let cpu_args: Vec<_> = args.iter().filter(|arg| arg.split_once('=').is_some_and(|(key, _)| keys.contains(&key))).cloned().collect();
-        let mut values = crate::params::parse_and_validate_args(&cpu_args)?;
-        for (flag, defaults) in MODE_FLAGS.into_iter().zip([RAM_DEFAULTS, CACHE_DEFAULTS, QUICK_DEFAULTS]) {
-            if args.iter().any(|arg| arg == flag) {
-                for &(key, value) in defaults {
-                    if keys.contains(&key) {
-                        values.entry(key.into()).or_insert_with(|| crate::params::ParamValue::String(value.into()));
-                    }
-                }
-            }
-        }
+        let values = preview_params(args, |key| keys.contains(&key))?;
         Ok(self.clone().overridden(&values))
     }
 }
@@ -142,6 +210,27 @@ mod tests {
     }
 
     #[test]
+    fn memory_estimate_uses_installed_for_targets_and_available_for_reserves() {
+        let gib = 1u64 << 30;
+        // 2 GiB hardware-reserved. Windows offers 25 of its 62 GiB for testing.
+        let load = crate::system_load::SystemLoad { memory: Some((25 * gib, 62 * gib)), ..Default::default() };
+        let settings = SetupSettings::default();
+        let estimate = |args: &[&str]| {
+            let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let e = settings.memory_request(&args).unwrap().estimate(4, 64 * gib, load).unwrap();
+            (e.test_bytes, e.used_bytes, e.headroom_bytes, e.shortfall_bytes)
+        };
+        assert_eq!(estimate(&["memory=50%"]), (16 * gib, 37 * gib, 9 * gib, 0));
+        assert_eq!(estimate(&["memory=50%-target"]), (32 * gib, 37 * gib, 0, 7 * gib));
+        assert_eq!(estimate(&["memory=50%", "blkround=down"]), (12 * gib, 37 * gib, 13 * gib, 0));
+        assert_eq!(estimate(&["--quick-test"]), (12 * gib, 37 * gib, 13 * gib, 0));
+        assert_eq!(estimate(&["memory=0%-target"]), (0, 37 * gib, 25 * gib, 0));
+        assert_eq!(estimate(&["memory=0%"]), (25 * gib, 37 * gib, 0, 0));
+        assert!(settings.memory_request(&["blkround=sideways".into()]).is_err());
+        assert!(settings.memory_request(&[]).unwrap().estimate(0, 64 * gib, load).is_none());
+    }
+
+    #[test]
     fn idle_file_preview_and_run_agree_for_tm5_and_native_files() {
         let dir = crate::results::TempDir::new("gui-cpu-setup");
         let tm5 = dir.file("import.cfg");
@@ -153,8 +242,13 @@ mod tests {
         plan.system.cpu_pinning.avoid_smt_doubling = true;
         std::fs::write(&native, serde_json::to_string(&plan).unwrap()).unwrap();
         for (path, expected) in [(tm5, ("threads", "3", "0")), (native, ("cores", "2", "25%"))] {
-            let preview = CpuSettings::from_file(&path).unwrap();
-            let run = crate::config::load_config(&path).unwrap().system.cpu_settings();
+            let setup = SetupSettings::from_file(&path).unwrap();
+            let config = crate::config::load_config(&path).unwrap();
+            let request = setup.memory_request(&[]).unwrap();
+            assert_eq!(request.mode.describe_spec(), config.to_memory_strategy().describe_spec());
+            assert_eq!(request.rounding, config.system.memory_allocation.share_rounding().unwrap());
+            let preview = setup.cpu;
+            let run = config.system.cpu_settings();
             let fields = |s: &CpuSettings| (s.cpu_type.clone(), s.cpus.clone(), s.skip().to_owned(), s.pinning.avoid_smt_doubling);
             assert_eq!(fields(&preview), fields(&run));
             assert_eq!((preview.cpu_type.as_str(), preview.cpus.as_str(), preview.skip()), expected);

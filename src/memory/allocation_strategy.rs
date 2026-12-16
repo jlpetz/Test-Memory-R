@@ -82,18 +82,20 @@ pub struct SystemMemoryInfo {
 }
 
 impl SystemMemoryInfo {
+    pub(crate) fn installed_bytes() -> Result<u64, String> {
+        let mut kib = 0;
+        // SAFETY: the API writes the installed capacity to this live local.
+        unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) }.map_err(|_| "Failed to get total installed memory".to_string())?;
+        Ok(kib * 1024)
+    }
+
     /// Gather current system memory information
     pub fn gather() -> Result<Self, String> {
         // SAFETY: both calls write into initialised locals passed by `&mut`. `MEMORYSTATUSEX` carries its own `dwLength`, set to `size_of`
         // of that type above — the API relies on it to know the struct version, so a wrong value there (not a bad pointer) is the real
         // hazard, and it is derived rather than hard-coded.
         unsafe {
-            // Get total installed memory
-            let mut total_installed_kb: u64 = 0;
-            let total_installed_bytes = match GetPhysicallyInstalledSystemMemory(&mut total_installed_kb) {
-                Ok(_) => total_installed_kb * 1024,
-                Err(_) => return Err("Failed to get total installed memory".to_string()),
-            };
+            let total_installed_bytes = Self::installed_bytes()?;
 
             // Get current memory status
             let mut mem_status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
@@ -399,41 +401,63 @@ impl AllocationMode {
     pub fn calculate_allocation_with_threads(
         &self, mem_info: &SystemMemoryInfo, thread_count: usize, rounding: ShareRounding,
     ) -> AllocationResult {
+        let installed = mem_info.total_installed_bytes;
+        let plan = self.estimate_allocation(installed, mem_info.available_physical_bytes, thread_count, rounding);
+        if plan.target_bytes.is_some_and(|target| target > installed) {
+            log::warn!("memory={} is more than the {:.2} GiB installed; asking for all of it instead", self.describe_spec(), bytes_to_gib_f64(installed));
+        }
+        if plan.rounding_asked.is_some() {
+            log::warn!(
+                "blkround={} to {} MiB would take {} threads × {:.3} GiB, more than the {:.3} GiB {}; rounding {} to {} MiB instead",
+                rounding.direction, rounding.step_bytes / BYTES_PER_MIB, thread_count, bytes_to_gib_f64(rounding.apply(plan.per_thread_raw_bytes)),
+                bytes_to_gib_f64(plan.reference_bytes), plan.reference_name, plan.rounding_direction, plan.rounding_step_bytes / BYTES_PER_MIB
+            );
+        }
+        log::info!(
+            target: crate::logfile::INSTANT_TARGET,
+            "Thread-aware allocation: {} threads × {:.3} GiB → rounded {} to {:.3} GiB each ({} MiB step)",
+            thread_count, bytes_to_gib_f64(plan.per_thread_raw_bytes), plan.rounding_direction,
+            bytes_to_gib_f64(plan.per_thread_bytes), plan.rounding_step_bytes / BYTES_PER_MIB
+        );
+        log::info!(
+            target: crate::logfile::INSTANT_TARGET,
+            "Total allocation: {:.3} GiB → {:.3} GiB; reserve {:.3} GiB requested, {:.3} GiB left",
+            bytes_to_gib_f64(plan.raw_allocation_bytes), bytes_to_gib_f64(plan.allocation_bytes),
+            bytes_to_gib_f64(plan.requested_reserve_bytes), bytes_to_gib_f64(plan.reserve_bytes)
+        );
+        plan
+    }
+
+    /// The same calculation serves the idle GUI without publishing allocation messages to a run log.
+    pub(crate) fn estimate_allocation(&self, installed: u64, available: u64, thread_count: usize, rounding: ShareRounding) -> AllocationResult {
         let (reference_bytes, reference_name, requested_reserve_bytes, target_bytes, base_type) = match self {
             AllocationMode::ReserveFromAvailable { reserve } => (
-                mem_info.available_physical_bytes,
+                available,
                 "available",
-                reserve.calculate_bytes(mem_info.available_physical_bytes),
+                reserve.calculate_bytes(available),
                 None,
                 "Reserve from Available",
             ),
             AllocationMode::ReserveFromTotal { reserve } => (
-                mem_info.total_installed_bytes,
+                installed,
                 "total installed",
-                reserve.calculate_bytes(mem_info.total_installed_bytes),
+                reserve.calculate_bytes(installed),
                 None,
                 "Reserve from Total",
             ),
             AllocationMode::AllocateTarget { target } => {
                 // Expressed as a reserve: whatever the target leaves of total installed memory.
-                let target_bytes = target.calculate_bytes(mem_info.total_installed_bytes);
-                if target_bytes > mem_info.total_installed_bytes {
-                    log::warn!(
-                        "memory={} is more than the {:.2} GiB installed; asking for all of it instead",
-                        self.describe_spec(),
-                        bytes_to_gib_f64(mem_info.total_installed_bytes)
-                    );
-                }
+                let target_bytes = target.calculate_bytes(installed);
                 (
-                    mem_info.total_installed_bytes,
+                    installed,
                     "total installed",
-                    mem_info.total_installed_bytes.saturating_sub(target_bytes),
+                    installed.saturating_sub(target_bytes),
                     Some(target_bytes),
                     "Target Allocation",
                 )
             }
             AllocationMode::LegacyTM5 { reserve_mb } => {
-                (mem_info.available_physical_bytes, "available", (*reserve_mb as u64) * BYTES_PER_MIB, None, "Legacy TM5 (from available)")
+                (available, "available", (*reserve_mb as u64) * BYTES_PER_MIB, None, "Legacy TM5 (from available)")
             }
         };
 
@@ -443,41 +467,8 @@ impl AllocationMode {
         // cache it can drop for free (TODO 75 B).
         let (per_thread_bytes, used) = rounding.fit(per_thread_raw_bytes, thread_count as u64, reference_bytes);
         let rounding_asked = (used != rounding).then_some(rounding);
-        if rounding_asked.is_some() {
-            log::warn!(
-                "blkround={} to {} MiB would take {} threads × {:.3} GiB, more than the {:.3} GiB {}; rounding {} to {} MiB instead",
-                rounding.direction,
-                rounding.step_bytes / BYTES_PER_MIB,
-                thread_count,
-                bytes_to_gib_f64(rounding.apply(per_thread_raw_bytes)),
-                bytes_to_gib_f64(reference_bytes),
-                reference_name,
-                used.direction,
-                used.step_bytes / BYTES_PER_MIB
-            );
-        }
         let allocation_bytes = per_thread_bytes * thread_count as u64;
         let reserve_bytes = reference_bytes.saturating_sub(allocation_bytes);
-
-        // The run's own output (TODO 105): how the size came about matters to whoever reads the run. INSTANT_TARGET, not SHOWN_TARGET
-        // (TODO 125): this is computed before anything is asked of the OS, so a [HH:MM:SS] stamp on it would say nothing.
-        log::info!(
-            target: crate::logfile::INSTANT_TARGET,
-            "Thread-aware allocation: {} threads × {:.3} GiB → rounded {} to {:.3} GiB each ({} MiB step)",
-            thread_count,
-            bytes_to_gib_f64(per_thread_raw_bytes),
-            used.direction,
-            bytes_to_gib_f64(per_thread_bytes),
-            used.step_bytes / BYTES_PER_MIB
-        );
-        log::info!(
-            target: crate::logfile::INSTANT_TARGET,
-            "Total allocation: {:.3} GiB → {:.3} GiB; reserve {:.3} GiB requested, {:.3} GiB left",
-            bytes_to_gib_f64(base_allocation_bytes),
-            bytes_to_gib_f64(allocation_bytes),
-            bytes_to_gib_f64(requested_reserve_bytes),
-            bytes_to_gib_f64(reserve_bytes)
-        );
 
         AllocationResult {
             allocation_bytes,

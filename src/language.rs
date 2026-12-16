@@ -263,7 +263,7 @@ phrases! {
     Dismiss,
     Yes,
     No,
-    Available,
+    MemoryUsed,
     Workers,
     SkipCores,
     SkipId,
@@ -371,6 +371,24 @@ impl Language {
         let mut args = FluentArgs::new();
         args.set("folder", folder);
         self.message("AdminQuestion", args)
+    }
+    pub fn memory_estimate(self, estimate: &crate::frontend::preflight::MemoryEstimate) -> String {
+        let gib = |bytes| {
+            let value = crate::constants::bytes_to_gib_f64(bytes);
+            if bytes > 0 && value < 0.05 { "<0.1".to_owned() } else { format!("{value:.1}") }
+        };
+        let mut args = FluentArgs::new();
+        args.set("test", gib(estimate.test_bytes));
+        args.set("used", gib(estimate.used_bytes));
+        args.set("left", gib(estimate.headroom_bytes));
+        let mut line = self.message("AllocationEstimate", args);
+        if estimate.shortfall_bytes > 0 {
+            let mut args = FluentArgs::new();
+            args.set("short", gib(estimate.shortfall_bytes));
+            line.push_str(" · ");
+            line.push_str(&self.message("AllocationShortfall", args));
+        }
+        line
     }
     pub fn verdict(self, status: Phrase, seconds: &str) -> String {
         let mut args = FluentArgs::new();

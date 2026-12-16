@@ -93,12 +93,14 @@ impl Window {
         self.model.args = edit(&self.model.args, "memory", Some(&format!("{n}%-{suffix}")));
     }
 
-    pub(super) fn memory_percent(&mut self, n: u8) {
+    pub(super) fn memory_percent(&mut self, n: u8) -> bool {
         if let Some((mode, old)) = percentage(&args_of(&self.model.args))
             && old != n
         {
             self.set_memory(mode, n);
+            return true;
         }
+        false
     }
 
     pub(super) fn config_button(&self, context: &ViewContext<Self>) -> View {
@@ -178,8 +180,21 @@ impl Window {
                 .grid_column(1),
             ));
         }
-        let memory =
-            Grid::new().column_spacing(s.appearance.item_spacing).columns([GridLength::Auto, GridLength::STAR]).keyed_children(items);
+        if takes && let Some(estimate) = self.cpu_setup.memory_estimate(self.load) {
+            let (text, colour) = match estimate {
+                Ok(estimate) => (
+                    self.language.memory_estimate(&estimate),
+                    if estimate.shortfall_bytes > 0 { s.error } else { s.text_secondary },
+                ),
+                Err(reason) => (reason.to_owned(), s.error),
+            };
+            items.push(keyed(2u64, s.text().text(text).text_wrapping(TextWrapping::Wrap).foreground(brush(colour)).grid_row(1).grid_column_span(2)));
+        }
+        let memory = Grid::new()
+            .column_spacing(s.appearance.item_spacing)
+            .columns([GridLength::Auto, GridLength::STAR])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .keyed_children(items);
         let parameters = s
             .field(TextBox::new())
             .text(self.model.args.clone())

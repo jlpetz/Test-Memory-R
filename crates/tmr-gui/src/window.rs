@@ -938,11 +938,12 @@ impl Component for Window {
             }
             Message::Host(host) => {
                 let real = self.demo.as_mut().map_or(&mut self.model, |d| &mut *d.saved);
-                let tmr::frontend::preflight::Host { cpu, cache, modules, ram_bytes, inventory } = *host;
+                let tmr::frontend::preflight::Host { cpu, cache, modules, ram_bytes, inventory, installed_bytes } = *host;
                 real.system
                     .get_or_insert_with(|| crate::sysinfo::SystemPanel::of(&crate::sysinfo::Machine::from_hardware(&cpu, &cache, modules)));
                 real.ram_bytes = real.ram_bytes.or(ram_bytes);
                 self.cpu_setup.host = Some(inventory);
+                self.cpu_setup.installed_bytes = installed_bytes;
                 self.refresh_cpus(context, false);
             }
             Message::ReadCpuSource(id) => self.read_cpu_source(id, context),
@@ -955,7 +956,11 @@ impl Component for Window {
                 self.cpu_setup.move_slider(&mut self.model.args, kind, n);
                 self.refresh_cpus(context, false);
             }
-            Message::MemoryPercent(n) if self.can_edit() => self.memory_percent(n),
+            Message::MemoryPercent(n) if self.can_edit() => {
+                if self.memory_percent(n) {
+                    self.refresh_cpus(context, false);
+                }
+            }
             Message::ToggleConfig | Message::Preset(..) | Message::MemoryPercent(_) | Message::CpuSlider(..) => {}
             Message::LoadSample(sampler, sample) => {
                 self.load = sample;
