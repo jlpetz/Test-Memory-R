@@ -6,7 +6,7 @@ impl Window {
     /// The Errors heading has room for all 64 marks in a single row even at the window's minimum width.
     pub(super) fn word_bits_button(&self, context: &ViewContext<Self>) -> View {
         let p = self.style();
-        let bits = &self.model.failing_bits;
+        let bits = &self.display_model().failing_bits;
         let peak = bits.entries().iter().map(|b| b.checks).max().unwrap_or(0);
         let mut reports = bits.entries().iter().peekable();
         let marks = (0..64u8).map(|bit| {

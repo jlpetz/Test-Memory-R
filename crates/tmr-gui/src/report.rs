@@ -5,7 +5,7 @@
 use std::error::Error;
 use std::fmt::Write as _;
 
-use tmr::frontend::{CpuPerformanceSummary, FinalTestSummaryReport, PerfTables, Renderer, Reporter, StepReport, TableData};
+use tmr::frontend::{CpuPerformanceSummary, FinalTestSummaryReport, PerfTables, Renderer, Reporter, RunStatus, StepReport, TableData};
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
@@ -21,12 +21,19 @@ pub enum Block {
     Separator,
 }
 
-/// A report the window opens: its title, its verdict and whether it failed, its lines, then its tables
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Passed,
+    Failed,
+    Neutral,
+}
+
+/// A report the window opens: its title, verdict, lines and tables
 #[derive(Clone, Debug)]
 pub struct Report {
     pub title: String,
     pub verdict: String,
-    pub failed: bool,
+    pub outcome: Verdict,
     pub lines: Vec<String>,
     pub blocks: Vec<Block>,
 }
@@ -47,7 +54,14 @@ impl Report {
         let StepReport { cycle, summary: s, wall, timed_secs, cycle_limit, stopped_by_time, config, threads, latency, .. } = report;
         let errors = report.errors();
         let failed = errors.total() > 0;
-        let verdict = format!("{} · {:.1} s · {errors}", if failed { "❌ Failed" } else { "✅ Passed" }, wall.as_secs_f64());
+        let (outcome, label) = if failed {
+            (Verdict::Failed, "❌ Failed")
+        } else if s.stopped_by == Some("stopped") {
+            (Verdict::Neutral, "Stopped")
+        } else {
+            (Verdict::Passed, "✅ Passed")
+        };
+        let verdict = format!("{label} · {:.1} s · {errors}", wall.as_secs_f64());
 
         let ops_per_sec = if *timed_secs > 0.0 { s.operations as f64 / timed_secs } else { 0.0 };
         // A loaded latency test's headline, its rows being a load each (TODO 117)
@@ -101,30 +115,44 @@ impl Report {
                 (None, None) => Ok(()),
             }
         });
-        Report { title: format!("Cycle {cycle} · step {} · {}", s.step, s.label), verdict, failed, lines, blocks }
+        Report { title: format!("Cycle {cycle} · step {} · {}", s.step, s.label), verdict, outcome, lines, blocks }
     }
 
     /// The run's final summary: the engine's tables, the overview's verdict first, then the run's work by thread, CPU and core, `work`
     /// (`cpu_performance`; the console prints it just before the summary)
-    pub fn of_summary(report: &FinalTestSummaryReport, work: Vec<Block>) -> Self {
-        // The overview's: every error fails the run, WHEA's among them
+    pub fn of_summary(report: &FinalTestSummaryReport, work: Vec<Block>, status: Option<RunStatus>) -> Self {
+        Self::summary_with_verdict(report, work, status, false)
+    }
+
+    /// The saved verdict and run state take precedence over an inference from the number of completed cycles.
+    pub(crate) fn of_saved(saved: &tmr::commands::SavedRun) -> Self {
+        let mut work = saved.work.as_ref().map(cpu_performance).unwrap_or_default();
+        if saved.compact && !work.is_empty() {
+            work.insert(0, Block::Text(crate::model::history::COMPACT_THREAD_NOTE.into()));
+        }
+        let mut report = Self::summary_with_verdict(&saved.summary, work, saved.status, saved.in_progress);
+        let mut heading = saved.head.lines();
+        report.verdict = heading.next().unwrap_or_default().into();
+        report.lines.extend(heading.map(str::to_owned));
+        report
+    }
+
+    fn summary_with_verdict(report: &FinalTestSummaryReport, work: Vec<Block>, status: Option<RunStatus>, in_progress: bool) -> Self {
+        let (outcome, label, overview) = match status {
+            Some(RunStatus::Passed) => (Verdict::Passed, "✅ Passed", "PASS ✅"),
+            Some(RunStatus::Failed) => (Verdict::Failed, "❌ Failed", "FAIL ❌"),
+            Some(RunStatus::Interrupted) => (Verdict::Neutral, "Stopped", "STOPPED"),
+            Some(RunStatus::NotRun) => (Verdict::Neutral, "No test ran", "NO TEST RAN"),
+            None if in_progress => (Verdict::Neutral, "In progress at last save", "NO FINAL VERDICT (in progress at last save)"),
+            None => (Verdict::Neutral, "No confirmed final verdict", "NO CONFIRMED FINAL VERDICT"),
+        };
         let errors = report.errors();
-        let failed = errors.total() > 0;
         let whea = if report.whea_monitored { "" } else { ", WHEA not monitored" };
         let cycles = report.cycles_completed;
-        let verdict = format!(
-            "{} · {cycles} cycle{} in {} · {errors}{whea}",
-            match (failed, report.tested()) {
-                (true, _) => "❌ Failed",
-                (false, true) => "✅ Passed",
-                // No cycle: nothing tested, so no pass
-                (false, false) => "No test ran",
-            },
-            if cycles == 1 { "" } else { "s" },
-            report.total_runtime
-        );
+        let verdict =
+            format!("{label} · {cycles} cycle{} in {} · {errors}{whea}", if cycles == 1 { "" } else { "s" }, report.total_runtime);
         // The grid and the under-load table under the overview: the panel opens at a run's end, and they are what a perf run is for
-        let mut blocks = blocks(|r| r.report_final_summary_with(report, PerfTables::First));
+        let mut blocks = blocks(|r| r.report_final_summary_verdict(report, PerfTables::First, Some(overview)));
         // Its rules go between tables: none above the first
         if matches!(blocks.first(), Some(Block::Separator)) {
             blocks.remove(0);
@@ -134,7 +162,7 @@ impl Report {
             blocks.push(Block::Heading("The run's work, by thread, CPU and core".to_string()));
             blocks.extend(work);
         }
-        Report { title: "Final summary".to_string(), verdict, failed, lines: Vec::new(), blocks }
+        Report { title: "Final summary".to_string(), verdict, outcome, lines: Vec::new(), blocks }
     }
 }
 
@@ -259,7 +287,7 @@ mod tests {
     #[test]
     fn the_final_summary_is_the_consoles_tables() {
         let summary = tmr::test_support::final_summary_report();
-        let report = Report::of_summary(&summary, Vec::new());
+        let report = Report::of_summary(&summary, Vec::new(), Some(RunStatus::Failed));
         assert_eq!(outline(&report), [
             "table Final Test Summary - Overview",
             "—",
@@ -271,13 +299,13 @@ mod tests {
             "—",
             "table Failing Bits"
         ]);
-        assert!(report.failed);
+        assert_eq!(report.outcome, Verdict::Failed);
         assert!(report.verdict.starts_with("❌ Failed · 2 cycles in "), "{}", report.verdict);
 
         let clean =
             FinalTestSummaryReport { total_errors: 0, seal: None, whea_total: 0, whea_corrected: 0, whea_monitored: false, ..summary };
-        let report = Report::of_summary(&clean, vec![Block::Text("the work".to_string())]);
-        assert!(!report.failed);
+        let report = Report::of_summary(&clean, vec![Block::Text("the work".to_string())], Some(RunStatus::Passed));
+        assert_eq!(report.outcome, Verdict::Passed);
         let outline = outline(&report);
         assert_eq!(outline[outline.len() - 3..], ["—", "The run's work, by thread, CPU and core", "the work"], "the run's work last");
         assert!(
@@ -291,7 +319,7 @@ mod tests {
     /// console has them after: its golden)
     #[test]
     fn a_perf_runs_summary_opens_on_its_grid() {
-        let report = Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new());
+        let report = Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new(), Some(RunStatus::Passed));
         let outline = outline(&report);
         assert_eq!(outline[..4], ["table Final Test Summary - Overview", "—", "table Cache & Memory: 512-bit, 6 threads", "—"]);
         assert!(outline[4].starts_with("table Memory under load: "), "{outline:?}");

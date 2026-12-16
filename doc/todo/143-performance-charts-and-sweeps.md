@@ -27,6 +27,11 @@ The native 720 × 680 window fixture opens both original JSON files, switches al
 table and opens the Ember chart preview. A second pass used the archived 8600G file and verified readable A/B rows with Ember in both
 light and dark mode at minimum size. Both the report reader and Compare now accept the original saved decimal turnaround figures.
 
+Run and Compare open their chart at **All** with one scroll through the recorded bandwidth, latency and turnaround.
+The header holds the optional metric filter. Each tab remembers its report mode and filter. Run setup exits the
+chart and opens the controls. Selecting a result gives the list keyboard focus for browsing with the arrow keys.
+The amount of space given to the result list, the selected step and Errors is still open for owner review.
+
 ## What TMR can report today
 
 | View | Existing evidence | Work for 0.1.4 |

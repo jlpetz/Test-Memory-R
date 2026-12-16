@@ -147,7 +147,9 @@ The Memory report's 4 KB column says which kind a run took.
   TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
   Press **Start** to test. Setup collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
-  A finished step's row opens its report, and the final summary opens itself as the run ends. **Copy**
+  A finished step's row opens its report. With the list focused, use **↑** and **↓** to browse neighbouring reports.
+  The final summary opens itself as the run ends. **Esc** returns from its chart to the result list, then closes
+  the selected result. **Run setup** opens the setup controls directly from a chart. **Copy**
   copies the displayed report. For an excerpt, choose
   **As text**, drag across the rows and press **Ctrl+C**. **As table** restores the formatted report,
   where you can also select a single value. Plan, System, Threads and Memory show the run's setup
@@ -155,9 +157,18 @@ The Memory report's 4 KB column says which kind a run took.
 
   **Performance charts.** In a finished Performance run, open **Final summary → As chart**. To open a saved
   run, go to **Compare → Choose…** in either row. Add a second results JSON for A/B, or use **Swap**
-  to reverse the baseline. **×** beside either file returns to a single run. **Bandwidth**, **Latency**
-  and **Turnaround** appear when the corresponding steps are present. **As table** and **As text** open the
-  underlying report. In Chart view, **Copy** copies the selected metric, run conditions and differences.
+  to reverse the baseline. **×** beside either file returns to a single run. The chart header starts at **All**.
+  Scroll down through **Bandwidth**, **Latency** and **Turnaround**, or select one in the header to focus on it.
+  Each run offers the metrics it recorded. **As table** and **As text** open the underlying report. Run and Compare
+  each remember their view and chart filter when you switch tabs. **Copy** includes the displayed metrics, run
+  conditions and differences.
+
+  Select **Open in Run** beside either file to inspect that saved run across the tabs. **Run** shows its summary and
+  every recorded step, with **Older steps** and **Newer steps** on runs longer than 200 steps. **Plan**, **System**,
+  **Threads** and **Memory** show the configuration, machine and allocation recorded when the test ran. **Log** shows
+  the last 1,000 lines when it finds a log with the same filename stem and run ID, first in the sibling `logs` folder,
+  then beside the JSON. If you share a pair, keep the two files together. A result on its own still opens. **Back to
+  live** returns to the current session’s Run tab.
 
   Cache and DRAM each have a horizontal scale shared by all runs in that panel. Bandwidth is aggregate GiB/s.
   The working set is per thread. Read latency gives P50 in ns and the recorded percentiles where available.

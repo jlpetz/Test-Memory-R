@@ -8,6 +8,8 @@
 //! system panel, the first facts and the tabs' sections (`sections.rs`), the run's the rest, each step's report and the final summary's
 //! among them (`report.rs`, TODO 109).
 
+pub(crate) mod history;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -236,7 +238,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    fn of(report: &tmr::frontend::FinalTestSummaryReport, work: Vec<crate::report::Block>) -> Self {
+    fn of(report: &tmr::frontend::FinalTestSummaryReport, detail: Report) -> Self {
         // The run's errors in the parts the rows count (TODO 109)
         let counts = report.errors();
         let (errors, seal) = (counts.test, counts.sealed.then_some(counts.seal));
@@ -251,7 +253,7 @@ impl Summary {
             report.whea_total.to_string(),
         ];
         let flagged = [false, false, false, false, false, errors > 0, seal.is_some_and(|errors| errors > 0), report.whea_total > 0];
-        Summary { cells, flagged, report: Report::of_summary(report, work), chart: report.chart.clone() }
+        Summary { cells, flagged, report: detail, chart: report.chart.clone() }
     }
 }
 
@@ -514,6 +516,8 @@ pub struct Model {
     pub rows: Vec<StepRow>,
     /// The newest steps' reports, `REPORTS_KEPT` of them, the last row's last
     reports: VecDeque<Report>,
+    /// Archived steps retain the measurements in the JSON. Their reports are formatted on selection.
+    archive: Option<history::ArchivedSteps>,
     /// The run's final summary, once it has one
     pub summary: Option<Summary>,
     /// The report open beside the results
@@ -594,6 +598,7 @@ impl Model {
             system: None,
             rows: Vec::new(),
             reports: VecDeque::new(),
+            archive: None,
             summary: None,
             opened: None,
             work: Vec::new(),
@@ -734,13 +739,16 @@ impl Model {
 
     /// Row `row`'s report, while it is kept
     fn step_report(&self, row: usize) -> Option<&Report> {
+        if let Some(archive) = &self.archive {
+            return archive.report(row, self.rows.get(row)?);
+        }
         let first = self.rows.len() - self.reports.len();
         row.checked_sub(first).and_then(|i| self.reports.get(i))
     }
 
     /// Row `row` opens a report: its report is kept
     pub fn opens(&self, row: usize) -> bool {
-        self.step_report(row).is_some()
+        if self.archive.is_some() { row < self.rows.len() } else { self.step_report(row).is_some() }
     }
 
     /// The report open beside the results, if it is still kept
@@ -1204,7 +1212,15 @@ impl Model {
             }
             // Its row opens itself: the run's verdict, the first thing to read when it ends
             Run::FinalSummary(report) => {
-                self.summary = Some(Summary::of(&report, std::mem::take(&mut self.work)));
+                let status = match self.status {
+                    Status::Passed => Some(RunStatus::Passed),
+                    Status::Failed => Some(RunStatus::Failed),
+                    Status::Interrupted => Some(RunStatus::Interrupted),
+                    Status::NotRun => Some(RunStatus::NotRun),
+                    Status::Ready | Status::Running | Status::Stopping => None,
+                };
+                let detail = Report::of_summary(&report, std::mem::take(&mut self.work), status);
+                self.summary = Some(Summary::of(&report, detail));
                 self.opened = Some(Opened::Summary);
             }
             Run::ResultsSaved { path } => self.facts.results = Some(path),
@@ -1454,9 +1470,7 @@ pub fn compare(selection: &FileSelection) -> Result<FileReport, String> {
     match selection {
         FileSelection::One(_, path) => {
             let saved = tmr::commands::saved_run(&path.to_string_lossy())?;
-            let work = saved.work.as_ref().map(crate::report::cpu_performance).unwrap_or_default();
-            let mut report = Report::of_summary(&saved.summary, work);
-            report.verdict = saved.head;
+            let report = Report::of_saved(&saved);
             Ok(FileReport::One { report, chart: saved.summary.chart })
         }
         FileSelection::Pair(a, b) => tmr::commands::compare_results(&a.to_string_lossy(), &b.to_string_lossy()).map(FileReport::Pair),
@@ -2111,6 +2125,22 @@ mod tests {
         next.start();
         next.apply(Setup::Selection(Box::new(selection())).into());
         assert_eq!(next.window_priority(), ThreadPriority::High, "Run again's selection");
+    }
+
+    #[test]
+    fn history_and_live_stop_agree_and_a_summary_without_suite_ended_has_no_verdict() {
+        let mut model = model();
+        let summary = tmr::test_support::perf_summary_report();
+        model.apply(Run::FinalSummary(Box::new(summary.clone())).into());
+        let preview = model.opened_report().unwrap();
+        assert_eq!(preview.outcome, crate::report::Verdict::Neutral);
+        assert!(preview.text().contains("NO CONFIRMED FINAL VERDICT"));
+        model
+            .apply(Run::SuiteEnded { outcome: RunOutcome::Interrupted, status: RunStatus::Interrupted, errors: Default::default() }.into());
+        model.apply(Run::FinalSummary(Box::new(summary)).into());
+        let stopped = model.opened_report().unwrap();
+        assert_eq!(stopped.outcome, crate::report::Verdict::Neutral);
+        assert!(stopped.verdict.starts_with("Stopped") && stopped.text().contains("STOPPED") && !stopped.text().contains("PASS ✅"));
     }
 
     #[test]
@@ -2772,7 +2802,10 @@ mod tests {
         m.open(Opened::Step(1));
         let report = m.opened_report().expect("step 2's report");
         assert_eq!(report.title, "Cycle 1 · step 2 · Mem-StuckBit256 (Test 2)");
-        assert_eq!((report.verdict.as_str(), report.failed), ("❌ Failed · 10.5 s · 7 errors (3 test + 4 seal + 0 WHEA)", true));
+        assert_eq!(
+            (report.verdict.as_str(), report.outcome),
+            ("❌ Failed · 10.5 s · 7 errors (3 test + 4 seal + 0 WHEA)", crate::report::Verdict::Failed)
+        );
         assert_eq!(report.lines[0], "Test: 10.0 s, 200.00 GiB @ 20,480 MiB/s, 1.00M ops @ 100.00K ops/s");
         assert!(report.lines[1].starts_with("Intermediate: "), "{}", report.lines[1]);
         assert_eq!(report.lines[2..], [
@@ -2783,7 +2816,10 @@ mod tests {
         m.open(Opened::Step(1));
         assert!(m.opened_report().is_none(), "the second click closes it");
         m.open(Opened::Step(0));
-        assert!(m.opened_report().is_some_and(|report| !report.failed && report.verdict.starts_with("✅ Passed")));
+        assert!(
+            m.opened_report()
+                .is_some_and(|report| report.outcome == crate::report::Verdict::Passed && report.verdict.starts_with("✅ Passed"))
+        );
 
         for i in 0..REPORTS_KEPT {
             m.apply(step(2, i + 1, 0, None, clean).into());

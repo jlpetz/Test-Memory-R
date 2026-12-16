@@ -218,11 +218,23 @@ fn context(series: &Series<'_>) -> String {
     if series.run.context.is_empty() { series.label.to_string() } else { format!("{} · {}", series.label, series.run.context) }
 }
 
-fn missing(metric: Metric) -> String {
-    format!("No {} measurements recorded.", metric.label().to_lowercase())
+fn missing(metric: Option<Metric>) -> String {
+    format!("No {} measurements recorded.", metric.map_or("performance", Metric::label).to_lowercase())
 }
 
-pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, p: Style<'_>) -> View {
+/// Both the clipboard and the GUI traverse the same ordered panels. An empty filter shows every measured metric.
+fn panels(
+    series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>,
+) -> impl Iterator<Item = (Metric, &'static str, Vec<Bar>)> {
+    Metric::ALL.into_iter().filter(move |metric| filter.is_none_or(|f| f == *metric)).flat_map(move |metric| {
+        metric.panels().iter().filter_map(move |&(panel, title)| {
+            let rows = rows(series, baseline, metric, panel);
+            (!rows.is_empty()).then_some((metric, title, rows))
+        })
+    })
+}
+
+pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, p: Style<'_>) -> View {
     let note = |text: String| {
         p.text_at(12.)
             .foreground(brush(p.text_secondary))
@@ -233,38 +245,32 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, metric: Metri
     };
     let mut parts: Vec<View> = series.iter().map(|run| note(context(run))).collect();
     let first_panel = parts.len();
-    for &(panel, title) in metric.panels() {
-        let rows = rows(series, baseline, metric, panel);
-        if !rows.is_empty() {
-            parts.push(bars::panel(title, metric.unit(), metric == Metric::Turnaround, &rows, p));
-        }
+    for (metric, title, rows) in panels(series, baseline, filter) {
+        parts.push(bars::panel(title, metric.unit(), metric == Metric::Turnaround, &rows, p));
     }
     if parts.len() == first_panel {
-        parts.push(note(missing(metric)));
+        parts.push(note(missing(filter)));
     }
     StackPanel::new().spacing(p.appearance.item_spacing).children(parts).into()
 }
 
-pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, metric: Metric) -> String {
+pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>) -> String {
     let mut lines: Vec<String> = series.iter().map(context).collect();
     let first_panel = lines.len();
-    for &(panel, title) in metric.panels() {
-        let rows = rows(series, baseline, metric, panel);
-        if !rows.is_empty() {
-            lines.push(String::new());
-            lines.push(title.into());
-            for row in rows {
-                let mut line = format!("{}  {}", row.label, row.printed);
-                if !row.detail.is_empty() {
-                    line.push_str("  ");
-                    line.push_str(&row.detail);
-                }
-                lines.push(line);
+    for (_, title, rows) in panels(series, baseline, filter) {
+        lines.push(String::new());
+        lines.push(title.into());
+        for row in rows {
+            let mut line = format!("{}  {}", row.label, row.printed);
+            if !row.detail.is_empty() {
+                line.push_str("  ");
+                line.push_str(&row.detail);
             }
+            lines.push(line);
         }
     }
     if lines.len() == first_panel {
-        lines.push(missing(metric));
+        lines.push(missing(filter));
     }
     lines.join("\r\n")
 }
@@ -297,6 +303,25 @@ mod tests {
     }
 
     #[test]
+    fn all_charts_share_the_same_panel_order_and_units_as_the_individual_filters() {
+        let measured = run(vec![
+            sample(ChartPanel::DramLatency, "Read P50", 68.),
+            sample(ChartPanel::Turnaround, "25%", -2.),
+            sample(ChartPanel::DramBandwidth, "Read", 50.),
+        ]);
+        let series = [Series { id: 0, label: "Current", run: &measured }];
+        let context = context(&series[0]);
+        let all = text(&series, None, None);
+        let mut expected = context.clone();
+        for (metric, value) in Metric::ALL.into_iter().zip(["50.0 GiB/s", "68.00 ns", "-2.00 ns"]) {
+            let filtered = text(&series, None, Some(metric));
+            assert!(filtered.contains(value), "{filtered}");
+            expected.push_str(filtered.strip_prefix(&context).unwrap());
+        }
+        assert_eq!(all, expected);
+    }
+
+    #[test]
     fn charts_pair_by_resolved_load_and_preserve_gaps_and_signed_values() {
         let at_rate = |label, target, n| ChartPoint {
             target_mib_s: Some(target),
@@ -307,7 +332,7 @@ mod tests {
         let a = run(vec![at_rate("25%", 4000., -2.), at_rate("50%", 8000., 3.)]);
         let b = run(vec![at_rate("4000 MiB/s", 4000., 2.), at_rate("50%", 8500., 7.)]);
         let series = [Series { id: 1, label: "A", run: &a }, Series { id: 0, label: "B", run: &b }];
-        let output = text(&series, Some(1), Metric::Turnaround);
+        let output = text(&series, Some(1), Some(Metric::Turnaround));
         for expected in ["A · 25%  -2.00 ns", "B · 4000 MiB/s  +2.00 ns", "Δ vs A +4.00 ns", "reads 4040.0 MiB/s", "writes 3960.0 MiB/s"]
         {
             assert!(output.contains(expected), "{output}");
@@ -317,7 +342,7 @@ mod tests {
         let mut variable = a;
         variable.points[0].target_range_mib_s = Some((3900., 4100.));
         let series = [Series { id: 1, label: "A", run: &variable }, Series { id: 0, label: "B", run: &b }];
-        let output = text(&series, Some(1), Metric::Turnaround);
+        let output = text(&series, Some(1), Some(Metric::Turnaround));
         assert!(output.contains("per-cycle targets 3900.00–4100.00 MiB/s"));
         assert!(output.contains("Target varied across cycles") && !output.contains("Δ vs"));
     }
@@ -335,14 +360,14 @@ mod tests {
         b.points[2].value = ChartValue::Measured { value: 70., partial: true };
         b.points.pop();
         let series = [Series { id: 1, label: "A", run: &a }, Series { id: 0, label: "B", run: &b }];
-        let output = text(&series, Some(1), Metric::Bandwidth);
+        let output = text(&series, Some(1), Some(Metric::Bandwidth));
         for expected in
             ["Δ vs A +0.0 GiB/s (+0.0%)", "2 threads", "Test conditions differ", "70.0 GiB/s · partial", "Full · Read  Not recorded"]
         {
             assert!(output.contains(expected), "{output}");
         }
         assert_eq!(output.matches("Δ vs").count(), 1);
-        assert!(text(&series, Some(1), Metric::Latency).contains("No latency measurements recorded"));
+        assert!(text(&series, Some(1), Some(Metric::Latency)).contains("No latency measurements recorded"));
     }
 
     #[test]
@@ -350,13 +375,13 @@ mod tests {
         let sample = ChartPoint { p95_ns: Some(71.5), ..sample(ChartPanel::DramLatency, "Read P50", 68.) };
         let measured = run(vec![sample]);
         let series = [Series { id: 0, label: "Current", run: &measured }];
-        let output = text(&series, None, Metric::Latency);
+        let output = text(&series, None, Some(Metric::Latency));
         assert!(output.contains("P95 71.50 ns"));
         assert!(!output.contains("P99"));
         let appearance = crate::settings::Appearance::default();
         let p = Style::new(&appearance, false);
-        let chart = view(&series, None, Metric::Latency, p);
-        assert_eq!(chart, view(&series, None, Metric::Latency, p));
-        assert_ne!(chart, view(&series, None, Metric::Turnaround, p));
+        let chart = view(&series, None, Some(Metric::Latency), p);
+        assert_eq!(chart, view(&series, None, Some(Metric::Latency), p));
+        assert_ne!(chart, view(&series, None, Some(Metric::Turnaround), p));
     }
 }

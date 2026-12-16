@@ -67,7 +67,7 @@ impl Fixture {
 
     fn report(&self) -> crate::report::Report {
         if self.step == 0 {
-            crate::report::Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new())
+            crate::report::Report::of_summary(&tmr::test_support::perf_summary_report(), Vec::new(), Some(tmr::frontend::RunStatus::Passed))
         } else {
             crate::report::Report::of_step(&tmr::test_support::loaded_step_report())
         }

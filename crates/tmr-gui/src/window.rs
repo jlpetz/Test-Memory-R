@@ -9,6 +9,7 @@ mod appearance_style;
 mod configuration;
 mod cpus;
 mod heatmap;
+mod history;
 mod integrations;
 mod log_view;
 mod native_theme;
@@ -31,6 +32,7 @@ use windows_reactor::*;
 
 use crate::dialogs::{self, Open};
 use crate::logger::{self, LogLine, LogLines};
+use crate::model::history::HistoricalRun;
 use crate::model::{Bar, DialogButton, FileReport, Model, Opened, Slot, Status, StepRow};
 use crate::palette::brush;
 use crate::perf_chart::{self, Metric};
@@ -107,6 +109,8 @@ pub(crate) enum Message {
     Dimm(String),
     /// A results row clicked: its report opens beside the list, or closes when it is open (TODO 109)
     Open(Opened),
+    SelectResult(Opened),
+    EscapeReport,
     /// The report's close button
     Close,
     ToggleReportText,
@@ -132,6 +136,10 @@ pub(crate) enum Message {
     /// Its This run: the run's own results file, once saved
     ThisRun(Slot),
     ClearSlot(Slot),
+    InspectFile(Slot),
+    Inspected(u64, Result<Box<HistoricalRun>, String>),
+    HistoryPage(usize),
+    BackToLive,
     Swap,
     /// Two files compared, and what came of it
     Compared(u64, Result<Box<FileReport>, String>),
@@ -234,10 +242,9 @@ pub(crate) struct Window {
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
     tab: Tab,
-    /// The selected report as a single native text range, frozen until the reader returns to the formatted view.
-    report_text: Option<ReportSnapshot>,
-    show_perf_chart: bool,
-    perf_metric: Metric,
+    output: OutputViews,
+    history: Option<history::Inspection>,
+    history_load: history::FileLoad,
     /// Brief clipboard feedback beside the same output. Replacing or dropping its timer cancels the old message.
     copy_feedback: Option<(P, ComponentTimer)>,
     about_copy_feedback: Option<P>,
@@ -254,7 +261,6 @@ pub(crate) struct Window {
     applied_caption: Option<Caption>,
     caption_pending: bool,
     integration_preview: integrations::Preview,
-    log_scroll: log_view::LogScroll,
     notifications: notifications::Page,
     _app_notifications: Option<tmr::session::AppNotifications>,
     power_countdown: Option<(tmr::power_actions::PowerAction, u64)>,
@@ -312,6 +318,20 @@ impl Tab {
             Tab::Compare => P::TabCompare,
         })
     }
+}
+
+/// Tab changes keep the presentation and frozen text of each report. Replacing its data invalidates just that report.
+#[derive(Default)]
+struct ReportView {
+    text: Option<ReportSnapshot>,
+    chart: bool,
+    metric: Option<Metric>,
+}
+
+#[derive(Default)]
+struct OutputViews {
+    reports: [ReportView; Tab::ALL.len()],
+    log: log_view::LogScroll,
 }
 
 /// The window's size as it opens the first time, before `window.json` has one
@@ -632,10 +652,9 @@ impl Window {
 
     /// Read the selected results on a pool thread while the file pickers remain available.
     fn compare(&mut self, context: &ComponentContext<Self>) {
-        if self.tab == Tab::Compare {
-            self.clear_output_view();
-            self.show_perf_chart = true;
-        }
+        self.history_load.cancel();
+        self.output.reports[Tab::Compare as usize] = ReportView { chart: true, ..Default::default() };
+        self.copy_feedback = None;
         if let Some((generation, selection)) = self.model.compare.next() {
             context.spawn_background(move |_| {
                 let result = crate::model::compare(&selection).map(Box::new);
@@ -790,9 +809,9 @@ impl Component for Window {
             cpu_setup: Default::default(),
             log: None,
             tab: Tab::Run,
-            report_text: None,
-            show_perf_chart: false,
-            perf_metric: Metric::default(),
+            output: Default::default(),
+            history: None,
+            history_load: Default::default(),
             copy_feedback: None,
             about_copy_feedback: None,
             panel: None,
@@ -808,7 +827,6 @@ impl Component for Window {
             applied_caption: None,
             caption_pending: false,
             integration_preview: integrations::Preview::new(&settings.integrations),
-            log_scroll: log_view::LogScroll::default(),
             notifications,
             _app_notifications: app_notifications,
             power_timer: None,
@@ -937,7 +955,10 @@ impl Component for Window {
             Message::CheckVersion => self.check_version(context),
             Message::Version(version) => self.version = version,
             Message::ToggleConfig if self.demo.is_none() => {
-                self.config_open = self.tab != Tab::Run || !self.config_open;
+                let must_open = self.history.is_some() || self.tab != Tab::Run || self.output.reports[Tab::Run as usize].chart;
+                self.leave_history();
+                self.config_open = must_open || !self.config_open;
+                self.output.reports[Tab::Run as usize].chart = false;
                 self.tab = Tab::Run;
                 self.refresh_cpus(context, true);
             }
@@ -1053,23 +1074,37 @@ impl Component for Window {
             Message::LargePageTarget(chosen) => self.model.choose_target(chosen),
             Message::LargePageBroad(result) => self.model.confirm_broad(result == ContentDialogResult::Secondary),
             Message::Dimm(choice) => self.model.choose_dimm(&choice),
-            Message::Open(which) => self.model.open(which),
-            Message::Close => self.model.opened = None,
-            Message::ToggleReportText => {
-                self.show_perf_chart = false;
-                if self.report_text.take().is_none() {
-                    self.report_text = self.current_report_text().map(ReportSnapshot::new);
+            Message::Open(which) => self.display_model_mut().open(which),
+            Message::SelectResult(which) => self.display_model_mut().opened = Some(which),
+            Message::Close => self.display_model_mut().opened = None,
+            Message::EscapeReport => {
+                if self.panel.is_none() {
+                    if self.report_view().chart {
+                        self.report_view_mut().chart = false;
+                    } else if self.tab == Tab::Run {
+                        self.display_model_mut().opened = None;
+                    }
+                    self.copy_feedback = None;
                 }
             }
+            Message::ToggleReportText => {
+                let text = if self.report_view().text.is_none() { self.current_report_text().map(ReportSnapshot::new) } else { None };
+                let view = self.report_view_mut();
+                view.chart = false;
+                view.text = text;
+            }
             Message::TogglePerfChart => {
-                self.report_text = None;
-                self.show_perf_chart = !self.show_perf_chart;
+                let view = self.report_view_mut();
+                view.text = None;
+                view.chart = !view.chart;
+                if self.tab == Tab::Run && self.report_view().chart && self.history.is_none() {
+                    self.config_open = false;
+                }
                 self.copy_feedback = None;
             }
             Message::PerfMetric(choice) => {
-                if let Some(metric) = choice {
-                    self.perf_metric = metric;
-                }
+                self.report_view_mut().metric = choice;
+                self.copy_feedback = None;
             }
             Message::CopyOutput => {
                 if let Some(text) = self.output_text() {
@@ -1125,7 +1160,7 @@ impl Component for Window {
                 self.model.errors.push(format!("Compare: the Open dialog failed: {e}"))
             }
             Message::ThisRun(slot) => {
-                if let Some(path) = self.model.results_path().map(PathBuf::from) {
+                if let Some(path) = self.display_model().results_path().map(PathBuf::from) {
                     self.model.compare.set(slot, path);
                     self.compare(context);
                 }
@@ -1139,6 +1174,22 @@ impl Component for Window {
                 self.compare(context);
             }
             Message::Compared(pair, result) => self.model.compare.finished(pair, result.map(|report| *report)),
+            Message::InspectFile(slot) => self.inspect_file(slot, context),
+            Message::Inspected(generation, result) => self.inspected(generation, result),
+            Message::HistoryPage(page) => {
+                if let Some(history) = &mut self.history
+                    && page < history.run.model.rows.len().div_ceil(SHOWN)
+                {
+                    history.page = page;
+                    if matches!(history.run.model.opened, Some(Opened::Step(_))) {
+                        history.run.model.opened = None;
+                    }
+                }
+            }
+            Message::BackToLive => {
+                self.leave_history();
+                self.tab = Tab::Run;
+            }
             Message::Chart => {
                 self.settings.chart = !self.settings.chart;
                 self.save_settings();
@@ -1256,7 +1307,11 @@ impl Component for Window {
             }
             Message::ToggleLogSelection => {
                 if self.tab == Tab::Log {
-                    self.log_scroll.toggle_selection(&self.model.log);
+                    if let Some(h) = &mut self.history {
+                        h.output.log.toggle_selection(&h.run.model.log);
+                    } else {
+                        self.output.log.toggle_selection(&self.model.log);
+                    }
                 }
             }
             Message::Scheme(scheme) => {
@@ -1287,8 +1342,18 @@ impl Component for Window {
         }
         self.model.log.extend(messages);
         // Finishing a run can open the summary automatically while the reader is selecting a completed step.
-        if previous_tab != self.tab || (self.tab == Tab::Run && previous_report != self.model.opened) {
-            self.clear_output_view();
+        if previous_report != self.model.opened {
+            self.output.reports[Tab::Run as usize] = ReportView::default();
+        }
+        if let Some(history) = &mut self.history
+            && history.selected != history.run.model.opened
+        {
+            history.selected = history.run.model.opened;
+            history.output.reports[Tab::Run as usize] = ReportView::default();
+        }
+        if previous_tab != self.tab {
+            self.history_load.cancel();
+            self.copy_feedback = None;
         }
         // The first size/placement callback arrives with the live window. If Reactor declines the operation, a later update retries.
         let caption = Caption { colours: self.style().caption_colours(), revision: placement::theme_revision() };
@@ -1430,15 +1495,19 @@ impl Window {
     }
 
     fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
-        let offer_row = 2 + i32::from(self.previous.is_some());
-        let tabs = offer_row + i32::from(self.language_offer().is_some());
-        let mut rows = vec![GridLength::Auto; tabs as usize + 1];
-        rows.push(GridLength::STAR);
         let style = self.style();
-        Grid::new()
-            .row_spacing(style.appearance.group_spacing)
-            .rows(rows)
-            .children((
+        let layout = if let Some(history) = &self.history {
+            Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]).row_spacing(style.appearance.group_spacing).children((
+                self.history_header(history, context),
+                self.tab_bar(1, context),
+                self.tab_view(2, context),
+            ))
+        } else {
+            let offer_row = 2 + i32::from(self.previous.is_some());
+            let tabs = offer_row + i32::from(self.language_offer().is_some());
+            let mut rows = vec![GridLength::Auto; tabs as usize + 1];
+            rows.push(GridLength::STAR);
+            Grid::new().row_spacing(style.appearance.group_spacing).rows(rows).children((
                 self.header(0, context),
                 self.command_bar(1, context),
                 self.recovery_note(2, context),
@@ -1446,7 +1515,23 @@ impl Window {
                 self.tab_bar(tabs, context),
                 self.tab_view(tabs + 1, context),
             ))
-            .into()
+        };
+        let dashboard = Border::new().content(layout);
+        let report_open = self.tab == Tab::Run && self.display_model().opened.is_some();
+        if self.panel.is_none() && (report_open || (self.tab == Tab::Compare && self.report_view().chart)) {
+            let escape = context.callback(|()| Message::EscapeReport);
+            dashboard
+                .on_key_up(RoutedCallback::new(move |event: KeyEventInfo| {
+                    if event.key == VirtualKey::ESCAPE {
+                        escape.call(());
+                        return true;
+                    }
+                    false
+                }))
+                .into()
+        } else {
+            dashboard.into()
+        }
     }
 
     fn language_note(&self, row: i32, context: &ViewContext<Self>) -> View {
@@ -1875,7 +1960,14 @@ impl Window {
     /// The tab chosen, below the tabs
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         match self.tab {
-            Tab::Run if self.show_perf_chart && self.has_performance() => self.performance_card(row, context),
+            Tab::Run if self.report_view().chart && self.has_performance() => self.performance_card(row, context),
+            Tab::Run if self.history.is_some() && !self.display_model().errors.is_empty() => Grid::new()
+                .grid_row(row)
+                .row_spacing(self.settings.active_appearance().group_spacing)
+                .rows([GridLength::Star(3.), GridLength::STAR])
+                .children((self.results(0, context), self.error_list(1, context)))
+                .into(),
+            Tab::Run if self.history.is_some() => self.results(row, context),
             Tab::Run => Grid::new()
                 .grid_row(row)
                 .row_spacing(self.settings.active_appearance().group_spacing)
@@ -1904,14 +1996,15 @@ impl Window {
     }
 
     fn startup_section(&self) -> Option<(&'static str, Cow<'_, [Block]>)> {
-        let sections = &self.model.sections;
+        let model = self.display_model();
+        let sections = &model.sections;
         let (title, blocks) = match self.tab {
             Tab::Plan => ("Plan · the plan, its tests' configuration, the memory channels, the patterns' seed", &sections.plan),
             Tab::System => {
                 if sections.system.is_empty()
-                    && let Some(panel) = &self.model.system
+                    && let Some(panel) = &model.system
                 {
-                    return Some(("System", Cow::Owned(panel.idle_report(self.model.ram_bytes))));
+                    return Some(("System", Cow::Owned(panel.idle_report(model.ram_bytes))));
                 }
                 ("System · the CPU, its caches and calibration, the TSC, the memory modules", &sections.system)
             }
@@ -1924,7 +2017,7 @@ impl Window {
 
     fn current_report_text(&self) -> Option<String> {
         match self.tab {
-            Tab::Run => self.model.opened_report().map(Report::text),
+            Tab::Run => self.display_model().opened_report().map(Report::text),
             Tab::Compare => {
                 let file = self.model.compare.result()?.as_ref().ok()?;
                 let comparison = match file {
@@ -1950,8 +2043,9 @@ impl Window {
     fn performance_series(&self) -> (Vec<perf_chart::Series<'_>>, Option<usize>) {
         use perf_chart::Series;
         match self.tab {
-            Tab::Run if self.model.opened == Some(Opened::Summary) => {
-                let series = self.model.summary.iter().map(|s| Series { id: 0, label: self.tr(P::ThisRun), run: &s.chart }).collect();
+            Tab::Run if self.display_model().opened == Some(Opened::Summary) => {
+                let label = self.tr(if self.history.is_some() { P::SavedRunTitle } else { P::ThisRun });
+                let series = self.display_model().summary.iter().map(|s| Series { id: 0, label, run: &s.chart }).collect();
                 (series, None)
             }
             Tab::Compare => match self.model.compare.result().and_then(|r| r.as_ref().ok()) {
@@ -1988,32 +2082,44 @@ impl Window {
         self.performance_series().0.iter().any(|s| !s.run.points.is_empty())
     }
 
-    fn active_metric(&self, series: &[perf_chart::Series<'_>]) -> Metric {
-        let available = |metric: Metric| series.iter().any(|s| s.run.points.iter().any(|p| metric.contains(p.panel)));
-        if available(self.perf_metric) { self.perf_metric } else { Metric::ALL.into_iter().find(|&m| available(m)).unwrap_or_default() }
+    fn active_metric(&self, series: &[perf_chart::Series<'_>]) -> Option<Metric> {
+        self.report_view().metric.filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel))))
     }
 
-    fn performance_body(&self, context: &ViewContext<Self>) -> View {
+    fn performance_heading(&self, title: TextBlock, context: &ViewContext<Self>) -> Grid {
         let p = self.style();
-        let (series, baseline) = self.performance_series();
+        let (series, _) = self.performance_series();
         let metric = self.active_metric(&series);
-        let metrics: Vec<_> =
-            Metric::ALL.into_iter().filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel)))).collect();
+        let metrics: Vec<_> = std::iter::once(None)
+            .chain(Metric::ALL.into_iter().filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel)))).map(Some))
+            .collect();
         let selector = ComboBox::new()
             .automation_id("tmr-performance-metric")
             .automation_name(self.tr(P::ChartMetric))
+            .grid_column(1)
             .items_source(metrics.iter().map(|m| {
                 self.tr(match m {
-                    Metric::Bandwidth => P::BandwidthMetric,
-                    Metric::Latency => P::LatencyMetric,
-                    Metric::Turnaround => P::TurnaroundMetric,
+                    None => P::AllChartMetrics,
+                    Some(Metric::Bandwidth) => P::BandwidthMetric,
+                    Some(Metric::Latency) => P::LatencyMetric,
+                    Some(Metric::Turnaround) => P::TurnaroundMetric,
                 })
             }))
             .selected_index(metrics.iter().position(|m| *m == metric).unwrap_or(0))
             .on_selection_changed(
-                context.callback(move |index: Option<usize>| Message::PerfMetric(index.and_then(|i| metrics.get(i).copied()))),
+                context.callback(move |index: Option<usize>| Message::PerfMetric(index.and_then(|i| metrics.get(i).copied()).flatten())),
             );
-        let mut blocks = vec![keyed(0u64, selector)];
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(p.appearance.item_spacing)
+            .children((self.report_mode(context).heading(title), selector))
+    }
+
+    fn performance_body(&self) -> View {
+        let p = self.style();
+        let (series, baseline) = self.performance_series();
+        let metric = self.active_metric(&series);
+        let mut blocks = Vec::new();
         if let Some(changes) = self.timing_changes() {
             blocks.push(keyed(
                 1u64,
@@ -2034,29 +2140,26 @@ impl Window {
 
     fn performance_card(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.style();
-        card(
-            row,
-            p,
-            self.report_mode(context).heading(card_title(self.tr(P::PerformanceCharts).to_owned(), p)),
-            self.performance_body(context),
-        )
+        card(row, p, self.performance_heading(card_title(self.tr(P::PerformanceCharts).to_owned(), p), context), self.performance_body())
     }
 
     fn clear_output_view(&mut self) {
-        self.log_scroll.resume();
-        self.report_text = None;
-        self.show_perf_chart = false;
-        self.copy_feedback = None;
+        self.leave_history();
+        // A new run replaces every live report. Compare keeps its independent local-file selection.
+        let compare = std::mem::take(&mut self.output.reports[Tab::Compare as usize]);
+        self.output = OutputViews::default();
+        self.output.reports[Tab::Compare as usize] = compare;
     }
 
     fn output_text(&self) -> Option<Cow<'_, str>> {
         if self.tab == Tab::Log {
-            return (!self.model.log.is_empty()).then(|| self.log_scroll.copy_text(&self.model.log));
+            let log = &self.display_model().log;
+            return (!log.is_empty()).then(|| self.output_views().log.copy_text(log));
         }
-        if let Some(snapshot) = &self.report_text {
+        if let Some(snapshot) = &self.report_view().text {
             return Some(Cow::Borrowed(&snapshot.text));
         }
-        if self.show_perf_chart && self.has_performance() {
+        if self.report_view().chart && self.has_performance() {
             let (series, baseline) = self.performance_series();
             let mut text = perf_chart::text(&series, baseline, self.active_metric(&series));
             if let Some(changes) = self.timing_changes() {
@@ -2071,28 +2174,29 @@ impl Window {
     fn report_mode(&self, context: &ViewContext<Self>) -> ReportMode<'_> {
         ReportMode {
             style: self.style(),
-            text: self.report_text.as_ref().map(|snapshot| &snapshot.block),
+            text: self.report_view().text.as_ref().map(|snapshot| &snapshot.block),
             language: self.language,
             feedback: self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
             copy: context.callback(|()| Message::CopyOutput),
             toggle: context.callback(|()| Message::ToggleReportText),
-            chart: self.has_performance().then(|| (self.show_perf_chart, context.callback(|()| Message::TogglePerfChart))),
+            chart: self.has_performance().then(|| (self.report_view().chart, context.callback(|()| Message::TogglePerfChart))),
         }
     }
 
     /// Console events and logger output in recording order, with the lifetime count even after older rows leave the window.
     fn log_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         let p = self.style();
-        let log = &self.model.log;
+        let log = &self.display_model().log;
+        let scroll = &self.output_views().log;
         let body: View = if log.is_empty() {
             p.text().text(self.tr(P::LogHint)).foreground(brush(p.text_secondary)).into()
         } else {
-            self.log_scroll.view(context, log, p)
+            scroll.view(context, log, p)
         };
-        let snapshot = self.log_scroll.selection_total();
+        let snapshot = scroll.selection_total();
         let total = snapshot.unwrap_or_else(|| log.total());
         let shown = if total > LOG_SHOWN as u64 { format!(" · the last {LOG_SHOWN} shown") } else { String::new() };
-        let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
+        let dropped = self.display_model().dropped_line().map_or(String::new(), |line| format!(" · {line}"));
         let title = card_title(format!("Log · {total} line{}{shown}{dropped}", if total == 1 { "" } else { "s" }), p);
         let header = log_view::heading(
             p,
@@ -2110,64 +2214,93 @@ impl Window {
     /// (TODO 109), which then shows only each row's cycle, step and label, the label in the error colour for a step that found errors.
     fn results(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.style();
-        let report = self.model.opened_report();
+        let model = self.display_model();
+        let report = model.opened_report();
         let compact = report.is_some();
         let header = table_row(&StepRow::HEADINGS.map(str::to_string), p, None, true, [false; StepRow::COLUMNS], compact, false);
         let stripe = brush(p.stripe);
-        let opened = self.model.opened.filter(|_| compact);
-        // Clickable rows are Borders: a Button's padding would inset the stripes. Transparent, not unfilled, so the whole row takes the
-        // click: XAML doesn't hit-test an element with no background. A click opens on the press, as Explorer selects.
-        let clickable = |line: View, which: Opened| -> View {
-            Border::new()
-                .background(brush(Color::transparent()))
-                .on_pointer_pressed(context.callback(move |_: PointerEventInfo| Message::Open(which)))
-                .content(line)
-                .into()
+        let opened = model.opened.filter(|_| compact);
+        let item = |which: Opened, label: &str, line: View| {
+            let key = match which {
+                Opened::Summary => u64::MAX,
+                Opened::Step(index) => index as u64,
+            };
+            let mut content = Border::new().background(brush(Color::transparent())).content(line);
+            // Native selection opens a new row. Pressing the *already selected* row closes it, including when selected by keyboard.
+            if opened == Some(which) {
+                let toggle = context.callback(move |()| Message::Open(which));
+                content = content.on_pointer_pressed(RoutedCallback::new(move |event: PointerEventInfo| {
+                    if event.is_left_button_pressed {
+                        toggle.call(());
+                    }
+                    event.is_left_button_pressed
+                }));
+            }
+            DataItem::new(key, label).content(content)
         };
-        let mut rows: Vec<KeyedView> = Vec::new();
-        if let Some(summary) = &self.model.summary {
+        let mut rows = Vec::new();
+        let mut choices = Vec::new();
+        if let Some(summary) = &model.summary {
             let line = table_row(&summary.cells, p, None, false, summary.flagged, compact, opened == Some(Opened::Summary));
-            rows.push(keyed(u64::MAX, clickable(line, Opened::Summary)));
+            rows.push(item(Opened::Summary, &summary.cells[2], line));
+            choices.push(Opened::Summary);
         }
-        // Newest first keeps the latest completed step beside the summary. Key each row by its place in the run.
-        for (i, r) in self.model.rows.iter().enumerate().rev().take(SHOWN) {
+        let offset = self.history.as_ref().map_or(0, |history| history.page * SHOWN);
+        for (i, r) in model.rows.iter().enumerate().rev().skip(offset).take(SHOWN).filter(|(i, _)| model.opens(*i)) {
             let selected = opened == Some(Opened::Step(i));
             let line = table_row(&r.cells(), p, (i % 2 == 1).then_some(stripe), false, r.flagged(), compact, selected);
-            rows.push(keyed(i as u64, if self.model.opens(i) { clickable(line, Opened::Step(i)) } else { line }));
+            rows.push(item(Opened::Step(i), &format!("Cycle {} · step {} · {}", r.cycle, r.step, r.label), line));
+            choices.push(Opened::Step(i));
         }
         let body: View = if rows.is_empty() {
             p.text().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
         } else {
-            ScrollViewer::new()
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(StackPanel::new().keyed_children(rows))
+            let select = context.callback(Message::SelectResult);
+            ListView::new()
+                .automation_id("tmr-result-list")
+                .automation_name(self.tr(P::Results))
+                .selection_mode(ListViewSelectionMode::Single)
+                .selected_index(choices.iter().position(|&choice| Some(choice) == opened))
+                .items(rows)
+                .on_selection_changed(move |index: Option<usize>| {
+                    if let Some(choice) = index.and_then(|i| choices.get(i)) {
+                        select.call(*choice);
+                    }
+                })
                 .into()
         };
         let list = Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(p.appearance.item_spacing / 3.)
-            .children((Border::new().grid_row(0).content(header), Border::new().grid_row(1).content(body)));
-        let steps = self.model.rows.len();
-        let shown = if steps > SHOWN { format!(", the newest {SHOWN} shown") } else { String::new() };
+            .children((Border::new().grid_row(0).margin(Thickness::xy(12., 0.)).content(header), Border::new().grid_row(1).content(body)));
+        let steps = model.rows.len();
+        let shown = if steps <= SHOWN {
+            String::new()
+        } else if self.history.is_some() {
+            let end = steps - offset;
+            format!(" · {}–{end}", end.saturating_sub(SHOWN) + 1)
+        } else {
+            format!(", the newest {SHOWN} shown")
+        };
         let hint = if steps > 0 && !compact { " · a row opens its report" } else { "" };
         let title = card_title(format!("{} · {}: {steps}{shown}{hint}", self.tr(P::Results), self.tr(P::Steps)), p);
-        let content: View = match report {
-            Some(report) => Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Star(1.8)])
-                .column_spacing(p.appearance.group_spacing)
-                .children((
-                    Border::new().grid_column(0).content(list),
-                    Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid)),
-                    Border::new().grid_column(2).content(report_panel(
-                        report,
-                        p,
-                        self.report_mode(context),
-                        context.callback(|()| Message::Close),
-                    )),
-                ))
-                .into(),
-            None => list.into(),
+        let title = if let Some(history) = &self.history
+            && steps > SHOWN
+        {
+            history.page_heading(title, p, self.language, context)
+        } else {
+            title.into()
         };
+        // Keep the ListView mounted when the first selection opens the split pane, so Down still acts on the focused item.
+        let mut children = vec![keyed(0u64, Border::new().grid_column(0).content(list))];
+        let mut columns = vec![GridLength::STAR];
+        if let Some(report) = report {
+            columns.extend([GridLength::Auto, GridLength::Star(1.8)]);
+            children.push(keyed(1u64, Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid))));
+            let panel = report_panel(report, p, self.report_mode(context), context.callback(|()| Message::Close));
+            children.push(keyed(2u64, Border::new().grid_column(2).content(panel)));
+        }
+        let content = Grid::new().columns(columns).column_spacing(p.appearance.group_spacing).keyed_children(children);
         card(row, p, title, content)
     }
 
@@ -2236,10 +2369,11 @@ impl Window {
 
     fn error_list(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.style();
-        let body: View = if self.model.errors.is_empty() {
+        let model = self.display_model();
+        let body: View = if model.errors.is_empty() {
             p.text().text(self.tr(P::NoErrors)).foreground(brush(p.text_secondary)).into()
         } else {
-            let entries = self.model.errors.newest(SHOWN).map(|(number, text)| {
+            let entries = model.errors.newest(SHOWN).map(|(number, text)| {
                 keyed(
                     number,
                     Grid::new()
@@ -2262,9 +2396,9 @@ impl Window {
                 .content(StackPanel::new().keyed_children(entries))
                 .into()
         };
-        let total = self.model.errors.total();
+        let total = model.errors.total();
         let shown = if total > SHOWN as u64 { format!(" · the newest {SHOWN} shown") } else { String::new() };
-        let dropped = self.model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
+        let dropped = model.dropped_line().map_or(String::new(), |line| format!(" · {line}"));
         let title = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing).children((
             card_title(format!("{} · {total}{shown}{dropped}", self.tr(P::Errors)), p)
                 .vertical_alignment(VerticalAlignment::Center)
@@ -2377,7 +2511,7 @@ impl Window {
                 (P::About, "tmr-about-layout", content.into())
             }
             Panel::WordBits => {
-                (P::FailedBits, "tmr-word-bits-layout", heatmap::bit_details(style, &self.model.failing_bits, self.language))
+                (P::FailedBits, "tmr-word-bits-layout", heatmap::bit_details(style, &self.display_model().failing_bits, self.language))
             }
         };
         let title = style
@@ -2490,8 +2624,8 @@ impl Window {
     fn compare_card(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.style();
         let tab = &self.model.compare;
-        let this_run = self.model.results_path().is_some();
-        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 5] {
+        let this_run = self.display_model().results_path().is_some();
+        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 6] {
             let name = path.map_or(self.tr(P::NoSelection).to_string(), |path| path.display().to_string());
             let colour = if path.is_some() { p.text_primary } else { p.text_secondary };
             let key = |column: u64| (r as u64) * 10 + column;
@@ -2524,10 +2658,23 @@ impl Window {
                 ),
                 keyed(
                     key(4),
+                    p.button_when(
+                        Button::new(),
+                        self.tr(P::ViewSavedRun),
+                        ButtonStyle::Default,
+                        path.is_some() && !self.history_load.loading,
+                    )
+                    .grid_row(r)
+                    .grid_column(4)
+                    .automation_id(if r == 0 { "tmr-baseline-inspect" } else { "tmr-current-inspect" })
+                    .on_click(context.callback(move |()| Message::InspectFile(slot))),
+                ),
+                keyed(
+                    key(5),
                     p.button_when(Button::new(), "×", ButtonStyle::Subtle, path.is_some())
                         .automation_name(format!("{} · {label}", self.tr(P::ClearFile)))
                         .grid_row(r)
-                        .grid_column(4)
+                        .grid_column(5)
                         .on_click(context.callback(move |()| Message::ClearSlot(slot)))
                         .tooltip(self.tr(P::ClearFile)),
                 ),
@@ -2541,7 +2688,7 @@ impl Window {
             .spacing(p.appearance.item_spacing)
             .grid_row(2)
             .grid_column(1)
-            .grid_column_span(3);
+            .grid_column_span(5);
         let actions = actions.children((
             p.button(Button::new(), self.tr(P::ChooseBoth), ButtonStyle::Default).on_click(context.callback(|()| Message::ChooseBoth)),
             p.button_when(Button::new(), self.tr(P::Swap), ButtonStyle::Default, tab.baseline.is_some() && tab.compared.is_some())
@@ -2552,16 +2699,25 @@ impl Window {
             .grid_row(0)
             .column_spacing(p.appearance.group_spacing)
             .row_spacing(p.appearance.item_spacing)
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto])
             .rows([GridLength::Auto; 3])
             .keyed_children(cells);
         let note = |text: &str, colour: Color| View::from(p.text().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let mode = self.report_mode(context);
         let result = tab.result();
         let title = card_title(self.tr(P::TabCompare).to_string(), p);
-        let title: View = if matches!(result, Some(Ok(_))) { mode.heading(title).into() } else { title.into() };
+        let chart = self.report_view().chart && self.has_performance();
+        let title: View = if chart {
+            self.performance_heading(title, context).into()
+        } else if matches!(result, Some(Ok(_))) {
+            mode.heading(title).into()
+        } else {
+            title.into()
+        };
         let body: View = match result {
-            Some(Ok(_)) if self.show_perf_chart && self.has_performance() => self.performance_body(context),
+            _ if self.history_load.error.is_some() => note(self.history_load.error.as_deref().unwrap_or_default(), p.error),
+            _ if self.history_load.loading => note(self.tr(P::ReadingResults), p.text_secondary),
+            Some(Ok(_)) if chart => self.performance_body(),
             Some(Ok(FileReport::One { report, .. })) => mode.body(|| formatted_report(report, p, p.text_primary)).into(),
             Some(Ok(FileReport::Pair(comparison))) => mode
                 .body(|| {
@@ -2703,7 +2859,12 @@ fn report_panel(report: &Report, p: Style<'_>, mode: ReportMode<'_>, close: Call
         p.button(Button::new(), "✕", ButtonStyle::Subtle).grid_column(1).automation_name(mode.language.text(P::Close)).on_click(close);
     let head =
         Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((mode.heading(card_title(report.title.clone(), p)), close));
-    let body = mode.body(|| formatted_report(report, p, if report.failed { p.error } else { p.success }));
+    let colour = match report.outcome {
+        crate::report::Verdict::Passed => p.success,
+        crate::report::Verdict::Failed => p.error,
+        crate::report::Verdict::Neutral => p.text_secondary,
+    };
+    let body = mode.body(|| formatted_report(report, p, colour));
     Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(p.appearance.item_spacing).children((head, body.grid_row(1))).into()
 }
 
