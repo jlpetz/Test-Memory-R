@@ -9,6 +9,8 @@
 //! `SaveChoice`). `--show-results` ends with a run's final summary, a report whose tables the caller renders: it passes `text`, which gives
 //! the text it shows for an event, as for a run's (TODO 72).
 
+pub mod history;
+
 use std::io::{self, Write};
 
 use crate::frontend::{Event, Run};
@@ -537,6 +539,10 @@ pub struct SavedRun {
     /// The lines before the summary: how the run ended (`ending`), then which run it was (`which_run`)
     pub head: String,
     pub summary: FinalTestSummaryReport,
+    /// A verdict is authoritative only for a final save with a recognized outcome and status.
+    pub status: Option<RunStatus>,
+    pub in_progress: bool,
+    pub compact: bool,
     /// The run's work by thread, CPU and core, summed from its steps' thread records as the run summed them (TODO 7); `None` for a file
     /// with no thread records (before TODO 72)
     pub work: Option<crate::frontend::CpuPerformanceSummary>,
@@ -546,8 +552,26 @@ pub struct SavedRun {
 /// `--show-results` shows it. Why it couldn't be read, otherwise.
 pub fn saved_run(file: &str) -> Result<SavedRun, String> {
     let result = load_result(file)?;
-    let summary = crate::reporting::converters::create_overall_stats_summary_report(&result);
-    Ok(SavedRun { head: head(&result, &summary), summary, work: saved_work(&result) })
+    Ok(summarize(&result))
+}
+
+fn summarize(result: &TestRunResult) -> SavedRun {
+    let summary = crate::reporting::converters::create_overall_stats_summary_report(result);
+    let stats = &result.overall_stats;
+    let status = stats
+        .outcome
+        .as_deref()
+        .and_then(RunOutcome::from_key)
+        .filter(|_| !stats.in_progress)
+        .and_then(|_| stats.status.as_deref().and_then(RunStatus::from_key));
+    SavedRun {
+        head: head(result, &summary),
+        summary,
+        status,
+        in_progress: stats.in_progress,
+        compact: result.metadata.record == crate::results::Record::Compact,
+        work: saved_work(result),
+    }
 }
 
 /// The run's work by thread, CPU and core from `result`'s thread records, summed over every step as the live run sums them (its

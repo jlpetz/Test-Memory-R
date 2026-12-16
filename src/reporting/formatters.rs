@@ -74,7 +74,7 @@ pub trait ReportFormatter: Send + Sync {
     fn prepare_cycle_report_table(&self, report: &CycleReport) -> TableData;
 
     /// Prepare final test summary tables
-    fn prepare_final_summary_overview_table(&self, report: &FinalTestSummaryReport) -> TableData;
+    fn prepare_final_summary_overview_table(&self, report: &FinalTestSummaryReport, verdict: Option<&str>) -> TableData;
     fn prepare_final_summary_performance_table(&self, report: &FinalTestSummaryReport) -> TableData;
     fn prepare_errors_by_step_table(&self, report: &FinalTestSummaryReport) -> TableData;
     fn prepare_intermediate_table(&self, report: &FinalTestSummaryReport) -> TableData;
@@ -1200,16 +1200,16 @@ impl ReportFormatter for DefaultFormatter {
         table.with_footer(format!("Cycle Time: {}s", report.duration_secs))
     }
 
-    fn prepare_final_summary_overview_table(&self, report: &FinalTestSummaryReport) -> TableData {
+    fn prepare_final_summary_overview_table(&self, report: &FinalTestSummaryReport, verdict: Option<&str>) -> TableData {
         // Every error fails the run, WHEA's among them: a WHEA event means the hardware reported a fault whether or not a verify read could
         // see it. First row, because it is the answer the whole table exists to give — everything below it is the supporting detail. A
         // run with no cycle tested nothing, so it didn't pass (`tested`).
         let errors = report.errors();
-        let result = match (errors.total(), report.tested()) {
+        let result = verdict.unwrap_or(match (errors.total(), report.tested()) {
             (0, true) => "PASS ✅",
             (0, false) => "NO TEST RAN",
             _ => "FAIL ❌",
-        };
+        });
 
         TableData::new()
             .with_title("Final Test Summary - Overview")

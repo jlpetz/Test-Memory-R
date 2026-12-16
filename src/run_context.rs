@@ -355,7 +355,7 @@ pub struct PageSizeMix {
 impl PageSizeMix {
     /// The whole run's bytes on each page size, from the allocator's spans: a whole-run property, because it is driven by physical
     /// contiguity, not by thread.
-    pub fn from_spans(spans: &[crate::memory::stitched::ThreadSpan]) -> Self {
+    pub(crate) fn from_spans(spans: &[crate::memory::stitched::ThreadSpan]) -> Self {
         use crate::memory::allocator::PageSizeLevel;
         let gib = |page| to_gib(spans.iter().map(|s| s.bytes_at(page) as u64).sum());
         Self {
@@ -558,7 +558,7 @@ pub struct TestConfigSnapshot {
 
 /// Everything the runner already knows at capture time, bundled so the signature stays readable (and clippy's `too_many_arguments` stays
 /// quiet without an `allow`).
-pub struct RunConfigInputs<'a> {
+pub(crate) struct RunConfigInputs<'a> {
     /// `argv` as the process got it, before the CLI adds its defaults.
     pub command_line: &'a [String],
     /// `layout.system_memory_info` — free memory and load as observed when the plan was computed.
@@ -600,7 +600,7 @@ pub struct RunConfigInputs<'a> {
 impl RunConfigSnapshot {
     /// Build the snapshot. Call after allocation and thread-pool creation so the resolved figures are observed rather than predicted, and
     /// before the first cycle starts.
-    pub fn capture(inputs: RunConfigInputs<'_>) -> Self {
+    pub(crate) fn capture(inputs: RunConfigInputs<'_>) -> Self {
         let RunConfigInputs {
             command_line,
             system_memory_info,

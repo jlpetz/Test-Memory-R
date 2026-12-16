@@ -225,18 +225,21 @@ const RUN_ID_LINE: &str = "# run id: ";
 /// The run ID in the header of the log file at `path` (`open`'s `# run id:` line), to check against a results file's
 /// (`metadata.run_id`) once their names pair them (`run_context::run_file_stem`). None for a log without one, as written before it.
 pub fn run_id_in(path: &std::path::Path) -> std::io::Result<Option<String>> {
-    use std::io::BufRead;
-    let mut header = String::new();
-    for line in std::io::BufReader::new(std::fs::File::open(path)?).lines() {
+    read_run_id(std::io::BufReader::new(std::fs::File::open(path)?))
+}
+
+pub(crate) fn read_run_id(reader: impl std::io::BufRead) -> std::io::Result<Option<String>> {
+    for line in reader.lines() {
         let line = line?;
         // The header is the lines that start with `#`, the records after it
         if !line.starts_with('#') {
             break;
         }
-        header.push_str(&line);
-        header.push('\n');
+        if let Some(id) = line.strip_prefix(RUN_ID_LINE) {
+            return Ok(Some(id.to_owned()));
+        }
     }
-    Ok(run_id_of(&header).map(str::to_string))
+    Ok(None)
 }
 
 /// The run ID in the header of a log file's text `log`, as `run_id_in` reads it from the file

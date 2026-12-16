@@ -360,6 +360,14 @@ struct Pair {
     run_id: String,
 }
 
+/// In TMR's installation the pair is in sibling folders. Shared copies can also sit together.
+pub(crate) fn partner_paths(file: &Path, folder: &str, extension: &str) -> Vec<PathBuf> {
+    let Some(name) = file.file_name() else { return Vec::new() };
+    let partner = Path::new(name).with_extension(extension);
+    let here = file.parent().unwrap_or(Path::new(""));
+    here.parent().map(|up| up.join(folder).join(&partner)).into_iter().chain([here.join(partner)]).collect()
+}
+
 impl Pair {
     /// The pair `file` names (`located`), its partner by the stem they share: the first of the places it is looked for in (TMR's layout,
     /// then the same folder) whose file is the same run's, so another run's file in one doesn't hide this run's in the other; or why there
@@ -370,12 +378,7 @@ impl Pair {
             RunFile::Results => ("log", "logs", "log"),
             RunFile::Log => ("json", "results", "results file"),
         };
-        // Text: `located` checked it
-        let stem = found.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-        let name = format!("{stem}.{partner_extension}");
-        let here = found.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-        let places: Vec<PathBuf> =
-            here.parent().map(|up| up.join(partner_folder).join(&name)).into_iter().chain([here.join(&name)]).collect();
+        let places = partner_paths(&found, partner_folder, partner_extension);
         let partners: Vec<&PathBuf> = places.iter().filter(|place| place.is_file()).collect();
         if partners.is_empty() {
             let looked: Vec<String> = places.iter().map(|place| place.display().to_string()).collect();

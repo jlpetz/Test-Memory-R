@@ -136,10 +136,15 @@ impl<R: Renderer> Reporter<R> {
 
     /// The final summary, its grid and under-load table where `perf` puts them
     pub fn report_final_summary_with(&mut self, report: &FinalTestSummaryReport, perf: PerfTables) -> Result<()> {
+        self.report_final_summary_verdict(report, perf, None)
+    }
+
+    /// When reopening an archived result, show its recorded verdict in the overview, including stopped or incomplete runs.
+    pub fn report_final_summary_verdict(&mut self, report: &FinalTestSummaryReport, perf: PerfTables, verdict: Option<&str>) -> Result<()> {
         self.renderer.render_separator()?;
 
         // Render overview table
-        let overview_table = self.formatter.prepare_final_summary_overview_table(report);
+        let overview_table = self.formatter.prepare_final_summary_overview_table(report, verdict);
         self.renderer.render_table(&overview_table)?;
         if perf == PerfTables::First {
             self.report_perf(report)?;
