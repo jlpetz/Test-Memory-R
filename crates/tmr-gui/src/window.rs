@@ -111,6 +111,7 @@ pub(crate) enum Message {
     Open(Opened),
     SelectResult(Opened),
     EscapeReport,
+    ExpandResults(bool),
     /// The report's close button
     Close,
     ToggleReportText,
@@ -238,6 +239,7 @@ pub(crate) struct Window {
     previous: Option<recovery::Observation>,
     start_after_recovery_check: bool,
     config_open: bool,
+    live_results_layout: LiveResultsLayout,
     cpu_setup: cpus::Setup,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
     log: Option<LogLines>,
@@ -332,6 +334,23 @@ struct ReportView {
 struct OutputViews {
     reports: [ReportView; Tab::ALL.len()],
     log: log_view::LogScroll,
+}
+
+/// An explicit expansion lasts while browsing steps. A chart opened on the dashboard returns there when closed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum LiveResultsLayout {
+    #[default]
+    Dashboard,
+    Expanded,
+    Chart,
+}
+
+impl LiveResultsLayout {
+    fn chart(&mut self, open: bool) {
+        if *self != Self::Expanded {
+            *self = if open { Self::Chart } else { Self::Dashboard };
+        }
+    }
 }
 
 /// The window's size as it opens the first time, before `window.json` has one
@@ -806,6 +825,7 @@ impl Component for Window {
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             config_open: false,
+            live_results_layout: LiveResultsLayout::Dashboard,
             cpu_setup: Default::default(),
             log: None,
             tab: Tab::Run,
@@ -955,8 +975,9 @@ impl Component for Window {
             Message::CheckVersion => self.check_version(context),
             Message::Version(version) => self.version = version,
             Message::ToggleConfig if self.demo.is_none() => {
-                let must_open = self.history.is_some() || self.tab != Tab::Run || self.output.reports[Tab::Run as usize].chart;
+                let must_open = self.history.is_some() || self.tab != Tab::Run || self.live_results_expanded() || self.report_view().chart;
                 self.leave_history();
+                self.live_results_layout = LiveResultsLayout::Dashboard;
                 self.config_open = must_open || !self.config_open;
                 self.output.reports[Tab::Run as usize].chart = false;
                 self.tab = Tab::Run;
@@ -1081,10 +1102,21 @@ impl Component for Window {
                 if self.panel.is_none() {
                     if self.report_view().chart {
                         self.report_view_mut().chart = false;
-                    } else if self.tab == Tab::Run {
+                        if self.tab == Tab::Run && self.history.is_none() {
+                            self.live_results_layout.chart(false);
+                        }
+                    } else if self.tab == Tab::Run && self.display_model().opened.is_some() {
                         self.display_model_mut().opened = None;
+                    } else if self.live_results_expanded() {
+                        self.live_results_layout = LiveResultsLayout::Dashboard;
                     }
                     self.copy_feedback = None;
+                }
+            }
+            Message::ExpandResults(expand) => {
+                if self.tab == Tab::Run && self.history.is_none() {
+                    self.live_results_layout = if expand { LiveResultsLayout::Expanded } else { LiveResultsLayout::Dashboard };
+                    self.config_open = false;
                 }
             }
             Message::ToggleReportText => {
@@ -1092,13 +1124,20 @@ impl Component for Window {
                 let view = self.report_view_mut();
                 view.chart = false;
                 view.text = text;
+                if self.tab == Tab::Run && self.history.is_none() {
+                    self.live_results_layout.chart(false);
+                }
             }
             Message::TogglePerfChart => {
                 let view = self.report_view_mut();
                 view.text = None;
                 view.chart = !view.chart;
-                if self.tab == Tab::Run && self.report_view().chart && self.history.is_none() {
-                    self.config_open = false;
+                if self.tab == Tab::Run && self.history.is_none() {
+                    let open = self.report_view().chart;
+                    self.live_results_layout.chart(open);
+                    if open {
+                        self.config_open = false;
+                    }
                 }
                 self.copy_feedback = None;
             }
@@ -1344,6 +1383,7 @@ impl Component for Window {
         // Finishing a run can open the summary automatically while the reader is selecting a completed step.
         if previous_report != self.model.opened {
             self.output.reports[Tab::Run as usize] = ReportView::default();
+            self.live_results_layout.chart(false);
         }
         if let Some(history) = &mut self.history
             && history.selected != history.run.model.opened
@@ -1494,11 +1534,20 @@ impl Window {
             .into()
     }
 
+    fn live_results_expanded(&self) -> bool {
+        self.tab == Tab::Run && self.history.is_none() && self.live_results_layout != LiveResultsLayout::Dashboard
+    }
+
     fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
         let style = self.style();
-        let layout = if let Some(history) = &self.history {
+        let compact_header = self
+            .history
+            .as_ref()
+            .map(|history| self.history_header(history, context))
+            .or_else(|| self.live_results_expanded().then(|| self.live_results_header(context)));
+        let layout = if let Some(header) = compact_header {
             Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]).row_spacing(style.appearance.group_spacing).children((
-                self.history_header(history, context),
+                header,
                 self.tab_bar(1, context),
                 self.tab_view(2, context),
             ))
@@ -1518,7 +1567,7 @@ impl Window {
         };
         let dashboard = Border::new().content(layout);
         let report_open = self.tab == Tab::Run && self.display_model().opened.is_some();
-        if self.panel.is_none() && (report_open || (self.tab == Tab::Compare && self.report_view().chart)) {
+        if self.panel.is_none() && (report_open || self.live_results_expanded() || (self.tab == Tab::Compare && self.report_view().chart)) {
             let escape = context.callback(|()| Message::EscapeReport);
             dashboard
                 .on_key_up(RoutedCallback::new(move |event: KeyEventInfo| {
@@ -1591,6 +1640,63 @@ impl Window {
         }
     }
 
+    fn status_badge(&self, column: i32) -> Border {
+        let p = self.style();
+        let label = if self.demo.is_some() {
+            format!("{} · {}", self.tr(P::Demo), self.tr(self.model.status.phrase()))
+        } else if self.model.calibrating() {
+            self.tr(P::Calibrating).into()
+        } else {
+            self.tr(self.model.status.phrase()).into()
+        };
+        Border::new()
+            .grid_column(column)
+            .vertical_alignment(VerticalAlignment::Center)
+            .corner_radius(12.)
+            .padding(Thickness::new(10., 3., 10., 4.))
+            .background(brush(self.status_fill()))
+            .content(p.text_at(12.).text(label).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.on_status)))
+    }
+
+    fn live_results_header(&self, context: &ViewContext<Self>) -> View {
+        let p = self.style();
+        let count = &self.model.error_count;
+        let details = format!("{}\n{}", self.model.position, count.text);
+        let heading = p
+            .text()
+            .text(format!("{} · {}", self.model.runtime_line(), count.text))
+            .automation_id("tmr-live-results-heading")
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .foreground(brush(if count.alarm { p.error } else { p.text_primary }))
+            .vertical_alignment(VerticalAlignment::Center)
+            .grid_column(1)
+            .tooltip(details);
+        let mut actions: Vec<View> = vec![
+            p.button(Button::new(), self.tr(P::Dashboard), ButtonStyle::Default)
+                .automation_id("tmr-results-dashboard")
+                .on_click(context.callback(|()| Message::ExpandResults(false)))
+                .into(),
+        ];
+        if self.demo.is_none() {
+            actions.push(
+                p.button(Button::new(), self.tr(P::RunSetup), ButtonStyle::Default)
+                    .automation_id("tmr-results-setup")
+                    .on_click(context.callback(|()| Message::ToggleConfig))
+                    .into(),
+            );
+        }
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(p.appearance.item_spacing)
+            .children((
+                self.status_badge(0),
+                heading,
+                StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children(actions),
+                self.run_button(3, context),
+            ))
+            .into()
+    }
+
     /// The error count sits between the status row and the gauges on every tab. System details occupy the right column.
     fn header(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.style();
@@ -1613,24 +1719,7 @@ impl Window {
                     .foreground(brush(p.text_primary))
                     .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(0),
-                Border::new()
-                    .grid_column(1)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .corner_radius(12.0)
-                    .padding(Thickness::new(10.0, 3.0, 10.0, 4.0))
-                    .background(brush(self.status_fill()))
-                    .content(
-                        p.text_at(12.)
-                            .text(if self.demo.is_some() {
-                                format!("{} · {}", self.tr(P::Demo), self.tr(self.model.status.phrase()))
-                            } else if self.model.calibrating() {
-                                self.tr(P::Calibrating).into()
-                            } else {
-                                self.tr(self.model.status.phrase()).into()
-                            })
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .foreground(brush(p.on_status)),
-                    ),
+                self.status_badge(1),
                 p.mono(TextBlock::new(), p.appearance.timer_size)
                     .text(self.model.runtime_line())
                     .font_weight(FontWeight::SEMI_LIGHT)
@@ -1893,17 +1982,31 @@ impl Window {
             item(true, P::Settings),
             item(true, P::About),
         ];
+        let expand = self.tab == Tab::Run && (self.model.status != Status::Ready || self.model.summary.is_some());
+        let run_column = if expand { 3 } else { 2 };
         let more = self
             .style()
             .button(Button::new().element_ref(&self.menu_focus), "☰", ButtonStyle::Subtle)
-            .grid_column(3)
+            .grid_column(run_column + 1)
             .vertical_alignment(VerticalAlignment::Center)
             .automation_name(self.tr(P::MenuButton))
             .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))));
-        let bar = Grid::new()
-            .column_spacing(self.settings.active_appearance().item_spacing)
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
-            .children((self.config_button(context), self.config_caption(), self.run_button(2, context), more));
+        let mut actions = vec![self.config_button(context), self.config_caption()];
+        let mut columns = vec![GridLength::Auto, GridLength::STAR];
+        if expand {
+            columns.push(GridLength::Auto);
+            actions.push(
+                self.style()
+                    .button(Button::new(), self.tr(P::ExpandResults), ButtonStyle::Subtle)
+                    .automation_id("tmr-expand-results")
+                    .grid_column(2)
+                    .on_click(context.callback(|()| Message::ExpandResults(true)))
+                    .into(),
+            );
+        }
+        columns.extend([GridLength::Auto, GridLength::Auto]);
+        actions.extend([self.run_button(run_column, context), more.into()]);
+        let bar = Grid::new().column_spacing(self.settings.active_appearance().item_spacing).columns(columns).children(actions);
         let mut rows = vec![keyed(0_u64, bar)];
         if let Some(notice) = self.demo.as_ref().and_then(|demo| demo.latest_notice(self.language)) {
             rows.push(keyed(1u64, self.style().text().text(notice).font_weight(FontWeight::SEMI_BOLD)));
@@ -1961,13 +2064,13 @@ impl Window {
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         match self.tab {
             Tab::Run if self.report_view().chart && self.has_performance() => self.performance_card(row, context),
-            Tab::Run if self.history.is_some() && !self.display_model().errors.is_empty() => Grid::new()
+            Tab::Run if (self.history.is_some() || self.live_results_expanded()) && !self.display_model().errors.is_empty() => Grid::new()
                 .grid_row(row)
                 .row_spacing(self.settings.active_appearance().group_spacing)
                 .rows([GridLength::Star(3.), GridLength::STAR])
                 .children((self.results(0, context), self.error_list(1, context)))
                 .into(),
-            Tab::Run if self.history.is_some() => self.results(row, context),
+            Tab::Run if self.history.is_some() || self.live_results_expanded() => self.results(row, context),
             Tab::Run => Grid::new()
                 .grid_row(row)
                 .row_spacing(self.settings.active_appearance().group_spacing)
@@ -2147,6 +2250,7 @@ impl Window {
 
     fn clear_output_view(&mut self) {
         self.leave_history();
+        self.live_results_layout = LiveResultsLayout::Dashboard;
         // A new run replaces every live report. Compare keeps its independent local-file selection.
         let compare = std::mem::take(&mut self.output.reports[Tab::Compare as usize]);
         self.output = OutputViews::default();
@@ -3252,6 +3356,20 @@ mod ui_fixture;
 mod tests {
     use super::{Style, largest_png};
     use crate::settings::Appearance;
+
+    #[test]
+    fn closing_a_chart_restores_the_live_results_layout_it_was_opened_from() {
+        use super::LiveResultsLayout::*;
+        let mut layout = Dashboard;
+        layout.chart(true);
+        assert_eq!(layout, Chart);
+        layout.chart(false);
+        assert_eq!(layout, Dashboard);
+        layout = Expanded;
+        layout.chart(true);
+        layout.chart(false);
+        assert_eq!(layout, Expanded);
+    }
 
     #[test]
     fn a_saved_plan_preview_does_not_turn_an_ordinary_launch_into_a_utility_invocation() {

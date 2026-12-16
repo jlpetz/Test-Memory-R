@@ -899,6 +899,10 @@ public static class TmrFixtureCaption {
     Choose-MainMenu 'Demo'
     $null = Named 'Exit demo' $type::Button
     $null = Text-Matching '^Throughput .+60 s .+ [\d,]+'
+    Click (Id 'tmr-expand-results')
+    $null = Id 'tmr-live-results-heading'
+    $null = Text-Matching '^Results .+ Steps:'
+    $null = Named 'Exit demo' $type::Button
     Select-MainTab 'Log'
     Assert-OutputActions 'tmr-log-copy' 'tmr-log-select-text' 'As text'
     Click (Id 'tmr-log-select-text')
@@ -906,6 +910,9 @@ public static class TmrFixtureCaption {
     $null = Id 'tmr-log-selection'
     Click (Id 'tmr-log-select-text')
     Select-MainTab 'Run'
+    $null = Id 'tmr-live-results-heading'
+    Click (Id 'tmr-results-dashboard')
+    $null = Id 'tmr-expand-results'
     Click (Named 'Exit demo' $type::Button)
     $null = Named 'Start' $type::Button
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()

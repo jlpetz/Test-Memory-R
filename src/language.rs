@@ -74,6 +74,8 @@ phrases! {
     SavedRunTitle,
     ViewSavedRun,
     BackToLive,
+    ExpandResults,
+    Dashboard,
     StopLiveRun,
     NewerSteps,
     OlderSteps,
