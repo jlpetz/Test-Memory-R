@@ -1,4 +1,4 @@
-//! Reactor charts for the GUI. [`bars`] draws horizontal panels from caller-supplied series, values and units.
+//! Reactor charts for the GUI. [`bars`] draws horizontal bars; [`lines`] plots samples against a numeric axis.
 //!
 //! The live throughput chart (TODO 7) uses retained XAML shapes: Reactor's Canvas with a Line per segment and an Ellipse per error mark. One
 //! series (a 2 px line, the speed over the last seconds of the test's own time; the seal's work and a step's sealed first pass in the
@@ -8,6 +8,7 @@
 //! a thin vertical line in the palette's error red, with a dot on the series.
 
 pub(crate) mod bars;
+pub(crate) mod lines;
 
 use windows_reactor::*;
 

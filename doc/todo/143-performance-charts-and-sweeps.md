@@ -11,10 +11,11 @@ for two runs and show which captured memory timings changed.
 ## Implemented for 0.1.4
 
 Stages 1–3 below are implemented. Open **Final summary → As chart** at run end or choose one or two files in **Compare**.
-The same GUI component draws the signed and zero-based horizontal panels in the reports and the four-colour Appearance preview.
-Each caller supplies labelled rows, units, values and an optional detail line. Performance owns grouping, measurement compatibility,
-and clipboard text. The chart code takes a list of series and an explicit baseline. A future community reference can use the same
-component. Working-set curves still require measured sweep data. [Shared bars](../../crates/tmr-gui/src/chart/bars.rs) ·
+Shared Reactor controls draw horizontal bars for cache and DRAM, and XY lines for turnaround. The four-colour Appearance
+preview uses the same bar control and series palette. Performance owns grouping, measurement compatibility and clipboard text.
+The chart adapter takes a list of series and an explicit baseline. A future community reference can use another series.
+Working-set curves still require measured sweep data. [Shared bars](../../crates/tmr-gui/src/chart/bars.rs) ·
+[Shared XY plot](../../crates/tmr-gui/src/chart/lines.rs) ·
 [Performance charts](../../crates/tmr-gui/src/perf_chart.rs) · [Saved measurement extraction](../../src/reporting/perf/charts.rs)
 
 All skins have separate current, baseline and two reference colours in both schemes. Missing colours in an imported skin inherit the
@@ -35,6 +36,11 @@ Run and Compare open their chart at **All** with one scroll through the recorded
 The header holds the optional metric filter. Each tab remembers its report mode and filter. Run setup exits the
 chart and opens the controls. Selecting a result gives the list keyboard focus for browsing with the arrow keys.
 The amount of space given to the result list, the selected step and Errors is still open for owner review.
+
+Turnaround uses one line per run, a signed ns axis, a zero reference and whiskers from the recorded matched pairs.
+One percentage sweep uses its own lower peak. A/B uses the resolved offered MiB/s. An unknown target or unmatched
+measurement breaks the trace. The 8600G result above verified −0.93, −4.33 and −16.55 ns at 25%, 50% and 75%.
+The native 720 × 680 window also displayed that run and the December 16 Xeon result together on the shared traffic axis.
 
 Reopened steps use the live step formatter for the verdict, work, config, cycles, worker deviations and latency tables.
 Full results now persist the per-worker sample counts and percentile cells used in the live table. Earlier full results

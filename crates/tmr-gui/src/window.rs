@@ -2130,7 +2130,9 @@ impl Window {
                     .foreground(brush(p.text_primary)),
             ));
         }
-        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, p)));
+        // The report card contains this scroller. Allow room for its vertical scrollbar at the minimum window width.
+        let width = (self.width - 2. * (p.appearance.outer_margin + p.appearance.group_spacing + 1.) - 16.).max(1.);
+        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, width, p)));
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)

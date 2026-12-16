@@ -46,7 +46,9 @@ fn turnaround_keeps_target_range_achieved_rates_and_unreached_levels() {
         row.target_mib_s = Some(target);
         row.reads.as_mut().unwrap().mib_s = read;
         row.writes.as_mut().unwrap().mib_s = write;
-        row.turnaround.as_mut().unwrap().ns = ns;
+        let turnaround = row.turnaround.as_mut().unwrap();
+        turnaround.ns = ns;
+        turnaround.pairs = vec![ns - 1., ns, ns + 1.];
     }
     let result = perf_run_of(&[PerfStep::turnaround()], &[Some(first), Some(second)]);
     let chart = ChartRun::saved(&result);
@@ -55,7 +57,16 @@ fn turnaround_keeps_target_range_achieved_rates_and_unreached_levels() {
     assert_eq!(low.value, ChartValue::Measured { value: -0.5, partial: false });
     assert_eq!((low.target_mib_s, low.target_range_mib_s), (Some(2000.0), Some((1000.0, 3000.0))));
     assert_eq!((low.actual_read_mib_s, low.actual_write_mib_s), (Some(1995.0), Some(2000.0)));
+    assert_eq!(low.paired_range_ns, Some((-3., 2.)));
+    assert_eq!(low.label, "25%");
     assert_eq!(chart.points[2].value, ChartValue::NotMatched);
+    assert_eq!(chart.points[2].paired_range_ns, None);
+
+    let mut mixed = result;
+    mixed.cycles[1].tests[0].loaded.as_mut().unwrap().rows.iter_mut().find(|r| r.load == Load::Level(0)).unwrap().matched = Some(false);
+    mixed.overall_stats.perf = None;
+    let chart = ChartRun::saved(&mixed);
+    assert_eq!(chart.points[0].paired_range_ns, Some((-3., -1.)), "the unmatched cycle cannot extend the range");
 
     let mut stopped = loaded_summary(true);
     stopped.levels = None;
@@ -65,6 +76,7 @@ fn turnaround_keeps_target_range_achieved_rates_and_unreached_levels() {
         let chart = ChartRun::saved(&perf_run_of(&[PerfStep::turnaround()], &captures));
         let [missing] = chart.points.as_slice() else { panic!("expected one gap") };
         assert_eq!((missing.value, missing.target_mib_s, missing.actual_read_mib_s), (ChartValue::NotReached, None, None));
+        assert_eq!(missing.paired_range_ns, None);
     }
 }
 

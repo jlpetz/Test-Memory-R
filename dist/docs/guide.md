@@ -180,10 +180,12 @@ The Memory report's 4 KB column says which kind a run took.
 
   Cache and DRAM each have a horizontal scale shared by all runs in that panel. Bandwidth is aggregate GiB/s.
   The working set is per thread. Read latency gives P50 in ns and the recorded percentiles where available.
-  Fenced write gives ns per 64-byte line. Turnaround measures read latency under competing writes minus
-  read latency under competing reads. Its zero line separates the two directions. Compare shows
-  turnaround differences for compatible measurements at the same resolved traffic rate. Each run keeps
-  its original values when the footprint, measurement setup or target differs.
+  Fenced write gives ns per 64-byte line. The **Turnaround** line chart plots read latency under competing writes
+  minus read latency under competing reads. A point below zero means reads completed sooner under write traffic.
+  Whiskers span the recorded paired windows. Hover over a point for its target and measured read/write traffic.
+  A single percentage sweep shows offered load as a percentage of its lower read/write peak. Compare overlays one
+  line per run on a shared MiB/s axis because the same percentage can mean different traffic on different machines.
+  Missing or unmatched levels leave gaps. Compare gives a numerical difference at matching rates and test conditions.
 
   **Log → Copy** copies the latest displayed log entries, up to 1,000 lines. **As text** holds those
   lines still while the run continues. **Copy** then copies the held lines, and **Ctrl+C** copies a

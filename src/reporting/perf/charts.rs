@@ -38,6 +38,8 @@ pub struct ChartPoint {
     pub p99_ns: Option<f64>,
     pub target_mib_s: Option<f64>,
     pub target_range_mib_s: Option<(f64, f64)>,
+    /// Lowest and highest recorded differences between paired write-load and read-load windows, across matched cycles.
+    pub paired_range_ns: Option<(f64, f64)>,
     pub actual_read_mib_s: Option<f64>,
     pub actual_write_mib_s: Option<f64>,
     pub value: ChartValue,
@@ -155,6 +157,7 @@ fn point(panel: ChartPanel, label: String, steps: &[&super::Step<'_>], threads: 
         p99_ns: step.and_then(|s| s.average.latency_p99_ns),
         target_mib_s: None,
         target_range_mib_s: None,
+        paired_range_ns: None,
         actual_read_mib_s: None,
         actual_write_mib_s: None,
         value: match figure {
@@ -191,6 +194,7 @@ fn turnaround(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, steps: &Step
         p99_ns: None,
         target_mib_s: None,
         target_range_mib_s: None,
+        paired_range_ns: None,
         actual_read_mib_s: None,
         actual_write_mib_s: None,
         value: ChartValue::NotReached,
@@ -216,6 +220,7 @@ fn turnaround(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, steps: &Step
         let mut reads = Vec::new();
         let mut writes = Vec::new();
         let mut targets = Vec::new();
+        let mut paired_range: Option<(f64, f64)> = None;
         for row in summaries.iter().filter_map(|s| s.rows.iter().find(|r| r.load == Load::Level(i))) {
             targets.extend(row.target_mib_s);
             if let (Some(r), Some(w)) = (&row.reads, &row.writes)
@@ -224,12 +229,21 @@ fn turnaround(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, steps: &Step
                 reads.push(r.mib_s);
                 writes.push(w.mib_s);
             }
+            if matches!(point.value, ChartValue::Measured { .. })
+                && row.matched == Some(true)
+                && let Some(turnaround) = &row.turnaround
+            {
+                for &ns in &turnaround.pairs {
+                    paired_range = Some(paired_range.map_or((ns, ns), |(low, high)| (low.min(ns), high.max(ns))));
+                }
+            }
         }
         point.actual_read_mib_s = mean(&reads);
         point.actual_write_mib_s = mean(&writes);
         let low = targets.iter().copied().reduce(f64::min);
         let high = targets.iter().copied().reduce(f64::max);
         point.target_range_mib_s = low.zip(high).filter(|(low, high)| low != high);
+        point.paired_range_ns = paired_range;
         points.push(point.clone());
     }
 }
