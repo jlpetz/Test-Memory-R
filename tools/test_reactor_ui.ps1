@@ -182,21 +182,146 @@ if ($ProductionRoot) {
         }
         $selection.Select()
     }
+    # Exercise actual mouse and arrow input in the Run list. Guard the active window to keep input inside the fixture.
+    function Assert-ResultKeyboard {
+        if (!('TmrResultInput' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TmrResultInput {
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out Point p);
+    [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+}
+'@
+        }
+        Add-Type -AssemblyName System.Windows.Forms
+        $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+        function Check-ResultWindow {
+            if ([TmrResultInput]::GetForegroundWindow() -ne $hwnd) { throw 'Fixture lost foreground before input' }
+        }
+        function Click-ResultSummary {
+            $list = Id 'tmr-result-list'
+            $caption = Wait-For 'summary caption in the result list' { Find $element::NameProperty 'Final summary' $type::Text $list }
+            $box = $caption.Current.BoundingRectangle
+            $point = [Windows.Point]::new($box.Left + $box.Width / 2, $box.Top + $box.Height / 2)
+            $hit = $element::FromPoint($point)
+            if ($box.IsEmpty -or $caption.Current.IsOffscreen -or $hit.Current.ProcessId -ne $FixturePid) {
+                throw 'Result row unavailable for a pointer click inside the fixture'
+            }
+            Check-ResultWindow
+            if (![TmrResultInput]::SetPhysicalCursorPos([int]$point.X, [int]$point.Y)) { throw 'Could not position the fixture pointer' }
+            [TmrResultInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+            [TmrResultInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        function Result-Key($key) {
+            Check-ResultWindow
+            [System.Windows.Forms.SendKeys]::SendWait($key)
+        }
+        function Wait-ResultClosed {
+            $null = Wait-For 'result closed with the list retained' {
+                (Find $element::AutomationIdProperty 'tmr-result-list') -and !(Find $element::AutomationIdProperty 'tmr-report-copy')
+            }
+        }
+        $cursor = New-Object TmrResultInput+Point
+        if (![TmrResultInput]::GetPhysicalCursorPos([ref]$cursor)) { throw 'Could not save the cursor position' }
+        try {
+            $null = [TmrResultInput]::SetForegroundWindow($hwnd)
+            $null = Wait-For 'foreground fixture before result keys' { [TmrResultInput]::GetForegroundWindow() -eq $hwnd }
+            # Opening a history report normally selects its summary. A click on the selected summary closes it.
+            if (Find $element::AutomationIdProperty 'tmr-report-copy') {
+                Click-ResultSummary
+                Wait-ResultClosed
+            }
+            Click-ResultSummary
+            $null = Id 'tmr-report-copy'
+            Result-Key '{DOWN}'
+            $null = Text-Matching '^Cycle \d+ . step \d+ . '
+            Result-Key '{UP}'
+            $null = Id 'tmr-report-chart'
+            Result-Key '{ESC}'
+            Wait-ResultClosed
+            Click-ResultSummary
+            Click (Id 'tmr-report-chart')
+            $null = Id 'tmr-performance-metric'
+            (Id 'tmr-report-mode').SetFocus()
+            Result-Key '{ESC}'
+            $null = Id 'tmr-result-list'
+            $null = Wait-For 'Escape left fullscreen and retained the summary' {
+                (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart'
+            }
+        } finally {
+            $null = [TmrResultInput]::SetPhysicalCursorPos($cursor.X, $cursor.Y)
+        }
+    }
     function Margin-Range {
         (Id 'outer_margin').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    }
+    function Assert-MemoryTarget {
+        $arguments = (Named 'Command-line parameters' $type::Edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $before = $arguments.Current.Value
+        try {
+            Click (Id 'tmr-memory-mode')
+            $target = Wait-For 'Target GiB memory mode' {
+                foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                    $item = Find $element::NameProperty 'Target GiB' $type::MenuItem $top
+                    if ($item) { return $item }
+                }
+            }
+            Click $target
+            $quantity = Wait-For 'absolute allocation slider' {
+                $node = Find $element::AutomationIdProperty 'tmr-memory-amount' $type::Slider
+                if ($node -and $node.Current.Name -ceq 'Target GiB') {
+                    return $node.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+                }
+            }
+            $quantity.SetValue(12)
+            $null = Wait-For 'quantity writes an absolute target' { $arguments.Current.Value -match '(?:^| )memory=12GiB-target(?: |$)' }
+            $quantity.SetValue(8)
+            $null = Wait-For '8 GiB total target' { $arguments.Current.Value -match '(?:^| )memory=8GiB-target(?: |$)' -and
+                (Find $element::AutomationIdProperty 'tmr-memory-value').Current.Name -ceq '8 GiB' }
+            $maximum = $quantity.Current.Maximum
+            if ($quantity.Current.Minimum -ne 0 -or $maximum -lt 8) { throw "Unexpected GiB slider range 0..$maximum" }
+            $quantity.SetValue(0)
+            $null = Wait-For 'zero leaves nothing to test' {
+                (Find $element::AutomationIdProperty 'tmr-memory-estimate').Current.Name -like '*Zero allocation*'
+            }
+            # Loading a fractional CLI target above the slider maximum must not silently rewrite the parameter.
+            $custom = ($maximum + 2.125).ToString('R', [cultureinfo]::InvariantCulture)
+            $argsWithCustom = $arguments.Current.Value -replace 'memory=0GiB-target', "memory=${custom}GiB-target"
+            $arguments.SetValue($argsWithCustom)
+            $null = Wait-For 'custom CLI target retained beyond slider maximum' {
+                $arguments.Current.Value -ceq $argsWithCustom -and
+                    (Find $element::AutomationIdProperty 'tmr-memory-value').Current.Name -ceq "$custom GiB" -and
+                    (Find $element::AutomationIdProperty 'tmr-memory-estimate').Current.Name -like '*Target exceeds installed RAM*'
+            }
+        } finally {
+            $arguments.SetValue($before)
+        }
     }
     function Expand-AppearanceSection($id) {
         (Id $id).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     }
     function Select-ComboItem($combo, $name) {
-        $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        $option = Wait-For "list item '$name'" {
+        $id = $combo.Current.AutomationId
+        $label = $combo.Current.Name
+        $null = Wait-For "list item '$name' on '$label'" {
+            # A chart or appearance change can replace a ComboBox before the native popup is laid out.
+            $current = if ($id) { Find $element::AutomationIdProperty $id $type::ComboBox } else { Find $element::NameProperty $label $type::ComboBox }
+            if (!$current -or $current.Current.IsOffscreen) { return }
+            $expand = $current.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
             foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
                 $item = Find $element::NameProperty $name $type::ListItem $top
-                if ($item) { return $item }
+                if ($item -and !$item.Current.IsOffscreen) {
+                    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                    return $true
+                }
             }
         }
-        $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
     function Assert-Skin($name, $margin) {
         $null = Wait-For "skin '$name' with margin $margin" {
@@ -387,7 +512,19 @@ public static class TmrFixtureLayout {
             }
             Open-CompareResult $Baseline 0
             $null = Id 'tmr-performance-metric'
+            $null = Wait-For 'All metrics initially selected in the chart heading beside Copy' {
+                $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
+                $copy = Find $element::AutomationIdProperty 'tmr-report-copy'
+                if (!$combo -or !$copy) { return $false }
+                $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+                $a = $combo.Current.BoundingRectangle
+                $b = $copy.Current.BoundingRectangle
+                $selection.Count -eq 1 -and $selection[0].Current.Name -ceq 'All' -and
+                    $a.Left -ge $b.Right -and $a.Top -le $b.Bottom -and $b.Top -le $a.Bottom
+            }
             $null = Text-Matching '^DRAM . sequential bandwidth$'
+            $null = Text-Matching '^DRAM . latency$'
+            $null = Text-Matching '^Read latency under competing writes'
             foreach ($operation in 'Read', 'Write', 'Copy') {
                 $null = Text-Matching "^DRAM (Small|Full) . $operation$"
             }
@@ -397,6 +534,10 @@ public static class TmrFixtureLayout {
             $null = Text-Matching '^DRAM . Read P50$'
             Select-ComboItem (Id 'tmr-performance-metric') 'Turnaround'
             $null = Text-Matching '^Read latency under competing writes'
+            Select-MainTab 'System'
+            Select-MainTab 'Compare'
+            $null = Text-Matching '^Read latency under competing writes'
+            if (Find $element::NameProperty "DRAM${dot}sequential bandwidth" $type::Text) { throw 'Compare lost the Turnaround filter' }
             Click (Id 'tmr-report-chart')
             $null = Wait-For 'return to the single-file report table' {
                 (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart' -and
@@ -447,6 +588,30 @@ public static class TmrFixtureLayout {
                 Assert-VisibleRow '^Baseline . DRAM (Small|Full) . Read$'
                 Assert-VisibleRow '^Compared . DRAM (Small|Full) . Read$'
             }
+            Click (Id 'tmr-baseline-inspect')
+            $null = Wait-For 'the saved baseline in the Run tab' {
+                (Find $element::AutomationIdProperty 'tmr-history-heading').Current.Name -like "*$([IO.Path]::GetFileName($Baseline))*"
+            }
+            Assert-ResultKeyboard
+            Click (Id 'tmr-report-chart')
+            $null = Wait-For 'stable full-width Run chart before opening its metric menu' {
+                $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
+                $combo -and !$combo.Current.IsOffscreen -and $combo.Current.BoundingRectangle.Width -gt 0 -and
+                    (Client-Frame).Contains($combo.Current.BoundingRectangle) -and !(Find $element::AutomationIdProperty 'tmr-result-list')
+            }
+            Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
+            Select-MainTab 'Log'
+            Select-MainTab 'Run'
+            $null = Text-Matching '^DRAM . latency$'
+            if (Find $element::NameProperty "DRAM${dot}sequential bandwidth" $type::Text) { throw 'Run lost the Latency filter' }
+            Click (Named 'Run setup' $type::Button)
+            $null = Id 'tmr-memory-mode'
+            if ((Find $element::AutomationIdProperty 'tmr-history-heading') -or (Find $element::AutomationIdProperty 'tmr-performance-metric')) {
+                throw 'Run setup left the saved chart open'
+            }
+            Assert-MemoryTarget
+            Select-MainTab 'Compare'
+            Assert-VisibleRow '^Baseline . DRAM (Small|Full) . Read$'
             $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
             return
         }
