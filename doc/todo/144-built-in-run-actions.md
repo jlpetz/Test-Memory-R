@@ -107,4 +107,9 @@ The workspace suite passed on 2026-12-15 (855 passed, 11 skipped). The tests cov
 sign-in command construction, power cancellation and the firmware request's lifetime using a fake store. Workspace
 Clippy passed with warnings denied. The installer script compiled with Inno Setup 7 and output disabled. The Windows
 desktop UI test confirms that the startup switch and its label appear above Language without scrolling at the minimum
-window size. Interactive Windows sign-in and physical power and firmware transitions remain owner-run checks.
+window size.
+
+The closure review on 2026-12-16 reran 36 focused tests for event settings and order, CLI configuration, firmware
+requests, power dispatch and cancellation, sign-in registration, and result and log recording. All 36 passed.
+The tests exercise saving and power dispatch separately. A real Windows sign-in, physical power transitions, and
+entry to firmware setup after an orderly restart and after an armed manual reset have no recorded hardware results.
