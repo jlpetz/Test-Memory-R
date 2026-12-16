@@ -54,6 +54,21 @@ impl MemoryMode {
         }
     }
 
+    fn slider_max(self, installed_gib: Option<f64>) -> Option<f64> {
+        if self.unit() == "%" { Some(100.) } else { installed_gib }
+    }
+
+    fn readout(self, n: f64, installed_gib: Option<f64>, available_gib: Option<f64>) -> String {
+        if self.unit() == "GiB" {
+            return format!("{n} GiB");
+        }
+        let reference = if self == Self::AvailablePercent { available_gib } else { installed_gib };
+        match reference {
+            Some(reference) => format!("{n}% · {:.2} GiB", reference * n / 100.),
+            None => format!("{n}%"),
+        }
+    }
+
     fn spec(self, n: f64) -> String {
         let suffix = match self {
             Self::AvailablePercent | Self::AvailableGiB => "from-available",
@@ -238,46 +253,67 @@ impl Window {
             .automation_id("tmr-memory-mode")
             .menu(Menu::new(items, pick));
         let mut items = vec![keyed(0u64, label)];
+        let installed_gib = self.cpu_setup.installed_bytes.filter(|b| *b > 0).map(|bytes| bytes as f64 / (1u64 << 30) as f64);
         if let Some((mode, n)) = current {
-            let percent = mode.unit() == "%";
-            let amount = NumberBox::new()
-                .automation_id("tmr-memory-amount")
-                .automation_name(self.tr(mode.label()))
-                .minimum(0.)
-                .maximum(if percent { 100. } else { u64::MAX as f64 / (1u64 << 30) as f64 })
-                .small_change(1.)
-                .value(n)
-                .is_enabled(takes)
-                .spin_button_placement_mode(NumberBoxSpinButtonPlacementMode::Compact)
-                .on_value_changed(context.callback(move |value| Message::MemoryAmount(mode, value)));
-            items.push(keyed(1u64, s.native_surface(amount).width(104.).grid_column(1)));
-            if percent {
+            if let Some(maximum) = mode.slider_max(installed_gib) {
+                let shown = n.min(maximum);
                 let slider = Slider::new()
                     .minimum(0.)
-                    .maximum(100.)
-                    .step_frequency(1.)
-                    .value(n)
+                    .maximum(maximum)
+                    .step_frequency(maximum.min(if mode.unit() == "%" { 1. } else { 0.25 }))
+                    .value(shown)
                     .is_enabled(takes)
+                    .automation_id("tmr-memory-amount")
                     .automation_name(self.tr(mode.label()))
-                    .on_value_changed(context.callback(move |value| Message::MemoryAmount(mode, Some(value))));
-                items.push(keyed(3u64, s.native_surface(slider).grid_column(2)));
+                    // An out-of-range command-line target stays intact when mounting the capped slider.
+                    .on_value_changed(context.callback(move |value| Message::MemoryAmount(mode, (value != shown).then_some(value))));
+                items.push(keyed(1u64, s.native_surface(slider).grid_column(1)));
             }
-        }
-        if takes && let Some(estimate) = self.cpu_setup.memory_estimate(self.load) {
-            let (text, colour) = match estimate {
-                Ok(estimate) => {
-                    (self.language.memory_estimate(&estimate), if estimate.shortfall_bytes > 0 { s.error } else { s.text_secondary })
-                }
-                Err(reason) => (reason.to_owned(), s.error),
-            };
             items.push(keyed(
                 2u64,
-                s.text().text(text).text_wrapping(TextWrapping::Wrap).foreground(brush(colour)).grid_row(1).grid_column_span(3),
+                s.text()
+                    .text(mode.readout(n, installed_gib, self.load.available_gib()))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .automation_id("tmr-memory-value")
+                    .grid_column(2),
             ));
+        }
+        if takes {
+            let (mut text, mut colour) = match self.cpu_setup.memory_estimate(self.load) {
+                Some(Ok(estimate)) => {
+                    let warning = estimate.shortfall_bytes > 0 || estimate.test_bytes == 0 || estimate.low_headroom;
+                    (self.language.memory_estimate(&estimate), if warning { s.error } else { s.text_secondary })
+                }
+                Some(Err(reason)) => (reason.to_owned(), s.error),
+                None if installed_gib.is_none() => (self.tr(P::InstalledCapacityUnavailable).into(), s.text_secondary),
+                None if self.load.used_bytes().is_none() => (self.tr(P::AvailableMemoryUnknown).into(), s.text_secondary),
+                None => (String::new(), s.text_secondary),
+            };
+            if let (Some((MemoryMode::TargetGiB, n)), Some(installed)) = (current, installed_gib)
+                && n > installed
+            {
+                if !text.is_empty() {
+                    text.push_str(" · ");
+                }
+                text.push_str(self.tr(P::TargetAboveInstalled));
+                colour = s.error;
+            }
+            if !text.is_empty() {
+                items.push(keyed(
+                    3u64,
+                    s.text()
+                        .text(text)
+                        .automation_id("tmr-memory-estimate")
+                        .text_wrapping(TextWrapping::Wrap)
+                        .foreground(brush(colour))
+                        .grid_row(1)
+                        .grid_column_span(3),
+                ));
+            }
         }
         let memory = Grid::new()
             .column_spacing(s.appearance.item_spacing)
-            .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .rows([GridLength::Auto, GridLength::Auto])
             .keyed_children(items);
         let parameters = s
@@ -334,5 +370,17 @@ mod tests {
         assert_eq!(TotalGiB.choice(Some((TargetGiB, 1.5))), "1.5GiB-from-total");
         assert_eq!(TargetPercent.choice(Some((TotalPercent, 12.5))), "12.5%-target");
         assert_eq!(memory_value(&[String::from("memory=typing")]), None);
+    }
+
+    #[test]
+    fn memory_slider_shows_exact_targets_and_uses_the_active_percentage_basis() {
+        use MemoryMode::*;
+        assert_eq!(TargetGiB.slider_max(Some(64.)), Some(64.));
+        assert_eq!(AvailableGiB.slider_max(None), None);
+        assert_eq!(TargetPercent.slider_max(None), Some(100.));
+        assert_eq!(TargetGiB.readout(96.125, Some(64.), None), "96.125 GiB");
+        assert_eq!(AvailablePercent.readout(12.5, Some(64.), Some(40.)), "12.5% · 5.00 GiB");
+        assert_eq!(AvailablePercent.readout(12.5, Some(64.), None), "12.5%");
+        assert_eq!(TargetPercent.readout(12.5, Some(64.), Some(40.)), "12.5% · 8.00 GiB");
     }
 }

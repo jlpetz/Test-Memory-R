@@ -127,21 +127,25 @@ pub struct MemoryEstimate {
     pub used_bytes: u64,
     pub headroom_bytes: u64,
     pub shortfall_bytes: u64,
+    /// A positive allocation fits current availability but leaves less than 2% of Windows-usable RAM available.
+    pub low_headroom: bool,
 }
 
 impl MemoryRequest {
     pub fn estimate(&self, workers: usize, installed: u64, load: crate::system_load::SystemLoad) -> Option<MemoryEstimate> {
         let used_bytes = load.used_bytes()?;
-        let (available, _) = load.memory?;
+        let (available, usable) = load.memory?;
         if workers == 0 || installed == 0 {
             return None;
         }
         let test_bytes = self.mode.estimate_allocation(installed, available, workers, self.rounding).allocation_bytes;
+        let headroom_bytes = available.saturating_sub(test_bytes);
         Some(MemoryEstimate {
             test_bytes,
             used_bytes,
-            headroom_bytes: available.saturating_sub(test_bytes),
+            headroom_bytes,
             shortfall_bytes: test_bytes.saturating_sub(available),
+            low_headroom: test_bytes > 0 && test_bytes <= available && headroom_bytes < usable.div_ceil(50),
         })
     }
 }
@@ -231,6 +235,34 @@ mod tests {
         assert_eq!(estimate(&["memory=0%"]), (25 * gib, 37 * gib, 0, 0));
         assert!(settings.memory_request(&["blkround=sideways".into()]).is_err());
         assert!(settings.memory_request(&[]).unwrap().estimate(0, 64 * gib, load).is_none());
+    }
+
+    #[test]
+    fn memory_headroom_uses_rounded_allocation_and_two_percent_of_usable_ram() {
+        let gib = 1u64 << 30;
+        let settings = SetupSettings::default();
+        let estimate = |spec: &str, available: u64| {
+            settings
+                .memory_request(&[format!("memory={spec}")])
+                .unwrap()
+                .estimate(4, 64 * gib, crate::system_load::SystemLoad { memory: Some((available, 50 * gib)), ..Default::default() })
+                .unwrap()
+        };
+        // Four workers round the 7 GiB request to 8 GiB. Exactly 1 GiB free is 2% of 50 GiB usable.
+        assert!(!estimate("7GiB-target", 9 * gib).low_headroom);
+        let below = estimate("7GiB-target", 9 * gib - 1);
+        assert!(below.low_headroom);
+        assert_eq!((below.test_bytes, below.shortfall_bytes), (8 * gib, 0));
+        let english = crate::language::Language::English;
+        assert!(english.memory_estimate(&below).contains("Less than 2%"));
+        assert!(estimate("0%-from-available", 8 * gib).low_headroom);
+        let short = estimate("8GiB-target", 7 * gib);
+        assert_eq!(short.shortfall_bytes, gib);
+        assert!(!short.low_headroom);
+        assert!(english.memory_estimate(&short).contains("Exceeds currently available RAM"));
+        assert!(english.memory_estimate(&estimate("0GiB-target", 7 * gib)).contains("Zero allocation"));
+        let request = settings.memory_request(&["memory=8GiB-target".into()]).unwrap();
+        assert!(request.estimate(4, 64 * gib, Default::default()).is_none());
     }
 
     #[test]

@@ -19,6 +19,10 @@ component. Working-set curves still require measured sweep data. [Shared bars](.
 
 All skins have separate current, baseline and two reference colours in both schemes. Missing colours in an imported skin inherit the
 corresponding defaults. Run setup previews the allocation after worker rounding, current usage, and remaining headroom or shortfall.
+One slider sets the reserve or target as a percentage or in GiB; the selected amount is printed beside it. Absolute-size sliders
+span zero to installed RAM in 0.25 GiB steps. A command-line value keeps its exact size, including values outside the slider range.
+The estimate flags remaining headroom below 2% of Windows-usable RAM or reports how far the rounded allocation exceeds current
+availability. Both are advisory. A zero allocation leaves no memory to test.
 The GUI and CLI show percentage used of Windows-usable physical RAM. The flight recorder retains the available/total byte measurements.
 
 The saved 8600G result from November 13 reconstructs DRAM Small read/write/copy at 59.5/59.5/73.5 GiB/s from its steps.

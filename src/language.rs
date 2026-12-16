@@ -310,6 +310,11 @@ phrases! {
     ReserveGiBTotal,
     TargetPercentTotal,
     TargetGiB,
+    InstalledCapacityUnavailable,
+    AvailableMemoryUnknown,
+    AllocationLowHeadroom,
+    AllocationZero,
+    TargetAboveInstalled,
     NextRun,
     LastRun,
     NoSelection,
@@ -410,11 +415,17 @@ impl Language {
         args.set("used", gib(estimate.used_bytes));
         args.set("left", gib(estimate.headroom_bytes));
         let mut line = self.message("AllocationEstimate", args);
-        if estimate.shortfall_bytes > 0 {
+        if estimate.test_bytes == 0 {
+            line.push_str(" · ");
+            line.push_str(self.text(Phrase::AllocationZero));
+        } else if estimate.shortfall_bytes > 0 {
             let mut args = FluentArgs::new();
             args.set("short", gib(estimate.shortfall_bytes));
             line.push_str(" · ");
             line.push_str(&self.message("AllocationShortfall", args));
+        } else if estimate.low_headroom {
+            line.push_str(" · ");
+            line.push_str(self.text(Phrase::AllocationLowHeadroom));
         }
         line
     }
