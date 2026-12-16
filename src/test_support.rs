@@ -14,7 +14,6 @@ use crate::failing_bits::FailingBits;
 use crate::memory::allocator::PageSizeLevel::{self, Huge, Large};
 use crate::memory::stitched::{Commit, Run, ThreadSpan};
 use crate::progress::TestSummary;
-pub use crate::reporting::converters::create_thread_timing_report;
 use crate::reporting::models::{
     AllocationReport, ConsolidatedMemoryReport, CpuTopologyReport, FinalTestSummaryReport, TestConfigurationReport,
 };
@@ -24,6 +23,28 @@ pub use crate::runner::test_support::{FakeCycle, Flip, GoldenRun};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
+
+/// The same timing report, with the placements of the live test fixtures.
+pub fn create_thread_timing_report(
+    stats: &[(usize, usize, u64, std::time::Duration, u64, u64, u32)], whea: crate::whea::WheaCounts,
+) -> crate::frontend::ThreadTimingReport {
+    let rows: Vec<_> = stats
+        .iter()
+        .map(|&(thread, cpu, bytes, time, errors, operations, cycles)| crate::results::ThreadStepRecord {
+            thread,
+            cpu: Some(cpu),
+            core: Some(crate::cpu_topology::get_physical_core_for_cpu(cpu)),
+            node: Some(crate::cpu_topology::get_numa_node_for_cpu(cpu)),
+            bytes,
+            ms: time.as_secs_f64() * 1000.,
+            errors,
+            operations,
+            cycles,
+            ..Default::default()
+        })
+        .collect();
+    crate::reporting::converters::step_thread_timings(&rows, None, whea, false)
+}
 
 /// Select a disposable home before a frontend fixture uses the engine from its dependency build.
 pub fn test_home() -> &'static Path {
@@ -250,6 +271,7 @@ pub(crate) fn summary(step: usize, duration_ms: u128, bytes_processed: u64, seal
         whea_total: 0,
         whea_corrected: 0,
         latency_samples: None,
+        latency_min_ns: None,
         latency_p5_ns: None,
         latency_p10_ns: None,
         latency_p25_ns: None,
@@ -757,6 +779,132 @@ impl ResultsFile {
 /// A saved Performance run for the Compare desktop fixture; all measurements are synthetic.
 pub fn results_file_performance() -> ResultsFile {
     ResultsFile::of("performance-charts", &perf_run())
+}
+
+/// The same latency measurements sent to the live frontend and saved through the full results writer.
+pub fn results_file_with_step_report() -> (ResultsFile, crate::frontend::StepReport) {
+    use crate::frontend::{
+        LatencyLevelSummary, LatencyPercentiles, LatencyTestSummaryReport, LatencyThreadResult, StepConfigLine, StepReport,
+    };
+    use crate::results::{ThreadLatency, ThreadStepRecord};
+
+    let name = "Lat-L1-Read";
+    let p = LatencyPercentiles {
+        min_ns: Some(1.0),
+        p5_ns: Some(1.1),
+        p10_ns: Some(1.2),
+        p25_ns: Some(1.3),
+        p50_ns: Some(1.4),
+        p75_ns: Some(1.5),
+        p90_ns: Some(1.6),
+        p95_ns: Some(1.7),
+        p99_ns: Some(1.8),
+        p99_9_ns: Some(1.9),
+        spread_ratio: Some(1.7 / 1.1),
+    };
+    let worker = ThreadStepRecord {
+        thread: 0,
+        cpu: Some(6),
+        core: Some(3),
+        node: Some(0),
+        bytes: 2 * GIB,
+        operations: GIB / 4,
+        ms: 1000.,
+        cycles: 4,
+        latency: Some(ThreadLatency {
+            samples: Some(400),
+            min_ns: 1.,
+            p5_ns: p.p5_ns,
+            p10_ns: p.p10_ns,
+            p25_ns: p.p25_ns,
+            p50_ns: 1.4,
+            p75_ns: p.p75_ns,
+            p90_ns: p.p90_ns,
+            p95_ns: p.p95_ns,
+            p99_ns: 1.8,
+            p99_9_ns: p.p99_9_ns,
+            spread: 1.7 / 1.1,
+        }),
+        ..Default::default()
+    };
+    let workers = vec![worker];
+    let threads = crate::reporting::converters::step_thread_timings(&workers, None, Default::default(), false);
+    let mut step = TestSummary {
+        name: name.into(),
+        label: name.into(),
+        step: 1,
+        duration_ms: 1050,
+        timed_ms: 1000.,
+        bytes_processed: 2 * GIB,
+        operations: GIB / 4,
+        throughput_mib_s: 2048.,
+        cycles_completed: (4, 4),
+        stopped_by: Some("time"),
+        threads: workers,
+        latency_samples: Some(400),
+        latency_min_ns: p.min_ns,
+        latency_p5_ns: p.p5_ns,
+        latency_p10_ns: p.p10_ns,
+        latency_p25_ns: p.p25_ns,
+        latency_p50_ns: p.p50_ns,
+        latency_p75_ns: p.p75_ns,
+        latency_p90_ns: p.p90_ns,
+        latency_p95_ns: p.p95_ns,
+        latency_p99_ns: p.p99_ns,
+        latency_p99_9_ns: p.p99_9_ns,
+        latency_spread: p.spread_ratio,
+        ..Default::default()
+    };
+    step.ops.add(crate::ops::Op::ChainBuild, Duration::from_millis(50), 0);
+    let mut result = new_test_result();
+    result.metadata.record = crate::results::Record::Full;
+    result.run_config.tests.push(crate::run_context::TestConfigSnapshot {
+        test: name.into(),
+        name: name.into(),
+        label: name.into(),
+        function: name.into(),
+        parameter: Some("-".into()),
+        extent_mode: "32 KiB".into(),
+        chunk_mode: "Whole".into(),
+        test_reps: 1,
+        verify_reps: 1,
+        write_read_cycles: 1,
+        ..Default::default()
+    });
+    result.add_cycle(1, 1, vec![step.clone()], None, false);
+    let live = StepReport {
+        cycle: 1,
+        wall: Duration::from_millis(1050),
+        timed_secs: 1.,
+        cycle_limit: None,
+        stopped_by_time: true,
+        sealed: false,
+        threads,
+        stamp: None,
+        summary: step,
+        config: StepConfigLine {
+            parameter: "-".into(),
+            mode: "-".into(),
+            extent: "32 KiB".into(),
+            chunk: "Whole".into(),
+            test_reps: 1,
+            verify_reps: 1,
+            write_read_cycles: 1,
+        },
+        latency: Some(LatencyTestSummaryReport {
+            levels_tested: vec![LatencyLevelSummary {
+                total_samples: Some(400),
+                per_thread_results: vec![LatencyThreadResult {
+                    thread_id: 0,
+                    cpu_id: Some(6),
+                    sample_count: Some(400),
+                    percentiles: p.clone(),
+                }],
+                consolidated: p,
+            }],
+        }),
+    };
+    (ResultsFile::of("reopen-step", &result), live)
 }
 
 /// The results file of a run that finished (TODO 72's `--show-results`): `final_summary_saved_and_loaded`'s two clean cycles, completed

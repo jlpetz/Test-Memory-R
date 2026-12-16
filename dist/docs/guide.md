@@ -170,8 +170,13 @@ The Memory report's 4 KB column says which kind a run took.
   every recorded step, with **Older steps** and **Newer steps** on runs longer than 200 steps. **Plan**, **System**,
   **Threads** and **Memory** show the configuration, machine and allocation recorded when the test ran. **Log** shows
   the last 1,000 lines when it finds a log with the same filename stem and run ID, first in the sibling `logs` folder,
-  then beside the JSON. If you share a pair, keep the two files together. A result on its own still opens. **Back to
-  live** returns to the current session’s Run tab.
+  then beside the JSON. **Back to live** returns to the current session’s Run tab.
+
+  Reopened steps use the live report layout in table, text and clipboard views. A full recording made with this
+  version saves each measuring worker’s sample count and latency percentiles in its results JSON. For earlier full
+  recordings, keep the matching log beside the JSON to recover the latency cells printed during the run. A JSON
+  opened on its own shows the measurements it contains, with a dash for unavailable latency cells. Compact
+  recordings keep per-worker rows only for workers with errors or alarms.
 
   Cache and DRAM each have a horizontal scale shared by all runs in that panel. Bandwidth is aggregate GiB/s.
   The working set is per thread. Read latency gives P50 in ns and the recorded percentiles where available.

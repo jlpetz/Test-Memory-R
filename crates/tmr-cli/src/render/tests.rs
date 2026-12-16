@@ -319,6 +319,7 @@ fn step() -> StepReport {
             whea_total: whea.total,
             whea_corrected: whea.corrected,
             latency_samples: None,
+            latency_min_ns: None,
             latency_p5_ns: None,
             latency_p10_ns: None,
             latency_p25_ns: None,

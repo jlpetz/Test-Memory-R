@@ -86,9 +86,9 @@ pub(crate) fn system_info_report() -> SystemInfoReport {
 fn thread_timing() {
     let timing = |thread_id, cpu_id, runtime_ms, deviation_ms, errors| ThreadTiming {
         thread_id,
-        cpu_id,
-        physical_core_id: cpu_id / 2,
-        numa_node: 0,
+        cpu_id: Some(cpu_id),
+        physical_core_id: Some(cpu_id / 2),
+        numa_node: Some(0),
         runtime_ms,
         deviation_ms,
         data_bytes: 4 * GIB,
@@ -99,7 +99,7 @@ fn thread_timing() {
         cycles_completed: 1,
     };
     let report = ThreadTimingReport {
-        average_elapsed_ms: 1250,
+        average_elapsed_ms: Some(1250),
         thread_timings: vec![timing(1, 2, 1400, 150, 0), timing(0, 0, 1100, -150, 3)],
         whea: WheaCounts { total: 1, corrected: 1 },
     };
@@ -254,22 +254,27 @@ fn the_final_summary_from_the_results_file_is_the_consoles() {
 #[test]
 fn latency_summary() {
     let percentiles = |base: f64| LatencyPercentiles {
-        min_ns: base - 3.0,
-        p5_ns: base - 1.5,
-        p10_ns: base - 1.0,
-        p25_ns: base - 0.5,
-        p50_ns: base,
-        p75_ns: base + 0.75,
-        p90_ns: base + 2.0,
-        p95_ns: base + 4.0,
-        p99_ns: base + 12.5,
-        p99_9_ns: base + 40.0,
-        spread_ratio: (base + 4.0) / (base - 1.5),
+        min_ns: Some(base - 3.0),
+        p5_ns: Some(base - 1.5),
+        p10_ns: Some(base - 1.0),
+        p25_ns: Some(base - 0.5),
+        p50_ns: Some(base),
+        p75_ns: Some(base + 0.75),
+        p90_ns: Some(base + 2.0),
+        p95_ns: Some(base + 4.0),
+        p99_ns: Some(base + 12.5),
+        p99_9_ns: Some(base + 40.0),
+        spread_ratio: Some((base + 4.0) / (base - 1.5)),
     };
-    let thread = |thread_id, cpu_id, base| LatencyThreadResult { thread_id, cpu_id, sample_count: 1000, percentiles: percentiles(base) };
+    let thread = |thread_id, cpu_id, base| LatencyThreadResult {
+        thread_id,
+        cpu_id: Some(cpu_id),
+        sample_count: Some(1000),
+        percentiles: percentiles(base),
+    };
     let report = LatencyTestSummaryReport {
         levels_tested: vec![LatencyLevelSummary {
-            total_samples: 2000,
+            total_samples: Some(2000),
             per_thread_results: vec![thread(0, 0, 72.5), thread(1, 2, 74.0)],
             consolidated: percentiles(73.25),
         }],

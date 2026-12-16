@@ -587,70 +587,53 @@ fn allocation_fairness(threads: &[AllocationThread]) -> Vec<DimensionFairness> {
         .collect()
 }
 
-/// Convert thread stats to thread timing report
-///
-/// `whea` is the count attributed to *this test* (the delta across it), not the run total — it is what lets the aggregate row fail when the
-/// per-thread rows are all clean.
-pub fn create_thread_timing_report(
-    stats: &[(usize, usize, u64, std::time::Duration, u64, u64, u32)], // (thread_id, cpu_id, bytes, time, errors, operations, cycles_completed)
-    whea: crate::whea::WheaCounts,
-) -> super::models::ThreadTimingReport {
-    use super::models::{ThreadTiming, ThreadTimingReport};
+/// Format the same recorded clocks and placements for live and reopened steps. Only the loaders have comparable
+/// throughput in a loaded latency test. A compact recording cannot give deviations from the whole worker population.
+pub(crate) fn step_thread_timings(
+    records: &[crate::results::ThreadStepRecord], loaded: Option<&crate::loaded::LoadedSummary>, whea: crate::whea::WheaCounts,
+    compact: bool,
+) -> ThreadTimingReport {
+    use std::time::Duration;
 
-    if stats.is_empty() {
-        return ThreadTimingReport { average_elapsed_ms: 0, thread_timings: Vec::new(), whea };
+    let mut elapsed_ns = 0u128;
+    let mut total_bytes = 0u128;
+    let mut timings = Vec::new();
+    for r in records.iter().filter(|r| loaded.is_none_or(|load| load.loaders.contains(&r.thread))) {
+        let Ok(elapsed) = Duration::try_from_secs_f64(r.ms / 1000.) else { continue };
+        elapsed_ns += elapsed.as_nanos();
+        total_bytes += u128::from(r.bytes);
+        let throughput_mib_s = if elapsed.is_zero() { 0. } else { r.bytes as f64 / (1u64 << 20) as f64 / elapsed.as_secs_f64() };
+        timings.push(ThreadTiming {
+            thread_id: r.thread,
+            cpu_id: r.cpu,
+            physical_core_id: r.core,
+            numa_node: r.node,
+            runtime_ms: elapsed.as_millis(),
+            deviation_ms: 0,
+            data_bytes: r.bytes,
+            deviation_data_bytes: 0,
+            throughput_mib_s,
+            deviation_speed_mib_s: 0.,
+            errors: r.errors,
+            cycles_completed: r.cycles,
+        });
     }
-
-    // Calculate averages
-    let total_elapsed: std::time::Duration = stats.iter().map(|(_, _, _, elapsed, _, _, _)| *elapsed).sum();
-    let avg_elapsed = (total_elapsed / stats.len() as u32).as_millis();
-
-    let total_bytes: u64 = stats.iter().map(|(_, _, bytes, _, _, _, _)| *bytes).sum();
-    let avg_bytes = total_bytes / stats.len() as u64;
-
-    // Build thread timing entries with deviations
-    let mut thread_timings: Vec<ThreadTiming> = stats
-        .iter()
-        .map(|&(thread_id, cpu_id, bytes, elapsed, errors, _operations, cycles_completed)| {
-            let deviation_ms = elapsed.as_millis() as i128 - avg_elapsed as i128;
-            let deviation_data_bytes = bytes as i64 - avg_bytes as i64;
-
-            // Calculate throughput
-            let throughput_mib_s = if !elapsed.is_zero() { (bytes as f64 / (1024.0 * 1024.0)) / elapsed.as_secs_f64() } else { 0.0 };
-
-            // Get physical core and NUMA node info from the real detected topology (NOT cpu_id/2 — that hardcoded 2-way SMT and mislabeled
-            // cores on non-SMT CPUs).
-            let physical_core_id = crate::cpu_topology::get_physical_core_for_cpu(cpu_id);
-            let numa_node = crate::cpu_topology::get_numa_node_for_cpu(cpu_id);
-
-            ThreadTiming {
-                thread_id,
-                cpu_id,
-                physical_core_id,
-                numa_node,
-                runtime_ms: elapsed.as_millis(),
-                deviation_ms,
-                data_bytes: bytes,
-                deviation_data_bytes,
-                throughput_mib_s,
-                deviation_speed_mib_s: 0.0, // Will calculate after we know avg speed
-                errors,
-                cycles_completed,
-            }
-        })
-        .collect();
-
-    // Calculate average speed and then update speed deviations
-    let avg_speed_mib_s = thread_timings.iter().map(|t| t.throughput_mib_s).sum::<f64>() / thread_timings.len() as f64;
-
-    for timing in &mut thread_timings {
-        timing.deviation_speed_mib_s = timing.throughput_mib_s - avg_speed_mib_s;
-    }
-
-    // Sort by deviation descending (highest deviation first)
-    thread_timings.sort_by_key(|b| std::cmp::Reverse(b.deviation_ms));
-
-    ThreadTimingReport { average_elapsed_ms: avg_elapsed, thread_timings, whea }
+    let average_elapsed_ms = if !compact && !timings.is_empty() {
+        let count = timings.len() as u128;
+        let avg_ms = elapsed_ns / count / 1_000_000;
+        let avg_bytes = (total_bytes / count) as i128;
+        let avg_speed = timings.iter().map(|r| r.throughput_mib_s).sum::<f64>() / count as f64;
+        for timing in &mut timings {
+            timing.deviation_ms = timing.runtime_ms as i128 - avg_ms as i128;
+            timing.deviation_data_bytes = i128::from(timing.data_bytes) - avg_bytes;
+            timing.deviation_speed_mib_s = timing.throughput_mib_s - avg_speed;
+        }
+        timings.sort_by_key(|r| (std::cmp::Reverse(r.deviation_ms), r.thread_id));
+        Some(avg_ms)
+    } else {
+        None
+    };
+    ThreadTimingReport { average_elapsed_ms, thread_timings: timings, whea }
 }
 
 /// The final summary (TODO 74): one row per test, its steps combined (a test that runs twice a cycle is one row with twice the runs), the

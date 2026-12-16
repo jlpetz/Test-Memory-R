@@ -926,6 +926,18 @@ impl TestMemoryConfig {
         }
     }
 
+    /// The configuration used for the step report and the result file. A planned latency step reports the smallest measuring
+    /// worker's working set and allocation, including when another worker with a smaller allocation sat out.
+    pub(crate) fn report_layout(&self) -> (std::borrow::Cow<'_, Self>, Option<usize>) {
+        if let Some(plan) = self.measure.as_ref()
+            && let Some(thread) = plan.smallest_measurer()
+            && let Some(config) = self.as_planned(thread)
+        {
+            return (config, plan.allocated.get(thread).copied());
+        }
+        (std::borrow::Cow::Borrowed(self), None)
+    }
+
     /// Builder: Mem-Sequence's passes.
     pub fn with_sequence(mut self, sequence: crate::sequence::Sequence) -> Self {
         self.sequence = Some(Box::new(sequence));

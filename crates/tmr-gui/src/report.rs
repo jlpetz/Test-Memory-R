@@ -5,6 +5,7 @@
 use std::error::Error;
 use std::fmt::Write as _;
 
+use tmr::commands::history::{self, TestConfigSnapshot, TestResult};
 use tmr::frontend::{CpuPerformanceSummary, FinalTestSummaryReport, PerfTables, Renderer, Reporter, RunStatus, StepReport, TableData};
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -51,17 +52,37 @@ impl Report {
     /// A step's: the console's step report (crates/tmr-cli's `render/run.rs`, `step_report`), its first line the verdict, and its threads'
     /// table and a latency step's latencies the engine's, a loaded latency test's by load
     pub fn of_step(report: &StepReport) -> Self {
-        let StepReport { cycle, summary: s, wall, timed_secs, cycle_limit, stopped_by_time, config, threads, latency, .. } = report;
+        Self::step(report, true, true, None)
+    }
+
+    pub(crate) fn of_saved_step(
+        cycle: u64, step: &TestResult, config: Option<&TestConfigSnapshot>, sealed: bool, compact: bool, logged_latency: Option<&TableData>,
+    ) -> Self {
+        let report = history::step_report(cycle, step, config, sealed, compact);
+        let logged = logged_latency.filter(|_| !compact && history::needs_logged_latency(step));
+        let mut detail = Self::step(&report, config.is_some(), false, logged);
+        if compact {
+            detail.lines.push(crate::model::history::COMPACT_THREAD_NOTE.into());
+        } else if logged.is_none() && history::needs_logged_latency(step) {
+            detail.lines.push("Latency cells marked — were not recorded.".into());
+        }
+        detail
+    }
+
+    fn step(report: &StepReport, config_known: bool, show_empty_thread_table: bool, logged_latency: Option<&TableData>) -> Self {
+        let StepReport { cycle, summary: s, timed_secs, cycle_limit, stopped_by_time, config, threads, latency, .. } = report;
         let errors = report.errors();
-        let failed = errors.total() > 0;
-        let (outcome, label) = if failed {
+        let (outcome, label) = if errors.total() > 0 {
             (Verdict::Failed, "❌ Failed")
-        } else if s.stopped_by == Some("stopped") {
-            (Verdict::Neutral, "Stopped")
         } else {
-            (Verdict::Passed, "✅ Passed")
+            match s.stopped_by {
+                Some("stopped") => (Verdict::Neutral, "Stopped"),
+                Some("time" | "cycles") => (Verdict::Passed, "✅ Passed"),
+                _ if s.duration_ms == 0 && s.bytes_processed == 0 => (Verdict::Neutral, "Not reached"),
+                _ => (Verdict::Neutral, "No errors recorded · completion not recorded"),
+            }
         };
-        let verdict = format!("{label} · {:.1} s · {errors}", wall.as_secs_f64());
+        let verdict = format!("{label} · {:.1} s · {errors}", s.duration_ms as f64 / 1000.);
 
         let ops_per_sec = if *timed_secs > 0.0 { s.operations as f64 / timed_secs } else { 0.0 };
         // A loaded latency test's headline, its rows being a load each (TODO 117)
@@ -72,25 +93,30 @@ impl Report {
         };
         // The bits that failed first, as the console's report has them (TODO 109)
         let mut lines: Vec<String> = report.failing_bits_line().into_iter().collect();
-        lines.extend([
-            format!(
-                "Test: {timed_secs:.1} s, {:.2} GiB @ {} MiB/s, {} ops @ {} ops/s{latency_line}",
-                s.bytes_processed as f64 / GIB,
-                crate::model::thousands(s.throughput_mib_s),
+        let work = format!("{:.2} GiB @ {} MiB/s", s.bytes_processed as f64 / GIB, crate::model::thousands(s.throughput_mib_s));
+        if *timed_secs == 0.0 && s.bytes_processed > 0 {
+            lines.push(format!("Test: {work}{latency_line} · test time and operation rate not recorded"));
+        } else {
+            lines.push(format!(
+                "Test: {timed_secs:.1} s, {work}, {} ops @ {} ops/s{latency_line}",
                 count(s.operations as f64),
                 count(ops_per_sec)
-            ),
-            format!("Intermediate: {}", s.ops.line()),
-        ]);
+            ));
+        }
+        lines.push(format!("Intermediate: {}", s.ops.line()));
         let reps = if config.test_reps != 1 || config.verify_reps != 1 || config.write_read_cycles != 1 {
             format!(", test_reps={}, verify_reps={}, wrc={}", config.test_reps, config.verify_reps, config.write_read_cycles)
         } else {
             String::new()
         };
-        lines.push(format!(
-            "Config: parameter={}, mode={}, extent={}, chunk={}{reps}",
-            config.parameter, config.mode, config.extent, config.chunk
-        ));
+        if config_known {
+            lines.push(format!(
+                "Config: parameter={}, mode={}, extent={}, chunk={}{reps}",
+                config.parameter, config.mode, config.extent, config.chunk
+            ));
+        } else {
+            lines.push("Config: not recorded".into());
+        }
         // Which limit ended it, as the console's 🔴 marks it
         let done = s.cycles_completed.1;
         if done > 0 || cycle_limit.is_some() {
@@ -101,20 +127,26 @@ impl Report {
             } else {
                 ""
             };
-            lines.push(format!("Cycles: {done}/{}{ended}", cycle_limit.map_or("∞".to_string(), |limit| limit.to_string())));
+            let limit =
+                if config_known { format!("/{}", cycle_limit.map_or("∞".to_string(), |limit| limit.to_string())) } else { String::new() };
+            lines.push(format!("Cycles: {done}{limit}{ended}"));
         }
 
-        let blocks = blocks(|r| {
+        let mut blocks = blocks(|r| {
             // A loaded latency test's are its loaders', none when it has none (TODO 117)
-            if s.loaded.is_none() || !threads.thread_timings.is_empty() {
+            if !threads.thread_timings.is_empty() || (s.loaded.is_none() && show_empty_thread_table) {
                 r.report_thread_timing(threads)?;
             }
             match (s.loaded.as_deref(), latency) {
                 (Some(loaded), _) => r.report_loaded(loaded),
-                (None, Some(latency)) => r.report_latency_summary(latency),
-                (None, None) => Ok(()),
+                (None, Some(latency)) if logged_latency.is_none() => r.report_latency_summary(latency),
+                _ => Ok(()),
             }
         });
+        if let Some(table) = logged_latency {
+            blocks.push(Block::Text("🔍 Latency".into()));
+            blocks.push(Block::Table(table.clone()));
+        }
         Report { title: format!("Cycle {cycle} · step {} · {}", s.step, s.label), verdict, outcome, lines, blocks }
     }
 

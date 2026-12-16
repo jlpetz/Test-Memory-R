@@ -271,12 +271,12 @@ impl Replay {
                     write_read_cycles: 2,
                 },
                 threads: ThreadTimingReport {
-                    average_elapsed_ms: elapsed.as_millis(),
+                    average_elapsed_ms: Some(elapsed.as_millis()),
                     thread_timings: vec![ThreadTiming {
                         thread_id: 0,
-                        cpu_id: 0,
-                        physical_core_id: 0,
-                        numa_node: 0,
+                        cpu_id: Some(0),
+                        physical_core_id: Some(0),
+                        numa_node: Some(0),
                         runtime_ms: elapsed.as_millis(),
                         deviation_ms: 0,
                         data_bytes: bytes,

@@ -746,15 +746,8 @@ impl TestConfigSnapshot {
         // — including the resolved byte size for cache specs, which is where the SMT divisor becomes visible.
         use crate::reporting::formatters::ReportFormatter;
         let formatter = crate::reporting::formatters::DefaultFormatter::new();
-        // A planned latency step is recorded as a measurer runs it, over its plan's block, the smallest when the measurers' differ (the
-        // plan's `block_bytes`): its extent, chunks and overlap all that one config's (TODO 119)
-        // over its own memory, which a thread sitting out with less can't shrink
-        let planned = def.config.measure.as_ref().and_then(|plan| {
-            let thread = plan.smallest_measurer()?;
-            Some((def.config.as_planned(thread)?, plan.allocated.get(thread).copied().unwrap_or(thread_memory_least)))
-        });
-        let (config, memory) = planned.as_ref().map_or((&def.config, thread_memory_least), |(c, m)| (&**c, *m));
-        let layout = crate::test_memory::resolve_layout(config, def.actual_name, memory);
+        let (config, allocation) = def.config.report_layout();
+        let layout = crate::test_memory::resolve_layout(&config, def.actual_name, allocation.unwrap_or(thread_memory_least));
         let (extent, spread) = layout.map_or((0, None), |(extent, spread)| (extent, Some(spread)));
         TestConfigSnapshot {
             // An `-Auto` test keeps the name it was given in `original_name`; any other has it as `actual_name`, an alias a config gave

@@ -63,7 +63,8 @@ pub struct CacheInfo {
 /// applies to the three `PerformanceBy*Report`s below.
 #[derive(Debug, Clone)]
 pub struct ThreadTimingReport {
-    pub average_elapsed_ms: u128,
+    /// Unavailable for a compact result which retained only its erring workers.
+    pub average_elapsed_ms: Option<u128>,
     pub thread_timings: Vec<ThreadTiming>,
     /// WHEA events during this test (the delta across it, not the run total).
     pub whea: crate::whea::WheaCounts,
@@ -73,13 +74,13 @@ pub struct ThreadTimingReport {
 #[derive(Debug, Clone)]
 pub struct ThreadTiming {
     pub thread_id: usize,
-    pub cpu_id: usize,
-    pub physical_core_id: usize,
-    pub numa_node: u32,
+    pub cpu_id: Option<usize>,
+    pub physical_core_id: Option<usize>,
+    pub numa_node: Option<u32>,
     pub runtime_ms: u128,
     pub deviation_ms: i128,
     pub data_bytes: u64,
-    pub deviation_data_bytes: i64,
+    pub deviation_data_bytes: i128,
     pub throughput_mib_s: f64,
     pub deviation_speed_mib_s: f64,
     pub errors: u64,
@@ -517,7 +518,7 @@ pub struct LatencyTestSummaryReport {
 /// Summary of latency measurements for a single cache level across all threads
 #[derive(Debug, Clone)]
 pub struct LatencyLevelSummary {
-    pub total_samples: usize, // Total samples across all threads
+    pub total_samples: Option<usize>,
     pub per_thread_results: Vec<LatencyThreadResult>,
     pub consolidated: LatencyPercentiles, // Consolidated across all threads
 }
@@ -526,25 +527,25 @@ pub struct LatencyLevelSummary {
 #[derive(Debug, Clone)]
 pub struct LatencyThreadResult {
     pub thread_id: usize,
-    pub cpu_id: usize,
-    pub sample_count: usize,
+    pub cpu_id: Option<usize>,
+    pub sample_count: Option<usize>,
     pub percentiles: LatencyPercentiles,
 }
 
-/// Full percentile breakdown for latency measurements
-#[derive(Debug, Clone)]
+/// Missing measurements in earlier recordings share the same table and stay distinguishable from measured zeros.
+#[derive(Debug, Clone, Default)]
 pub struct LatencyPercentiles {
-    pub min_ns: f64,
-    pub p5_ns: f64,
-    pub p10_ns: f64,
-    pub p25_ns: f64,
-    pub p50_ns: f64,
-    pub p75_ns: f64,
-    pub p90_ns: f64,
-    pub p95_ns: f64,
-    pub p99_ns: f64,
-    pub p99_9_ns: f64,
-    pub spread_ratio: f64, // P95/P5 - indicates variability
+    pub min_ns: Option<f64>,
+    pub p5_ns: Option<f64>,
+    pub p10_ns: Option<f64>,
+    pub p25_ns: Option<f64>,
+    pub p50_ns: Option<f64>,
+    pub p75_ns: Option<f64>,
+    pub p90_ns: Option<f64>,
+    pub p95_ns: Option<f64>,
+    pub p99_ns: Option<f64>,
+    pub p99_9_ns: Option<f64>,
+    pub spread_ratio: Option<f64>,
 }
 
 // Note: CacheLatencyLevel was removed - --cache-latency now uses LatencyLevelSummary

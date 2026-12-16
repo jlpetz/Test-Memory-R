@@ -183,6 +183,7 @@ pub struct TestSummary {
     pub whea_corrected: u64,
     // Latency metrics (Some for latency tests, None for other tests)
     pub latency_samples: Option<u64>,
+    pub latency_min_ns: Option<f64>,
     pub latency_p5_ns: Option<f64>,
     pub latency_p10_ns: Option<f64>,
     pub latency_p25_ns: Option<f64>,

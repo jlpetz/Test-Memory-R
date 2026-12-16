@@ -12,6 +12,17 @@ use crate::whea::WheaCounts;
 const UNPINNED_CPU_NOTE: &str = "⚠️ Pinning is off: the OS moves threads between CPUs. \
     A thread's CPU here only chooses the NUMA node its memory comes from.";
 
+/// The latency table layout shared with the reader of the paired text log.
+pub(crate) fn latency_thread_table() -> TableData {
+    ["Thread", "CPU", "Samples", "Min", "P5", "P10", "P25", "P50", "P75", "P90", "P95", "P99", "P99.9", "Spread"]
+        .into_iter()
+        .fold(TableData::new(), |table, name| table.add_header(name, ColumnAlignment::Right))
+}
+
+fn recorded<T: std::fmt::Display>(value: Option<T>) -> String {
+    value.map_or_else(|| "—".into(), |n| n.to_string())
+}
+
 /// Trait for formatting report data
 pub trait ReportFormatter: Send + Sync {
     /// Format bytes into human-readable string
@@ -601,7 +612,7 @@ impl ReportFormatter for DefaultFormatter {
             let deviation_data_str = if timing.deviation_data_bytes >= 0 {
                 format!("+{}", self.format_bytes(timing.deviation_data_bytes as u64))
             } else {
-                format!("-{}", self.format_bytes(timing.deviation_data_bytes.unsigned_abs()))
+                format!("-{}", self.format_bytes(timing.deviation_data_bytes.unsigned_abs() as u64))
             };
 
             let deviation_speed_str = if timing.deviation_speed_mib_s >= 0.0 {
@@ -612,15 +623,15 @@ impl ReportFormatter for DefaultFormatter {
 
             let mut row = vec![
                 timing.thread_id.to_string(),
-                format!("{}", timing.cpu_id),
-                format!("{}", timing.physical_core_id),
-                format!("{}", timing.numa_node),
+                recorded(timing.cpu_id),
+                recorded(timing.physical_core_id),
+                recorded(timing.numa_node),
                 format!("{:.1}s", timing.runtime_ms as f64 / 1000.0),
-                deviation_time_str,
+                if report.average_elapsed_ms.is_some() { deviation_time_str } else { "—".into() },
                 self.format_bytes(timing.data_bytes),
-                deviation_data_str,
+                if report.average_elapsed_ms.is_some() { deviation_data_str } else { "—".into() },
                 format!("{:.1} MiB/s", timing.throughput_mib_s),
-                deviation_speed_str,
+                if report.average_elapsed_ms.is_some() { deviation_speed_str } else { "—".into() },
                 timing.cycles_completed.to_string(),
             ];
             self.push_verdict_cells(&mut row, timing.errors, None, has_whea);
@@ -628,12 +639,13 @@ impl ReportFormatter for DefaultFormatter {
         }
 
         // Add average row
-        if !report.thread_timings.is_empty() {
-            let avg_runtime = report.average_elapsed_ms;
-            let total_data: u64 = report.thread_timings.iter().map(|t| t.data_bytes).sum();
-            let avg_data = total_data / report.thread_timings.len() as u64;
+        if let Some(avg_runtime) = report.average_elapsed_ms
+            && !report.thread_timings.is_empty()
+        {
+            let total_data: u128 = report.thread_timings.iter().map(|t| u128::from(t.data_bytes)).sum();
+            let avg_data = (total_data / report.thread_timings.len() as u128) as u64;
             let avg_speed = report.thread_timings.iter().map(|t| t.throughput_mib_s).sum::<f64>() / report.thread_timings.len() as f64;
-            let total_errors: u64 = report.thread_timings.iter().map(|t| t.errors).sum();
+            let total_errors = report.thread_timings.iter().fold(0u64, |n, t| n.saturating_add(t.errors));
             let avg_cycles =
                 report.thread_timings.iter().map(|t| t.cycles_completed as f64).sum::<f64>() / report.thread_timings.len() as f64;
 
@@ -1857,63 +1869,21 @@ impl ReportFormatter for DefaultFormatter {
     }
 
     fn prepare_latency_per_thread_table(&self, level: &LatencyLevelSummary) -> TableData {
-        // No title - test name and extent size are already shown in the main test header and config line
-        let mut table = TableData::new()
-            .add_header("Thread", ColumnAlignment::Right)
-            .add_header("CPU", ColumnAlignment::Right)
-            .add_header("Samples", ColumnAlignment::Right)
-            .add_header("Min", ColumnAlignment::Right)
-            .add_header("P5", ColumnAlignment::Right)
-            .add_header("P10", ColumnAlignment::Right)
-            .add_header("P25", ColumnAlignment::Right)
-            .add_header("P50", ColumnAlignment::Right)
-            .add_header("P75", ColumnAlignment::Right)
-            .add_header("P90", ColumnAlignment::Right)
-            .add_header("P95", ColumnAlignment::Right)
-            .add_header("P99", ColumnAlignment::Right)
-            .add_header("P99.9", ColumnAlignment::Right)
-            .add_header("Spread", ColumnAlignment::Right);
-
-        for result in &level.per_thread_results {
-            let p = &result.percentiles;
-            table = table.add_row(vec![
-                result.thread_id.to_string(),
-                result.cpu_id.to_string(),
-                result.sample_count.to_string(),
-                format!("{:.1}", p.min_ns),
-                format!("{:.1}", p.p5_ns),
-                format!("{:.1}", p.p10_ns),
-                format!("{:.1}", p.p25_ns),
-                format!("{:.1}", p.p50_ns),
-                format!("{:.1}", p.p75_ns),
-                format!("{:.1}", p.p90_ns),
-                format!("{:.1}", p.p95_ns),
-                format!("{:.1}", p.p99_ns),
-                format!("{:.1}", p.p99_9_ns),
-                format!("{:.2}x", p.spread_ratio),
-            ]);
+        let mut table = latency_thread_table();
+        let row = |id: String, cpu: String, samples: Option<usize>, p: &LatencyPercentiles| {
+            let mut cells = vec![id, cpu, recorded(samples)];
+            cells.extend(
+                [p.min_ns, p.p5_ns, p.p10_ns, p.p25_ns, p.p50_ns, p.p75_ns, p.p90_ns, p.p95_ns, p.p99_ns, p.p99_9_ns]
+                    .into_iter()
+                    .map(|n| n.map_or_else(|| "—".into(), |n| format!("{n:.1}"))),
+            );
+            cells.push(p.spread_ratio.map_or_else(|| "—".into(), |n| format!("{n:.2}x")));
+            cells
+        };
+        for t in &level.per_thread_results {
+            table = table.add_row(row(t.thread_id.to_string(), recorded(t.cpu_id), t.sample_count, &t.percentiles));
         }
-
-        // Add consolidated row
-        let p = &level.consolidated;
-        table = table.add_row(vec![
-            "ALL".to_string(),
-            "-".to_string(),
-            level.total_samples.to_string(),
-            format!("{:.1}", p.min_ns),
-            format!("{:.1}", p.p5_ns),
-            format!("{:.1}", p.p10_ns),
-            format!("{:.1}", p.p25_ns),
-            format!("{:.1}", p.p50_ns),
-            format!("{:.1}", p.p75_ns),
-            format!("{:.1}", p.p90_ns),
-            format!("{:.1}", p.p95_ns),
-            format!("{:.1}", p.p99_ns),
-            format!("{:.1}", p.p99_9_ns),
-            format!("{:.2}x", p.spread_ratio),
-        ]);
-
-        table
+        table.add_row(row("ALL".into(), "-".into(), level.total_samples, &level.consolidated))
     }
 
     fn loaded_header_lines(&self, s: &LoadedSummary) -> Vec<String> {

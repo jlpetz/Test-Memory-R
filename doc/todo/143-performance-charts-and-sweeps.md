@@ -36,6 +36,11 @@ The header holds the optional metric filter. Each tab remembers its report mode 
 chart and opens the controls. Selecting a result gives the list keyboard focus for browsing with the arrow keys.
 The amount of space given to the result list, the selected step and Errors is still open for owner review.
 
+Reopened steps use the live step formatter for the verdict, work, config, cycles, worker deviations and latency tables.
+Full results now persist the per-worker sample counts and percentile cells used in the live table. Earlier full results
+can recover that table from the matching run log. The JSON remains usable by itself. Missing cells stay identifiable
+and compact results keep their original worker selection.
+
 ## What TMR can report today
 
 | View | Existing evidence | Work for 0.1.4 |

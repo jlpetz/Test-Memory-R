@@ -1725,6 +1725,7 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
                     whea_total: 0,
                     whea_corrected: 0,
                     latency_samples: None,
+                    latency_min_ns: None,
                     latency_p5_ns: None,
                     latency_p10_ns: None,
                     latency_p25_ns: None,
@@ -1890,50 +1891,12 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         let timed_secs = timed_for_test.map_or(test_duration_secs, |t| t.as_secs_f64());
         let throughput_mib_s = if timed_secs > 0.0 { (total_bytes_for_test as f64 / MB_F64) / timed_secs } else { 0.0 };
 
-        // Create TestSummary for this test, the report's figures too
-        // Include latency data if this was a latency test
-        let (
-            latency_samples,
-            latency_p5,
-            latency_p10,
-            latency_p25,
-            latency_p50,
-            latency_p75,
-            latency_p90,
-            latency_p95,
-            latency_p99,
-            latency_p99_9,
-            latency_spread,
-        ) = if !latency_results.is_empty() && loaded.is_none() {
-            // Aggregate latency stats across all threads (a loaded test's are its rows': one P50 over every load would mean nothing)
-            let total_samples: usize = latency_results.iter().map(|(_, _, stats)| stats.sample_count).sum();
+        // Merge the measuring threads once. The live report and the saved step take their figures from the same distribution.
+        let latency = (!latency_results.is_empty() && loaded.is_none()).then(|| {
             let all = merged_latencies(&latency_results);
-
-            if all.samples() > 0 {
-                let percentile = |p: f64| all.percentile(p);
-                let p5 = percentile(5.0);
-                let p95 = percentile(95.0);
-                let spread = if p5 > 0.0 { p95 / p5 } else { 0.0 };
-
-                (
-                    Some(total_samples as u64),
-                    Some(percentile(5.0)),
-                    Some(percentile(10.0)),
-                    Some(percentile(25.0)),
-                    Some(percentile(50.0)),
-                    Some(percentile(75.0)),
-                    Some(percentile(90.0)),
-                    Some(percentile(95.0)),
-                    Some(percentile(99.0)),
-                    Some(percentile(99.9)),
-                    Some(spread),
-                )
-            } else {
-                (None, None, None, None, None, None, None, None, None, None, None)
-            }
-        } else {
-            (None, None, None, None, None, None, None, None, None, None, None)
-        };
+            convert_to_latency_level_summary(&latency_results, &all)
+        });
+        let aggregate = latency.as_ref().map(|level| &level.consolidated);
 
         let summary = TestSummary {
             step: test_idx + 1,
@@ -1957,17 +1920,18 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
             seal_failing_bits: seal_bits_for_test,
             whea_total: whea_for_test.total,
             whea_corrected: whea_for_test.corrected,
-            latency_samples,
-            latency_p5_ns: latency_p5,
-            latency_p10_ns: latency_p10,
-            latency_p25_ns: latency_p25,
-            latency_p50_ns: latency_p50,
-            latency_p75_ns: latency_p75,
-            latency_p90_ns: latency_p90,
-            latency_p95_ns: latency_p95,
-            latency_p99_ns: latency_p99,
-            latency_p99_9_ns: latency_p99_9,
-            latency_spread,
+            latency_samples: latency.as_ref().and_then(|level| level.total_samples).filter(|n| *n > 0).map(|n| n as u64),
+            latency_min_ns: aggregate.and_then(|p| p.min_ns),
+            latency_p5_ns: aggregate.and_then(|p| p.p5_ns),
+            latency_p10_ns: aggregate.and_then(|p| p.p10_ns),
+            latency_p25_ns: aggregate.and_then(|p| p.p25_ns),
+            latency_p50_ns: aggregate.and_then(|p| p.p50_ns),
+            latency_p75_ns: aggregate.and_then(|p| p.p75_ns),
+            latency_p90_ns: aggregate.and_then(|p| p.p90_ns),
+            latency_p95_ns: aggregate.and_then(|p| p.p95_ns),
+            latency_p99_ns: aggregate.and_then(|p| p.p99_ns),
+            latency_p99_9_ns: aggregate.and_then(|p| p.p99_9_ns),
+            latency_spread: aggregate.and_then(|p| p.spread_ratio),
             loaded,
             threads: thread_records,
         };
@@ -1978,17 +1942,7 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         // The step's report (TODO 29): its thread timing deviations, a latency step's latencies, and where the suite stood as it ended, its
         // results in. A loaded latency test's latencies are its rows (`summary.loaded`), and its timing table its loaders' alone: how
         // evenly they held their load (TODO 117)
-        let latency = (!latency_results.is_empty() && summary.loaded.is_none()).then(|| LatencyTestSummaryReport {
-            levels_tested: vec![convert_to_latency_level_summary(&latency_results, &merged_latencies(&latency_results))],
-        });
-        let loaders: Vec<CpuStatRow>;
-        let timed_threads = match summary.loaded.as_deref() {
-            Some(loaded) => {
-                loaders = test_stats.iter().filter(|row| loaded.loaders.contains(&row.0)).copied().collect();
-                &loaders[..]
-            }
-            None => &test_stats[..],
-        };
+        let latency = latency.map(|level| LatencyTestSummaryReport { levels_tested: vec![level] });
         fe.event(
             Run::StepFinished(Box::new(StepReport {
                 cycle,
@@ -1999,7 +1953,12 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
                 stopped_by_time: stopped_by_time_limit,
                 sealed: seal.is_some(),
                 config: step_config_line(test_def, cache_info, thread_count),
-                threads: crate::reporting::converters::create_thread_timing_report(timed_threads, whea_for_test),
+                threads: crate::reporting::converters::step_thread_timings(
+                    &summary.threads,
+                    summary.loaded.as_deref(),
+                    whea_for_test,
+                    false,
+                ),
                 latency,
                 stamp: progress.snapshot(),
             }))
@@ -2068,8 +2027,9 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
 fn step_config_line(def: &TestDefinition, cache_info: &CacheInfo, thread_count: usize) -> StepConfigLine {
     use crate::reporting::formatters::{DefaultFormatter, ReportFormatter};
     let formatter = DefaultFormatter::new();
-    let extent = formatter.format_extent_mode_with_size(&def.config.extent_mode, cache_info, thread_count);
-    let chunk = formatter.format_chunk_mode_with_size(&def.config.chunk_mode, cache_info, thread_count);
+    let (config, _) = def.config.report_layout();
+    let extent = formatter.format_extent_mode_with_size(&config.extent_mode, cache_info, thread_count);
+    let chunk = formatter.format_chunk_mode_with_size(&config.chunk_mode, cache_info, thread_count);
     let parameter = crate::reporting::converters::format_parameter_context(&def.config.parameter_context);
     let mode = match def.config.pattern_mode {
         Some(m @ 0..=2) => format!("TM5-{m}"),
@@ -2122,6 +2082,14 @@ fn thread_step_record(result: &WorkResult, assignment: Option<CpuAssignment>) ->
             p50_ns: stats.p50_ns,
             p99_ns: stats.p99_ns,
             spread: stats.spread_ratio,
+            samples: Some(stats.sample_count),
+            p5_ns: Some(stats.p5_ns),
+            p10_ns: Some(stats.p10_ns),
+            p25_ns: Some(stats.p25_ns),
+            p75_ns: Some(stats.p75_ns),
+            p90_ns: Some(stats.p90_ns),
+            p95_ns: Some(stats.p95_ns),
+            p99_9_ns: Some(stats.p99_9_ns),
         }),
         // A loaded latency test's, from its measurer's part, once every thread's result is in
         role: None,
@@ -5074,23 +5042,23 @@ fn convert_to_latency_level_summary(
     let mut per_thread_results = Vec::new();
     let mut total_samples = 0;
 
-    for (thread_id, cpu_id, lat_stats) in latency_results {
+    for (thread_id, cpu_id, lat_stats) in latency_results.iter().filter(|(_, _, stats)| stats.sample_count > 0) {
         per_thread_results.push(LatencyThreadResult {
             thread_id: *thread_id,
-            cpu_id: *cpu_id,
-            sample_count: lat_stats.sample_count,
+            cpu_id: Some(*cpu_id),
+            sample_count: Some(lat_stats.sample_count),
             percentiles: LatencyPercentiles {
-                min_ns: lat_stats.histogram.min(),
-                p5_ns: lat_stats.p5_ns,
-                p10_ns: lat_stats.p10_ns,
-                p25_ns: lat_stats.p25_ns,
-                p50_ns: lat_stats.p50_ns,
-                p75_ns: lat_stats.p75_ns,
-                p90_ns: lat_stats.p90_ns,
-                p95_ns: lat_stats.p95_ns,
-                p99_ns: lat_stats.p99_ns,
-                p99_9_ns: lat_stats.p99_9_ns,
-                spread_ratio: lat_stats.spread_ratio,
+                min_ns: Some(lat_stats.histogram.min()),
+                p5_ns: Some(lat_stats.p5_ns),
+                p10_ns: Some(lat_stats.p10_ns),
+                p25_ns: Some(lat_stats.p25_ns),
+                p50_ns: Some(lat_stats.p50_ns),
+                p75_ns: Some(lat_stats.p75_ns),
+                p90_ns: Some(lat_stats.p90_ns),
+                p95_ns: Some(lat_stats.p95_ns),
+                p99_ns: Some(lat_stats.p99_ns),
+                p99_9_ns: Some(lat_stats.p99_9_ns),
+                spread_ratio: Some(lat_stats.spread_ratio),
             },
         });
 
@@ -5101,39 +5069,28 @@ fn convert_to_latency_level_summary(
     let consolidated = if all.samples() > 0 {
         let percentile = |p: f64| all.percentile(p);
         LatencyPercentiles {
-            min_ns: all.min(),
-            p5_ns: percentile(5.0),
-            p10_ns: percentile(10.0),
-            p25_ns: percentile(25.0),
-            p50_ns: percentile(50.0),
-            p75_ns: percentile(75.0),
-            p90_ns: percentile(90.0),
-            p95_ns: percentile(95.0),
-            p99_ns: percentile(99.0),
-            p99_9_ns: percentile(99.9),
+            min_ns: Some(all.min()),
+            p5_ns: Some(percentile(5.0)),
+            p10_ns: Some(percentile(10.0)),
+            p25_ns: Some(percentile(25.0)),
+            p50_ns: Some(percentile(50.0)),
+            p75_ns: Some(percentile(75.0)),
+            p90_ns: Some(percentile(90.0)),
+            p95_ns: Some(percentile(95.0)),
+            p99_ns: Some(percentile(99.0)),
+            p99_9_ns: Some(percentile(99.9)),
             spread_ratio: {
                 let p5 = percentile(5.0);
                 let p95 = percentile(95.0);
-                if p5 > 0.0 { p95 / p5 } else { 0.0 }
+                (p5 > 0.0).then(|| p95 / p5)
             },
         }
     } else {
-        LatencyPercentiles {
-            min_ns: 0.0,
-            p5_ns: 0.0,
-            p10_ns: 0.0,
-            p25_ns: 0.0,
-            p50_ns: 0.0,
-            p75_ns: 0.0,
-            p90_ns: 0.0,
-            p95_ns: 0.0,
-            p99_ns: 0.0,
-            p99_9_ns: 0.0,
-            spread_ratio: 0.0,
-        }
+        LatencyPercentiles::default()
     };
 
-    LatencyLevelSummary { total_samples, per_thread_results, consolidated }
+    per_thread_results.sort_by_key(|r| r.thread_id);
+    LatencyLevelSummary { total_samples: Some(total_samples), per_thread_results, consolidated }
 }
 
 /// The stored cache calibration rechecked on a run's own memory, before its tests (TODO 116), on the memory `on` on the calibration's node
@@ -6554,6 +6511,9 @@ mod tests {
                 assert_eq!((actual, measurer.block_bytes), (sizes[i], Some(sizes[i] as u64)));
             }
             assert_eq!(record.block_bytes, Some(GRANULE as u64));
+            use crate::reporting::formatters::{DefaultFormatter, ReportFormatter};
+            let extent = DefaultFormatter::new().format_bytes(GRANULE as u64);
+            assert_eq!(step_config_line(step, cache, sizes.len()).extent, extent);
             record.clone()
         };
         let a = record([GRANULE, 2 * GRANULE, 3 * GRANULE]);
@@ -7688,6 +7648,21 @@ mod tests {
         let roles: Vec<(usize, Option<&str>, bool)> =
             step.threads.iter().map(|r| (r.thread, r.role.as_deref(), r.latency.is_some())).collect();
         assert_eq!(roles, [(0, Some("measures"), true), (1, Some("sits out"), false)]);
+        let worker = step.threads[0].latency.as_ref().unwrap();
+        assert_eq!(worker.samples.map(|n| n as u64), step.latency_samples);
+        assert_eq!(Some(worker.min_ns), step.latency_min_ns);
+        for (recorded, merged) in [
+            (worker.p5_ns, step.latency_p5_ns),
+            (worker.p10_ns, step.latency_p10_ns),
+            (worker.p25_ns, step.latency_p25_ns),
+            (worker.p75_ns, step.latency_p75_ns),
+            (worker.p90_ns, step.latency_p90_ns),
+            (worker.p95_ns, step.latency_p95_ns),
+            (worker.p99_9_ns, step.latency_p99_9_ns),
+        ] {
+            assert!(recorded.is_some());
+            assert_eq!(recorded, merged, "the sole measuring worker has the same distribution as the step");
+        }
         let sat_out = &step.threads[1];
         assert_eq!((sat_out.bytes, sat_out.operations, sat_out.cycles), (0, 0, 0), "the thread that sat out did nothing");
         let measured = &step.threads[0];

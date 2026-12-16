@@ -232,6 +232,9 @@ pub struct TestResult {
     // Latency metrics (Some for latency tests, None for other tests)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_samples: Option<u64>,
+    /// Fastest sample across all measuring threads. Older full results retain it in the per-thread minima.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_min_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_p5_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,6 +318,23 @@ pub struct ThreadLatency {
     pub p99_ns: f64,
     /// P95 / P5
     pub spread: f64,
+    /// The remaining cells of the live latency table. Earlier recordings stored only the four measurements above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p5_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p10_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p25_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p75_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p90_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p99_9_ns: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -667,6 +687,7 @@ impl TestRunResult {
                     whea_corrected: summary.whea_corrected,
                     // Copy latency data from TestSummary
                     latency_samples: summary.latency_samples,
+                    latency_min_ns: summary.latency_min_ns,
                     latency_p5_ns: summary.latency_p5_ns,
                     latency_p10_ns: summary.latency_p10_ns,
                     latency_p25_ns: summary.latency_p25_ns,
@@ -1389,7 +1410,7 @@ mod tests {
                 seal_errors: 1,
                 operations: 81_920,
                 cycles: 1,
-                latency: Some(ThreadLatency { min_ns: 70.5, p50_ns: 72.5, p99_ns: 85.0, spread: 1.08 }),
+                latency: Some(ThreadLatency { min_ns: 70.5, p50_ns: 72.5, p99_ns: 85.0, spread: 1.08, ..Default::default() }),
                 role: None,
             },
             ThreadStepRecord { thread: 1, bytes: 24_576, ms: 3_900.5, operations: 81_920, cycles: 1, ..Default::default() },
@@ -1966,6 +1987,7 @@ mod tests {
                 p50_ns: ns(311.9),
                 p99_ns: ns(365.8),
                 spread: ns(328.1) / ns(302.9),
+                ..Default::default()
             }),
             ..Default::default()
         };

@@ -1747,6 +1747,7 @@ mod tests {
                 whea_total: whea.total,
                 whea_corrected: whea.corrected,
                 latency_samples: None,
+                latency_min_ns: None,
                 latency_p5_ns: None,
                 latency_p10_ns: None,
                 latency_p25_ns: None,
@@ -1774,7 +1775,7 @@ mod tests {
                 verify_reps: 1,
                 write_read_cycles: 1,
             },
-            threads: ThreadTimingReport { average_elapsed_ms: 10_000, thread_timings: Vec::new(), whea },
+            threads: ThreadTimingReport { average_elapsed_ms: Some(10_000), thread_timings: Vec::new(), whea },
             latency: None,
             stamp: None,
         }))

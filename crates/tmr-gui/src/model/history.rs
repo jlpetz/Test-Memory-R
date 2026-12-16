@@ -1,5 +1,6 @@
 //! Read-only projection of a saved result onto the same tabs and report controls used for the live run.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use tmr::commands::history::{FailureClass, History, TestConfigSnapshot, TestResu
 use tmr::frontend::{ColumnAlignment, TableData};
 
 use super::{ErrorCount, LOG_KEPT, Model, Opened, Status, StepRow, Summary};
-use crate::report::{self, Block, Report, Verdict};
+use crate::report::{self, Block, Report};
 use crate::sections::Sections;
 
 pub(crate) struct HistoricalRun {
@@ -23,6 +24,7 @@ pub(super) struct ArchivedSteps {
     config: Vec<TestConfigSnapshot>,
     steps: Vec<(TestResult, OnceLock<Report>)>,
     compact: bool,
+    logged_latency: BTreeMap<(u64, usize), TableData>,
 }
 
 impl ArchivedSteps {
@@ -30,7 +32,8 @@ impl ArchivedSteps {
         let (step, report) = self.steps.get(index)?;
         Some(report.get_or_init(|| {
             let config = step.step.checked_sub(1).and_then(|i| self.config.get(i)).filter(|c| c.name == step.name);
-            step_report(row, step, config, self.compact)
+            let logged = self.logged_latency.get(&(row.cycle, row.step));
+            Report::of_saved_step(row.cycle, step, config, row.seal_errors.is_some(), self.compact, logged)
         }))
     }
 }
@@ -79,7 +82,12 @@ impl HistoricalRun {
                 model.errors.push(format!("Cycle {} · final seal check · {} errors", cycle.cycle_number, seal.final_check_errors));
             }
         }
-        model.archive = Some(ArchivedSteps { config: history.config.tests, steps, compact: history.saved.compact });
+        model.archive = Some(ArchivedSteps {
+            config: history.config.tests,
+            steps,
+            compact: history.saved.compact,
+            logged_latency: history.logged_latency,
+        });
         let mut report = Report::of_saved(&history.saved);
         if !history.failed_checks.is_empty() {
             report.blocks.push(table(
@@ -226,79 +234,57 @@ fn layout(mode: &str, bytes: u64) -> String {
     if bytes > 0 { format!("{mode} · {}", crate::sysinfo::size(bytes as usize)) } else { mode.into() }
 }
 
-fn step_report(row: &StepRow, step: &TestResult, config: Option<&TestConfigSnapshot>, compact: bool) -> Report {
-    let failed = row.flagged().into_iter().any(|flag| flag);
-    let (outcome, verdict) = if failed {
-        (Verdict::Failed, "Errors recorded")
-    } else if step.stopped_by.as_deref() == Some("stopped") {
-        (Verdict::Neutral, "Stopped")
-    } else if matches!(step.stopped_by.as_deref(), Some("cycles" | "time")) {
-        (Verdict::Passed, "Passed")
-    } else if step.duration_ms == 0 && step.bytes_processed == 0 && step.stopped_by.is_none() {
-        (Verdict::Neutral, "Not reached")
-    } else {
-        (Verdict::Neutral, "No errors recorded · completion not recorded")
-    };
-    let mut lines = vec![format!(
-        "{:.2} s · {} MiB/s · {} bytes · {} test errors, {} seal, {} WHEA",
-        row.time.as_secs_f64(),
-        super::thousands(row.mib_s),
-        step.bytes_processed,
-        row.errors,
-        step.seal_errors,
-        row.whea
-    )];
-    if let Some(config) = config {
-        lines.push(format!(
-            "Extent {} · chunk {}",
-            layout(&config.extent_mode, config.extent_bytes),
-            layout(&config.chunk_mode, config.chunk_bytes)
-        ));
-    }
-    if !step.failing_bits.is_empty() {
-        lines.push(format!("Failing bits · test{}", step.failing_bits.brief()));
-    }
-    if !step.seal_failing_bits.is_empty() {
-        lines.push(format!("Failing bits · seal{}", step.seal_failing_bits.brief()));
-    }
-    if compact {
-        lines.push(COMPACT_THREAD_NOTE.into());
-    }
-    let mut blocks = Vec::new();
-    if let Some(loaded) = &step.loaded {
-        blocks.extend(report::blocks(|r| r.report_loaded(loaded)));
-    }
-    if step.latency_p50_ns.is_some() {
-        let percentiles =
-            [("P5", step.latency_p5_ns), ("P50", step.latency_p50_ns), ("P95", step.latency_p95_ns), ("P99", step.latency_p99_ns)];
-        blocks.push(table(
-            "Recorded latency",
-            ["Percentile", "ns"],
-            percentiles.into_iter().filter_map(|(name, ns)| ns.map(|ns| [name.into(), format!("{ns:.2}")])),
-        ));
-    }
-    if !step.threads.is_empty() {
-        blocks.push(table(
-            "Recorded worker results",
-            ["Thread", "CPU", "Time (ms)", "Bytes", "Test", "Seal"],
-            step.threads.iter().map(|t| {
-                [
-                    t.thread.to_string(),
-                    t.cpu.map_or_else(|| "—".into(), |cpu| cpu.to_string()),
-                    format!("{:.2}", t.ms),
-                    t.bytes.to_string(),
-                    t.errors.to_string(),
-                    t.seal_errors.to_string(),
-                ]
-            }),
-        ));
-    }
-    Report { title: format!("Cycle {} · step {} · {}", row.cycle, row.step, row.label), verdict: verdict.into(), outcome, lines, blocks }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::Verdict;
+
+    #[test]
+    fn reopened_latency_step_has_the_same_report_and_copy_text_as_its_live_event() {
+        let (file, step) = tmr::test_support::results_file_with_step_report();
+        let mut live = Model::new(&[]);
+        live.apply(tmr::frontend::Run::StepFinished(Box::new(step)).into());
+        live.open(Opened::Step(0));
+        let mut reopened = HistoricalRun::load(file.path.into()).unwrap().model;
+        reopened.open(Opened::Step(0));
+        let (expected, actual) = (live.opened_report().unwrap(), reopened.opened_report().unwrap());
+        assert_eq!(actual.text(), expected.text());
+        assert_eq!((actual.outcome, &actual.lines), (expected.outcome, &expected.lines));
+        let tables = |report: &Report| {
+            report
+                .blocks
+                .iter()
+                .filter_map(|block| {
+                    if let Block::Table(t) = block {
+                        Some((t.headers.iter().map(|h| h.text.clone()).collect::<Vec<_>>(), t.rows.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected_tables = tables(expected);
+        assert_eq!(expected_tables.len(), 2);
+        assert_eq!(tables(actual), expected_tables);
+    }
+
+    #[test]
+    fn an_old_latency_result_without_a_log_shows_the_recorded_cells_in_the_live_layout() {
+        let (file, _) = tmr::test_support::results_file_with_step_report();
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file.path).unwrap()).unwrap();
+        let step = &mut json["cycles"][0]["tests"][0];
+        step.as_object_mut().unwrap().remove("latency_min_ns");
+        let worker = step["threads"][0]["latency"].as_object_mut().unwrap();
+        worker.retain(|key, _| matches!(key.as_str(), "min_ns" | "p50_ns" | "p99_ns" | "spread"));
+        std::fs::write(&file.path, json.to_string()).unwrap();
+        let mut model = HistoricalRun::load(file.path.into()).unwrap().model;
+        model.open(Opened::Step(0));
+        let detail = model.opened_report().unwrap();
+        let Some(Block::Table(latency)) = detail.blocks.last() else { panic!("expected the latency table") };
+        assert_eq!(latency.rows[0], ["0", "6", "—", "1.0", "—", "—", "—", "1.4", "—", "—", "—", "1.8", "—", "1.55x"]);
+        assert_eq!(latency.rows[1], ["ALL", "-", "400", "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.55x"]);
+        assert!(detail.text().contains("Latency cells marked — were not recorded."));
+    }
 
     #[test]
     fn history_opens_saved_sections_steps_and_chart_without_live_data() {
