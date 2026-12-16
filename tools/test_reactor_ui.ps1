@@ -1,6 +1,6 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
-    [switch]$Placement, [switch]$CompareCharts, [string]$Baseline, [string]$Compared)
+    [switch]$Placement, [switch]$CompareCharts, [switch]$ResultsFollow, [string]$Baseline, [string]$Compared)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -147,6 +147,107 @@ function Select-Lines($node, $first, $last) {
 
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
+if ($ResultsFollow) {
+    $window = Wait-For 'results fixture window' {
+        foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+            if (Find $element::AutomationIdProperty 'fixture-results-append' $type::Button $candidate) { return $candidate }
+        }
+    }
+    function ResultsPresenter {
+        $row = Id 'tmr-result-step-179'
+        $node = $row
+        $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+        while ($node) {
+            if ($node.Current.AutomationId -eq 'PART_ScrollPresenter') { return $node }
+            $node = $walker.GetParent($node)
+        }
+        throw 'Result row has no native ScrollPresenter'
+    }
+    function ResultsScroll {
+        (ResultsPresenter).GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    }
+    function Visible-Step($index) {
+        $row = Find $element::AutomationIdProperty "tmr-result-step-$index" $type::Button
+        if ($row -and !$row.Current.IsOffscreen -and !$row.Current.BoundingRectangle.IsEmpty) { return $row }
+    }
+    function Last-StepVisible($index) {
+        (ResultsScroll).Current.VerticalScrollPercent -ge 99.9 -and (Visible-Step $index)
+    }
+    $append = Id 'fixture-results-append'
+    Click $append
+    $null = Wait-For 'latest of 180 steps at the bottom' { Last-StepVisible 179 }
+    Click (Id 'tmr-expand-results')
+    $null = Id 'tmr-live-results-heading'
+    $null = Named 'Stop' $type::Button
+    Click (Id 'tmr-results-dashboard')
+    $null = Wait-For 'dashboard retains the latest step' { Last-StepVisible 179 }
+    Click $append
+    $null = Wait-For 'newer steps appended after the earlier rows' { Last-StepVisible 191 }
+    $before = (Visible-Step 190).Current.BoundingRectangle
+    $last = (Visible-Step 191).Current.BoundingRectangle
+    $caption = Text-Matching '^Fixture step 192$' (Visible-Step 191)
+    $rowPitch = $last.Top - $before.Top
+    $textHeight = $caption.Current.BoundingRectangle.Height
+    if ($rowPitch -lt $textHeight -or $rowPitch -ge 1.9 * $textHeight) {
+        throw "Expected compact chronological rows, with text height $textHeight and row pitch $rowPitch"
+    }
+    (ResultsScroll).SetScrollPercent(-1, 50)
+    $anchor = Wait-For 'a complete visible step near the middle of the scrolled list' {
+        if ([Math]::Abs((ResultsScroll).Current.VerticalScrollPercent - 50) -gt 1) { return }
+        $box = (ResultsPresenter).Current.BoundingRectangle
+        foreach ($button in $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Button))) {
+            $c = $button.Current
+            if ($c.AutomationId -match '^tmr-result-step-\d+$' -and !$c.IsOffscreen -and $box.Contains($c.BoundingRectangle) -and
+                [Math]::Abs(($c.BoundingRectangle.Top + $c.BoundingRectangle.Height / 2) - ($box.Top + $box.Height / 2)) -le $rowPitch) {
+                return $button
+            }
+        }
+    }
+    $anchorId = $anchor.Current.AutomationId
+    $anchorTop = $anchor.Current.BoundingRectangle.Top
+    foreach ($count in 204, 216) {
+        Click $append
+        $null = Wait-For "step under the reader to stay put as the 200-row list rolls over at $count" {
+            $row = Id $anchorId
+            $newest = Find $element::AutomationIdProperty "tmr-result-step-$($count - 1)" $type::Button
+            $newest -and !$row.Current.IsOffscreen -and [Math]::Abs($row.Current.BoundingRectangle.Top - $anchorTop) -le 2
+        }
+    }
+    (ResultsScroll).SetScrollPercent(-1, 100)
+    $null = Wait-For 'return to latest step' { Last-StepVisible 215 }
+    Click $append
+    $null = Wait-For 'follow resumes through another rollover' { Last-StepVisible 227 }
+    Click (Visible-Step 226)
+    $null = Text-Matching 'step 227 .*Fixture step 227'
+    Click (Id 'fixture-results-finish')
+    $null = Id 'tmr-result-summary'
+    $null = Text-Matching 'step 227 .*Fixture step 227'
+    (ResultsScroll).SetScrollPercent(-1, 100)
+    Click (Id 'tmr-result-summary')
+    Click (Id 'tmr-report-chart')
+    $null = Id 'tmr-live-results-heading'
+    $null = Id 'tmr-performance-metric'
+    Click (Id 'tmr-results-dashboard')
+    $null = Id 'tmr-expand-results'
+    $null = Id 'tmr-performance-metric'
+    Click (Id 'tmr-expand-results')
+    Click (Id 'tmr-results-setup')
+    $null = Wait-For 'Run setup replaces the compact live chart' {
+        (Find $element::AutomationIdProperty 'tmr-memory-mode') -and
+            !(Find $element::AutomationIdProperty 'tmr-live-results-heading') -and !(Find $element::AutomationIdProperty 'tmr-performance-metric')
+    }
+    Click (Id 'fixture-results-reset')
+    Click $append
+    Click (Id 'tmr-expand-results')
+    $null = Wait-For 'second run starts at the latest step' { Last-StepVisible 179 }
+    Click (Id 'fixture-results-finish')
+    $null = Wait-For 'final summary is visible at the end of the chronological list' {
+        $summary = Find $element::AutomationIdProperty 'tmr-result-summary'
+        $summary -and !$summary.Current.IsOffscreen -and (ResultsPresenter).Current.BoundingRectangle.Contains($summary.Current.BoundingRectangle)
+    }
+    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    return
+}
 if ($ProductionRoot) {
     $window = Wait-For 'TMR main window with its menu' {
         foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
@@ -204,8 +305,7 @@ public static class TmrResultInput {
             if ([TmrResultInput]::GetForegroundWindow() -ne $hwnd) { throw 'Fixture lost foreground before input' }
         }
         function Click-ResultSummary {
-            $list = Id 'tmr-result-list'
-            $caption = Wait-For 'summary caption in the result list' { Find $element::NameProperty 'Final summary' $type::Text $list }
+            $caption = Id 'tmr-result-summary'
             $box = $caption.Current.BoundingRectangle
             $point = [Windows.Point]::new($box.Left + $box.Width / 2, $box.Top + $box.Height / 2)
             $hit = $element::FromPoint($point)
@@ -223,7 +323,7 @@ public static class TmrResultInput {
         }
         function Wait-ResultClosed {
             $null = Wait-For 'result closed with the list retained' {
-                (Find $element::AutomationIdProperty 'tmr-result-list') -and !(Find $element::AutomationIdProperty 'tmr-report-copy')
+                (Find $element::AutomationIdProperty 'tmr-result-summary') -and !(Find $element::AutomationIdProperty 'tmr-report-copy')
             }
         }
         $cursor = New-Object TmrResultInput+Point
@@ -238,9 +338,10 @@ public static class TmrResultInput {
             }
             Click-ResultSummary
             $null = Id 'tmr-report-copy'
-            Result-Key '{DOWN}'
-            $null = Text-Matching '^Cycle \d+ . step \d+ . '
+            # The final summary follows the last completed step in chronological order.
             Result-Key '{UP}'
+            $null = Text-Matching '^Cycle \d+ . step \d+ . '
+            Result-Key '{DOWN}'
             $null = Id 'tmr-report-chart'
             Result-Key '{ESC}'
             Wait-ResultClosed
@@ -249,7 +350,7 @@ public static class TmrResultInput {
             $null = Id 'tmr-performance-metric'
             (Id 'tmr-report-mode').SetFocus()
             Result-Key '{ESC}'
-            $null = Id 'tmr-result-list'
+            $null = Id 'tmr-result-summary'
             $null = Wait-For 'Escape left fullscreen and retained the summary' {
                 (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart'
             }
@@ -597,7 +698,7 @@ public static class TmrFixtureLayout {
             $null = Wait-For 'stable full-width Run chart before opening its metric menu' {
                 $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
                 $combo -and !$combo.Current.IsOffscreen -and $combo.Current.BoundingRectangle.Width -gt 0 -and
-                    (Client-Frame).Contains($combo.Current.BoundingRectangle) -and !(Find $element::AutomationIdProperty 'tmr-result-list')
+                    (Client-Frame).Contains($combo.Current.BoundingRectangle) -and !(Find $element::AutomationIdProperty 'tmr-result-summary')
             }
             Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
             Select-MainTab 'Log'

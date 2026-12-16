@@ -18,6 +18,7 @@ pub(crate) use notifications::PendingMaster;
 mod replay;
 mod reset;
 mod resources;
+mod results;
 mod startup;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -71,6 +72,8 @@ fn icon_path() -> Option<&'static str> {
 }
 
 pub(crate) enum Message {
+    #[cfg(test)]
+    FixtureResults(ui_fixture::ResultsAction),
     PickerStarted,
     PickerFinished(Box<Message>),
     Feed(Box<Batch>),
@@ -334,6 +337,7 @@ struct ReportView {
 struct OutputViews {
     reports: [ReportView; Tab::ALL.len()],
     log: log_view::LogScroll,
+    results: results::ResultScroll,
 }
 
 /// An explicit expansion lasts while browsing steps. A chart opened on the dashboard returns there when closed.
@@ -891,7 +895,10 @@ impl Component for Window {
             message
         };
         let (previous_tab, previous_report) = (self.tab, self.model.opened);
+        let had_summary = self.model.summary.is_some();
         match message {
+            #[cfg(test)]
+            Message::FixtureResults(action) => ui_fixture::apply_results(&mut self.model, action),
             Message::PickerStarted | Message::PickerFinished(_) => {}
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
@@ -1096,7 +1103,12 @@ impl Component for Window {
             Message::LargePageBroad(result) => self.model.confirm_broad(result == ContentDialogResult::Secondary),
             Message::Dimm(choice) => self.model.choose_dimm(&choice),
             Message::Open(which) => self.display_model_mut().open(which),
-            Message::SelectResult(which) => self.display_model_mut().opened = Some(which),
+            Message::SelectResult(which) => {
+                let model = self.display_model_mut();
+                if model.has_report(which) {
+                    model.opened = Some(which);
+                }
+            }
             Message::Close => self.display_model_mut().opened = None,
             Message::EscapeReport => {
                 if self.panel.is_none() {
@@ -1220,9 +1232,7 @@ impl Component for Window {
                     && page < history.run.model.rows.len().div_ceil(SHOWN)
                 {
                     history.page = page;
-                    if matches!(history.run.model.opened, Some(Opened::Step(_))) {
-                        history.run.model.opened = None;
-                    }
+                    history.run.model.opened = None;
                 }
             }
             Message::BackToLive => {
@@ -1380,7 +1390,10 @@ impl Component for Window {
             self.last_action_message = Some(last.clone());
         }
         self.model.log.extend(messages);
-        // Finishing a run can open the summary automatically while the reader is selecting a completed step.
+        // Receiving the summary also respects a reader who scrolled back without opening a step.
+        if !had_summary && self.model.opened == Some(Opened::Summary) && !self.output.results.at_end() {
+            self.model.opened = None;
+        }
         if previous_report != self.model.opened {
             self.output.reports[Tab::Run as usize] = ReportView::default();
             self.live_results_layout.chart(false);
@@ -1477,6 +1490,12 @@ impl Component for Window {
             dialog_host(self.reset_dialog(context)),
             dialog_host(self.sanitized_dialog(context)),
         ));
+        #[cfg(test)]
+        let content = if _args.0.first().is_some_and(|arg| arg == ui_fixture::RESULTS_FIXTURE) {
+            ui_fixture::results_commands(content, context)
+        } else {
+            content
+        };
         Border::new().background(brush(style.window_background)).padding(style.appearance.outer_margin).content(content).into()
     }
 }
@@ -2314,100 +2333,6 @@ impl Window {
             self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
         );
         card(row, p, header, body)
-    }
-
-    /// The finished steps, newest first, the final summary's row above them once the run has one. A row opens its report beside the list
-    /// (TODO 109), which then shows only each row's cycle, step and label, the label in the error colour for a step that found errors.
-    fn results(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.style();
-        let model = self.display_model();
-        let report = model.opened_report();
-        let compact = report.is_some();
-        let header = table_row(&StepRow::HEADINGS.map(str::to_string), p, None, true, [false; StepRow::COLUMNS], compact, false);
-        let stripe = brush(p.stripe);
-        let opened = model.opened.filter(|_| compact);
-        let item = |which: Opened, label: &str, line: View| {
-            let key = match which {
-                Opened::Summary => u64::MAX,
-                Opened::Step(index) => index as u64,
-            };
-            let mut content = Border::new().background(brush(Color::transparent())).content(line);
-            // Native selection opens a new row. Pressing the *already selected* row closes it, including when selected by keyboard.
-            if opened == Some(which) {
-                let toggle = context.callback(move |()| Message::Open(which));
-                content = content.on_pointer_pressed(RoutedCallback::new(move |event: PointerEventInfo| {
-                    if event.is_left_button_pressed {
-                        toggle.call(());
-                    }
-                    event.is_left_button_pressed
-                }));
-            }
-            DataItem::new(key, label).content(content)
-        };
-        let mut rows = Vec::new();
-        let mut choices = Vec::new();
-        if let Some(summary) = &model.summary {
-            let line = table_row(&summary.cells, p, None, false, summary.flagged, compact, opened == Some(Opened::Summary));
-            rows.push(item(Opened::Summary, &summary.cells[2], line));
-            choices.push(Opened::Summary);
-        }
-        let offset = self.history.as_ref().map_or(0, |history| history.page * SHOWN);
-        for (i, r) in model.rows.iter().enumerate().rev().skip(offset).take(SHOWN).filter(|(i, _)| model.opens(*i)) {
-            let selected = opened == Some(Opened::Step(i));
-            let line = table_row(&r.cells(), p, (i % 2 == 1).then_some(stripe), false, r.flagged(), compact, selected);
-            rows.push(item(Opened::Step(i), &format!("Cycle {} · step {} · {}", r.cycle, r.step, r.label), line));
-            choices.push(Opened::Step(i));
-        }
-        let body: View = if rows.is_empty() {
-            p.text().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
-        } else {
-            let select = context.callback(Message::SelectResult);
-            ListView::new()
-                .automation_id("tmr-result-list")
-                .automation_name(self.tr(P::Results))
-                .selection_mode(ListViewSelectionMode::Single)
-                .selected_index(choices.iter().position(|&choice| Some(choice) == opened))
-                .items(rows)
-                .on_selection_changed(move |index: Option<usize>| {
-                    if let Some(choice) = index.and_then(|i| choices.get(i)) {
-                        select.call(*choice);
-                    }
-                })
-                .into()
-        };
-        let list = Grid::new()
-            .rows([GridLength::Auto, GridLength::STAR])
-            .row_spacing(p.appearance.item_spacing / 3.)
-            .children((Border::new().grid_row(0).margin(Thickness::xy(12., 0.)).content(header), Border::new().grid_row(1).content(body)));
-        let steps = model.rows.len();
-        let shown = if steps <= SHOWN {
-            String::new()
-        } else if self.history.is_some() {
-            let end = steps - offset;
-            format!(" · {}–{end}", end.saturating_sub(SHOWN) + 1)
-        } else {
-            format!(", the newest {SHOWN} shown")
-        };
-        let hint = if steps > 0 && !compact { " · a row opens its report" } else { "" };
-        let title = card_title(format!("{} · {}: {steps}{shown}{hint}", self.tr(P::Results), self.tr(P::Steps)), p);
-        let title = if let Some(history) = &self.history
-            && steps > SHOWN
-        {
-            history.page_heading(title, p, self.language, context)
-        } else {
-            title.into()
-        };
-        // Keep the ListView mounted when the first selection opens the split pane, so Down still acts on the focused item.
-        let mut children = vec![keyed(0u64, Border::new().grid_column(0).content(list))];
-        let mut columns = vec![GridLength::STAR];
-        if let Some(report) = report {
-            columns.extend([GridLength::Auto, GridLength::Star(1.8)]);
-            children.push(keyed(1u64, Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid))));
-            let panel = report_panel(report, p, self.report_mode(context), context.callback(|()| Message::Close));
-            children.push(keyed(2u64, Border::new().grid_column(2).content(panel)));
-        }
-        let content = Grid::new().columns(columns).column_spacing(p.appearance.group_spacing).keyed_children(children);
-        card(row, p, title, content)
     }
 
     fn chart_card(&self, row: i32, context: &ViewContext<Self>) -> View {

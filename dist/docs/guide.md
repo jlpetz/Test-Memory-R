@@ -150,9 +150,12 @@ The Memory report's 4 KB column says which kind a run took.
   TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
   Press **Start** to test. Setup collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
-  A finished step's row opens its report. With the list focused, use **↑** and **↓** to browse neighbouring reports.
-  The final summary opens itself as the run ends. **Esc** returns from its chart to the result list, then closes
-  the selected result. **Run setup** opens the setup controls directly from a chart. **Copy**
+  Finished steps appear in run order, oldest first. The list follows new steps while you are at the bottom.
+  Scroll up to read an earlier result and return to the bottom to resume following. The final summary follows the
+  last step. Click a row to open its report and use **↑** and **↓** to browse neighbouring reports.
+  **Expand results** gives the Run tab to the results, with status, elapsed time, errors and the run action in a
+  single header. **As chart** also opens this layout. **Dashboard** restores the gauges, and **Run setup** opens
+  the setup controls. **Esc** leaves a chart or closes a selected report. **Copy**
   copies the displayed report. For an excerpt, choose
   **As text**, drag across the rows and press **Ctrl+C**. **As table** restores the formatted report,
   where you can also select a single value. Plan, System, Threads and Memory show the run's setup

@@ -34,8 +34,10 @@ light and dark mode at minimum size. Both the report reader and Compare now acce
 
 Run and Compare open their chart at **All** with one scroll through the recorded bandwidth, latency and turnaround.
 The header holds the optional metric filter. Each tab remembers its report mode and filter. Run setup exits the
-chart and opens the controls. Selecting a result gives the list keyboard focus for browsing with the arrow keys.
-The amount of space given to the result list, the selected step and Errors is still open for owner review.
+chart and opens the controls. **Expand results** gives live results the same space as a reopened run. Its compact
+header retains the status, elapsed time, errors and run action. Opening a live chart also selects this layout.
+**Dashboard** restores the gauges. The results list uses compact chronological rows and keeps the final summary
+after the last step. It follows new steps while at the bottom and lets the reader pause by scrolling back.
 
 Turnaround uses one line per run, a signed ns axis, a zero reference and whiskers from the recorded matched pairs.
 One percentage sweep uses its own lower peak. A/B uses the resolved offered MiB/s. An unknown target or unmatched

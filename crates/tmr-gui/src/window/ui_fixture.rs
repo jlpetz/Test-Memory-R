@@ -415,6 +415,61 @@ fn desktop_window_placement() {
     drive_main_window("window::ui_fixture::desktop_window_placement", &["-ProductionRoot", "-Placement"]);
 }
 
+pub(super) const RESULTS_FIXTURE: &str = "tmr-results-fixture";
+
+pub(crate) enum ResultsAction {
+    Append,
+    Finish,
+    Reset,
+}
+
+pub(super) fn apply_results(model: &mut crate::model::Model, action: ResultsAction) {
+    use tmr::frontend::{Run, RunOutcome, RunStatus};
+    match action {
+        ResultsAction::Append => {
+            let count = if model.rows.is_empty() { 180 } else { 12 };
+            model.status = crate::model::Status::Running;
+            for _ in 0..count {
+                let n = model.rows.len() + 1;
+                let mut report = tmr::test_support::loaded_step_report();
+                report.summary.step = n;
+                report.summary.test_index = n - 1;
+                report.summary.label = format!("Fixture step {n:03}");
+                model.apply(Run::StepFinished(Box::new(report)).into());
+            }
+        }
+        ResultsAction::Finish => {
+            model.apply(Run::SuiteEnded { outcome: RunOutcome::Completed, status: RunStatus::Passed, errors: Default::default() }.into());
+            model.apply(Run::FinalSummary(Box::new(tmr::test_support::perf_summary_report())).into());
+        }
+        ResultsAction::Reset => *model = crate::model::Model::new(&[]),
+    }
+}
+
+pub(super) fn results_commands(content: Grid, ctx: &ViewContext<super::Window>) -> Grid {
+    let commands = StackPanel::new().orientation(Orientation::Horizontal).children((
+        Button::new()
+            .content("Append steps")
+            .automation_id("fixture-results-append")
+            .on_click(ctx.callback(|()| super::Message::FixtureResults(ResultsAction::Append))),
+        Button::new()
+            .content("Finish run")
+            .automation_id("fixture-results-finish")
+            .on_click(ctx.callback(|()| super::Message::FixtureResults(ResultsAction::Finish))),
+        Button::new()
+            .content("Reset fixture")
+            .automation_id("fixture-results-reset")
+            .on_click(ctx.callback(|()| super::Message::FixtureResults(ResultsAction::Reset))),
+    ));
+    Grid::new().rows([GridLength::Auto, GridLength::STAR]).children((commands, content.grid_row(1)))
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_results_follow() {
+    drive_main_window("window::ui_fixture::desktop_results_follow", &["-ResultsFollow"]);
+}
+
 fn drive_main_window(test: &str, driver_args: &[&str]) {
     if std::env::var_os(CHILD).is_none() {
         drive_window(test, driver_args);
@@ -431,7 +486,8 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
         settings.maximized = true;
         settings.save().unwrap();
     }
-    let args = vec!["tmr-ui-test".into(), "--no-update-check".into()];
+    let name = if driver_args.contains(&"-ResultsFollow") { RESULTS_FIXTURE } else { "tmr-ui-test" };
+    let args = vec![name.into(), "--no-update-check".into()];
     App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
     if check_placement {
         let (saved, problems) = crate::settings::Settings::load();

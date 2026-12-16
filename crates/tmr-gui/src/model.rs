@@ -751,6 +751,13 @@ impl Model {
         if self.archive.is_some() { row < self.rows.len() } else { self.step_report(row).is_some() }
     }
 
+    pub(super) fn has_report(&self, which: Opened) -> bool {
+        match which {
+            Opened::Step(row) => self.opens(row),
+            Opened::Summary => self.summary.is_some(),
+        }
+    }
+
     /// The report open beside the results, if it is still kept
     pub fn opened_report(&self) -> Option<&Report> {
         match self.opened? {
@@ -761,7 +768,9 @@ impl Model {
 
     /// A row was clicked: its report opens, or closes when it is the one open
     pub fn open(&mut self, which: Opened) {
-        self.opened = if self.opened == Some(which) { None } else { Some(which) };
+        if self.has_report(which) {
+            self.opened = if self.opened == Some(which) { None } else { Some(which) };
+        }
     }
 
     /// The info line shows calibration before Start and the facts as setup reports them. Run setup holds the full command.
@@ -1185,6 +1194,11 @@ impl Model {
                     self.reports.pop_front();
                 }
                 self.reports.push_back(Report::of_step(&report));
+                if let Some(Opened::Step(row)) = self.opened
+                    && !self.opens(row)
+                {
+                    self.opened = None;
+                }
             }
             Run::LateWhea(lines) => self.errors.extend(lines),
             Run::CpuPerformance(summary) => self.work = crate::report::cpu_performance(&summary),
@@ -1221,7 +1235,7 @@ impl Model {
                 };
                 let detail = Report::of_summary(&report, std::mem::take(&mut self.work), status);
                 self.summary = Some(Summary::of(&report, detail));
-                self.opened = Some(Opened::Summary);
+                self.opened.get_or_insert(Opened::Summary);
             }
             Run::ResultsSaved { path } => self.facts.results = Some(path),
         }
@@ -2827,6 +2841,9 @@ mod tests {
         }
         assert!(!m.opens(1) && m.opens(2), "the oldest reports go");
         assert!(m.opened_report().is_none(), "the open one with them");
+        assert_eq!(m.opened, None, "an evicted row is no longer selected");
+        m.open(Opened::Step(0));
+        assert_eq!(m.opened, None, "an old click cannot reopen an evicted row");
 
         let summary = tmr::test_support::final_summary_report();
         let throughput = thousands(summary.overall_throughput_mib_s);
@@ -2836,6 +2853,9 @@ mod tests {
         assert_eq!(summary.cells, ["", "", "Final summary", "01:02:05", &throughput, "3", "2", "1"].map(str::to_string));
         assert_eq!(summary.flagged, [false, false, false, false, false, true, true, true]);
         assert_eq!(m.opened_report().map(|report| report.title.as_str()), Some("Final summary"));
+        m.open(Opened::Step(2));
+        m.apply(Run::FinalSummary(Box::new(tmr::test_support::final_summary_report())).into());
+        assert_eq!(m.opened, Some(Opened::Step(2)), "a reader's selected step survives completion");
     }
 
     /// A tmr-cfg.json that isn't a config, with no last good copy: the System tab says so where it would say none is stored, with what

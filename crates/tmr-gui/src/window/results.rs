@@ -1,0 +1,258 @@
+//! Compact result rows with keyboard browsing. Follow appended steps only at the foot of an active run.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::*;
+
+struct Page {
+    steps: Range<usize>,
+    summary: bool,
+}
+
+impl Page {
+    fn new(count: usize, page: usize, summary: bool) -> Self {
+        let end = count.saturating_sub(page.saturating_mul(SHOWN));
+        Self { steps: end.saturating_sub(SHOWN)..end, summary: page == 0 && summary }
+    }
+
+    fn choices(&self) -> impl Iterator<Item = Opened> {
+        self.steps.clone().map(Opened::Step).chain(self.summary.then_some(Opened::Summary))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ResultScroll {
+    reference: ElementRef<ScrollView>,
+    metrics: Rc<Cell<Option<ScrollViewMetrics>>>,
+    following: Rc<Cell<bool>>,
+    range: Cell<(usize, usize)>,
+    page: Cell<usize>,
+    buttons: RefCell<BTreeMap<u64, ElementRef<Button>>>,
+}
+
+fn bottom(view: ScrollViewMetrics) -> f64 {
+    (view.extent_height - view.viewport_height).max(0.)
+}
+
+fn at_bottom(view: ScrollViewMetrics) -> bool {
+    view.vertical_offset >= bottom(view) - 1.
+}
+
+impl ResultScroll {
+    fn buttons(&self, page: &Page) -> Vec<(Opened, ElementRef<Button>)> {
+        let mut refs = self.buttons.borrow_mut();
+        refs.retain(|&key, _| if key == u64::MAX { page.summary } else { page.steps.contains(&(key as usize)) });
+        page.choices()
+            .map(|which| {
+                let key = match which {
+                    Opened::Step(i) => i as u64,
+                    Opened::Summary => u64::MAX,
+                };
+                (which, refs.entry(key).or_default().clone())
+            })
+            .collect()
+    }
+
+    pub(super) fn at_end(&self) -> bool {
+        self.metrics.get().is_none_or(at_bottom)
+    }
+
+    fn list(
+        &self, context: &mut ViewContext<Window>, rows: Vec<KeyedView>, page: &Page, page_number: usize, live: bool, expanded: bool,
+    ) -> View {
+        let start = page.steps.start;
+        let count = rows.len();
+        let (previous_start, previous_count) = self.range.replace((start, count));
+        if self.page.replace(page_number) != page_number {
+            self.metrics.set(None);
+        }
+        let old = self.metrics.get();
+        // Include a final batch of steps that arrives together with SuiteEnded.
+        let tracking = live || self.following.get();
+        let first_changed = if tracking && start > previous_start && previous_count > 0 {
+            old.filter(|v| !at_bottom(*v)).map(|v| {
+                let height = v.extent_height / previous_count as f64;
+                (v.vertical_offset - (start - previous_start) as f64 * height).max(0.)
+            })
+        } else {
+            None
+        };
+        // Reveal the summary on its one append if the reader was still at the foot of the list.
+        let final_position = page.summary && old.is_some_and(at_bottom) && count > previous_count;
+        let metrics = self.metrics.clone();
+        self.following.set(live || final_position);
+        let following = self.following.clone();
+        let reference = self.reference.clone();
+        // The same OutputViews follows its live run across tab/expanded-layout changes. A newly opened saved run starts on the summary.
+        let identity = (Rc::as_ptr(&metrics) as usize, page_number, expanded);
+        let open_at_end = live || page.summary;
+        context.use_effect_guard("results-viewport", identity, move || {
+            let scroll = reference.clone();
+            let initial = Cell::new(true);
+            reference.observe_view(move |view| {
+                if view.viewport_height <= 0. || view.extent_height <= 0. {
+                    return;
+                }
+                let previous = metrics.replace(Some(view));
+                if initial.replace(false) {
+                    let target = match old {
+                        Some(v) if !at_bottom(v) => first_changed.unwrap_or(v.vertical_offset),
+                        Some(_) => bottom(view),
+                        None if open_at_end => bottom(view),
+                        None => 0.,
+                    };
+                    if (view.vertical_offset - target).abs() > 1. {
+                        let _ = scroll.request_scroll_to(view.horizontal_offset, target, false, |_| {});
+                    }
+                } else if following.get()
+                    && previous.is_some_and(|old| at_bottom(old) && view.extent_height > old.extent_height)
+                    && !at_bottom(view)
+                {
+                    // Layout has measured the newly appended rows. A reader who had already scrolled away keeps their place.
+                    let _ = scroll.request_scroll_to(view.horizontal_offset, bottom(view), false, |_| {});
+                }
+            })
+        });
+        // Once SHOWN rows are visible, an append evicts a row at the top. Restore the first surviving row under the reader.
+        let reference = self.reference.clone();
+        context.use_effect("results-range", (identity, start, count), move || {
+            if let (Some(v), Some(offset)) = (old, first_changed) {
+                let _ = reference.request_scroll_to(v.horizontal_offset, offset, false, |_| {});
+            }
+            None
+        });
+        ScrollView::new()
+            .element_ref(&self.reference)
+            .automation_id("tmr-result-list")
+            .content_orientation(ScrollingContentOrientation::Vertical)
+            .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
+            .vertical_anchor_ratio(if live || final_position { 1. } else { 0. })
+            .content(StackPanel::new().keyed_children(rows))
+            .into()
+    }
+}
+
+impl Window {
+    pub(super) fn results(&self, row: i32, context: &mut ViewContext<Self>) -> View {
+        let p = self.style();
+        let model = self.display_model();
+        let report = model.opened_report();
+        let compact = report.is_some();
+        let header = table_row(&StepRow::HEADINGS.map(str::to_string), p, None, true, [false; StepRow::COLUMNS], compact, false);
+        let stripe = brush(p.stripe);
+        let steps = model.rows.len();
+        let page_number = self.history.as_ref().map_or(0, |h| h.page);
+        let page = Page::new(steps, page_number, model.summary.is_some());
+        let buttons = self.output_views().results.buttons(&page);
+        let mut rows = Vec::with_capacity(buttons.len());
+        for (index, (which, reference)) in buttons.iter().enumerate() {
+            let which = *which;
+            let selected = model.opened == Some(which);
+            let (key, id, name, line) = match which {
+                Opened::Step(i) => {
+                    let r = &model.rows[i];
+                    let line = table_row(&r.cells(), p, (i % 2 == 1).then_some(stripe), false, r.flagged(), compact, selected);
+                    (i as u64, format!("tmr-result-step-{i}"), format!("Cycle {} · step {} · {}", r.cycle, r.step, r.label), line)
+                }
+                Opened::Summary => {
+                    let s = model.summary.as_ref().expect("the page includes its summary");
+                    let line = table_row(&s.cells, p, None, false, s.flagged, compact, selected);
+                    (u64::MAX, "tmr-result-summary".into(), s.cells[2].clone(), line)
+                }
+            };
+            let button = Button::new()
+                .element_ref(reference)
+                .automation_id(id)
+                .automation_name(name)
+                .style(ButtonStyle::Subtle)
+                .min_height(0.)
+                .min_width(0.)
+                .padding(0.)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .on_click(context.callback(move |()| Message::Open(which)))
+                .content(line);
+            let previous = index.checked_sub(1).map(|i| buttons[i].clone());
+            let next = buttons.get(index + 1).cloned();
+            let select = context.callback(Message::SelectResult);
+            let row = Border::new()
+                .on_preview_key_down(RoutedCallback::new(move |event: KeyEventInfo| {
+                    let target = match event.key {
+                        VirtualKey::UP => &previous,
+                        VirtualKey::DOWN => &next,
+                        _ => return false,
+                    };
+                    if let Some((which, reference)) = target {
+                        let _ = reference.request_focus();
+                        select.call(*which);
+                    }
+                    true
+                }))
+                .content(button);
+            rows.push(keyed(key, row));
+        }
+        let body: View = if rows.is_empty() {
+            p.text().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
+        } else {
+            let live = self.history.is_none() && matches!(model.status, Status::Running | Status::Stopping);
+            self.output_views().results.list(context, rows, &page, page_number, live, self.live_results_expanded())
+        };
+        let list = Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .row_spacing(p.appearance.item_spacing / 3.)
+            .children((Border::new().grid_row(0).content(header), Border::new().grid_row(1).content(body)));
+        let shown = if steps <= SHOWN {
+            String::new()
+        } else if self.history.is_some() {
+            format!(" · {}–{}", page.steps.start + 1, page.steps.end)
+        } else {
+            format!(", the newest {SHOWN} shown")
+        };
+        let hint = if steps > 0 && !compact { " · a row opens its report" } else { "" };
+        let title = card_title(format!("{} · {}: {steps}{shown}{hint}", self.tr(P::Results), self.tr(P::Steps)), p);
+        let title = if let Some(history) = &self.history
+            && steps > SHOWN
+        {
+            history.page_heading(title, p, self.language, context)
+        } else {
+            title.into()
+        };
+        let mut children = vec![keyed(0u64, Border::new().grid_column(0).content(list))];
+        let mut columns = vec![GridLength::STAR];
+        if let Some(report) = report {
+            columns.extend([GridLength::Auto, GridLength::Star(1.8)]);
+            children.push(keyed(1u64, Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid))));
+            children.push(keyed(
+                2u64,
+                Border::new().grid_column(2).content(report_panel(
+                    report,
+                    p,
+                    self.report_mode(context),
+                    context.callback(|()| Message::Close),
+                )),
+            ));
+        }
+        card(row, p, title, Grid::new().columns(columns).column_spacing(p.appearance.group_spacing).keyed_children(children))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_follow_chronological_steps_and_the_summary_only_closes_the_newest_page() {
+        let newest = Page::new(SHOWN + 2, 0, true);
+        assert_eq!(newest.steps, 2..SHOWN + 2);
+        assert_eq!(newest.choices().next(), Some(Opened::Step(2)));
+        assert_eq!(newest.choices().last(), Some(Opened::Summary));
+        let older = Page::new(SHOWN + 2, 1, true);
+        assert_eq!(older.choices().collect::<Vec<_>>(), [Opened::Step(0), Opened::Step(1)]);
+        assert_eq!(Page::new(0, 0, true).choices().collect::<Vec<_>>(), [Opened::Summary]);
+        assert!(!at_bottom(ScrollViewMetrics { vertical_offset: 20., extent_height: 100., viewport_height: 50., ..Default::default() }));
+        assert!(at_bottom(ScrollViewMetrics { vertical_offset: 50., extent_height: 100., viewport_height: 50., ..Default::default() }));
+    }
+}
