@@ -98,6 +98,18 @@ mod tests {
     }
 
     #[test]
+    fn comparison_colours_inherit_individually_in_older_or_partial_skins() {
+        let old = parse(br##"{"theme_version":1,"colours":{"dark":{"accent":"#0055AA"}}}"##).unwrap();
+        let partial = parse(br##"{"theme_version":1,"colours":{"dark":{"chart_series_2":"#F08D54"}}}"##).unwrap();
+        let defaults = Appearance::default().palettes;
+        assert_eq!(old.palettes.dark.chart_series(), defaults.dark.chart_series());
+        let mut expected = defaults.dark.chart_series();
+        expected[1] = Color::rgb(0xF0, 0x8D, 0x54);
+        assert_eq!(partial.palettes.dark.chart_series(), expected);
+        assert_eq!(partial.palettes.light.chart_series(), defaults.light.chart_series());
+    }
+
+    #[test]
     fn shared_theme_accepts_existing_window_files_and_resolves_their_selected_skin() {
         let legacy =
             parse(b"\xEF\xBB\xBF{\"theme\":\"light\",\"colours\":{},\"appearance\":{\"timer_size\":27},\"keep_serials\":true}").unwrap();

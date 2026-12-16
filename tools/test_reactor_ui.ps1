@@ -1,5 +1,6 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
-param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$Placement)
+param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
+    [switch]$Placement, [switch]$CompareCharts, [string]$Baseline, [string]$Compared)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -207,7 +208,7 @@ if ($ProductionRoot) {
                 $slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq $margin
         }
     }
-    function Open-ThemeFile($path, [switch]$CloseOwner) {
+    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null) {
         if (-not ('TmrFixtureDialog' -as [type])) {
             Add-Type -TypeDefinition @'
 using System;
@@ -222,7 +223,8 @@ public static class TmrFixtureDialog {
 }
 '@
         }
-        Click (Id 'tmr-appearance-load')
+        if (!$trigger) { $trigger = Id 'tmr-appearance-load' }
+        Click $trigger
         $dialog = Wait-For 'the fixture file picker' {
             foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
                 if ($top.Current.ClassName -eq '#32770') { return $top }
@@ -263,7 +265,7 @@ public static class TmrFixtureDialog {
             }
             return
         }
-        $null = Wait-For 'the picker to release the Load button' { (Find $element::AutomationIdProperty 'tmr-appearance-load').Current.IsEnabled }
+        $null = Wait-For 'the picker to release the fixture window' { [TmrFixtureDialog]::IsWindowEnabled($owner) }
     }
     function Preview-Foreground {
         $text = (Named '00:12:48' $type::Text).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
@@ -275,7 +277,7 @@ public static class TmrFixtureDialog {
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
     }
-    if ($SettingsLayout -or $Placement) {
+    if ($SettingsLayout -or $Placement -or $CompareCharts) {
         # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
         Add-Type -AssemblyName WindowsBase
         Add-Type -TypeDefinition @'
@@ -350,6 +352,103 @@ public static class TmrFixtureLayout {
         function Client-Frame {
             $r = [TmrFixtureLayout]::ClientBounds($hwnd)
             [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
+        }
+        if ($CompareCharts) {
+            foreach ($path in $Baseline, $Compared) {
+                if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Performance result: $path" }
+            }
+            $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
+            $width = [Math]::Round(720 * $scale)
+            $height = [Math]::Round(680 * $scale)
+            [TmrFixtureLayout]::ResizeClient($hwnd, $width, $height)
+            $null = Wait-For 'the minimum client size for Compare' {
+                $frame = Client-Frame
+                [Math]::Abs($frame.Width - $width) -le 1 -and [Math]::Abs($frame.Height - $height) -le 1
+            }
+            Select-MainTab 'Compare'
+            function Assert-VisibleRow($pattern) {
+                $null = Wait-For "visible, unclipped chart label '$pattern'" {
+                    foreach ($node in $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text))) {
+                        if ($node.Current.Name -notmatch $pattern) { continue }
+                        $box = $node.Current.BoundingRectangle
+                        if (!$box.IsEmpty -and $box.Width -gt 0 -and $box.Height -gt 0 -and !$node.Current.IsOffscreen -and
+                            (Client-Frame).Contains($box)) { return $true }
+                    }
+                    return $false
+                }
+            }
+            function Open-CompareResult($path, $slot) {
+                $choose = Wait-For 'the two Choose buttons in Compare' {
+                    $nodes = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Button)) |
+                        Where-Object { $_.Current.Name -ceq "Choose$([char]0x2026)" } | Sort-Object { $_.Current.BoundingRectangle.Top }
+                    if ($nodes.Count -eq 2) { return $nodes[$slot] }
+                }
+                Open-FixtureFile $path -trigger $choose
+            }
+            Open-CompareResult $Baseline 0
+            $null = Id 'tmr-performance-metric'
+            $null = Text-Matching '^DRAM . sequential bandwidth$'
+            foreach ($operation in 'Read', 'Write', 'Copy') {
+                $null = Text-Matching "^DRAM (Small|Full) . $operation$"
+            }
+            Assert-VisibleRow '^DRAM (Small|Full) . Read$'
+            Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As text'
+            Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
+            $null = Text-Matching '^DRAM . Read P50$'
+            Select-ComboItem (Id 'tmr-performance-metric') 'Turnaround'
+            $null = Text-Matching '^Read latency under competing writes'
+            Click (Id 'tmr-report-chart')
+            $null = Wait-For 'return to the single-file report table' {
+                (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart' -and
+                    !(Find $element::AutomationIdProperty 'tmr-performance-metric')
+            }
+            Click (Id 'tmr-report-chart')
+            Open-CompareResult $Compared 1
+            Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
+            $null = Text-Matching '^Baseline . DRAM (Small|Full) . Read$'
+            $null = Text-Matching '^Compared . DRAM (Small|Full) . Read$'
+            Click (Id 'tmr-report-copy')
+            $null = Named 'Copied to clipboard' $type::Text
+            $null = Wait-For 'both saved runs and DRAM rates in the chart copy' {
+                # UI Automation uses MTA; the Windows clipboard reader needs an STA thread.
+                $read = [PowerShell]::Create()
+                $space = [RunspaceFactory]::CreateRunspace()
+                try {
+                    $space.ApartmentState = 'STA'
+                    $space.Open()
+                    $read.Runspace = $space
+                    $copied = $read.AddScript('Get-Clipboard -Raw').Invoke() -join "`n"
+                    $copied -match 'Baseline . DRAM (Small|Full) . Read  [\d.]+ GiB/s' -and
+                        $copied -match 'Compared . DRAM (Small|Full) . Read  [\d.]+ GiB/s'
+                } finally {
+                    $read.Dispose()
+                    $space.Dispose()
+                }
+            }
+            Click (Id 'tmr-report-chart')
+            $null = Wait-For 'return to the two-file comparison table' {
+                (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart' -and
+                    !(Find $element::AutomationIdProperty 'tmr-performance-metric')
+            }
+            Choose-MainMenu 'Settings'
+            Select-MainTab 'Appearance'
+            Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
+            Expand-AppearanceSection 'tmr-appearance-colours'
+            $null = Named 'Example chart' $type::Text
+            $null = Named 'Reference 1' $type::Text
+            $null = Named 'Reference 2' $type::Text
+            Close-MainDialog
+            foreach ($scheme in 'Light', 'Dark') {
+                Choose-MainMenu 'Settings'
+                Select-MainTab 'General'
+                Select-MainTab $scheme
+                Close-MainDialog
+                if ($scheme -eq 'Light') { Click (Id 'tmr-report-chart') }
+                Assert-VisibleRow '^Baseline . DRAM (Small|Full) . Read$'
+                Assert-VisibleRow '^Compared . DRAM (Small|Full) . Read$'
+            }
+            $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+            return
         }
         function Assert-PanelBounds($at, $id = 'tmr-settings-layout') {
             $null = Wait-For "large centered $id with its Close button in view $at" {
@@ -528,14 +627,14 @@ public static class TmrFixtureCaption {
 
         $themePath = Join-Path ([IO.Path]::GetTempPath()) ("tmr-test-theme-$([guid]::NewGuid().ToString('N')).json")
         try {
-            Open-ThemeFile $null
+            Open-FixtureFile $null
             Assert-Skin 'Custom' 12
             [IO.File]::WriteAllText($themePath, '{broken')
-            Open-ThemeFile $themePath
+            Open-FixtureFile $themePath
             $null = Wait-For 'a theme parse error' { (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name -like 'Couldn*load theme*' }
             Assert-Skin 'Custom' 12
             [IO.File]::WriteAllText($themePath, '{"appearance":{"outer_margin":17},"live_history":true}')
-            Open-ThemeFile $themePath
+            Open-FixtureFile $themePath
             $null = Wait-For 'the name of the successfully loaded theme' {
                 $status = (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name
                 $status -match 'Theme loaded' -and $status.Contains([IO.Path]::GetFileName($themePath))
@@ -547,7 +646,7 @@ public static class TmrFixtureCaption {
         Select-MainTab 'General'
         Assert-Toggle 'Record live history' $false $true
         Select-MainTab 'Appearance'
-        Open-ThemeFile $themePath -CloseOwner  # Deleted above, so the Shell opens an owned missing-file prompt.
+        Open-FixtureFile $themePath -CloseOwner  # Deleted above, so the Shell opens an owned missing-file prompt.
         return
     }
     $null = Wait-For 'margin slider at 24' { (Margin-Range).Current.Value -eq 24 }

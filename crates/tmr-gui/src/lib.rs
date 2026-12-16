@@ -25,6 +25,7 @@ mod dialogs;
 mod logger;
 mod model;
 mod palette;
+mod perf_chart;
 mod placement;
 mod recovery;
 mod report;

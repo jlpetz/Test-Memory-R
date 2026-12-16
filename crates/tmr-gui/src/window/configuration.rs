@@ -182,13 +182,15 @@ impl Window {
         }
         if takes && let Some(estimate) = self.cpu_setup.memory_estimate(self.load) {
             let (text, colour) = match estimate {
-                Ok(estimate) => (
-                    self.language.memory_estimate(&estimate),
-                    if estimate.shortfall_bytes > 0 { s.error } else { s.text_secondary },
-                ),
+                Ok(estimate) => {
+                    (self.language.memory_estimate(&estimate), if estimate.shortfall_bytes > 0 { s.error } else { s.text_secondary })
+                }
                 Err(reason) => (reason.to_owned(), s.error),
             };
-            items.push(keyed(2u64, s.text().text(text).text_wrapping(TextWrapping::Wrap).foreground(brush(colour)).grid_row(1).grid_column_span(2)));
+            items.push(keyed(
+                2u64,
+                s.text().text(text).text_wrapping(TextWrapping::Wrap).foreground(brush(colour)).grid_row(1).grid_column_span(2),
+            ));
         }
         let memory = Grid::new()
             .column_spacing(s.appearance.item_spacing)

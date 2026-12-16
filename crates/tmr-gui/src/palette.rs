@@ -21,6 +21,10 @@
 //! | `accent`          | the throughput line, selected tabs and active control values         |
 //! | `chart_seal`      | the chart's line where the figures are the seal's work               |
 //! | `chart_grid`      | the chart's gridlines, the header divider                            |
+//! | `chart_series_1`  | current run in performance charts                                    |
+//! | `chart_series_2`  | baseline run in performance charts                                   |
+//! | `chart_series_3`  | first additional reference                                           |
+//! | `chart_series_4`  | second additional reference                                          |
 //! | `card_background` | card fill                                                            |
 //! | `card_stroke`     | card hairline border, the progress track's border                    |
 //! | `stripe`          | alternate table rows                                                 |
@@ -49,6 +53,10 @@ pub struct Palette {
     pub accent: Color,
     pub chart_seal: Color,
     pub chart_grid: Color,
+    pub chart_series_1: Color,
+    pub chart_series_2: Color,
+    pub chart_series_3: Color,
+    pub chart_series_4: Color,
     pub card_background: Color,
     pub card_stroke: Color,
     pub stripe: Color,
@@ -76,6 +84,10 @@ pub const KEYS: &[(&str, Field)] = &[
     ("accent", |p| &mut p.accent),
     ("chart_seal", |p| &mut p.chart_seal),
     ("chart_grid", |p| &mut p.chart_grid),
+    ("chart_series_1", |p| &mut p.chart_series_1),
+    ("chart_series_2", |p| &mut p.chart_series_2),
+    ("chart_series_3", |p| &mut p.chart_series_3),
+    ("chart_series_4", |p| &mut p.chart_series_4),
     ("card_background", |p| &mut p.card_background),
     ("card_stroke", |p| &mut p.card_stroke),
     ("stripe", |p| &mut p.stripe),
@@ -107,6 +119,10 @@ impl Palette {
         // A violet, apart from the throughput's blue and the errors' red
         chart_seal: rgb(0xB1, 0x96, 0xE6),
         chart_grid: rgb(0x3D, 0x3D, 0x3D),
+        chart_series_1: rgb(0x65, 0xB8, 0xF1),
+        chart_series_2: rgb(0xF3, 0xAC, 0x63),
+        chart_series_3: rgb(0x65, 0xC9, 0xAC),
+        chart_series_4: rgb(0xBC, 0x9A, 0xE4),
         card_background: argb(0x0D, 0xFF, 0xFF, 0xFF), // CardBackgroundFillColorDefault
         card_stroke: argb(0x19, 0x00, 0x00, 0x00),     // CardStrokeColorDefault
         stripe: argb(0x0F, 0xFF, 0xFF, 0xFF),          // SubtleFillColorSecondary
@@ -129,6 +145,10 @@ impl Palette {
         accent: rgb(0x2A, 0x78, 0xD6),
         chart_seal: rgb(0x6B, 0x4F, 0xBB),
         chart_grid: rgb(0xE3, 0xE3, 0xE3),
+        chart_series_1: rgb(0x09, 0x68, 0xAA),
+        chart_series_2: rgb(0xA9, 0x54, 0x0C),
+        chart_series_3: rgb(0x02, 0x75, 0x5B),
+        chart_series_4: rgb(0x76, 0x50, 0xAA),
         card_background: argb(0xB3, 0xFF, 0xFF, 0xFF),
         card_stroke: argb(0x0F, 0x00, 0x00, 0x00),
         stripe: argb(0x09, 0x00, 0x00, 0x00),
@@ -137,6 +157,11 @@ impl Palette {
         progress_text: rgb(0x00, 0x53, 0x7D),
         overrides: 0,
     };
+
+    /// Stable order across reports, Compare and Appearance: current, baseline, then the two additional references.
+    pub fn chart_series(&self) -> [Color; 4] {
+        [self.chart_series_1, self.chart_series_2, self.chart_series_3, self.chart_series_4]
+    }
 
     pub fn colour(&self, key: &str) -> Option<Color> {
         let (_, field) = KEYS.iter().find(|(name, _)| *name == key)?;
@@ -239,7 +264,7 @@ pub fn parse_colour(text: &str) -> Option<Color> {
 
 /// What each key colours, for the example file (same order as `KEYS`).
 #[cfg(test)]
-const ABOUT: [&str; 18] = [
+const ABOUT: [&str; 22] = [
     "window and title bar background, transparent for the Windows backdrop",
     "button and input background",
     "most text: title, table cells, error lines, card titles, CPU name",
@@ -252,6 +277,10 @@ const ABOUT: [&str; 18] = [
     "the throughput line, selected tabs, slider range and selected controls",
     "the chart's line where the figures are the seal's work",
     "the chart's gridlines, the header divider",
+    "current run in performance charts",
+    "baseline run in performance charts",
+    "first additional chart reference",
+    "second additional chart reference",
     "card fill",
     "card border, progress track border",
     "alternate table rows",

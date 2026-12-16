@@ -232,6 +232,7 @@ pub struct Summary {
     pub cells: [String; StepRow::COLUMNS],
     pub flagged: [bool; StepRow::COLUMNS],
     pub report: Report,
+    pub chart: tmr::commands::ChartRun,
 }
 
 impl Summary {
@@ -250,7 +251,7 @@ impl Summary {
             report.whea_total.to_string(),
         ];
         let flagged = [false, false, false, false, false, errors > 0, seal.is_some_and(|errors| errors > 0), report.whea_total > 0];
-        Summary { cells, flagged, report: Report::of_summary(report, work) }
+        Summary { cells, flagged, report: Report::of_summary(report, work), chart: report.chart.clone() }
     }
 }
 
@@ -1345,24 +1346,38 @@ pub enum Slot {
     Compared,
 }
 
-/// Two results files and what comparing them gave: the engine's comparison (`--compare-results`' text, the plans' changes in it, and the
-/// steps both plans have as a table), or why not
-type Compared = ((PathBuf, PathBuf), Result<ResultsComparison, String>);
+/// Files chosen for a saved report or a comparison, in baseline/current order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSelection {
+    One(Slot, PathBuf),
+    Pair(PathBuf, PathBuf),
+}
 
-/// The Compare tab (TODO 109): its two results files, the baseline first, and their comparison once both are chosen, run on a pool thread
-/// so a slow disk doesn't hold the window
+#[derive(Debug)]
+pub enum FileReport {
+    One { report: Report, chart: tmr::commands::ChartRun },
+    Pair(ResultsComparison),
+}
+
+/// Read a single report or a comparison on a pool thread. Ignore responses for superseded selections.
 #[derive(Debug, Default)]
 pub struct CompareTab {
     pub baseline: Option<PathBuf>,
     pub compared: Option<PathBuf>,
-    /// The two being compared
-    comparing: Option<(PathBuf, PathBuf)>,
-    /// The last two compared, and what came of it
-    done: Option<Compared>,
+    generation: u64,
+    loading: bool,
+    done: Option<Result<FileReport, String>>,
 }
 
 impl CompareTab {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = false;
+        self.done = None;
+    }
+
     pub fn set(&mut self, slot: Slot, path: PathBuf) {
+        self.invalidate();
         match slot {
             Slot::Baseline => self.baseline = Some(path),
             Slot::Compared => self.compared = Some(path),
@@ -1370,7 +1385,16 @@ impl CompareTab {
     }
 
     pub fn swap(&mut self) {
+        self.invalidate();
         std::mem::swap(&mut self.baseline, &mut self.compared);
+    }
+
+    pub fn clear(&mut self, slot: Slot) {
+        self.invalidate();
+        match slot {
+            Slot::Baseline => self.baseline = None,
+            Slot::Compared => self.compared = None,
+        }
     }
 
     /// Both at once, from the Open dialog: the older is the baseline, as a run's file is written as it goes, and last as it ends. None, the
@@ -1382,48 +1406,61 @@ impl CompareTab {
             n => return Err(format!("Compare takes two results files, not {n}: choose both in the dialog, the second with Ctrl")),
         }
         files.sort_by_key(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok());
+        self.invalidate();
         let mut files = files.into_iter();
         (self.baseline, self.compared) = (files.next(), files.next());
         Ok(())
     }
 
-    /// The two chosen
-    fn pair(&self) -> Option<(PathBuf, PathBuf)> {
-        Some((self.baseline.clone()?, self.compared.clone()?))
+    fn selection(&self) -> Option<FileSelection> {
+        match (&self.baseline, &self.compared) {
+            (Some(a), Some(b)) => Some(FileSelection::Pair(a.clone(), b.clone())),
+            (Some(a), None) => Some(FileSelection::One(Slot::Baseline, a.clone())),
+            (None, Some(b)) => Some(FileSelection::One(Slot::Compared, b.clone())),
+            (None, None) => None,
+        }
     }
 
-    /// The two to compare now: both chosen, and neither compared nor being compared; they are from now (`finished` takes the result)
-    pub fn next(&mut self) -> Option<(PathBuf, PathBuf)> {
-        let pair = self.pair()?;
-        if self.comparing.as_ref() == Some(&pair) || self.done.as_ref().is_some_and(|(done, _)| *done == pair) {
+    /// Read once per explicit selection. Re-selecting the same file refreshes a run saved since the previous read.
+    pub fn next(&mut self) -> Option<(u64, FileSelection)> {
+        if self.loading || self.done.is_some() {
             return None;
         }
-        self.comparing = Some(pair.clone());
-        Some(pair)
+        let selection = self.selection()?;
+        self.loading = true;
+        Some((self.generation, selection))
     }
 
-    pub fn finished(&mut self, pair: (PathBuf, PathBuf), result: Result<ResultsComparison, String>) {
-        if self.comparing.as_ref() == Some(&pair) {
-            self.comparing = None;
+    pub fn finished(&mut self, generation: u64, result: Result<FileReport, String>) {
+        if self.loading && self.generation == generation {
+            self.loading = false;
+            self.done = Some(result);
         }
-        self.done = Some((pair, result));
     }
 
-    /// The two chosen are being compared
+    /// A background file read is in progress.
     pub fn is_comparing(&self) -> bool {
-        self.comparing.is_some() && self.comparing == self.pair()
+        self.loading
     }
 
-    /// The comparison of the two chosen, once it has come
-    pub fn result(&self) -> Option<&Result<ResultsComparison, String>> {
-        let pair = self.pair()?;
-        self.done.as_ref().filter(|(done, _)| *done == pair).map(|(_, result)| result)
+    /// The report for the current selection.
+    pub fn result(&self) -> Option<&Result<FileReport, String>> {
+        self.done.as_ref()
     }
 }
 
-/// Compares `baseline` with `current`, as `--compare-results` does (`tmr::commands::compare_results`)
-pub fn compare((baseline, current): (PathBuf, PathBuf)) -> Result<ResultsComparison, String> {
-    tmr::commands::compare_results(&baseline.display().to_string(), &current.display().to_string())
+/// Use the same saved results and summaries as the CLI.
+pub fn compare(selection: &FileSelection) -> Result<FileReport, String> {
+    match selection {
+        FileSelection::One(_, path) => {
+            let saved = tmr::commands::saved_run(&path.to_string_lossy())?;
+            let work = saved.work.as_ref().map(crate::report::cpu_performance).unwrap_or_default();
+            let mut report = Report::of_summary(&saved.summary, work);
+            report.verdict = saved.head;
+            Ok(FileReport::One { report, chart: saved.summary.chart })
+        }
+        FileSelection::Pair(a, b) => tmr::commands::compare_results(&a.to_string_lossy(), &b.to_string_lossy()).map(FileReport::Pair),
+    }
 }
 
 /// Why setup stopped the session, as the console words it
@@ -2554,18 +2591,29 @@ mod tests {
     fn the_compare_tab_compares_each_pair_once() {
         let mut tab = CompareTab::default();
         tab.set(Slot::Baseline, PathBuf::from("a.json"));
-        assert_eq!(tab.next(), None, "one file");
+        let (single, _) = tab.next().expect("chart one file before its partner is chosen");
         tab.set(Slot::Compared, PathBuf::from("b.json"));
-        let pair = (PathBuf::from("a.json"), PathBuf::from("b.json"));
-        assert_eq!(tab.next(), Some(pair.clone()));
+        let pair = FileSelection::Pair(PathBuf::from("a.json"), PathBuf::from("b.json"));
+        let (generation, selection) = tab.next().unwrap();
+        assert_eq!(selection, pair);
         assert!(tab.is_comparing() && tab.result().is_none());
         assert_eq!(tab.next(), None, "being compared");
-        tab.finished(pair.clone(), Err("not a results file".to_string()));
+        tab.finished(generation, Err("not a results file".to_string()));
+        tab.finished(single, Err("late single-file read".to_string()));
+        assert_eq!(tab.result().unwrap().as_ref().unwrap_err(), "not a results file");
         assert_eq!((tab.is_comparing(), tab.result().map(|r| r.is_err())), (false, Some(true)));
         assert_eq!(tab.next(), None, "compared");
+        tab.set(Slot::Compared, PathBuf::from("b.json"));
+        let (newer, same_pair) = tab.next().expect("explicit reselect retries a file");
+        assert_ne!(generation, newer);
+        assert_eq!(same_pair, pair);
+        tab.finished(generation, Err("old read of the same path".into()));
+        assert!(tab.result().is_none());
         tab.swap();
         assert!(tab.result().is_none(), "swapped, another pair");
-        assert_eq!(tab.next(), Some((PathBuf::from("b.json"), PathBuf::from("a.json"))));
+        assert_eq!(tab.next().map(|(_, s)| s), Some(FileSelection::Pair(PathBuf::from("b.json"), PathBuf::from("a.json"))));
+        tab.clear(Slot::Baseline);
+        assert_eq!(tab.next().map(|(_, s)| s), Some(FileSelection::One(Slot::Compared, PathBuf::from("a.json"))));
 
         assert_eq!(tab.set_both(Vec::new()), Ok(()), "the dialog cancelled");
         let three = tab.set_both(vec![PathBuf::from("a.json"); 3]).expect_err("three files");
@@ -2578,9 +2626,9 @@ mod tests {
         std::fs::write(&newer, "nor this").expect("a file");
         tab.set_both(vec![newer.clone(), older.clone()]).expect("two files");
         assert_eq!((tab.baseline.as_ref(), tab.compared.as_ref()), (Some(&older), Some(&newer)), "the older the baseline");
-        let failed = compare((older, newer)).expect_err("not results files");
+        let failed = compare(&FileSelection::Pair(older, newer)).expect_err("not results files");
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(failed.starts_with("Failed to parse test result JSON"), "{failed}");
+        assert!(failed.contains("Failed to parse test result JSON"), "{failed}");
     }
 
     /// TODO 109: Run again's model is a new run's, for the command the parameters box has, keeping the Compare tab's files

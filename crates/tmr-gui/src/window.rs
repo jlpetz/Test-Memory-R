@@ -25,15 +25,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub(crate) use appearance_style::Style;
-use tmr::commands::ResultsComparison;
 use tmr::frontend::{ColumnAlignment, Event, ProgressSnapshot, ProgressTracker, Run, TableData, ThreadPriority};
 use tmr::language::{LANGUAGES, Language, LanguagePreference, Phrase as P, system_language};
 use windows_reactor::*;
 
 use crate::dialogs::{self, Open};
 use crate::logger::{self, LogLine, LogLines};
-use crate::model::{Bar, DialogButton, Model, Opened, Slot, Status, StepRow};
+use crate::model::{Bar, DialogButton, FileReport, Model, Opened, Slot, Status, StepRow};
 use crate::palette::brush;
+use crate::perf_chart::{self, Metric};
 use crate::report::{Block, Report};
 use crate::settings::{Settings, Theme};
 use crate::{Feed, GuiFrontend, chart, placement, recovery, update};
@@ -109,6 +109,8 @@ pub(crate) enum Message {
     /// The report's close button
     Close,
     ToggleReportText,
+    TogglePerfChart,
+    PerfMetric(Option<Metric>),
     CopyOutput,
     ClearCopyFeedback,
     /// A tab chosen: its label
@@ -128,9 +130,10 @@ pub(crate) enum Message {
     ChosenBoth(Result<Vec<PathBuf>, String>),
     /// Its This run: the run's own results file, once saved
     ThisRun(Slot),
+    ClearSlot(Slot),
     Swap,
     /// Two files compared, and what came of it
-    Compared((PathBuf, PathBuf), Result<ResultsComparison, String>),
+    Compared(u64, Result<Box<FileReport>, String>),
     /// The chart's ▾: shown or hidden, which `window.json` keeps (TODO 109)
     Chart,
     /// The selected main menu item's label
@@ -232,6 +235,8 @@ pub(crate) struct Window {
     tab: Tab,
     /// The selected report as a single native text range, frozen until the reader returns to the formatted view.
     report_text: Option<ReportSnapshot>,
+    show_perf_chart: bool,
+    perf_metric: Metric,
     /// Brief clipboard feedback beside the same output. Replacing or dropping its timer cancels the old message.
     copy_feedback: Option<(P, ComponentTimer)>,
     about_copy_feedback: Option<P>,
@@ -624,15 +629,16 @@ impl Window {
         self.demo.is_some() || (self.model.takes_parameters() && !self.model.calibrating())
     }
 
-    /// The Compare tab's two files, compared on a pool thread once both are chosen, each pair once
+    /// Read the selected results on a pool thread while the file pickers remain available.
     fn compare(&mut self, context: &ComponentContext<Self>) {
-        if let Some(pair) = self.model.compare.next() {
-            if self.tab == Tab::Compare {
-                self.clear_output_view();
-            }
+        if self.tab == Tab::Compare {
+            self.clear_output_view();
+            self.show_perf_chart = true;
+        }
+        if let Some((generation, selection)) = self.model.compare.next() {
             context.spawn_background(move |_| {
-                let result = crate::model::compare(pair.clone());
-                Message::Compared(pair, result)
+                let result = crate::model::compare(&selection).map(Box::new);
+                Message::Compared(generation, result)
             });
         }
     }
@@ -784,6 +790,8 @@ impl Component for Window {
             log: None,
             tab: Tab::Run,
             report_text: None,
+            show_perf_chart: false,
+            perf_metric: Metric::default(),
             copy_feedback: None,
             about_copy_feedback: None,
             panel: None,
@@ -1043,8 +1051,19 @@ impl Component for Window {
             Message::Open(which) => self.model.open(which),
             Message::Close => self.model.opened = None,
             Message::ToggleReportText => {
+                self.show_perf_chart = false;
                 if self.report_text.take().is_none() {
                     self.report_text = self.current_report_text().map(ReportSnapshot::new);
+                }
+            }
+            Message::TogglePerfChart => {
+                self.report_text = None;
+                self.show_perf_chart = !self.show_perf_chart;
+                self.copy_feedback = None;
+            }
+            Message::PerfMetric(choice) => {
+                if let Some(metric) = choice {
+                    self.perf_metric = metric;
                 }
             }
             Message::CopyOutput => {
@@ -1092,6 +1111,7 @@ impl Component for Window {
                 let ask = Open { title: self.tr(P::CompareBothTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
                 dialogs::open(context, ask, Message::ChosenBoth);
             }
+            Message::ChosenBoth(Ok(paths)) if paths.is_empty() => {}
             Message::ChosenBoth(Ok(paths)) => match self.model.compare.set_both(paths) {
                 Ok(()) => self.compare(context),
                 Err(e) => self.model.errors.push(format!("Compare: {e}")),
@@ -1109,7 +1129,11 @@ impl Component for Window {
                 self.model.compare.swap();
                 self.compare(context);
             }
-            Message::Compared(pair, result) => self.model.compare.finished(pair, result),
+            Message::ClearSlot(slot) => {
+                self.model.compare.clear(slot);
+                self.compare(context);
+            }
+            Message::Compared(pair, result) => self.model.compare.finished(pair, result.map(|report| *report)),
             Message::Chart => {
                 self.settings.chart = !self.settings.chart;
                 self.save_settings();
@@ -1846,6 +1870,7 @@ impl Window {
     /// The tab chosen, below the tabs
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         match self.tab {
+            Tab::Run if self.show_perf_chart && self.has_performance() => self.performance_card(row, context),
             Tab::Run => Grid::new()
                 .grid_row(row)
                 .row_spacing(self.settings.active_appearance().group_spacing)
@@ -1896,7 +1921,11 @@ impl Window {
         match self.tab {
             Tab::Run => self.model.opened_report().map(Report::text),
             Tab::Compare => {
-                let comparison = self.model.compare.result()?.as_ref().ok()?;
+                let file = self.model.compare.result()?.as_ref().ok()?;
+                let comparison = match file {
+                    FileReport::One { report, .. } => return Some(report.text()),
+                    FileReport::Pair(comparison) => comparison,
+                };
                 let mut text = format!("{}\n\n", comparison.text.trim_end());
                 crate::report::write_table(&mut text, &comparison.per_test);
                 Some(text)
@@ -1913,9 +1942,105 @@ impl Window {
         }
     }
 
+    fn performance_series(&self) -> (Vec<perf_chart::Series<'_>>, Option<usize>) {
+        use perf_chart::Series;
+        match self.tab {
+            Tab::Run if self.model.opened == Some(Opened::Summary) => {
+                let series = self.model.summary.iter().map(|s| Series { id: 0, label: self.tr(P::ThisRun), run: &s.chart }).collect();
+                (series, None)
+            }
+            Tab::Compare => match self.model.compare.result().and_then(|r| r.as_ref().ok()) {
+                Some(FileReport::One { chart, .. }) => {
+                    let (id, label) =
+                        if self.model.compare.baseline.is_some() { (1, self.tr(P::Baseline)) } else { (0, self.tr(P::Compared)) };
+                    (vec![Series { id, label, run: chart }], None)
+                }
+                Some(FileReport::Pair(pair)) => (
+                    vec![Series { id: 1, label: self.tr(P::Baseline), run: &pair.charts[0] }, Series {
+                        id: 0,
+                        label: self.tr(P::Compared),
+                        run: &pair.charts[1],
+                    }],
+                    Some(1),
+                ),
+                _ => (Vec::new(), None),
+            },
+            _ => (Vec::new(), None),
+        }
+    }
+
+    fn timing_changes(&self) -> Option<&[String]> {
+        if self.tab == Tab::Compare
+            && let Ok(FileReport::Pair(pair)) = self.model.compare.result()?
+            && !pair.timing_changes.is_empty()
+        {
+            return Some(&pair.timing_changes);
+        }
+        None
+    }
+
+    fn has_performance(&self) -> bool {
+        self.performance_series().0.iter().any(|s| !s.run.points.is_empty())
+    }
+
+    fn active_metric(&self, series: &[perf_chart::Series<'_>]) -> Metric {
+        let available = |metric: Metric| series.iter().any(|s| s.run.points.iter().any(|p| metric.contains(p.panel)));
+        if available(self.perf_metric) { self.perf_metric } else { Metric::ALL.into_iter().find(|&m| available(m)).unwrap_or_default() }
+    }
+
+    fn performance_body(&self, context: &ViewContext<Self>) -> View {
+        let p = self.style();
+        let (series, baseline) = self.performance_series();
+        let metric = self.active_metric(&series);
+        let metrics: Vec<_> =
+            Metric::ALL.into_iter().filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel)))).collect();
+        let selector = ComboBox::new()
+            .automation_id("tmr-performance-metric")
+            .automation_name(self.tr(P::ChartMetric))
+            .items_source(metrics.iter().map(|m| {
+                self.tr(match m {
+                    Metric::Bandwidth => P::BandwidthMetric,
+                    Metric::Latency => P::LatencyMetric,
+                    Metric::Turnaround => P::TurnaroundMetric,
+                })
+            }))
+            .selected_index(metrics.iter().position(|m| *m == metric).unwrap_or(0))
+            .on_selection_changed(
+                context.callback(move |index: Option<usize>| Message::PerfMetric(index.and_then(|i| metrics.get(i).copied()))),
+            );
+        let mut blocks = vec![keyed(0u64, selector)];
+        if let Some(changes) = self.timing_changes() {
+            blocks.push(keyed(
+                1u64,
+                p.text()
+                    .text(changes.join("\n"))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true)
+                    .foreground(brush(p.text_primary)),
+            ));
+        }
+        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, p)));
+        ScrollViewer::new()
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .content(StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(blocks))
+            .into()
+    }
+
+    fn performance_card(&self, row: i32, context: &ViewContext<Self>) -> View {
+        let p = self.style();
+        card(
+            row,
+            p,
+            self.report_mode(context).heading(card_title(self.tr(P::PerformanceCharts).to_owned(), p)),
+            self.performance_body(context),
+        )
+    }
+
     fn clear_output_view(&mut self) {
         self.log_scroll.resume();
         self.report_text = None;
+        self.show_perf_chart = false;
         self.copy_feedback = None;
     }
 
@@ -1925,6 +2050,15 @@ impl Window {
         }
         if let Some(snapshot) = &self.report_text {
             return Some(Cow::Borrowed(&snapshot.text));
+        }
+        if self.show_perf_chart && self.has_performance() {
+            let (series, baseline) = self.performance_series();
+            let mut text = perf_chart::text(&series, baseline, self.active_metric(&series));
+            if let Some(changes) = self.timing_changes() {
+                text.push('\n');
+                text.push_str(&changes.join("\n"));
+            }
+            return Some(Cow::Owned(ReportSnapshot::text(&text)));
         }
         self.current_report_text().map(|text| Cow::Owned(ReportSnapshot::text(&text)))
     }
@@ -1937,6 +2071,7 @@ impl Window {
             feedback: self.copy_feedback.as_ref().map(|(phrase, _)| *phrase),
             copy: context.callback(|()| Message::CopyOutput),
             toggle: context.callback(|()| Message::ToggleReportText),
+            chart: self.has_performance().then(|| (self.show_perf_chart, context.callback(|()| Message::TogglePerfChart))),
         }
     }
 
@@ -2351,7 +2486,7 @@ impl Window {
         let p = self.style();
         let tab = &self.model.compare;
         let this_run = self.model.results_path().is_some();
-        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 4] {
+        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 5] {
             let name = path.map_or(self.tr(P::NoSelection).to_string(), |path| path.display().to_string());
             let colour = if path.is_some() { p.text_primary } else { p.text_secondary };
             let key = |column: u64| (r as u64) * 10 + column;
@@ -2382,6 +2517,15 @@ impl Window {
                         .grid_column(3)
                         .on_click(context.callback(move |()| Message::ThisRun(slot))),
                 ),
+                keyed(
+                    key(4),
+                    p.button_when(Button::new(), "×", ButtonStyle::Subtle, path.is_some())
+                        .automation_name(format!("{} · {label}", self.tr(P::ClearFile)))
+                        .grid_row(r)
+                        .grid_column(4)
+                        .on_click(context.callback(move |()| Message::ClearSlot(slot)))
+                        .tooltip(self.tr(P::ClearFile)),
+                ),
             ]
         };
         let mut cells: Vec<KeyedView> = Vec::new();
@@ -2403,16 +2547,18 @@ impl Window {
             .grid_row(0)
             .column_spacing(p.appearance.group_spacing)
             .row_spacing(p.appearance.item_spacing)
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto])
             .rows([GridLength::Auto; 3])
             .keyed_children(cells);
         let note = |text: &str, colour: Color| View::from(p.text().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let mode = self.report_mode(context);
         let result = tab.result();
-        let title = card_title("Compare · two runs' results files, the baseline first".to_string(), p);
+        let title = card_title(self.tr(P::TabCompare).to_string(), p);
         let title: View = if matches!(result, Some(Ok(_))) { mode.heading(title).into() } else { title.into() };
         let body: View = match result {
-            Some(Ok(comparison)) => mode
+            Some(Ok(_)) if self.show_perf_chart && self.has_performance() => self.performance_body(context),
+            Some(Ok(FileReport::One { report, .. })) => mode.body(|| formatted_report(report, p, p.text_primary)).into(),
+            Some(Ok(FileReport::Pair(comparison))) => mode
                 .body(|| {
                     StackPanel::new()
                         .spacing(p.appearance.item_spacing)
@@ -2423,13 +2569,9 @@ impl Window {
                         .into()
                 })
                 .into(),
-            Some(Err(e)) => note(&format!("They couldn't be compared: {e}"), p.error),
-            None if tab.is_comparing() => note("Comparing…", p.text_secondary),
-            None => note(
-                "Choose a baseline and a run to compare with it: two results files, from the results folder. This run is the run's own \
-                 file, once it has saved one.",
-                p.text_secondary,
-            ),
+            Some(Err(e)) => note(e, p.error),
+            None if tab.is_comparing() => note(self.tr(P::ReadingResults), p.text_secondary),
+            None => note(self.tr(P::CompareChartHint), p.text_secondary),
         };
         card(
             row,
@@ -2499,6 +2641,7 @@ struct ReportMode<'a> {
     feedback: Option<P>,
     copy: Callback<()>,
     toggle: Callback<()>,
+    chart: Option<(bool, Callback<()>)>,
 }
 
 /// Keep both actions in fixed grid columns. Clipboard feedback uses the title's space so a rapid second click hits the same button.
@@ -2522,7 +2665,18 @@ impl ReportMode<'_> {
             .button(Button::new(), self.language.text(if self.text.is_some() { P::AsTable } else { P::AsText }), ButtonStyle::Subtle)
             .automation_id("tmr-report-mode")
             .on_click(self.toggle.clone());
-        output_heading(self.style, title, self.feedback.map(|phrase| self.language.text(phrase)), copy, mode)
+        let head = output_heading(self.style, title, self.feedback.map(|phrase| self.language.text(phrase)), copy, mode);
+        if let Some((shown, toggle)) = &self.chart {
+            let chart = p
+                .button(Button::new(), self.language.text(if *shown { P::AsTable } else { P::AsChart }), ButtonStyle::Subtle)
+                .automation_id("tmr-report-chart")
+                .padding(Thickness::xy(6., 2.))
+                .grid_column(1)
+                .on_click(toggle.clone());
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((head, chart))
+        } else {
+            head
+        }
     }
 
     fn body(&self, formatted: impl FnOnce() -> View) -> ScrollViewer {
@@ -2544,20 +2698,22 @@ fn report_panel(report: &Report, p: Style<'_>, mode: ReportMode<'_>, close: Call
         p.button(Button::new(), "✕", ButtonStyle::Subtle).grid_column(1).automation_name(mode.language.text(P::Close)).on_click(close);
     let head =
         Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((mode.heading(card_title(report.title.clone(), p)), close));
-    let body = mode.body(|| {
-        let verdict = p
-            .text()
-            .text(report.verdict.clone())
-            .font_weight(FontWeight::SEMI_BOLD)
-            .foreground(brush(if report.failed { p.error } else { p.success }))
-            .is_text_selection_enabled(true);
-        let line = |text: &str| p.text().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
-        let mut parts = vec![keyed(0u64, verdict)];
-        parts.extend(report.lines.iter().enumerate().map(|(i, text)| keyed(1 + i as u64, line(text))));
-        parts.extend(block_views(&report.blocks, 1 + report.lines.len() as u64, p));
-        StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(parts).into()
-    });
+    let body = mode.body(|| formatted_report(report, p, if report.failed { p.error } else { p.success }));
     Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(p.appearance.item_spacing).children((head, body.grid_row(1))).into()
+}
+
+fn formatted_report(report: &Report, p: Style<'_>, verdict_colour: Color) -> View {
+    let verdict = p
+        .text()
+        .text(report.verdict.clone())
+        .font_weight(FontWeight::SEMI_BOLD)
+        .foreground(brush(verdict_colour))
+        .is_text_selection_enabled(true);
+    let line = |text: &str| p.text().text(text).foreground(brush(p.text_secondary)).is_text_selection_enabled(true);
+    let mut parts = vec![keyed(0u64, verdict)];
+    parts.extend(report.lines.iter().enumerate().map(|(i, text)| keyed(1 + i as u64, line(text))));
+    parts.extend(block_views(&report.blocks, 1 + report.lines.len() as u64, p));
+    StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(parts).into()
 }
 
 /// A startup section's tab (TODO 109): its blocks as the report panel draws them, scrolling both ways, or until setup sends them, when

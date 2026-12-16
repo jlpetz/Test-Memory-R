@@ -7,6 +7,7 @@ use std::rc::Rc;
 use self::fonts::Fonts;
 use super::appearance_style::{Style, preview_backdrop};
 use super::*;
+use crate::chart::bars;
 use crate::settings::{Appearance, AppearanceNumber, Skin, theme_file};
 
 /// The order in the picker groups surfaces, type, run status, chart and progress. The settings file keeps its stable machine keys.
@@ -26,6 +27,10 @@ const COLOURS: &[(&str, P)] = &[
     ("accent", P::ColourAccent),
     ("chart_seal", P::ColourSeal),
     ("chart_grid", P::ColourGrid),
+    ("chart_series_1", P::ColourChartCurrent),
+    ("chart_series_2", P::ColourChartBaseline),
+    ("chart_series_3", P::ChartReference1),
+    ("chart_series_4", P::ChartReference2),
     ("progress_track", P::ColourTrack),
     ("progress_fill", P::ColourFill),
     ("progress_text", P::ColourPercentage),
@@ -297,6 +302,10 @@ impl Window {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
+        // Keep the preview beside the skin picker when browsing presets, and beside the colour picker while editing.
+        if !self.appearance_page.expanded[2] {
+            parts.push(keyed("chart", self.chart_sample(self.appearance_page.edit_dark)));
+        }
         StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(parts).into()
     }
 
@@ -425,9 +434,33 @@ impl Window {
             ButtonStyle::Default,
             palette.is_overridden(key),
         );
-        StackPanel::new()
-            .spacing(style.appearance.item_spacing)
-            .children((style.native_surface(theme), style.native_surface(roles), style.native_surface(picker), reset))
+        let mut fields = vec![keyed("scheme", style.native_surface(theme)), keyed("role", style.native_surface(roles))];
+        if page.expanded[2] {
+            fields.push(keyed("chart", self.chart_sample(dark)));
+        }
+        fields.push(keyed("picker", style.native_surface(picker)));
+        fields.push(keyed("reset", reset));
+        StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(fields).into()
+    }
+
+    fn chart_sample(&self, dark: bool) -> View {
+        let style = Style::new(self.settings.active_appearance(), dark);
+        let rows = [(P::ThisRun, 72), (P::Baseline, 64), (P::ChartReference1, 84), (P::ChartReference2, 56)]
+            .into_iter()
+            .enumerate()
+            .map(|(series, (label, value))| bars::Bar {
+                series,
+                label: self.tr(label).to_owned(),
+                value: Some(f64::from(value)),
+                printed: format!("{value} GiB/s"),
+                detail: String::new(),
+            })
+            .collect::<Vec<_>>();
+        let chart = bars::panel(self.tr(P::ChartPreview), "GiB/s", false, &rows, style);
+        Border::new()
+            .automation_id("tmr-appearance-chart-preview")
+            .background(brush(preview_backdrop(dark)))
+            .content(Border::new().background(brush(style.window_background)).content(chart))
             .into()
     }
 
@@ -476,9 +509,14 @@ impl Window {
             P::ColourCritical => chip(style.on_status, colour, self.tr(P::Failed)),
             P::ColourSuccess => chip(style.on_status, colour, self.tr(P::Passed)),
             P::ColourNeutral | P::ColourOnStatus => chip(style.on_status, style.neutral, self.tr(P::Ready)),
-            P::ColourAccent | P::ColourSeal | P::ColourGrid | P::ColourBorder => {
-                Border::new().height(3.).background(brush(colour)).vertical_alignment(VerticalAlignment::Center).into()
-            }
+            P::ColourAccent
+            | P::ColourSeal
+            | P::ColourGrid
+            | P::ColourBorder
+            | P::ColourChartCurrent
+            | P::ColourChartBaseline
+            | P::ChartReference1
+            | P::ChartReference2 => Border::new().height(3.).background(brush(colour)).vertical_alignment(VerticalAlignment::Center).into(),
             P::ColourWindow | P::ColourCard | P::ColourControl | P::ColourStripe => chip(style.text_primary, colour, "Aa 123"),
             _ => text("Aa 123", colour).into(),
         };

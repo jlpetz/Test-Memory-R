@@ -162,6 +162,7 @@ impl Fixture {
                     copy: ctx.callback(|()| Msg::CopyOutput),
                     toggle: ctx.callback(|()| Msg::ToggleReportText),
                     feedback: self.copied.as_ref().map(|_| P::ClipboardCopied),
+                    chart: None,
                 };
                 super::report_panel(&self.report(), s, mode, ctx.callback(|()| Msg::Close))
             }
@@ -385,6 +386,27 @@ fn desktop_settings_layout() {
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_theme_picker() {
     drive_main_window("window::ui_fixture::desktop_theme_picker", &["-ProductionRoot", "-ThemePicker"]);
+}
+
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_compare_charts() {
+    let test = "window::ui_fixture::desktop_compare_charts";
+    if std::env::var_os(CHILD).is_some() {
+        drive_main_window(test, &[]);
+        return;
+    }
+    let inputs = ["TMR_TEST_CHART_BASELINE", "TMR_TEST_CHART_COMPARED"].map(std::env::var_os);
+    let files;
+    let paths = match inputs {
+        [Some(a), Some(b)] => [a.into_string().unwrap(), b.into_string().unwrap()],
+        [None, None] => {
+            files = [tmr::test_support::results_file_performance(), tmr::test_support::results_file_performance()];
+            files.each_ref().map(|file| file.path.clone())
+        }
+        _ => panic!("Supply both saved Performance results, or neither to use the synthetic pair"),
+    };
+    drive_window(test, &["-ProductionRoot", "-CompareCharts", "-Baseline", &paths[0], "-Compared", &paths[1]]);
 }
 
 #[test]

@@ -1,9 +1,13 @@
-//! The throughput chart (TODO 7), in retained XAML shapes: Reactor's Canvas with a Line per segment and an Ellipse per error mark. One
+//! Reactor charts for the GUI. [`bars`] draws horizontal panels from caller-supplied series, values and units.
+//!
+//! The live throughput chart (TODO 7) uses retained XAML shapes: Reactor's Canvas with a Line per segment and an Ellipse per error mark. One
 //! series (a 2 px line, the speed over the last seconds of the test's own time; the seal's work and a step's sealed first pass in the
 //! seal's colour, and a gap where there are no figures, TODO 109), hairline gridlines at the
 //! axis's quarters, the y axis rounded up from the samples' largest (`Series::axis_top`), a "60 s ago .. now" x axis (120 samples at
 //! 500 ms), a thin labelled line where each stage began (`C1 T5 Mem-MovingInv256`), and at each sample where the run's errors rose a mark:
 //! a thin vertical line in the palette's error red, with a dot on the series.
+
+pub(crate) mod bars;
 
 use windows_reactor::*;
 

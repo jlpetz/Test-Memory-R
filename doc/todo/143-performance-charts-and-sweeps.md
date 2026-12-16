@@ -1,11 +1,31 @@
 # TODO 143. Performance and Compare charts, working-set sweeps and random bandwidth
 
-**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Charts planned. Copy-method probe built, desktop trials pending.
+**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Saved Performance charts, local A/B and the memory estimate implemented.
+Calibration curve persistence is next. The copy-method probe is ready for desktop trials.
 
 Give an overclocker two ways to read a Performance run. “How fast was each tier?” calls for
 bars at the working sets actually tested. “At what size did performance change?” calls for a
 line through measurements taken as the working set grows. Compare should answer both questions
 for two runs and show which captured memory timings changed.
+
+## Implemented for 0.1.4
+
+Stages 1–3 below are implemented. Open **Final summary → As chart** at run end or choose one or two files in **Compare**.
+The same GUI component draws the signed and zero-based horizontal panels in the reports and the four-colour Appearance preview.
+Each caller supplies labelled rows, units, values and an optional detail line. Performance owns grouping, measurement compatibility,
+and clipboard text. The chart code takes a list of series and an explicit baseline. A future community reference can use the same
+component. Working-set curves still require measured sweep data. [Shared bars](../../crates/tmr-gui/src/chart/bars.rs) ·
+[Performance charts](../../crates/tmr-gui/src/perf_chart.rs) · [Saved measurement extraction](../../src/reporting/perf/charts.rs)
+
+All skins have separate current, baseline and two reference colours in both schemes. Missing colours in an imported skin inherit the
+corresponding defaults. Run setup previews the allocation after worker rounding, current usage, and remaining headroom or shortfall.
+The GUI and CLI show percentage used of Windows-usable physical RAM. The flight recorder retains the available/total byte measurements.
+
+The saved 8600G result from November 13 reconstructs DRAM Small read/write/copy at 59.5/59.5/73.5 GiB/s from its steps.
+The two December 15 Xeon files show L1 copy at 1,350.5 and 1,684.8 GiB/s. Their 75% targets are 25,539 and 26,107 MiB/s.
+The native 720 × 680 window fixture opens both original JSON files, switches all three metrics, copies the comparison, returns to the
+table and opens the Ember chart preview. A second pass used the archived 8600G file and verified readable A/B rows with Ember in both
+light and dark mode at minimum size. Both the report reader and Compare now accept the original saved decimal turnaround figures.
 
 ## What TMR can report today
 

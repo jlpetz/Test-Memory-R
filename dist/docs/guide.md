@@ -145,11 +145,23 @@ The Memory report's 4 KB column says which kind a run took.
   Press **Start** to test. Setup collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
   A finished step's row opens its report, and the final summary opens itself as the run ends. **Copy**
-  copies the whole displayed report as aligned plain text from either view. For an excerpt, choose
+  copies the displayed report. For an excerpt, choose
   **As text**, drag across the rows and press **Ctrl+C**. **As table** restores the formatted report,
   where you can also select a single value. Plan, System, Threads and Memory show the run's setup
-  information. Compare shows the differences between two results files. Each offers the same selection
-  controls when it has output.
+  information.
+
+  **Performance charts.** In a finished Performance run, open **Final summary → As chart**. To open a saved
+  run, go to **Compare → Choose…** in either row. Add a second results JSON for A/B, or use **Swap**
+  to reverse the baseline. **×** beside either file returns to a single run. **Bandwidth**, **Latency**
+  and **Turnaround** appear when the corresponding steps are present. **As table** and **As text** open the
+  underlying report. In Chart view, **Copy** copies the selected metric, run conditions and differences.
+
+  Cache and DRAM each have a horizontal scale shared by all runs in that panel. Bandwidth is aggregate GiB/s.
+  The working set is per thread. Read latency gives P50 in ns and the recorded percentiles where available.
+  Fenced write gives ns per 64-byte line. Turnaround measures read latency under competing writes minus
+  read latency under competing reads. Its zero line separates the two directions. Compare shows
+  turnaround differences for compatible measurements at the same resolved traffic rate. Each run keeps
+  its original values when the footprint, measurement setup or target differs.
 
   **Log → Copy** copies the latest displayed log entries, up to 1,000 lines. **As text** holds those
   lines still while the run continues. **Copy** then copies the held lines, and **Ctrl+C** copies a
@@ -190,7 +202,11 @@ The Memory report's 4 KB column says which kind a run took.
   Under **Colours**, choose the light or dark palette and the role you want to edit. The sample shows the chosen
   palette even when the window is using the other one. **Window background** and **Primary text** also colour the
   title bar. **Accent and throughput** colours the selected tab, slider range and selected controls as well as
-  the chart line. **Control background** colours buttons and inputs. When sharing a custom skin, keep the
+  the live throughput line. The example chart previews four independent colours for Performance and Compare.
+  **Chart · Current run** and **Chart · Baseline** colour the two local runs. **Reference 1** and **Reference 2**
+  reserve colours for additional comparisons. A shared theme can override `chart_series_1` through `chart_series_4`
+  in either palette. Older themes inherit TMR's defaults for missing colours.
+  **Control background** colours buttons and inputs. When sharing a custom skin, keep the
   light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
   items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar
   have their own roles. Restore an individual colour or use **Restore appearance defaults** to

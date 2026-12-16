@@ -273,6 +273,8 @@ pub struct FinalTestSummaryReport {
     pub intermediate: Vec<IntermediateEntry>,
     /// Its bandwidth and latency a cache tier, and memory's latency under load, when steps that fill them ran (TODO 119)
     pub perf: Option<super::perf::PerfSummary>,
+    /// Measurements for the graphical report, including the distinct small and full DRAM working sets.
+    pub chart: super::perf::charts::ChartRun,
 }
 
 impl FinalTestSummaryReport {

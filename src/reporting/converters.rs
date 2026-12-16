@@ -745,6 +745,8 @@ pub fn create_overall_stats_summary_report(result: &crate::results::TestRunResul
         .map(|s| StepErrorsEntry { step: s.step, label: s.label.clone(), errors: s.total_errors, seal_errors: s.total_seal_errors })
         .collect();
 
+    let perf = super::perf::perf_summary(result);
+    let chart = super::perf::charts::ChartRun::from_result(result, perf.as_ref());
     FinalTestSummaryReport {
         total_runtime,
         cycles_completed: overall_stats.cycles_completed as usize,
@@ -763,7 +765,8 @@ pub fn create_overall_stats_summary_report(result: &crate::results::TestRunResul
         failing_bits: overall_stats.failing_bits.clone(),
         seal_failing_bits: overall_stats.seal_failing_bits.clone(),
         intermediate,
-        perf: super::perf::perf_summary(result),
+        perf,
+        chart,
     }
 }
 

@@ -128,6 +128,10 @@ const MINT_COLOURS: &[ColourPair] = &[
     ("accent",             0x216844, 0x7CCAA2),
     ("chart_seal",         0x5945A5, 0xADAAF7),
     ("chart_grid",         0xB3C9BD, 0x49545A),
+    ("chart_series_1",     0x216844, 0x7CCAA2),
+    ("chart_series_2",     0x5945A5, 0xADAAF7),
+    ("chart_series_3",     0x9D550C, 0xF0AE65),
+    ("chart_series_4",     0xCA340D, 0xF17C7B),
     ("card_stroke",        0x91B1A2, 0x55635F),
     ("stripe",             0xE4F0E9, 0x2F333C),
     ("progress_track",     0xF0F7F3, 0x1B2325),
@@ -145,6 +149,10 @@ const EMBER_COLOURS: &[ColourPair] = &[
     ("accent",             0x994438, 0xD98B7C),
     ("chart_seal",         0x21696F, 0x73CCC2),
     ("chart_grid",         0xD4BBAD, 0x59414B),
+    ("chart_series_1",     0x994438, 0xD98B7C),
+    ("chart_series_2",     0x21696F, 0x73CCC2),
+    ("chart_series_3",     0x806215, 0xDFC26E),
+    ("chart_series_4",     0x6D4B9F, 0xB8A0E8),
     ("card_stroke",        0xB4998A, 0x745564),
     ("stripe",             0xF6E9DD, 0x3A2932),
     ("progress_track",     0xF9F0E8, 0x2F1C24),
@@ -162,6 +170,10 @@ const RETRO_COLOURS: &[ColourPair] = &[
     ("accent",             0x913965, 0xEA85AC),
     ("chart_seal",         0x305CA7, 0x90B7FF),
     ("chart_grid",         0xD4BED8, 0x61466F),
+    ("chart_series_1",     0x913965, 0xEA85AC),
+    ("chart_series_2",     0x305CA7, 0x90B7FF),
+    ("chart_series_3",     0x06776B, 0x67CEB7),
+    ("chart_series_4",     0x806215, 0xDFC26E),
     ("card_stroke",        0xAD8BB8, 0x825D89),
     ("stripe",             0xF5EAF5, 0x322448),
     ("progress_track",     0xF7EFF8, 0x231431),
@@ -179,6 +191,10 @@ const ASUS_ROG_COLOURS: &[ColourPair] = &[
     ("accent",             0xB32022, 0xFF555A),
     ("chart_seal",         0x365A7B, 0xAEC5D6),
     ("chart_grid",         0xD7C3C4, 0x50252B),
+    ("chart_series_1",     0xB32022, 0xFF555A),
+    ("chart_series_2",     0x365A7B, 0xAEC5D6),
+    ("chart_series_3",     0x806215, 0xDFC26E),
+    ("chart_series_4",     0x06776B, 0x67CEB7),
     ("card_stroke",        0xA97F83, 0x8A1E1E),
     ("stripe",             0xF3E7E8, 0x261619),
     ("progress_track",     0xF6EBEC, 0x190E11),
@@ -196,6 +212,10 @@ const DRACULA_COLOURS: &[ColourPair] = &[
     ("accent",             0xA12775, 0xFF79C6),
     ("chart_seal",         0x006375, 0x8BE9FD),
     ("chart_grid",         0xCBC3DD, 0x535369),
+    ("chart_series_1",     0xA12775, 0xFF79C6),
+    ("chart_series_2",     0x006375, 0x8BE9FD),
+    ("chart_series_3",     0x6D4B9F, 0xB8A0E8),
+    ("chart_series_4",     0x806215, 0xDFC26E),
     ("card_stroke",        0xA89BBF, 0x75678B),
     ("stripe",             0xEDE9F6, 0x383847),
     ("progress_track",     0xF3EFF9, 0x262631),
@@ -213,6 +233,10 @@ const BLACK_COLOURS: &[ColourPair] = &[
     ("accent",             0x445F79, 0xAFC6DD),
     ("chart_seal",         0x71542F, 0xD5B48B),
     ("chart_grid",         0xC4CDD5, 0x44494F),
+    ("chart_series_1",     0x445F79, 0xAFC6DD),
+    ("chart_series_2",     0x71542F, 0xD5B48B),
+    ("chart_series_3",     0x984673, 0xE89AC1),
+    ("chart_series_4",     0x06776B, 0x67CEB7),
     ("card_stroke",        0x97A2AE, 0x5F636B),
     ("stripe",             0xE7EBEF, 0x1B1C1F),
     ("progress_track",     0xF0F2F5, 0x16181B),
@@ -274,6 +298,11 @@ mod tests {
                 readable(palette.progress_text, palette.progress_fill);
                 for trace in [palette.accent, palette.chart_seal] {
                     check_contrast(trace, palette.card_background, 3.0);
+                }
+                let series = palette.chart_series();
+                for (i, &colour) in series.iter().enumerate() {
+                    assert!(!series[..i].contains(&colour), "{skin:?} dark={dark} repeats a chart series colour");
+                    check_contrast(colour, palette.card_background, 3.0);
                 }
             }
         }

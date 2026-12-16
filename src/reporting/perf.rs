@@ -10,6 +10,8 @@ use crate::loaded::{Load, LoadedSummary};
 use crate::results::{TestAverage, TestRunResult};
 use crate::run_context::TestConfigSnapshot;
 
+pub(crate) mod charts;
+
 /// A tier of the grid, in its order
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
@@ -260,22 +262,40 @@ pub struct L3ShareRecord {
 }
 
 /// The under-load table, `state` `measured` or `not_reached`
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum UnderLoadRecord {
-    Measured {
-        measurer_node: u32,
-        loaders: usize,
-        nodes: usize,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        idle_ns: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        base_mib_s: Option<f64>,
-        levels: Vec<LevelRecord>,
-        partial: bool,
-        cycles: usize,
-    },
+    Measured(MeasuredLoadRecord),
     NotReached,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeasuredLoadRecord {
+    pub measurer_node: u32,
+    pub loaders: usize,
+    pub nodes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_mib_s: Option<f64>,
+    pub levels: Vec<LevelRecord>,
+    pub partial: bool,
+    pub cycles: usize,
+}
+
+// An internally tagged enum buffers untyped values before decoding the variant. With serde_json arbitrary_precision a decimal in
+// that buffer can become a map. Keep JSON numbers intact until the measured variant asks for its typed f64 fields.
+impl<'de> Deserialize<'de> for UnderLoadRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let json = serde_json::Value::deserialize(deserializer)?;
+        match json.get("state").and_then(serde_json::Value::as_str) {
+            Some("not_reached") => Ok(Self::NotReached),
+            Some("measured") => serde_json::from_value(json).map(Self::Measured).map_err(D::Error::custom),
+            Some(state) => Err(D::Error::unknown_variant(state, &["measured", "not_reached"])),
+            None => Err(D::Error::missing_field("state")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,7 +339,7 @@ impl From<&PerfSummary> for PerfRecord {
         });
         let under_load = summary.under_load.as_ref().map(|u| match u {
             UnderLoadPart::NotReached => UnderLoadRecord::NotReached,
-            UnderLoadPart::Measured(u) => UnderLoadRecord::Measured {
+            UnderLoadPart::Measured(u) => UnderLoadRecord::Measured(MeasuredLoadRecord {
                 measurer_node: u.measurer_node,
                 loaders: u.loaders,
                 nodes: u.nodes,
@@ -328,7 +348,7 @@ impl From<&PerfSummary> for PerfRecord {
                 levels: u.levels.iter().map(LevelRecord::from).collect(),
                 partial: u.partial,
                 cycles: u.cycles,
-            },
+            }),
         });
         PerfRecord { grid, under_load }
     }
@@ -859,6 +879,8 @@ mod tests {
         assert!(perf["under_load"]["levels"][2].get("writes_ns").is_none(), "an unmatched level keeps no latencies");
 
         let back: TestRunResult = serde_json::from_value(json.clone()).unwrap();
+        let from_file: TestRunResult = serde_json::from_str(&serde_json::to_string(&result).unwrap()).unwrap();
+        assert_eq!(result.overall_stats.perf, from_file.overall_stats.perf);
         let grid = back.overall_stats.perf.and_then(|p| p.grid).expect("read back");
         assert_eq!(grid.tiers.iter().map(|t| t.tier.as_str()).collect::<Vec<_>>(), ["L1", "L2", "L3", "Memory"]);
 

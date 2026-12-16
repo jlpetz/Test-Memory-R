@@ -457,18 +457,33 @@ fn save_demo_configs() -> Result<(), String> {
 pub struct ResultsComparison {
     pub text: String,
     pub per_test: crate::reporting::models::TableData,
+    /// Baseline then current, in the same order as the file picker.
+    pub charts: [ChartRun; 2],
+    pub timing_changes: Vec<String>,
+}
+
+pub use crate::reporting::perf::charts::{ChartPanel, ChartPoint, ChartRun, ChartValue};
+
+fn load_result(file: &str) -> Result<TestRunResult, String> {
+    let found =
+        crate::home::find(file, &crate::home::results()).map_err(|looked| format!("Test result file does not exist: {file} ({looked})"))?;
+    TestRunResult::load_from_file(&found.to_string_lossy()).map_err(|e| format!("{}: {e}", found.display()))
 }
 
 /// Compares the results files `baseline` and `current`, each found as `--compare-results` finds it: as given, or by its name in TMR's
 /// home's `results\` (`home::find`). Why it couldn't, otherwise.
 pub fn compare_results(baseline: &str, current: &str) -> Result<ResultsComparison, String> {
-    let find = |path: &str| {
-        crate::home::find(path, &crate::home::results())
-            .map(|found| found.display().to_string())
-            .map_err(|looked| format!("Test result file does not exist: {path} ({looked})"))
-    };
-    let comparison = crate::results::compare_test_results(&find(baseline)?, &find(current)?)?;
-    Ok(ResultsComparison { text: comparison.head_text(), per_test: comparison.per_test_table() })
+    let baseline = load_result(baseline)?;
+    let current = load_result(current)?;
+    let charts = [ChartRun::saved(&baseline), ChartRun::saved(&current)];
+    let comparison = crate::results::TestComparison::of(baseline, current);
+    let timing_changes = comparison
+        .run_differences
+        .iter()
+        .filter(|d| d.field.starts_with("ZenTimings"))
+        .map(|d| format!("{} · {} → {}", d.field, d.baseline, d.current))
+        .collect();
+    Ok(ResultsComparison { text: comparison.head_text(), per_test: comparison.per_test_table(), charts, timing_changes })
 }
 
 /// `--compare-results <baseline.json> <current.json> [output.json]`, `args` the command line: the comparison of two results files, saved to
@@ -530,11 +545,7 @@ pub struct SavedRun {
 /// The results file `file`, found as `--compare-results` finds one (as given, or by its name in TMR's home's `results\`, `home::find`), as
 /// `--show-results` shows it. Why it couldn't be read, otherwise.
 pub fn saved_run(file: &str) -> Result<SavedRun, String> {
-    let found = crate::home::find(file, &crate::home::results())
-        .map_err(|looked| format!("Test result file does not exist: {file} ({looked})"))?
-        .display()
-        .to_string();
-    let result = TestRunResult::load_from_file(&found).map_err(|e| format!("{found}: {e}"))?;
+    let result = load_result(file)?;
     let summary = crate::reporting::converters::create_overall_stats_summary_report(&result);
     Ok(SavedRun { head: head(&result, &summary), summary, work: saved_work(&result) })
 }

@@ -754,6 +754,11 @@ impl ResultsFile {
     }
 }
 
+/// A saved Performance run for the Compare desktop fixture; all measurements are synthetic.
+pub fn results_file_performance() -> ResultsFile {
+    ResultsFile::of("performance-charts", &perf_run())
+}
+
 /// The results file of a run that finished (TODO 72's `--show-results`): `final_summary_saved_and_loaded`'s two clean cycles, completed
 /// and passed, by this build (`stamped`)
 pub fn results_file_finished() -> ResultsFile {
