@@ -336,9 +336,10 @@ impl ShareRounding {
     /// the share and the rounding that made it.
     fn fit(&self, bytes: u64, threads: u64, limit: u64) -> (u64, ShareRounding) {
         let mut rounding = *self;
+        let per_thread_limit = limit / threads;
         loop {
             let share = rounding.apply(bytes);
-            if share * threads <= limit {
+            if share <= per_thread_limit {
                 return (share, rounding);
             }
             let smaller = rounding.step_bytes.next_power_of_two() / 2;
@@ -404,13 +405,23 @@ impl AllocationMode {
         let installed = mem_info.total_installed_bytes;
         let plan = self.estimate_allocation(installed, mem_info.available_physical_bytes, thread_count, rounding);
         if plan.target_bytes.is_some_and(|target| target > installed) {
-            log::warn!("memory={} is more than the {:.2} GiB installed; asking for all of it instead", self.describe_spec(), bytes_to_gib_f64(installed));
+            log::warn!(
+                "memory={} is more than the {:.2} GiB installed; asking for all of it instead",
+                self.describe_spec(),
+                bytes_to_gib_f64(installed)
+            );
         }
         if plan.rounding_asked.is_some() {
             log::warn!(
                 "blkround={} to {} MiB would take {} threads × {:.3} GiB, more than the {:.3} GiB {}; rounding {} to {} MiB instead",
-                rounding.direction, rounding.step_bytes / BYTES_PER_MIB, thread_count, bytes_to_gib_f64(rounding.apply(plan.per_thread_raw_bytes)),
-                bytes_to_gib_f64(plan.reference_bytes), plan.reference_name, plan.rounding_direction, plan.rounding_step_bytes / BYTES_PER_MIB
+                rounding.direction,
+                rounding.step_bytes / BYTES_PER_MIB,
+                thread_count,
+                bytes_to_gib_f64(rounding.apply(plan.per_thread_raw_bytes)),
+                bytes_to_gib_f64(plan.reference_bytes),
+                plan.reference_name,
+                plan.rounding_direction,
+                plan.rounding_step_bytes / BYTES_PER_MIB
             );
         }
         log::info!(
@@ -429,32 +440,20 @@ impl AllocationMode {
     }
 
     /// The same calculation serves the idle GUI without publishing allocation messages to a run log.
-    pub(crate) fn estimate_allocation(&self, installed: u64, available: u64, thread_count: usize, rounding: ShareRounding) -> AllocationResult {
+    pub(crate) fn estimate_allocation(
+        &self, installed: u64, available: u64, thread_count: usize, rounding: ShareRounding,
+    ) -> AllocationResult {
         let (reference_bytes, reference_name, requested_reserve_bytes, target_bytes, base_type) = match self {
-            AllocationMode::ReserveFromAvailable { reserve } => (
-                available,
-                "available",
-                reserve.calculate_bytes(available),
-                None,
-                "Reserve from Available",
-            ),
-            AllocationMode::ReserveFromTotal { reserve } => (
-                installed,
-                "total installed",
-                reserve.calculate_bytes(installed),
-                None,
-                "Reserve from Total",
-            ),
+            AllocationMode::ReserveFromAvailable { reserve } => {
+                (available, "available", reserve.calculate_bytes(available), None, "Reserve from Available")
+            }
+            AllocationMode::ReserveFromTotal { reserve } => {
+                (installed, "total installed", reserve.calculate_bytes(installed), None, "Reserve from Total")
+            }
             AllocationMode::AllocateTarget { target } => {
                 // Expressed as a reserve: whatever the target leaves of total installed memory.
                 let target_bytes = target.calculate_bytes(installed);
-                (
-                    installed,
-                    "total installed",
-                    installed.saturating_sub(target_bytes),
-                    Some(target_bytes),
-                    "Target Allocation",
-                )
+                (installed, "total installed", installed.saturating_sub(target_bytes), Some(target_bytes), "Target Allocation")
             }
             AllocationMode::LegacyTM5 { reserve_mb } => {
                 (available, "available", (*reserve_mb as u64) * BYTES_PER_MIB, None, "Legacy TM5 (from available)")
@@ -723,6 +722,9 @@ mod tests {
         let mib = |m: u64| m * BYTES_PER_MIB;
         assert_eq!(r.fit(mib(1000), 3, mib(2990)), (mib(992), ShareRounding { step_bytes: mib(16), direction: RoundDirection::Down, ..r }));
         assert_eq!(r.fit(mib(1000), 3, mib(3072)), (mib(1024), r));
+        // A valid step can exceed the machine's RAM. Even the first trial's shares need not fit in u64 together.
+        let huge_step = ShareRounding { step_bytes: 1 << 63, ..r };
+        assert_eq!(huge_step.fit(mib(1000), 4, mib(4096)), (mib(1024), r));
 
         // Nearest: a tie rounds up.
         let half = ShareRounding { direction: RoundDirection::Nearest, ..Default::default() };
