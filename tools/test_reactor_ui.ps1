@@ -305,12 +305,14 @@ public static class TmrResultInput {
             if ([TmrResultInput]::GetForegroundWindow() -ne $hwnd) { throw 'Fixture lost foreground before input' }
         }
         function Click-ResultSummary {
-            $caption = Id 'tmr-result-summary'
-            $box = $caption.Current.BoundingRectangle
-            $point = [Windows.Point]::new($box.Left + $box.Width / 2, $box.Top + $box.Height / 2)
-            $hit = $element::FromPoint($point)
-            if ($box.IsEmpty -or $caption.Current.IsOffscreen -or $hit.Current.ProcessId -ne $FixturePid) {
-                throw 'Result row unavailable for a pointer click inside the fixture'
+            $reportOpen = [bool](Find $element::AutomationIdProperty 'tmr-report-copy')
+            $point = Wait-For "visible summary button hit inside the fixture (detail open $reportOpen)" {
+                $caption = Find $element::AutomationIdProperty 'tmr-result-summary'
+                if (!$caption -or $caption.Current.IsOffscreen) { return }
+                $box = $caption.Current.BoundingRectangle
+                if ($box.IsEmpty -or $box.Width -le 0 -or $box.Height -le 0) { return }
+                $p = [Windows.Point]::new($box.Left + $box.Width / 2, $box.Top + $box.Height / 2)
+                if ($window.Current.BoundingRectangle.Contains($p) -and $element::FromPoint($p).Current.ProcessId -eq $FixturePid) { return $p }
             }
             Check-ResultWindow
             if (![TmrResultInput]::SetPhysicalCursorPos([int]$point.X, [int]$point.Y)) { throw 'Could not position the fixture pointer' }
