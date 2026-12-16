@@ -92,9 +92,9 @@ impl Fixture {
                 super::preference_panel(
                     s,
                     (lang, self.settings.language, Language::English),
+                    (ToggleSwitch::new(), None),
                     (self.settings.auto_update, false),
-                    StackPanel::new().children((general, history)).into(),
-                    Button::new().content(lang.text(P::RestoreDefaults)).into(),
+                    (StackPanel::new().children((general, history)).into(), Button::new().content(lang.text(P::RestoreDefaults)).into()),
                     |_: Option<usize>| {},
                     (|_: bool| {}, || {}),
                 )

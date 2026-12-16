@@ -160,7 +160,7 @@ phrases! {
     NotifyAdminProfile,
     NotifyFirstError,
     OpenAtSignIn,
-    OpenAtSignInAdmin,
+    OpenAtSignInHint,
     NotifyAppStart,
     NotifyTestStart,
     NotifyPower,

@@ -304,11 +304,14 @@ codes have the same meaning in every language. Try `tmr --language=es --help`.
 
 ### Release checks and interrupted runs
 
-**Settings → General → Open TMR when I sign in to Windows** opens the window for the current Windows account after
-interactive sign-in. The setting starts off. Windows launches this copy of `tmr.exe --gui` with the account's normal
-desktop permissions. To also begin testing, turn on **Start the run as the window opens**. The usual recovery notice
-still holds an automatic test after an interrupted session. Windows can independently disable TMR in **Settings → Apps →
-Startup**. If you move a portable copy, enable the sign-in option from its new location.
+**Add TMR to Windows Startup apps** is the first switch in **Settings → General**. It defaults to off. Turning it on
+adds a **TMR** entry for your account in **Task Manager → Startup apps** and **Windows Settings → Apps → Startup**.
+You can disable or re-enable the entry in either place. The switch in TMR shows whether this copy is registered, so
+it stays on if you disable the entry in Windows. Turning the switch off removes the entry.
+
+When the entry is enabled, Windows opens this copy of `tmr.exe --gui` at sign-in with your usual desktop permissions.
+To also begin testing, turn on **Start the run as the window opens**. The recovery notice holds an automatic test after
+an interrupted session. If you move a portable copy, enable the sign-in option from its new location.
 
 The window checks once at startup by default. Its title shows **Checking version…**, then
 **Up to date**, **Update available** with the release number, or **Offline** if it could not

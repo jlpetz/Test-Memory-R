@@ -396,6 +396,30 @@ public static class TmrFixtureLayout {
         }
         Assert-PanelBounds 'at the minimum size'
         Assert-SkinRow
+        Select-MainTab 'General'
+        $null = Wait-For 'the Windows sign-in switch fully visible above Language at the minimum size, before scrolling' {
+            $panel = Find $element::AutomationIdProperty 'tmr-settings-layout'
+            if (!$panel) { return $false }
+            foreach ($scroller in $panel.FindAll($scope, (Condition $element::IsScrollPatternAvailableProperty $true))) {
+                $startup = Find $element::AutomationIdProperty 'tmr-windows-startup' $null $scroller
+                if (!$startup) { continue }
+                $label = Find $element::NameProperty 'Add TMR to Windows Startup apps' $type::Text $scroller
+                $language = Find $element::NameProperty 'Language' $type::Text $scroller
+                $toggle = $null
+                if (!$label -or !$language -or !$startup.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                    return $false
+                }
+                $bounds = $startup.Current.BoundingRectangle
+                return $toggle.Current.ToggleState -eq 'Off' -and $startup.Current.Name -eq $label.Current.Name -and
+                    !$label.Current.IsOffscreen -and $scroller.Current.BoundingRectangle.Contains($label.Current.BoundingRectangle) -and
+                    !$startup.Current.IsOffscreen -and !$language.Current.IsOffscreen -and
+                    $bounds.Width -gt 0 -and $bounds.Height -gt 0 -and $scroller.Current.BoundingRectangle.Contains($bounds) -and
+                    (Client-Frame).Contains($bounds) -and $bounds.Bottom -le $language.Current.BoundingRectangle.Top
+            }
+            return $false
+        }
+        Select-MainTab 'Appearance'
+        Assert-SkinRow
         $titleBounds = (Named 'Settings' $type::Text).Current.BoundingRectangle
         $footerBounds = (Id 'tmr-panel-close').Current.BoundingRectangle
         Expand-AppearanceSection 'tmr-appearance-fonts'

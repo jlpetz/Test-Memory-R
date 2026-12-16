@@ -83,8 +83,10 @@ command and arm the next firmware boot. Fresh and migrated profiles leave all ne
 standalone calibration and Demo do not fire the plan event. The CLI options and script event names are in the
 [user guide](../../dist/docs/guide.md#run-notifications).
 
-The GUI's **Open TMR when I sign in to Windows** setting registers this copy for the current account. It launches
-`tmr.exe --gui` at interactive Windows sign-in. **Start on open** separately controls whether the window starts a plan.
+**Settings → General** opens with **Add TMR to Windows Startup apps**, off by default. Enabling it writes a per-user
+`Run` entry for this copy of `tmr.exe --gui`. **Task Manager → Startup apps** lists **TMR** and lets the user disable
+or re-enable launch at sign-in. The switch in TMR shows whether the entry exists for this copy and removes it when turned off.
+**Start on open** separately controls whether the window starts a plan.
 The crash-recovery notice can hold an automatic start while the user inspects the previous run.
 
 ## Checks for the first implementation
@@ -103,5 +105,6 @@ arming. Record the board and firmware version.
 
 The workspace suite passed on 2026-12-15 (855 passed, 11 skipped). The tests cover startup event order, profile migration,
 sign-in command construction, power cancellation and the firmware request's lifetime using a fake store. Workspace
-Clippy passed with warnings denied. The installer script compiled with Inno Setup 7 and output disabled. Interactive
-Windows sign-in and physical power and firmware transitions remain owner-run checks.
+Clippy passed with warnings denied. The installer script compiled with Inno Setup 7 and output disabled. The Windows
+desktop UI test confirms that the startup switch and its label appear above Language without scrolling at the minimum
+window size. Interactive Windows sign-in and physical power and firmware transitions remain owner-run checks.

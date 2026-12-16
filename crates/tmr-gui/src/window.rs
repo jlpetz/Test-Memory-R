@@ -2283,51 +2283,39 @@ impl Window {
             context.callback(Message::Theme),
             context.callback(Message::Meters),
         );
+        let content = StackPanel::new().spacing(self.settings.active_appearance().item_spacing).children((
+            general,
+            history_controls(
+                self.style(),
+                self.language,
+                &self.settings,
+                self.settings_writable(),
+                context.callback(Message::LiveHistory),
+                context.callback(Message::KeepEachRun),
+            ),
+        ));
+        let restore = self
+            .style()
+            .button_when(
+                Button::new(),
+                format!("{}…", self.tr(P::RestoreDefaults)),
+                ButtonStyle::Default,
+                self.can_edit() && !self.start_after_recovery_check,
+            )
+            .on_click(context.callback(|()| Message::ResetSettings(reset::Action::Ask)));
+        let startup = ToggleSwitch::new()
+            .is_on(self.startup_registered)
+            .is_enabled(self.demo.is_none() && !cfg!(test))
+            .on_toggled(context.callback(Message::OpenAtSignIn));
         preference_panel(
             self.style(),
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
+            (startup, self.startup_error.as_deref()),
             (self.settings.auto_update, matches!(self.version, update::Status::Checking)),
-            StackPanel::new()
-                .spacing(self.settings.active_appearance().item_spacing)
-                .children((
-                    general,
-                    self.startup_control(context),
-                    history_controls(
-                        self.style(),
-                        self.language,
-                        &self.settings,
-                        self.settings_writable(),
-                        context.callback(Message::LiveHistory),
-                        context.callback(Message::KeepEachRun),
-                    ),
-                ))
-                .into(),
-            self.style()
-                .button_when(
-                    Button::new(),
-                    format!("{}…", self.tr(P::RestoreDefaults)),
-                    ButtonStyle::Default,
-                    self.can_edit() && !self.start_after_recovery_check,
-                )
-                .on_click(context.callback(|()| Message::ResetSettings(reset::Action::Ask)))
-                .into(),
+            (content.into(), restore.into()),
             context.callback(Message::Language),
             (context.callback(Message::AutoUpdate), context.callback(|()| Message::CheckVersion)),
         )
-    }
-
-    fn startup_control(&self, context: &ViewContext<Self>) -> View {
-        let p = self.style();
-        let toggle = switch_row(
-            p,
-            self.tr(P::OpenAtSignIn),
-            ToggleSwitch::new()
-                .is_on(self.startup_registered)
-                .is_enabled(self.demo.is_none() && !cfg!(test))
-                .on_toggled(context.callback(Message::OpenAtSignIn)),
-        );
-        let note = self.startup_error.as_deref().unwrap_or_else(|| self.tr(P::OpenAtSignInAdmin));
-        StackPanel::new().spacing(p.appearance.item_spacing).children((toggle, selectable_dialog_text(p, note))).into()
     }
 
     /// The ••• menu's Sanitize, once it has run: the copies it wrote beside the pair (or the file alone) and what it replaced, or why it
@@ -2739,8 +2727,9 @@ fn dialog_content(
 
 /// General preferences and links to release information.
 fn preference_panel(
-    p: Style<'_>, languages: (Language, LanguagePreference, Language), (auto_update, checking): (bool, bool), general: View, restore: View,
-    on_language: impl IntoPayloadCallback<Option<usize>>, (on_auto, on_check): (impl IntoPayloadCallback<bool>, impl IntoUnitCallback),
+    p: Style<'_>, languages: (Language, LanguagePreference, Language), (startup, startup_error): (ToggleSwitch, Option<&str>),
+    (auto_update, checking): (bool, bool), (general, restore): (View, View), on_language: impl IntoPayloadCallback<Option<usize>>,
+    (on_auto, on_check): (impl IntoPayloadCallback<bool>, impl IntoUnitCallback),
 ) -> View {
     let (language, saved, system) = languages;
     let selector = ComboBox::new()
@@ -2763,6 +2752,8 @@ fn preference_panel(
     ScrollViewer::new()
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
         .content(StackPanel::new().spacing(p.appearance.item_spacing).children((
+            switch_row(p, language.text(P::OpenAtSignIn), startup.automation_id("tmr-windows-startup")),
+            selectable_dialog_text(p, startup_error.unwrap_or_else(|| language.text(P::OpenAtSignInHint))),
             p.text().text(language.text(P::LanguageLabel)),
             p.native_surface(selector),
             general,
