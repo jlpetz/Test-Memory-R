@@ -179,6 +179,7 @@ if ($ResultsFollow) {
     Click (Id 'tmr-expand-results')
     $null = Id 'tmr-live-results-heading'
     $null = Named 'Stop' $type::Button
+    $null = Wait-For 'expanded run retains the latest step' { Last-StepVisible 179 }
     Click (Id 'tmr-results-dashboard')
     $null = Wait-For 'dashboard retains the latest step' { Last-StepVisible 179 }
     Click $append

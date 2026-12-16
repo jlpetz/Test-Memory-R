@@ -92,28 +92,44 @@ impl ResultScroll {
         context.use_effect_guard("results-viewport", identity, move || {
             let scroll = reference.clone();
             let initial = Cell::new(true);
+            let pending = Rc::new(Cell::new(None::<f64>));
             reference.observe_view(move |view| {
                 if view.viewport_height <= 0. || view.extent_height <= 0. {
                     return;
                 }
-                let previous = metrics.replace(Some(view));
-                if initial.replace(false) {
-                    let target = match old {
-                        Some(v) if !at_bottom(v) => first_changed.unwrap_or(v.vertical_offset),
+                let previous = metrics.get();
+                let target = if initial.replace(false) {
+                    Some(match old {
+                        Some(v) if !at_bottom(v) => first_changed.unwrap_or(v.vertical_offset).min(bottom(view)),
                         Some(_) => bottom(view),
                         None if open_at_end => bottom(view),
                         None => 0.,
-                    };
-                    if (view.vertical_offset - target).abs() > 1. {
-                        let _ = scroll.request_scroll_to(view.horizontal_offset, target, false, |_| {});
+                    })
+                } else if following.get() && previous.is_some_and(|v| at_bottom(v) && bottom(view) != bottom(v)) {
+                    // Appends and viewport resizes both move the foot of the list.
+                    Some(bottom(view))
+                } else {
+                    pending.get().map(|v| v.min(bottom(view)))
+                };
+                if let Some(target) = target.filter(|y| (view.vertical_offset - y).abs() > 1.) {
+                    // Publishing a newly mounted control's initial top here loses the reader's position if they change layout again
+                    // before ScrollTo lands. Keep the previous accepted metrics until the destination or an interrupted scroll arrives.
+                    if pending.replace(Some(target)) != Some(target) {
+                        let pending = pending.clone();
+                        let metrics = metrics.clone();
+                        let _ = scroll.request_scroll_to(view.horizontal_offset, target, false, move |result| {
+                            if pending.get() == Some(target) {
+                                pending.set(None);
+                                if let Ok(final_view) = result {
+                                    metrics.set(Some(final_view));
+                                }
+                            }
+                        });
                     }
-                } else if following.get()
-                    && previous.is_some_and(|old| at_bottom(old) && view.extent_height > old.extent_height)
-                    && !at_bottom(view)
-                {
-                    // Layout has measured the newly appended rows. A reader who had already scrolled away keeps their place.
-                    let _ = scroll.request_scroll_to(view.horizontal_offset, bottom(view), false, |_| {});
+                    return;
                 }
+                pending.set(None);
+                metrics.set(Some(view));
             })
         });
         // Once SHOWN rows are visible, an append evicts a row at the top. Restore the first surviving row under the reader.

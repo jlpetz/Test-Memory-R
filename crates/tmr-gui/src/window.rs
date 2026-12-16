@@ -898,7 +898,7 @@ impl Component for Window {
         let had_summary = self.model.summary.is_some();
         match message {
             #[cfg(test)]
-            Message::FixtureResults(action) => ui_fixture::apply_results(&mut self.model, action),
+            Message::FixtureResults(action) => ui_fixture::apply_results(self, action),
             Message::PickerStarted | Message::PickerFinished(_) => {}
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
@@ -3259,8 +3259,11 @@ fn table_row(
         keyed(column as u64, block)
     };
     let columns: Vec<GridLength> = shown.iter().map(|&column| TABLE_COLUMNS[column]).collect();
-    // The outline's 1 px comes out of the padding, so the columns stay where the header's are
-    let (outline, padding) = if selected { (1.0, Thickness::new(7.0, 3.0, 11.0, 3.0)) } else { (0.0, Thickness::new(8.0, 4.0, 12.0, 4.0)) };
+    // The row button contributes one DIP on each edge. Include it in the original row height and column inset.
+    let inset = if header { 0. } else { 1. };
+    let outline = if selected { 1. } else { 0. };
+    let used = inset + outline;
+    let padding = Thickness::new(8. - used, 4. - used, 12. - used, 4. - used);
     let border = match stripe {
         Some(colour) => Border::new().background(colour),
         None => Border::new(),

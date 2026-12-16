@@ -423,8 +423,9 @@ pub(crate) enum ResultsAction {
     Reset,
 }
 
-pub(super) fn apply_results(model: &mut crate::model::Model, action: ResultsAction) {
+pub(super) fn apply_results(window: &mut super::Window, action: ResultsAction) {
     use tmr::frontend::{Run, RunOutcome, RunStatus};
+    let model = &mut window.model;
     match action {
         ResultsAction::Append => {
             let count = if model.rows.is_empty() { 180 } else { 12 };
@@ -442,7 +443,11 @@ pub(super) fn apply_results(model: &mut crate::model::Model, action: ResultsActi
             model.apply(Run::SuiteEnded { outcome: RunOutcome::Completed, status: RunStatus::Passed, errors: Default::default() }.into());
             model.apply(Run::FinalSummary(Box::new(tmr::test_support::perf_summary_report())).into());
         }
-        ResultsAction::Reset => *model = crate::model::Model::new(&[]),
+        ResultsAction::Reset => {
+            window.clear_output_view();
+            window.config_open = false;
+            window.model = crate::model::Model::new(&[]);
+        }
     }
 }
 
