@@ -1127,6 +1127,9 @@ impl Component for Window {
             }
             Message::ExpandResults(expand) => {
                 if self.tab == Tab::Run && self.history.is_none() {
+                    if !(self.report_view().chart && self.has_performance()) {
+                        self.output.results.focus_after_layout();
+                    }
                     self.live_results_layout = if expand { LiveResultsLayout::Expanded } else { LiveResultsLayout::Dashboard };
                     self.config_open = false;
                 }
@@ -2016,7 +2019,7 @@ impl Window {
             columns.push(GridLength::Auto);
             actions.push(
                 self.style()
-                    .button(Button::new(), self.tr(P::ExpandResults), ButtonStyle::Subtle)
+                    .button(Button::new(), self.tr(P::ExpandResults), ButtonStyle::Default)
                     .automation_id("tmr-expand-results")
                     .grid_column(2)
                     .on_click(context.callback(|()| Message::ExpandResults(true)))

@@ -31,6 +31,8 @@ pub(super) struct ResultScroll {
     range: Cell<(usize, usize)>,
     page: Cell<usize>,
     buttons: RefCell<BTreeMap<u64, ElementRef<Button>>>,
+    cursor: Rc<Cell<Option<Opened>>>,
+    focus_on_layout: Cell<bool>,
 }
 
 fn bottom(view: ScrollViewMetrics) -> f64 {
@@ -39,6 +41,20 @@ fn bottom(view: ScrollViewMetrics) -> f64 {
 
 fn at_bottom(view: ScrollViewMetrics) -> bool {
     view.vertical_offset >= bottom(view) - 1.
+}
+
+/// Choose a row from the old viewport when there is no open report. Rows have equal measured height, including text scaling.
+fn visible_cursor(rows: usize, cursor: Option<usize>, view: Option<ScrollViewMetrics>) -> usize {
+    let last = rows - 1;
+    let Some(view) = view.filter(|v| v.extent_height > 0. && v.viewport_height > 0.) else { return cursor.unwrap_or(last) };
+    let height = view.extent_height / rows as f64;
+    if let Some(index) = cursor {
+        let middle = (index as f64 + 0.5) * height;
+        if (view.vertical_offset..=view.vertical_offset + view.viewport_height).contains(&middle) {
+            return index;
+        }
+    }
+    if at_bottom(view) { last } else { ((view.vertical_offset / height).ceil() as usize).min(last) }
 }
 
 impl ResultScroll {
@@ -58,6 +74,10 @@ impl ResultScroll {
 
     pub(super) fn at_end(&self) -> bool {
         self.metrics.get().is_none_or(at_bottom)
+    }
+
+    pub(super) fn focus_after_layout(&self) {
+        self.focus_on_layout.set(true);
     }
 
     fn list(
@@ -162,7 +182,19 @@ impl Window {
         let steps = model.rows.len();
         let page_number = self.history.as_ref().map_or(0, |h| h.page);
         let page = Page::new(steps, page_number, model.summary.is_some());
-        let buttons = self.output_views().results.buttons(&page);
+        let scroll = &self.output_views().results;
+        let buttons = scroll.buttons(&page);
+        // Request focus after Reactor publishes the buttons in the new layout. Only an explicit layout switch arms this effect.
+        if scroll.focus_on_layout.take() && !buttons.is_empty() {
+            let index_of = |row| buttons.iter().position(|(which, _)| Some(*which) == row);
+            let index = index_of(model.opened)
+                .unwrap_or_else(|| visible_cursor(buttons.len(), index_of(scroll.cursor.get()), scroll.metrics.get()));
+            let target = buttons[index].1.clone();
+            context.use_effect("results-keyboard-focus", self.live_results_expanded(), move || {
+                let _ = target.request_focus();
+                None
+            });
+        }
         let mut rows = Vec::with_capacity(buttons.len());
         for (index, (which, reference)) in buttons.iter().enumerate() {
             let which = *which;
@@ -194,7 +226,9 @@ impl Window {
             let previous = index.checked_sub(1).map(|i| buttons[i].clone());
             let next = buttons.get(index + 1).cloned();
             let select = context.callback(Message::SelectResult);
+            let cursor = scroll.cursor.clone();
             let row = Border::new()
+                .on_got_focus(move |_: FocusEventInfo| cursor.set(Some(which)))
                 .on_preview_key_down(RoutedCallback::new(move |event: KeyEventInfo| {
                     let target = match event.key {
                         VirtualKey::UP => &previous,
@@ -258,6 +292,17 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_switch_uses_a_visible_cursor_or_the_current_part_of_the_list() {
+        let view =
+            |offset| Some(ScrollViewMetrics { vertical_offset: offset, extent_height: 200., viewport_height: 50., ..Default::default() });
+        assert_eq!(visible_cursor(20, Some(7), view(53.)), 7);
+        assert_eq!(visible_cursor(20, Some(0), view(53.)), 6);
+        assert_eq!(visible_cursor(20, None, view(150.)), 19);
+        assert_eq!(visible_cursor(20, Some(16), view(150.)), 16);
+        assert_eq!(visible_cursor(1, None, None), 0);
+    }
 
     #[test]
     fn results_follow_chronological_steps_and_the_summary_only_closes_the_newest_page() {

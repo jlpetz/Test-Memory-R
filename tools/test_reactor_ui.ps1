@@ -145,6 +145,37 @@ function Select-Lines($node, $first, $last) {
     return $expected
 }
 
+# Send physical input only to the known test window. Recheck the foreground window before each key or click.
+function Initialize-ResultInput {
+    if (!('TmrResultInput' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TmrResultInput {
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out Point p);
+    [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+}
+'@
+    }
+    Add-Type -AssemblyName System.Windows.Forms
+    $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+    $null = [TmrResultInput]::SetForegroundWindow($hwnd)
+    $null = Wait-For 'foreground fixture before result keys' { [TmrResultInput]::GetForegroundWindow() -eq $hwnd }
+}
+function Check-ResultWindow {
+    if ([TmrResultInput]::GetForegroundWindow() -ne [IntPtr]$window.Current.NativeWindowHandle) {
+        throw 'Fixture lost foreground before input'
+    }
+}
+function Result-Key($key) {
+    Check-ResultWindow
+    [System.Windows.Forms.SendKeys]::SendWait($key)
+}
+
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
 if ($ResultsFollow) {
@@ -176,14 +207,27 @@ if ($ResultsFollow) {
     $append = Id 'fixture-results-append'
     Click $append
     $null = Wait-For 'latest of 180 steps at the bottom' { Last-StepVisible 179 }
-    Click (Id 'tmr-expand-results')
+    function Wait-ResultFocus($id) {
+        $null = Wait-For "keyboard focus on $id" {
+            $focused = $element::FocusedElement
+            $focused.Current.ProcessId -eq $FixturePid -and $focused.Current.AutomationId -ceq $id
+        }
+    }
+    $expand = Id 'tmr-expand-results'
+    $expand.SetFocus()
+    Initialize-ResultInput
+    Click $expand
     $null = Id 'tmr-live-results-heading'
     $null = Named 'Stop' $type::Button
     $null = Wait-For 'expanded run retains the latest step' { Last-StepVisible 179 }
+    Wait-ResultFocus 'tmr-result-step-179'
+    if (Find $element::AutomationIdProperty 'tmr-report-copy') { throw 'Focusing the list opened a report' }
     Click (Id 'tmr-results-dashboard')
     $null = Wait-For 'dashboard retains the latest step' { Last-StepVisible 179 }
+    $append.SetFocus()
     Click $append
     $null = Wait-For 'newer steps appended after the earlier rows' { Last-StepVisible 191 }
+    Wait-ResultFocus 'fixture-results-append'
     $before = (Visible-Step 190).Current.BoundingRectangle
     $last = (Visible-Step 191).Current.BoundingRectangle
     $caption = Text-Matching '^Fixture step 192$' (Visible-Step 191)
@@ -220,6 +264,15 @@ if ($ResultsFollow) {
     $null = Wait-For 'follow resumes through another rollover' { Last-StepVisible 227 }
     Click (Visible-Step 226)
     $null = Text-Matching 'step 227 .*Fixture step 227'
+    $expand = Id 'tmr-expand-results'
+    $expand.SetFocus()
+    Click $expand
+    Wait-ResultFocus 'tmr-result-step-226'
+    Result-Key '{UP}'
+    $null = Text-Matching 'step 226 .*Fixture step 226'
+    Result-Key '{DOWN}'
+    $null = Text-Matching 'step 227 .*Fixture step 227'
+    Wait-ResultFocus 'tmr-result-step-226'
     Click (Id 'fixture-results-finish')
     $null = Id 'tmr-result-summary'
     $null = Text-Matching 'step 227 .*Fixture step 227'
@@ -286,25 +339,7 @@ if ($ProductionRoot) {
     }
     # Exercise actual mouse and arrow input in the Run list. Guard the active window to keep input inside the fixture.
     function Assert-ResultKeyboard {
-        if (!('TmrResultInput' -as [type])) {
-            Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class TmrResultInput {
-    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out Point p);
-    [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
-}
-'@
-        }
-        Add-Type -AssemblyName System.Windows.Forms
-        $hwnd = [IntPtr]$window.Current.NativeWindowHandle
-        function Check-ResultWindow {
-            if ([TmrResultInput]::GetForegroundWindow() -ne $hwnd) { throw 'Fixture lost foreground before input' }
-        }
+        Initialize-ResultInput
         function Click-ResultSummary {
             $reportOpen = [bool](Find $element::AutomationIdProperty 'tmr-report-copy')
             $point = Wait-For "visible summary button hit inside the fixture (detail open $reportOpen)" {
@@ -320,10 +355,6 @@ public static class TmrResultInput {
             [TmrResultInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
             [TmrResultInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
         }
-        function Result-Key($key) {
-            Check-ResultWindow
-            [System.Windows.Forms.SendKeys]::SendWait($key)
-        }
         function Wait-ResultClosed {
             $null = Wait-For 'result closed with the list retained' {
                 (Find $element::AutomationIdProperty 'tmr-result-summary') -and !(Find $element::AutomationIdProperty 'tmr-report-copy')
@@ -332,8 +363,6 @@ public static class TmrResultInput {
         $cursor = New-Object TmrResultInput+Point
         if (![TmrResultInput]::GetPhysicalCursorPos([ref]$cursor)) { throw 'Could not save the cursor position' }
         try {
-            $null = [TmrResultInput]::SetForegroundWindow($hwnd)
-            $null = Wait-For 'foreground fixture before result keys' { [TmrResultInput]::GetForegroundWindow() -eq $hwnd }
             # Opening a history report normally selects its summary. A click on the selected summary closes it.
             if (Find $element::AutomationIdProperty 'tmr-report-copy') {
                 Click-ResultSummary
