@@ -254,12 +254,12 @@ mod tests {
         assert!(below.low_headroom);
         assert_eq!((below.test_bytes, below.shortfall_bytes), (8 * gib, 0));
         let english = crate::language::Language::English;
-        assert!(english.memory_estimate(&below).contains("Less than 2%"));
+        assert!(english.memory_estimate(&below).contains("Reserve below 2%"));
         assert!(estimate("0%-from-available", 8 * gib).low_headroom);
         let short = estimate("8GiB-target", 7 * gib);
         assert_eq!(short.shortfall_bytes, gib);
         assert!(!short.low_headroom);
-        assert!(english.memory_estimate(&short).contains("Exceeds currently available RAM"));
+        assert!(english.memory_estimate(&short).contains("Exceeds available by"));
         assert!(english.memory_estimate(&estimate("0GiB-target", 7 * gib)).contains("Zero allocation"));
         let request = settings.memory_request(&["memory=8GiB-target".into()]).unwrap();
         assert!(request.estimate(4, 64 * gib, Default::default()).is_none());
