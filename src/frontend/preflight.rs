@@ -4,7 +4,8 @@ use crate::config::MemoryAllocationConfig;
 pub use crate::cpu_selection::CpuSettings;
 use crate::cpu_selection::{self, Core};
 use crate::cpu_topology::{CorePriority, TopologyDetectionMethod, detect_for};
-use crate::memory::allocation_strategy::{AllocationMode, EnhancedMemoryStrategy, ShareRounding, SystemMemoryInfo};
+pub use crate::memory::allocation_strategy::{AllocationMode, ReserveAmount};
+use crate::memory::allocation_strategy::{EnhancedMemoryStrategy, ShareRounding, SystemMemoryInfo};
 use crate::session::{CACHE_DEFAULTS, MODE_FLAGS, QUICK_DEFAULTS, RAM_DEFAULTS};
 
 pub struct CpuInventory(Vec<Core>);
@@ -222,6 +223,8 @@ mod tests {
         };
         assert_eq!(estimate(&["memory=50%"]), (16 * gib, 37 * gib, 9 * gib, 0));
         assert_eq!(estimate(&["memory=50%-target"]), (32 * gib, 37 * gib, 0, 7 * gib));
+        assert_eq!(estimate(&["memory=8GiB-target"]), (8 * gib, 37 * gib, 17 * gib, 0));
+        assert_eq!(estimate(&["memory=8GiB-from-total"]), (56 * gib, 37 * gib, 0, 31 * gib));
         assert_eq!(estimate(&["memory=50%", "blkround=down"]), (12 * gib, 37 * gib, 13 * gib, 0));
         assert_eq!(estimate(&["--quick-test"]), (12 * gib, 37 * gib, 13 * gib, 0));
         assert_eq!(estimate(&["memory=0%-target"]), (0, 37 * gib, 25 * gib, 0));

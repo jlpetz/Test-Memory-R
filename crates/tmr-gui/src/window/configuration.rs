@@ -1,9 +1,9 @@
+use tmr::frontend::preflight::{AllocationMode, ReserveAmount};
+
 use super::*;
 use crate::model::{args_of, args_text};
 
 pub(super) const INHERIT: &str = "Use run default";
-const RESERVE: &str = "Reserve % of available";
-const TARGET: &str = "Target % of total";
 
 pub(super) fn setting<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
     args.iter().rev().filter_map(|a| a.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
@@ -22,22 +22,81 @@ pub(super) fn edit(text: &str, key: &str, value: Option<&str>) -> String {
     args_text(&args)
 }
 
-/// The slider edits only whole percentages it can represent exactly. All other CLI settings remain editable in the text box.
-fn percentage(args: &[String]) -> Option<(&'static str, u8)> {
-    let Some(value) = setting(args, "memory") else {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryMode {
+    AvailablePercent,
+    AvailableGiB,
+    TotalPercent,
+    TotalGiB,
+    TargetPercent,
+    TargetGiB,
+}
+
+impl MemoryMode {
+    const ALL: [Self; 6] =
+        [Self::AvailablePercent, Self::AvailableGiB, Self::TotalPercent, Self::TotalGiB, Self::TargetPercent, Self::TargetGiB];
+
+    fn label(self) -> P {
+        match self {
+            Self::AvailablePercent => P::ReservePercentAvailable,
+            Self::AvailableGiB => P::ReserveGiBAvailable,
+            Self::TotalPercent => P::ReservePercentTotal,
+            Self::TotalGiB => P::ReserveGiBTotal,
+            Self::TargetPercent => P::TargetPercentTotal,
+            Self::TargetGiB => P::TargetGiB,
+        }
+    }
+
+    fn unit(self) -> &'static str {
+        match self {
+            Self::AvailablePercent | Self::TotalPercent | Self::TargetPercent => "%",
+            _ => "GiB",
+        }
+    }
+
+    fn spec(self, n: f64) -> String {
+        let suffix = match self {
+            Self::AvailablePercent | Self::AvailableGiB => "from-available",
+            Self::TotalPercent | Self::TotalGiB => "from-total",
+            Self::TargetPercent | Self::TargetGiB => "target",
+        };
+        format!("{n}{}-{suffix}", self.unit())
+    }
+
+    fn choice(self, old: Option<(Self, f64)>) -> String {
+        let n = old.filter(|(mode, _)| mode.unit() == self.unit()).map_or_else(
+            || match self {
+                Self::TargetGiB => 8.,
+                Self::TargetPercent => 50.,
+                Self::AvailableGiB | Self::TotalGiB => 2.,
+                Self::AvailablePercent | Self::TotalPercent => 10.,
+            },
+            |(_, n)| n,
+        );
+        self.spec(n)
+    }
+}
+
+/// Decode the effective CLI units, including TM5's unsuffixed MB convention, with the engine's own parser.
+/// Leave an inherited config or an invalid command-line edit untouched until the user chooses an explicit override.
+fn memory_value(args: &[String]) -> Option<(MemoryMode, f64)> {
+    use MemoryMode::*;
+    let Some(spec) = setting(args, "memory") else {
         if setting(args, "config").is_some() {
             return None;
         }
-        return Some((RESERVE, if args.iter().any(|a| a == "--quick-test") { 60 } else { 10 }));
+        return Some((AvailablePercent, if args.iter().any(|a| a == "--quick-test") { 60. } else { 10. }));
     };
-    let value = value.to_ascii_lowercase();
-    let (n, mode) = value.split_once('%')?;
-    let kind = match mode {
-        "" | "-from-available" => RESERVE,
-        "-target" => TARGET,
-        _ => return None,
+    let (percent, gib, amount) = match AllocationMode::parse(spec).ok()? {
+        AllocationMode::ReserveFromAvailable { reserve } => (AvailablePercent, AvailableGiB, reserve),
+        AllocationMode::ReserveFromTotal { reserve } => (TotalPercent, TotalGiB, reserve),
+        AllocationMode::AllocateTarget { target } => (TargetPercent, TargetGiB, target),
+        AllocationMode::LegacyTM5 { reserve_mb } => return Some((AvailableGiB, f64::from(reserve_mb) / 1024.)),
     };
-    n.parse::<u8>().ok().filter(|n| *n <= 100).map(|n| (kind, n))
+    Some(match amount {
+        ReserveAmount::Bytes(bytes) => (gib, bytes as f64 / (1u64 << 30) as f64),
+        ReserveAmount::Percentage(n) => (percent, n),
+    })
 }
 
 fn summary(text: &str) -> String {
@@ -59,7 +118,12 @@ fn summary(text: &str) -> String {
     for key in ["test", "memory", "cputype", "cpus", "skip-cores", "cycles", "duration", "errors"] {
         if let Some(value) = setting(&args, key) {
             let part = if key == "memory" {
-                percentage(&args).map(|(mode, n)| if mode == RESERVE { format!("reserve {n}% free") } else { format!("target {n}% total") })
+                memory_value(&args).map(|(mode, n)| match mode {
+                    MemoryMode::AvailablePercent | MemoryMode::AvailableGiB => format!("reserve {n}{} available", mode.unit()),
+                    MemoryMode::TotalPercent | MemoryMode::TotalGiB => format!("reserve {n}{} of total", mode.unit()),
+                    MemoryMode::TargetPercent => format!("target {n}% total"),
+                    MemoryMode::TargetGiB => format!("target {n} GiB"),
+                })
             } else {
                 None
             };
@@ -79,25 +143,25 @@ impl Window {
     pub(super) fn apply_preset(&mut self, key: &'static str, value: &str) {
         if let Some(value) = self.cpu_setup.preset_value(key, value) {
             self.model.args = edit(&self.model.args, key, Some(&value));
-        } else if key == "memory" && matches!(value, RESERVE | TARGET) {
-            let args = args_of(&self.model.args);
-            let percent = percentage(&args).map_or(if value == TARGET { 50 } else { 10 }, |(_, n)| n);
-            self.set_memory(value, percent);
         } else {
             self.model.args = edit(&self.model.args, key, (value != INHERIT).then_some(value));
         }
     }
 
-    fn set_memory(&mut self, mode: &str, n: u8) {
-        let suffix = if mode == TARGET { "target" } else { "from-available" };
-        self.model.args = edit(&self.model.args, "memory", Some(&format!("{n}%-{suffix}")));
+    pub(super) fn memory_mode(&mut self, mode: Option<MemoryMode>) {
+        let old = memory_value(&args_of(&self.model.args));
+        let spec = mode.map(|m| m.choice(old));
+        self.model.args = edit(&self.model.args, "memory", spec.as_deref());
     }
 
-    pub(super) fn memory_percent(&mut self, n: u8) -> bool {
-        if let Some((mode, old)) = percentage(&args_of(&self.model.args))
+    pub(super) fn memory_amount(&mut self, mode: MemoryMode, n: f64) -> bool {
+        if let Some((active, old)) = memory_value(&args_of(&self.model.args))
+            && active == mode
             && old != n
+            && n.is_finite()
+            && n >= 0.
         {
-            self.set_memory(mode, n);
+            self.model.args = edit(&self.model.args, "memory", Some(&mode.spec(n)));
             return true;
         }
         false
@@ -159,26 +223,45 @@ impl Window {
             self.preset_menu(context, "cycles", preset("cycles", self.tr(P::Cycles)), &["1", "3", "5", "10"]),
             self.preset_menu(context, "errors", preset("errors", self.tr(P::Errors)), &["log", "halt", "halt:10", "halt:100"]),
         ));
-        let pct = percentage(&args);
-        let memory = pct
-            .map_or_else(|| format!("Memory: {}", setting(&args, "memory").unwrap_or("run default")), |(mode, n)| format!("{mode}: {n}%"));
-        let label = self.preset_menu(context, "memory", memory, &[RESERVE, TARGET]);
+        let current = memory_value(&args);
+        let caption = current.map_or_else(
+            || format!("{} · {}", self.tr(P::Memory), setting(&args, "memory").unwrap_or(self.tr(P::UseRunDefault))),
+            |(mode, _)| self.tr(mode.label()).to_owned(),
+        );
+        let items = std::iter::once(MenuItem::item(INHERIT, self.tr(P::UseRunDefault)))
+            .chain(MemoryMode::ALL.into_iter().enumerate().map(|(i, mode)| MenuItem::item(i as u64, self.tr(mode.label()))));
+        let pick = context.callback(move |key: Key| {
+            Message::MemoryMode(MemoryMode::ALL.into_iter().enumerate().find(|(i, _)| key == Key::from(*i as u64)).map(|(_, m)| m))
+        });
+        let label = s
+            .button_when(Button::new(), format!("{caption} ▾"), ButtonStyle::Default, takes)
+            .automation_id("tmr-memory-mode")
+            .menu(Menu::new(items, pick));
         let mut items = vec![keyed(0u64, label)];
-        if let Some((mode, n)) = pct {
-            items.push(keyed(
-                1u64,
-                s.native_surface(
-                    Slider::new()
-                        .minimum(0.)
-                        .maximum(100.)
-                        .step_frequency(1.)
-                        .value(f64::from(n))
-                        .is_enabled(takes)
-                        .automation_name(mode)
-                        .on_value_changed(context.callback(|n: f64| Message::MemoryPercent(n.round() as u8))),
-                )
-                .grid_column(1),
-            ));
+        if let Some((mode, n)) = current {
+            let percent = mode.unit() == "%";
+            let amount = NumberBox::new()
+                .automation_id("tmr-memory-amount")
+                .automation_name(self.tr(mode.label()))
+                .minimum(0.)
+                .maximum(if percent { 100. } else { u64::MAX as f64 / (1u64 << 30) as f64 })
+                .small_change(1.)
+                .value(n)
+                .is_enabled(takes)
+                .spin_button_placement_mode(NumberBoxSpinButtonPlacementMode::Compact)
+                .on_value_changed(context.callback(move |value| Message::MemoryAmount(mode, value)));
+            items.push(keyed(1u64, s.native_surface(amount).width(104.).grid_column(1)));
+            if percent {
+                let slider = Slider::new()
+                    .minimum(0.)
+                    .maximum(100.)
+                    .step_frequency(1.)
+                    .value(n)
+                    .is_enabled(takes)
+                    .automation_name(self.tr(mode.label()))
+                    .on_value_changed(context.callback(move |value| Message::MemoryAmount(mode, Some(value))));
+                items.push(keyed(3u64, s.native_surface(slider).grid_column(2)));
+            }
         }
         if takes && let Some(estimate) = self.cpu_setup.memory_estimate(self.load) {
             let (text, colour) = match estimate {
@@ -189,12 +272,12 @@ impl Window {
             };
             items.push(keyed(
                 2u64,
-                s.text().text(text).text_wrapping(TextWrapping::Wrap).foreground(brush(colour)).grid_row(1).grid_column_span(2),
+                s.text().text(text).text_wrapping(TextWrapping::Wrap).foreground(brush(colour)).grid_row(1).grid_column_span(3),
             ));
         }
         let memory = Grid::new()
             .column_spacing(s.appearance.item_spacing)
-            .columns([GridLength::Auto, GridLength::STAR])
+            .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
             .rows([GridLength::Auto, GridLength::Auto])
             .keyed_children(items);
         let parameters = s
@@ -218,13 +301,38 @@ mod tests {
     #[test]
     fn presets_keep_advanced_options_and_display_the_actual_memory_meaning() {
         let text = r#""config=C:\My plans\overnight.cfg" memory=50% test=Mem-* cycles=3 seed=9"#;
-        assert_eq!(summary(text), "overnight.cfg · test=Mem-* · reserve 50% free · cycles=3");
+        assert_eq!(summary(text), "overnight.cfg · test=Mem-* · reserve 50% available · cycles=3");
         assert_eq!(edit(text, "cycles", Some("10")), r#""config=C:\My plans\overnight.cfg" memory=50% test=Mem-* seed=9 cycles=10"#);
         let plan = edit(text, "plan", Some("quick"));
-        assert_eq!(summary(&plan), "Plan quick · test=Mem-* · reserve 50% free · cycles=3");
+        assert_eq!(summary(&plan), "Plan quick · test=Mem-* · reserve 50% available · cycles=3");
         assert_eq!(summary(&edit(&plan, "memory", Some("50%-target"))), "Plan quick · test=Mem-* · target 50% total · cycles=3");
-        for spec in ["8GiB-target", "12.5%-target", "20%-from-total"] {
-            assert_eq!(percentage(&[format!("memory={spec}")]), None);
+    }
+
+    #[test]
+    fn setup_memory_controls_round_trip_every_basis_and_unit() {
+        use MemoryMode::*;
+        for (spec, mode, n) in [
+            ("20%", AvailablePercent, 20.),
+            ("2GiB", AvailableGiB, 2.),
+            ("2048MB", AvailableGiB, 2.),
+            ("10%-from-available", AvailablePercent, 10.),
+            ("8GiB-from-total", TotalGiB, 8.),
+            ("64GiB-target", TargetGiB, 64.),
+            ("12.5%-target", TargetPercent, 12.5),
+            ("20%-from-total", TotalPercent, 20.),
+            ("1000MB-from-available", AvailableGiB, 1e9 / (1u64 << 30) as f64),
+        ] {
+            let read = |value| memory_value(&[format!("memory={value}")]);
+            assert_eq!(read(spec), Some((mode, n)), "{spec}");
+            assert_eq!(read(&mode.spec(n)), Some((mode, n)), "{spec}");
         }
+        let inherited = r#""config=C:\My plans\overnight.cfg" cpus=4"#;
+        assert_eq!(memory_value(&args_of(inherited)), None);
+        let explicit = edit(inherited, "memory", Some(&TargetGiB.choice(None)));
+        assert_eq!(memory_value(&args_of(&explicit)), Some((TargetGiB, 8.)));
+        assert_eq!(edit(&explicit, "memory", None), inherited);
+        assert_eq!(TotalGiB.choice(Some((TargetGiB, 1.5))), "1.5GiB-from-total");
+        assert_eq!(TargetPercent.choice(Some((TotalPercent, 12.5))), "12.5%-target");
+        assert_eq!(memory_value(&[String::from("memory=typing")]), None);
     }
 }

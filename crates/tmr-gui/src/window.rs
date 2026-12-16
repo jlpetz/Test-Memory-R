@@ -82,7 +82,8 @@ pub(crate) enum Message {
     ExitDemo,
     ToggleConfig,
     Preset(&'static str, String),
-    MemoryPercent(u8),
+    MemoryMode(Option<configuration::MemoryMode>),
+    MemoryAmount(configuration::MemoryMode, Option<f64>),
     Host(Box<tmr::frontend::preflight::Host>),
     ReadCpuSource(u64),
     CpuSource(u64, Box<Result<cpus::Source, String>>),
@@ -964,12 +965,16 @@ impl Component for Window {
                 self.cpu_setup.move_slider(&mut self.model.args, kind, n);
                 self.refresh_cpus(context, false);
             }
-            Message::MemoryPercent(n) if self.can_edit() => {
-                if self.memory_percent(n) {
+            Message::MemoryMode(mode) if self.can_edit() => {
+                self.memory_mode(mode);
+                self.refresh_cpus(context, false);
+            }
+            Message::MemoryAmount(mode, Some(n)) if self.can_edit() => {
+                if self.memory_amount(mode, n) {
                     self.refresh_cpus(context, false);
                 }
             }
-            Message::ToggleConfig | Message::Preset(..) | Message::MemoryPercent(_) | Message::CpuSlider(..) => {}
+            Message::ToggleConfig | Message::Preset(..) | Message::MemoryMode(_) | Message::MemoryAmount(..) | Message::CpuSlider(..) => {}
             Message::LoadSample(sampler, sample) => {
                 self.load = sample;
                 self.check_integrations(context);

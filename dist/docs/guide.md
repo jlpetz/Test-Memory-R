@@ -137,8 +137,11 @@ The Memory report's 4 KB column says which kind a run took.
 
 - **Double-click TMR** (or its Start menu entry) for its window. The header and **System** tab
   show the CPU, caches, RAM and DIMMs before you press Start. Open **Run setup** for the plan,
-  cycles, error action, CPU and memory controls, **Load config…** and the command-line box. The memory slider
-  can reserve a percentage of currently available RAM or target a percentage of installed RAM. The estimate
+  cycles, error action, CPU and memory controls, **Load config…** and the command-line box. Choose a memory
+  mode to reserve from available RAM, reserve from installed RAM, or target an allocation directly. Each takes
+  a percentage or a size in GiB. Type the amount or use the slider for percentages. For an 8 GiB test across
+  four workers, choose **Target GiB**, enter **8**, and set **Workers → Exact count** to **4**. This requests 2 GiB per worker.
+  Choose **Use run default** to remove the override and use the plan or config again. The estimate
   shows the test allocation after rounding each worker's share, RAM already in use, and how much would
   remain available to Windows. If the allocation exceeds current availability, it shows the shortfall.
   TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
