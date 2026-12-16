@@ -721,9 +721,20 @@ public static class TmrFixtureLayout {
                 Assert-VisibleRow '^Baseline . DRAM (Small|Full) . Read$'
                 Assert-VisibleRow '^Compared . DRAM (Small|Full) . Read$'
             }
+            $stats = (Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8 | ConvertFrom-Json).overall_stats
+            $verdict = @{passed = 'Passed'; failed = 'Failed'; interrupted = 'Interrupted'; not_run = 'Not run'}[[string]$stats.status]
+            if ($stats.in_progress) { $verdict = 'Saved mid-run' }
+            elseif (!$verdict -or $stats.outcome -notin ('completed', 'time_limit', 'interrupted', 'halted')) { $verdict = 'No final verdict' }
+            $duration = [TimeSpan]::FromSeconds($stats.total_runtime_secs)
+            $clock = '{0:00}:{1:00}:{2:00}' -f [Math]::Floor($duration.TotalHours), $duration.Minutes, $duration.Seconds
+            $errors = [long]$stats.total_errors + [long]$stats.whea_total
             Click (Id 'tmr-baseline-inspect')
-            $null = Wait-For 'the saved baseline in the Run tab' {
-                (Find $element::AutomationIdProperty 'tmr-history-heading').Current.Name -like "*$([IO.Path]::GetFileName($Baseline))*"
+            $null = Wait-For 'recorded verdict, elapsed time and error count in the saved Run header' {
+                $heading = Find $element::AutomationIdProperty 'tmr-history-heading'
+                $badge = Find $element::AutomationIdProperty 'tmr-run-status'
+                $heading -and $badge -and $badge.Current.Name -ceq $verdict -and
+                    $heading.Current.Name -match "^$clock .+?\b$errors errors? \(" -and
+                    !$heading.Current.Name.Contains([IO.Path]::GetFileName($Baseline))
             }
             Assert-ResultKeyboard
             Click (Id 'tmr-report-chart')

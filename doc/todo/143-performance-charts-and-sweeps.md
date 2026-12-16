@@ -35,7 +35,9 @@ light and dark mode at minimum size. Both the report reader and Compare now acce
 Run and Compare open their chart at **All** with one scroll through the recorded bandwidth, latency and turnaround.
 The header holds the optional metric filter. Each tab remembers its report mode and filter. Run setup exits the
 chart and opens the controls. **Expand results** gives live results the same space as a reopened run. Its compact
-header retains the status, elapsed time, errors and run action. Opening a live chart also selects this layout.
+header retains the status, elapsed time, errors and run action. Expanding the list transfers keyboard focus to the
+result rows so the arrow keys continue browsing. A saved run uses the same header for its own verdict, elapsed
+time and errors, with the source file in the tooltip. Opening a live chart also selects this layout.
 **Dashboard** restores the gauges. The results list uses compact chronological rows and keeps the final summary
 after the last step. It follows new steps while at the bottom and lets the reader pause by scrolling back.
 

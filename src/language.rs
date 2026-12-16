@@ -238,6 +238,8 @@ phrases! {
     Failed,
     Interrupted,
     NotRun,
+    SavedMidRun,
+    NoFinalVerdict,
     Calibrating,
     TabRun,
     TabLog,

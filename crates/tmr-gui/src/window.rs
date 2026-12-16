@@ -1562,14 +1562,9 @@ impl Window {
 
     fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
         let style = self.style();
-        let compact_header = self
-            .history
-            .as_ref()
-            .map(|history| self.history_header(history, context))
-            .or_else(|| self.live_results_expanded().then(|| self.live_results_header(context)));
-        let layout = if let Some(header) = compact_header {
+        let layout = if self.history.is_some() || self.live_results_expanded() {
             Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]).row_spacing(style.appearance.group_spacing).children((
-                header,
+                self.results_header(context),
                 self.tab_bar(1, context),
                 self.tab_view(2, context),
             ))
@@ -1648,57 +1643,66 @@ impl Window {
     }
 
     /// Green is a completed pass. A running test changes from the accent to the error colour as soon as a count arrives.
-    fn status_fill(&self) -> Color {
+    fn status_badge(&self, column: i32) -> Border {
+        let model = self.display_model();
         let p = self.style();
-        if self.model.calibrating() {
-            return p.accent;
-        }
-        match self.model.status {
+        let fill = match model.status {
+            _ if model.calibrating() => p.accent,
             Status::Passed => p.success,
-            Status::Running if self.model.error_count.alarm => p.critical,
+            Status::Running if model.error_count.alarm => p.critical,
             Status::Running => p.accent,
             Status::Failed => p.critical,
-            Status::Ready | Status::Stopping | Status::Interrupted | Status::NotRun => p.neutral,
-        }
-    }
-
-    fn status_badge(&self, column: i32) -> Border {
-        let p = self.style();
-        let label = if self.demo.is_some() {
-            format!("{} · {}", self.tr(P::Demo), self.tr(self.model.status.phrase()))
-        } else if self.model.calibrating() {
+            Status::Ready | Status::Stopping | Status::Interrupted | Status::NotRun | Status::SavedMidRun | Status::NoFinalVerdict => {
+                p.neutral
+            }
+        };
+        let label = if self.history.is_none() && self.demo.is_some() {
+            format!("{} · {}", self.tr(P::Demo), self.tr(model.status.phrase()))
+        } else if model.calibrating() {
             self.tr(P::Calibrating).into()
         } else {
-            self.tr(self.model.status.phrase()).into()
+            self.tr(model.status.phrase()).into()
         };
         Border::new()
             .grid_column(column)
             .vertical_alignment(VerticalAlignment::Center)
             .corner_radius(12.)
             .padding(Thickness::new(10., 3., 10., 4.))
-            .background(brush(self.status_fill()))
-            .content(p.text_at(12.).text(label).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.on_status)))
+            .background(brush(fill))
+            .content(
+                p.text_at(12.)
+                    .automation_id("tmr-run-status")
+                    .text(label)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .foreground(brush(p.on_status)),
+            )
     }
 
-    fn live_results_header(&self, context: &ViewContext<Self>) -> View {
+    fn results_header(&self, context: &ViewContext<Self>) -> View {
         let p = self.style();
-        let count = &self.model.error_count;
-        let details = format!("{}\n{}", self.model.position, count.text);
+        let model = self.display_model();
+        let count = &model.error_count;
+        let (label, id, back) = if self.history.is_some() {
+            (P::BackToLive, "tmr-history-back", context.callback(|()| Message::BackToLive))
+        } else {
+            (P::Dashboard, "tmr-results-dashboard", context.callback(|()| Message::ExpandResults(false)))
+        };
+        let details = format!("{}\n{}", model.position, count.text);
+        let (heading_id, details) = match &self.history {
+            Some(history) => ("tmr-history-heading", format!("{} · {}\n{details}", self.tr(P::SavedRunTitle), history.run.path.display())),
+            None => ("tmr-live-results-heading", details),
+        };
         let heading = p
             .text()
-            .text(format!("{} · {}", self.model.runtime_line(), count.text))
-            .automation_id("tmr-live-results-heading")
+            .text(format!("{} · {}", model.runtime_line(), count.text))
+            .automation_id(heading_id)
             .text_trimming(TextTrimming::CharacterEllipsis)
             .foreground(brush(if count.alarm { p.error } else { p.text_primary }))
             .vertical_alignment(VerticalAlignment::Center)
             .grid_column(1)
             .tooltip(details);
-        let mut actions: Vec<View> = vec![
-            p.button(Button::new(), self.tr(P::Dashboard), ButtonStyle::Default)
-                .automation_id("tmr-results-dashboard")
-                .on_click(context.callback(|()| Message::ExpandResults(false)))
-                .into(),
-        ];
+        let mut actions: Vec<View> =
+            vec![p.button(Button::new(), self.tr(label), ButtonStyle::Default).automation_id(id).on_click(back).into()];
         if self.demo.is_none() {
             actions.push(
                 p.button(Button::new(), self.tr(P::RunSetup), ButtonStyle::Default)
@@ -1707,14 +1711,18 @@ impl Window {
                     .into(),
             );
         }
+        if self.history.is_none() {
+            actions.push(self.run_button(0, context));
+        } else if self.model.status == Status::Running || self.model.calibrating() {
+            actions.push(p.stop_button(Button::new(), self.tr(P::StopLiveRun)).on_click(context.callback(|()| Message::Stop)).into());
+        }
         Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(p.appearance.item_spacing)
             .children((
                 self.status_badge(0),
                 heading,
                 StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children(actions),
-                self.run_button(3, context),
             ))
             .into()
     }

@@ -154,7 +154,8 @@ The Memory report's 4 KB column says which kind a run took.
   Scroll up to read an earlier result and return to the bottom to resume following. The final summary follows the
   last step. Click a row to open its report and use **↑** and **↓** to browse neighbouring reports.
   **Expand results** gives the Run tab to the results, with status, elapsed time, errors and the run action in a
-  single header. **As chart** also opens this layout. **Dashboard** restores the gauges, and **Run setup** opens
+  single header. When you expand the list, you can continue from the selected step with **↑** or **↓**.
+  **As chart** also opens this layout. **Dashboard** restores the gauges, and **Run setup** opens
   the setup controls. **Esc** leaves a chart or closes a selected report. **Copy**
   copies the displayed report. For an excerpt, choose
   **As text**, drag across the rows and press **Ctrl+C**. **As table** restores the formatted report,
@@ -169,8 +170,10 @@ The Memory report's 4 KB column says which kind a run took.
   each remember their view and chart filter when you switch tabs. **Copy** includes the displayed metrics, run
   conditions and differences.
 
-  Select **Open in Run** beside either file to inspect that saved run across the tabs. **Run** shows its summary and
-  every recorded step, with **Older steps** and **Newer steps** on runs longer than 200 steps. **Plan**, **System**,
+  Select **Open in Run** beside either file to inspect that saved run across the tabs. The compact header shows
+  the saved run’s verdict, elapsed time and error count. Hover over the time and errors to see the file path.
+  **Run** shows the summary and every recorded step, with **Older steps** and **Newer steps** on runs longer
+  than 200 steps. **Plan**, **System**,
   **Threads** and **Memory** show the configuration, machine and allocation recorded when the test ran. **Log** shows
   the last 1,000 lines when it finds a log with the same filename stem and run ID, first in the sibling `logs` folder,
   then beside the JSON. **Back to live** returns to the current session’s Run tab.

@@ -44,7 +44,11 @@ impl HistoricalRun {
         // No live feeds, topology detection or setup events run against this model.
         let mut model = Model::new(&[]);
         model.sections = sections(&history);
-        model.status = history.saved.status.map(Status::of).unwrap_or(Status::NotRun);
+        model.status = match history.saved.status {
+            Some(verdict) => Status::of(verdict),
+            None if history.saved.in_progress => Status::SavedMidRun,
+            None => Status::NoFinalVerdict,
+        };
         model.position = history.saved.head.lines().next().unwrap_or_default().into();
         model.runtime = Duration::from_secs(history.elapsed_secs);
         model.error_count = ErrorCount::of(history.saved.summary.errors());
@@ -329,6 +333,31 @@ mod tests {
         for (i, expected) in [Verdict::Failed, Verdict::Neutral, Verdict::Neutral, Verdict::Passed].into_iter().enumerate() {
             model.open(Opened::Step(i));
             assert_eq!(model.opened_report().unwrap().outcome, expected);
+        }
+    }
+
+    #[test]
+    fn saved_header_uses_the_recorded_verdict_elapsed_time_and_errors() {
+        let file = tmr::test_support::results_file_performance();
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file.path).unwrap()).unwrap();
+        json["overall_stats"]["total_runtime_secs"] = 90_061.into();
+        json["overall_stats"]["total_errors"] = 2.into();
+        for (outcome, status, in_progress, expected) in [
+            ("completed", Some("failed"), false, Status::Failed),
+            ("interrupted", Some("interrupted"), false, Status::Interrupted),
+            ("completed", Some("not_run"), false, Status::NotRun),
+            ("completed", Some("passed"), true, Status::SavedMidRun),
+            ("completed", None, false, Status::NoFinalVerdict),
+            ("unknown", Some("passed"), false, Status::NoFinalVerdict),
+        ] {
+            json["overall_stats"]["outcome"] = outcome.into();
+            json["overall_stats"]["status"] = status.into();
+            json["overall_stats"]["in_progress"] = in_progress.into();
+            std::fs::write(&file.path, json.to_string()).unwrap();
+            let model = HistoricalRun::load((&file.path).into()).unwrap().model;
+            assert_eq!(model.status, expected);
+            assert_eq!(model.runtime_line(), "25:01:01");
+            assert!(model.error_count.alarm && model.error_count.text.contains("2 errors"), "{}", model.error_count.text);
         }
     }
 }

@@ -132,6 +132,10 @@ pub enum Status {
     /// The session ended with no suite run: setup or a config stopped it, `--startup-debug` showed only the plan, or it named a one-shot
     /// command (`--help`), which the window doesn't run
     NotRun,
+    /// This snapshot was written before the run ended.
+    SavedMidRun,
+    /// The recording has no confirmed final outcome.
+    NoFinalVerdict,
 }
 
 impl Status {
@@ -149,6 +153,8 @@ impl Status {
             Self::Failed => P::Failed,
             Self::Interrupted => P::Interrupted,
             Self::NotRun => P::NotRun,
+            Self::SavedMidRun => P::SavedMidRun,
+            Self::NoFinalVerdict => P::NoFinalVerdict,
         }
     }
 
@@ -1231,7 +1237,7 @@ impl Model {
                     Status::Failed => Some(RunStatus::Failed),
                     Status::Interrupted => Some(RunStatus::Interrupted),
                     Status::NotRun => Some(RunStatus::NotRun),
-                    Status::Ready | Status::Running | Status::Stopping => None,
+                    Status::Ready | Status::Running | Status::Stopping | Status::SavedMidRun | Status::NoFinalVerdict => None,
                 };
                 let detail = Report::of_summary(&report, std::mem::take(&mut self.work), status);
                 self.summary = Some(Summary::of(&report, detail));

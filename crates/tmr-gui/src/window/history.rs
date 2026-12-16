@@ -110,39 +110,4 @@ impl Window {
         self.history = None;
         self.copy_feedback = None;
     }
-
-    pub(super) fn history_header(&self, history: &Inspection, context: &ViewContext<Self>) -> View {
-        let p = self.style();
-        let file = history.run.path.file_name().unwrap_or_default().to_string_lossy();
-        let title = format!("{} · {file}", self.tr(P::SavedRunTitle));
-        let details = format!("{}\n{}\n{}", history.run.path.display(), history.run.model.position, history.run.model.error_count.text);
-        let mut actions: Vec<View> = vec![
-            p.button(Button::new(), self.tr(P::BackToLive), ButtonStyle::Default)
-                .automation_id("tmr-history-back")
-                .on_click(context.callback(|()| Message::BackToLive))
-                .into(),
-        ];
-        if self.demo.is_none() {
-            actions.push(
-                p.button(Button::new(), self.tr(P::RunSetup), ButtonStyle::Default)
-                    .on_click(context.callback(|()| Message::ToggleConfig))
-                    .into(),
-            );
-        }
-        if self.model.status == Status::Running || self.model.calibrating() {
-            actions.push(p.stop_button(Button::new(), self.tr(P::StopLiveRun)).on_click(context.callback(|()| Message::Stop)).into());
-        }
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(p.appearance.item_spacing)
-            .children((
-                card_title(title, p)
-                    .automation_id("tmr-history-heading")
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .tooltip(details),
-                StackPanel::new().grid_column(1).orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children(actions),
-            ))
-            .into()
-    }
 }
