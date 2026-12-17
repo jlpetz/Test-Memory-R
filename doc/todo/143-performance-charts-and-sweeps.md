@@ -33,7 +33,8 @@ table and opens the Ember chart preview. A second pass used the archived 8600G f
 light and dark mode at minimum size. Both the report reader and Compare now accept the original saved decimal turnaround figures.
 
 Run and Compare open their chart at **All** with one scroll through the recorded bandwidth, latency and turnaround.
-The header holds the optional metric filter. Each tab remembers its report mode and filter. Run setup exits the
+The header holds the optional metric filter. Compare keeps **Choose both** and **Swap** beside its title at the
+height of one text line, leaving the two file rows above the report. Each tab remembers its report mode and filter. Run setup exits the
 chart and opens the controls. **Expand results** gives live results the same space as a reopened run. Its compact
 header retains the status, elapsed time, errors and run action. Expanding the list transfers keyboard focus to the
 result rows so the arrow keys continue browsing. A saved run uses the same header for its own verdict, elapsed
@@ -114,9 +115,11 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    agree with the table. A stopped run must retain its partial/missing states.
 
 2. **Reuse those views in Compare.** Pair baseline and current as adjacent horizontal bars for each operation, or as
-   distinguishable lines for a sweep. Both runs share one scale in each panel. Show actual values, units and differences,
-   with the captured ZenTimings changes already available to Compare. Show material differences in thread count, page size,
-   footprint or method beside the comparison. For turnaround, compare at the same traffic rate when reporting a delta.
+   distinguishable lines for a sweep. Both runs share one scale in each panel. Show actual values, units and differences.
+   Compare lists per-channel ZenTimings changes as selectable text above the plots and includes them in chart Copy.
+   If only one file captured timings, Compare reports the capture status for each. Identical captures and two missing
+   captures both leave the chart free of timing rows. Show material differences in thread count, page size, footprint
+   or method beside the comparison. For turnaround, compare at the same traffic rate when reporting a delta.
    Independently chosen 75% targets can represent different MiB/s. Keep their original points visible.
    Keep the picker at two local runs for 0.1.4. Pass the renderer a list of labelled series with stable identities and an
    explicit baseline, so a later [community reference catalogue](145-community-performance-references.md) can supply
@@ -124,7 +127,9 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    Offer baseline and current colours in Appearance with light/dark defaults for older skins. Keep A/B labels and
    distinguish sweep lines by style as well as colour. Preserve the existing error, pass and seal colour meanings.
    **Check** identical runs, changed settings, unequal load targets, an older result with a missing series, and an imported
-   skin that omits the comparison colours. Both series must remain identifiable in monochrome.
+   skin that omits the comparison colours. Both series must remain identifiable in monochrome. In [TODO 122's desktop
+   checks](122-timings-and-temperatures.md), verify the changed channel, timing and before/after values against both
+   saved captures in the A/B chart and its copied text.
 
 3. **Show what the memory slider will allocate.** Keep Performance and Stability as the entry points. Add a single line
    beside or below the existing reserve/target control showing estimated test GiB, currently used GiB and GiB left for Windows.
@@ -156,7 +161,9 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    Keep the store policy fixed for a line, or show separate labeled series. The ordinary tier plan uses cached stores in
    cache and non-temporal stores for DRAM writes and copies.
    **Check** an aligned and a non-aligned range, a short sweep, a cancelled sweep and two runs with different size grids.
-   A comparison delta needs matching measured sizes and methods.
+   A comparison delta needs matching measured sizes and methods. Once stage 6 supplies both access orders, overlay
+   matched sequential and random bandwidth for the same operation on the same working-set and GiB/s axes. Decide how
+   much control to expose for choosing Read, Write or Copy and showing or hiding individual lines.
 
 6. **Measure matched sequential and random bandwidth.** Cover Read, Write and Copy for both access orders at each
    selected tier or sweep size. Define the transfer unit and the source/destination ordering for Copy. Give each order
@@ -169,6 +176,14 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    **Check** counts and coverage on a small known buffer for all six combinations. Then measure repeatability and added
    run time on the 5700X and 8600G. Decide with the owner whether random *tier* tests earn a place in default Performance.
    The dense sweep remains opt-in.
+
+## Bar chart choices awaiting a decision
+
+- **Colour.** A bar currently takes its run's colour even when viewing a single run. Consider colouring single-run
+  bandwidth by operation across all tiers, or by tier, and retaining a stable colour per run in comparisons.
+- **Density.** Compare a one-line label, bar and value with the current stacked layout. Consider showing shared
+  working-set, worker and SIMD settings once per group. Keep differing conditions, partial results and A/B changes
+  discoverable at minimum window width.
 
 ## What a write or copy latency number means
 
@@ -230,10 +245,12 @@ desktops. The charts for measurements TMR already records can proceed independen
 
 [Clam](https://github.com/clamchowder/MicrobenchmarksGui) shows working-set sizes and selectable series on separate
 latency and bandwidth plots. [RAM Test Pro](https://pcstonks.com/en/ram-test-pro) documents sequential and random Read,
-Write and Copy bandwidth. Its proprietary stress-test names alone do not establish equivalent fault coverage.
+Write and Copy bandwidth. [TODO 127](127-fft-convolution.md#which-workloads-catch-an-unstable-overclock) tracks
+relative fault detection for its proprietary stress tests.
 [RunMemTestPro](https://github.com/rictirse/RunMemtestStartup) makes allocation visible. TMR already has the slider and
 owns its workers, so the useful addition is the GiB estimate. Keep the current presets and Threads view.
 
+Check physical ↑/↓ and Esc after expanding results and hiding the steps on a desktop where the fixture can take focus.
 Review the charts at the minimum supported window size and in light and dark skins. Compare saved figures with the
 table and CLI, exercise results from before the new fields, and distinguish measured, skipped and incomplete data.
 Record actual sweep time and repeat spread on the two desktops before choosing defaults. Use the project's existing

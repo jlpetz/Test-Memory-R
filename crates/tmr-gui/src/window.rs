@@ -2291,7 +2291,7 @@ impl Window {
         self.report_view().metric.filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel))))
     }
 
-    fn performance_heading(&self, title: TextBlock, context: &ViewContext<Self>) -> Grid {
+    fn with_metric_picker(&self, heading: Grid, context: &ViewContext<Self>) -> Grid {
         let p = self.style();
         let (series, _) = self.performance_series();
         let metric = self.active_metric(&series);
@@ -2314,10 +2314,7 @@ impl Window {
             .on_selection_changed(
                 context.callback(move |index: Option<usize>| Message::PerfMetric(index.and_then(|i| metrics.get(i).copied()).flatten())),
             );
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(p.appearance.item_spacing)
-            .children((self.report_mode(context).heading(title), selector))
+        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing).children((heading, selector))
     }
 
     fn performance_body(&self, context: &mut ViewContext<Self>) -> View {
@@ -2772,32 +2769,35 @@ impl Window {
         let mut cells: Vec<KeyedView> = Vec::new();
         cells.extend(slot(0, self.tr(P::Baseline), Slot::Baseline, tab.baseline.as_ref()));
         cells.extend(slot(1, self.tr(P::Compared), Slot::Compared, tab.compared.as_ref()));
-        let actions = StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(p.appearance.item_spacing)
-            .grid_row(2)
-            .grid_column(1)
-            .grid_column_span(5);
-        let actions = actions.children((
-            p.button(Button::new(), self.tr(P::ChooseBoth), ButtonStyle::Default).on_click(context.callback(|()| Message::ChooseBoth)),
-            p.button_when(Button::new(), self.tr(P::Swap), ButtonStyle::Default, tab.baseline.is_some() && tab.compared.is_some())
-                .on_click(context.callback(|()| Message::Swap)),
-        ));
-        cells.push(keyed(20u64, actions));
         let files = Grid::new()
             .grid_row(0)
             .column_spacing(p.appearance.group_spacing)
             .row_spacing(p.appearance.item_spacing)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto])
-            .rows([GridLength::Auto; 3])
+            .rows([GridLength::Auto; 2])
             .keyed_children(cells);
         let note = |text: &str, colour: Color| View::from(p.text().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let mode = self.report_mode(context);
         let result = tab.result();
-        let title = card_title(self.tr(P::TabCompare).to_string(), p);
+        let choose = title_button(p.button(Button::new(), self.tr(P::ChooseBoth), ButtonStyle::Default))
+            .grid_column(1)
+            .on_click(context.callback(|()| Message::ChooseBoth));
+        let swap = title_button(p.button_when(
+            Button::new(),
+            self.tr(P::Swap),
+            ButtonStyle::Default,
+            tab.baseline.is_some() && tab.compared.is_some(),
+        ))
+        .grid_column(2)
+        .on_click(context.callback(|()| Message::Swap));
+        let title = Grid::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(p.appearance.item_spacing)
+            .children((mode.title(self.tr(P::TabCompare)).automation_id("tmr-compare-title"), choose, swap));
         let chart = self.report_view().chart && self.has_performance();
         let title: View = if chart {
-            self.performance_heading(title, context).into()
+            self.with_metric_picker(mode.heading(title), context).into()
         } else if matches!(result, Some(Ok(_))) {
             mode.heading(title).into()
         } else {
@@ -2894,18 +2894,27 @@ struct ReportMode<'a> {
     chart: Option<(bool, Callback<()>)>,
 }
 
-/// Keep both actions in fixed grid columns. Clipboard feedback uses the title's space so a rapid second click hits the same button.
-fn output_heading(p: Style<'_>, title: TextBlock, feedback: Option<&str>, copy: Button, mode: Button) -> Grid {
+fn output_title(title: TextBlock, feedback: Option<&str>) -> TextBlock {
     let title = if let Some(message) = feedback { title.text(message) } else { title };
+    title.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center)
+}
+
+/// Keep both actions in fixed grid columns so a rapid second click hits the same button when clipboard feedback appears.
+fn output_heading(p: Style<'_>, title: impl Into<View>, copy: Button, mode: Button) -> Grid {
+    let title: View = title.into();
     Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).column_spacing(p.appearance.item_spacing / 2.).children((
-        title.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center),
+        title,
         copy.padding(Thickness::xy(6., 2.)).grid_column(1),
         mode.padding(Thickness::xy(6., 2.)).grid_column(2),
     ))
 }
 
 impl ReportMode<'_> {
-    fn heading(&self, title: TextBlock) -> Grid {
+    fn title(&self, title: &str) -> TextBlock {
+        output_title(card_title(title.to_owned(), self.style), self.feedback.map(|phrase| self.language.text(phrase)))
+    }
+
+    fn heading(&self, title: impl Into<View>) -> Grid {
         let p = self.style;
         let copy = p
             .button(Button::new(), self.language.text(P::Copy), ButtonStyle::Subtle)
@@ -2915,7 +2924,7 @@ impl ReportMode<'_> {
             .button(Button::new(), self.language.text(if self.text.is_some() { P::AsTable } else { P::AsText }), ButtonStyle::Subtle)
             .automation_id("tmr-report-mode")
             .on_click(self.toggle.clone());
-        let head = output_heading(self.style, title, self.feedback.map(|phrase| self.language.text(phrase)), copy, mode);
+        let head = output_heading(self.style, title, copy, mode);
         if let Some((shown, toggle)) = &self.chart {
             let chart = p
                 .button(Button::new(), self.language.text(if *shown { P::AsTable } else { P::AsChart }), ButtonStyle::Subtle)
@@ -2949,13 +2958,7 @@ fn report_panel(report: &Report, p: Style<'_>, mode: ReportMode<'_>, close: Call
         crate::report::Verdict::Failed => p.error,
         crate::report::Verdict::Neutral => p.text_secondary,
     };
-    detail_panel(
-        mode.heading(card_title(report.title.clone(), p)),
-        mode.body(|| formatted_report(report, p, colour)),
-        p,
-        mode.language,
-        close,
-    )
+    detail_panel(mode.heading(mode.title(&report.title)), mode.body(|| formatted_report(report, p, colour)), p, mode.language, close)
 }
 
 fn detail_panel(heading: Grid, body: impl Into<View>, p: Style<'_>, language: Language, close: Callback<()>) -> View {
@@ -2990,12 +2993,16 @@ fn formatted_report(report: &Report, p: Style<'_>, verdict_colour: Color) -> Vie
 /// A startup section's tab (TODO 109): its blocks as the report panel draws them, scrolling both ways, or until setup sends them, when
 /// they come
 fn section_card(row: i32, title: &str, blocks: &[Block], p: Style<'_>, mode: ReportMode<'_>) -> View {
-    let title = card_title(title.to_string(), p);
     if blocks.is_empty() {
-        return card(row, p, title, p.text().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)));
+        return card(
+            row,
+            p,
+            card_title(title.to_owned(), p),
+            p.text().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)),
+        );
     }
     let body = mode.body(|| StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(block_views(blocks, 0, p)).into());
-    card(row, p, mode.heading(title), body)
+    card(row, p, mode.heading(mode.title(title)), body)
 }
 
 /// A report's blocks (`report::Block`), keyed from `first`: a heading, a line, a warning in the error colour, a rule, an engine's table
@@ -3262,6 +3269,15 @@ fn selectable_dialog_text(p: Style<'_>, text: &str) -> View {
 
 fn card_title(title: String, p: Style<'_>) -> TextBlock {
     p.text().text(title).font_weight(FontWeight::SEMI_BOLD)
+}
+
+/// Match a single title line at the selected font size, including when neighbouring controls make the heading taller.
+fn title_button(button: Button) -> Button {
+    button
+        .min_height(0.)
+        .padding(Thickness::xy(6., 0.))
+        .resource_overrides(ResourceOverrides::new().set("ButtonBorderThemeThickness", Thickness::xy(1., 0.)))
+        .vertical_alignment(VerticalAlignment::Center)
 }
 
 fn legend_text(text: &str, p: Style<'_>) -> TextBlock {

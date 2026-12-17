@@ -839,8 +839,31 @@ public static class TmrFixtureLayout {
                 }
                 Open-FixtureFile $path -trigger $choose
             }
+            function Assert-CompareHeading([bool]$canSwap) {
+                $null = Wait-For "Choose both and Swap beside the Compare title, Swap enabled=$canSwap" {
+                    $title = Find $element::AutomationIdProperty 'tmr-compare-title' $type::Text
+                    $choose = Find $element::NameProperty "Choose both$([char]0x2026)" $type::Button
+                    $swap = Find $element::NameProperty 'Swap' $type::Button
+                    if (!$title -or !$choose -or !$swap -or !$choose.Current.IsEnabled -or $swap.Current.IsEnabled -ne $canSwap) { return }
+                    $frame = Client-Frame
+                    $line = $title.Current.BoundingRectangle
+                    if ($title.Current.IsOffscreen -or $line.Width -le 0 -or $line.Height -le 0 -or !$frame.Contains($line)) { return }
+                    $right = $line.Right
+                    foreach ($button in $choose, $swap) {
+                        $box = $button.Current.BoundingRectangle
+                        if ($button.Current.IsOffscreen -or $box.Width -le 0 -or !$frame.Contains($box) -or
+                            [Math]::Abs($box.Top - $line.Top) -gt 1 -or [Math]::Abs($box.Bottom - $line.Bottom) -gt 1 -or
+                            $box.Left -lt $right - 1 -or $box.Left -gt $right + $line.Height) { return }
+                        $right = $box.Right
+                    }
+                    $copy = Find $element::AutomationIdProperty 'tmr-report-copy'
+                    !$copy -or $right -le $copy.Current.BoundingRectangle.Left + 1
+                }
+            }
+            Assert-CompareHeading $false
             Open-CompareResult $Baseline 0
             $null = Id 'tmr-performance-metric'
+            Assert-CompareHeading $false
             $null = Wait-For 'All metrics initially selected in the chart heading beside Copy' {
                 $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
                 $copy = Find $element::AutomationIdProperty 'tmr-report-copy'
@@ -877,6 +900,7 @@ public static class TmrFixtureLayout {
             Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
             $null = Text-Matching '^Baseline . DRAM (Small|Full) . Read$'
             $null = Text-Matching '^Compared . DRAM (Small|Full) . Read$'
+            Assert-CompareHeading $true
             Click (Id 'tmr-report-copy')
             $null = Named 'Copied to clipboard' $type::Text
             $null = Wait-For 'both saved runs and DRAM rates in the chart copy' {
@@ -900,6 +924,7 @@ public static class TmrFixtureLayout {
                 (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart' -and
                     !(Find $element::AutomationIdProperty 'tmr-performance-metric')
             }
+            Assert-CompareHeading $true
             Choose-MainMenu 'Settings'
             Select-MainTab 'Appearance'
             Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'

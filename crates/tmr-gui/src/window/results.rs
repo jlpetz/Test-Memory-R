@@ -290,16 +290,14 @@ impl Window {
             _ => None,
         };
         let scroll = &self.output_views().results;
-        // Keep the button's native padding and border from adding height to the Results title's line.
-        let button = self
-            .style()
-            .button(Button::new(), self.tr(if hidden { P::ShowSteps } else { P::HideSteps }), ButtonStyle::Subtle)
-            .min_height(0.)
-            .padding(Thickness::xy(6., 0.))
-            .resource_overrides(ResourceOverrides::new().set("ButtonBorderThemeThickness", Thickness::xy(1., 0.)))
-            .automation_id("tmr-result-toggle-steps")
-            .element_ref(&scroll.toggle)
-            .on_click(context.callback(|()| Message::ToggleSteps));
+        let button = title_button(self.style().button(
+            Button::new(),
+            self.tr(if hidden { P::ShowSteps } else { P::HideSteps }),
+            ButtonStyle::Subtle,
+        ))
+        .automation_id("tmr-result-toggle-steps")
+        .element_ref(&scroll.toggle)
+        .on_click(context.callback(|()| Message::ToggleSteps));
         if hidden && scroll.focus_on_layout.take() {
             let target = scroll.toggle.clone();
             context.use_effect("results-browse-focus", self.live_results_expanded(), move || {
@@ -374,7 +372,8 @@ impl Window {
             };
             let close = context.callback(|()| Message::Close);
             let panel = if self.report_view().chart && self.has_performance() {
-                let heading = self.performance_heading(card_title(self.tr(P::PerformanceCharts).to_owned(), p), context);
+                let mode = self.report_mode(context);
+                let heading = self.with_metric_picker(mode.heading(mode.title(self.tr(P::PerformanceCharts))), context);
                 detail_panel(heading, self.performance_body(context), p, self.language, close)
             } else {
                 report_panel(report, p, self.report_mode(context), close)

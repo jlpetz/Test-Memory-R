@@ -148,5 +148,6 @@ pub(super) fn heading(
         .button_when(Button::new(), language.text(if frozen { P::ResumeLive } else { P::AsText }), ButtonStyle::Subtle, enabled)
         .automation_id("tmr-log-select-text")
         .on_click(toggle);
-    super::output_heading(style, title, feedback.map(|phrase| language.text(phrase)), copy, mode)
+    let title = super::output_title(title, feedback.map(|phrase| language.text(phrase)));
+    super::output_heading(style, title, copy, mode)
 }
