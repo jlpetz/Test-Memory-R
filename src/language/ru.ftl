@@ -99,6 +99,7 @@ ColourGrid = Сетка и разделители
 ChartPreview = Пример диаграммы
 BarLabelsOutside = Показывать подписи и значения вне полос
 BarEdgeHighlight = Подсвечивать нижний край полос
+FollowSkin = По стилю оформления
 ColourChartCurrent = Диаграмма · Текущий запуск
 ColourChartBaseline = Диаграмма · Базовый запуск
 ChartReference1 = Образец 1

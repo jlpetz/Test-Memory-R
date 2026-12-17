@@ -55,6 +55,14 @@ impl FontGroup {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BarOption {
+    LabelsOutside,
+    EdgeHighlight,
+}
+
+const BAR_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
 pub(crate) enum Edit {
     FontsLoaded(Result<Fonts, String>),
     Skin(Option<usize>),
@@ -65,8 +73,7 @@ pub(crate) enum Edit {
     ThemeLoaded(u64, Result<(String, Box<Appearance>), String>),
     Font(FontGroup, Option<usize>),
     Number(AppearanceNumber, f64),
-    BarLabelsOutside(bool),
-    BarEdgeHighlight(bool),
+    BarOption(BarOption, Option<usize>),
     Section(usize, bool),
     Role(Option<usize>),
     Colour { dark: bool, key: &'static str, value: Option<Color> },
@@ -236,17 +243,17 @@ impl Window {
                 }
                 number.set(self.settings.edit_custom(), value.round());
             }
-            Edit::BarLabelsOutside(outside) => {
-                if outside == appearance.bar_labels_outside {
-                    return;
+            Edit::BarOption(option, Some(index)) => {
+                let Some(&choice) = BAR_CHOICES.get(index) else { return };
+                let setting = match option {
+                    BarOption::LabelsOutside => &mut self.settings.bar_labels_outside,
+                    BarOption::EdgeHighlight => &mut self.settings.bar_edge_highlight,
+                };
+                if *setting != choice {
+                    *setting = choice;
+                    self.settings_pending = true;
                 }
-                self.settings.edit_custom().bar_labels_outside = outside;
-            }
-            Edit::BarEdgeHighlight(on) => {
-                if on == appearance.bar_edge_highlight {
-                    return;
-                }
-                self.settings.edit_custom().bar_edge_highlight = on;
+                return;
             }
             Edit::Section(section, expanded) => {
                 if let Some(state) = self.appearance_page.expanded.get_mut(section) {
@@ -521,23 +528,40 @@ impl Window {
             .automation_id("tmr-appearance-chart-preview")
             .background(brush(preview_backdrop(self.dark)))
             .content(Border::new().background(brush(style.window_background)).content(chart));
-        let placement = switch_row(
-            self.style(),
-            self.tr(P::BarLabelsOutside),
-            ToggleSwitch::new()
-                .automation_id("tmr-appearance-bar-labels-outside")
-                .is_on(style.appearance.bar_labels_outside)
-                .on_toggled(context.callback(|outside| Message::Appearance(Edit::BarLabelsOutside(outside)))),
+        let picker = |option: BarOption, id, phrase, preference, skin_default| {
+            let label = self.tr(phrase);
+            let on = self.tr(P::ToggleOn);
+            let off = self.tr(P::NotifyOff);
+            let follow = format!("{} ({})", self.tr(P::FollowSkin), if skin_default { on } else { off });
+            let control = ComboBox::new()
+                .automation_id(id)
+                .automation_name(label)
+                .header(style.text().text(label).text_wrapping(TextWrapping::Wrap))
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .items_source([follow.as_str(), on, off])
+                .selected_index(BAR_CHOICES.iter().position(|&choice| choice == preference).expect("all three bar choices"))
+                .on_selection_changed(context.callback(move |index| Message::Appearance(Edit::BarOption(option, index))));
+            style.native_surface(control)
+        };
+        let placement = picker(
+            BarOption::LabelsOutside,
+            "tmr-appearance-bar-labels-outside",
+            P::BarLabelsOutside,
+            self.settings.bar_labels_outside,
+            style.appearance.bar_labels_outside,
         );
-        let highlight = switch_row(
-            self.style(),
-            self.tr(P::BarEdgeHighlight),
-            ToggleSwitch::new()
-                .automation_id("tmr-appearance-bar-edge-highlight")
-                .is_on(style.appearance.bar_edge_highlight)
-                .on_toggled(context.callback(|on| Message::Appearance(Edit::BarEdgeHighlight(on)))),
+        let highlight = picker(
+            BarOption::EdgeHighlight,
+            "tmr-appearance-bar-edge-highlight",
+            P::BarEdgeHighlight,
+            self.settings.bar_edge_highlight,
+            style.appearance.bar_edge_highlight,
         );
-        StackPanel::new().spacing(style.appearance.item_spacing).children((placement, highlight, preview)).into()
+        let options = Grid::new()
+            .columns([GridLength::STAR, GridLength::STAR])
+            .column_spacing(style.appearance.group_spacing)
+            .children((placement, highlight.grid_column(1)));
+        StackPanel::new().spacing(style.appearance.item_spacing).children((options, preview)).into()
     }
 
     fn appearance_sample(&self) -> View {

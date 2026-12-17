@@ -8,6 +8,7 @@
 //! | `meters`        | CPU and RAM usage shown as `"both"`, `"text"` or `"gauges"`                     | `both`    |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
 //! | `vibrance`      | strength of the display adjustment for all skins, from 0 to 100                 | 0         |
+//! | `bar_labels_outside`, `bar_edge_highlight` | optional display overrides for each skin's chart layout | follow skin |
 //! | `start_on_open` | the run starts as the window opens, as `--start` does                          | `false`   |
 //! | `keep_serials`  | the DIMMs' serials, the system's UUID and fingerprints in the run's output, log | `false`   |
 //! |                 | and results, as `--serials` keeps them                                         |           |
@@ -32,6 +33,8 @@
 //! `window.json` and edit it.
 
 mod appearance;
+#[cfg(test)]
+mod chart_preferences_tests;
 mod presets;
 pub(crate) mod theme_file;
 
@@ -93,6 +96,14 @@ fn vibrance_percent(value: &Value) -> Option<u8> {
     value.as_u64().filter(|&n| n <= 100).map(|n| n as u8)
 }
 
+fn write_bar_preference(file: &mut Map<String, Value>, key: &str, setting: Option<bool>) {
+    if let Some(value) = setting {
+        file.insert(key.into(), Value::Bool(value));
+    } else {
+        file.remove(key);
+    }
+}
+
 /// The settings, and the file they came from
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -107,6 +118,8 @@ pub struct Settings {
     pub meters: MeterDisplay,
     pub theme: Theme,
     pub vibrance: u8,
+    pub bar_labels_outside: Option<bool>,
+    pub bar_edge_highlight: Option<bool>,
     pub(crate) skin: Skin,
     /// The user's Custom appearance is retained while a built-in is selected.
     pub appearance: Appearance,
@@ -126,8 +139,8 @@ pub struct Settings {
     file: Map<String, Value>,
     /// Applying an imported theme, editing a built-in, or restoring defaults replaces all known Custom fields.
     replace_appearance: bool,
-    /// An explicit restore also resets this display preference, even if another window changed it after this one opened.
-    reset_vibrance: bool,
+    /// An explicit restore clears the chart overrides and vibrance even when another window has changed them.
+    reset_display_preferences: bool,
     /// The file can't be read or isn't JSON, and wasn't kept aside: the window doesn't write over it
     unreadable: bool,
 }
@@ -146,6 +159,8 @@ impl Default for Settings {
             meters: MeterDisplay::Both,
             theme: Theme::System,
             vibrance: 0,
+            bar_labels_outside: None,
+            bar_edge_highlight: None,
             skin: Skin::Custom,
             appearance: Appearance::default(),
             start_on_open: false,
@@ -158,7 +173,7 @@ impl Default for Settings {
             maximized: false,
             file: Map::new(),
             replace_appearance: false,
-            reset_vibrance: false,
+            reset_display_preferences: false,
             unreadable: false,
         }
     }
@@ -302,6 +317,15 @@ impl Settings {
                     Some(percent) => settings.vibrance = percent,
                     None => problems.push(wrong("a whole percentage from 0 to 100")),
                 },
+                "bar_labels_outside" | "bar_edge_highlight" => {
+                    if !value.is_null() && !value.is_boolean() {
+                        problems.push(wrong("true, false or null (follow skin)"));
+                    } else if key == "bar_labels_outside" {
+                        settings.bar_labels_outside = value.as_bool();
+                    } else {
+                        settings.bar_edge_highlight = value.as_bool();
+                    }
+                }
                 "skin" => match value.as_str().and_then(Skin::from_id) {
                     Some(skin) => settings.skin = skin,
                     None => problems.push(wrong("a recognised skin")),
@@ -357,6 +381,8 @@ impl Settings {
         file.insert("meters".into(), Value::from(MeterDisplay::OPTIONS[self.meters.index()].1));
         file.insert("theme".to_string(), Value::String(self.theme.name().to_string()));
         file.insert("vibrance".into(), Value::from(self.vibrance));
+        write_bar_preference(&mut file, "bar_labels_outside", self.bar_labels_outside);
+        write_bar_preference(&mut file, "bar_edge_highlight", self.bar_edge_highlight);
         file.insert("start_on_open".to_string(), Value::Bool(self.start_on_open));
         file.insert("keep_serials".to_string(), Value::Bool(self.keep_serials));
         file.insert("parameters".to_string(), self.parameters.clone().map_or(Value::Null, Value::String));
@@ -419,7 +445,9 @@ impl Settings {
     pub fn reset_appearance(&mut self) {
         self.replace_custom(Appearance::default());
         self.vibrance = 0;
-        self.reset_vibrance = true;
+        self.bar_labels_outside = None;
+        self.bar_edge_highlight = None;
+        self.reset_display_preferences = true;
     }
 
     /// Both recorder controls persist just this preference. Another window's later placement save must preserve it.
@@ -483,8 +511,16 @@ impl Settings {
         if self.theme != before.theme {
             merged.insert("theme".into(), Value::from(self.theme.name()));
         }
-        if self.reset_vibrance || self.vibrance != before.vibrance {
+        if self.reset_display_preferences || self.vibrance != before.vibrance {
             merged.insert("vibrance".into(), Value::from(self.vibrance));
+        }
+        for (key, current, old) in [
+            ("bar_labels_outside", self.bar_labels_outside, before.bar_labels_outside),
+            ("bar_edge_highlight", self.bar_edge_highlight, before.bar_edge_highlight),
+        ] {
+            if self.reset_display_preferences || current != old {
+                write_bar_preference(merged, key, current);
+            }
         }
     }
 
@@ -498,6 +534,8 @@ impl Settings {
             && self.appearance == before.appearance
             && self.theme == before.theme
             && self.vibrance == before.vibrance
+            && self.bar_labels_outside == before.bar_labels_outside
+            && self.bar_edge_highlight == before.bar_edge_highlight
         {
             return Ok(());
         }
@@ -515,7 +553,9 @@ impl Settings {
         self.skin = Self::saved_skin(&merged);
         self.theme = merged.get("theme").and_then(Theme::parse).unwrap_or(Theme::System);
         self.vibrance = merged.get("vibrance").and_then(vibrance_percent).unwrap_or_default();
-        for key in ["skin", "appearance", "colours", "theme", "vibrance"] {
+        self.bar_labels_outside = merged.get("bar_labels_outside").and_then(Value::as_bool);
+        self.bar_edge_highlight = merged.get("bar_edge_highlight").and_then(Value::as_bool);
+        for key in ["skin", "appearance", "colours", "theme", "vibrance", "bar_labels_outside", "bar_edge_highlight"] {
             if let Some(section) = merged.remove(key) {
                 self.file.insert(key.into(), section);
             } else {
@@ -523,7 +563,7 @@ impl Settings {
             }
         }
         self.replace_appearance = false;
-        self.reset_vibrance = false;
+        self.reset_display_preferences = false;
     }
 
     /// `save`, to the settings file at `path`
@@ -627,14 +667,14 @@ mod tests {
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"skin: selected preset. The appearance and colours below belong to Custom even when a built-in is selected.\",\n    \
              \"appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.\",\n    \
-             \"bar_labels_outside: place chart labels and values outside the bars (default false).\",\n    \
-             \"bar_edge_highlight: highlight the bottom edge of bars (default false).\",\n    \
+             \"bar_labels_outside and bar_edge_highlight: null or omitted follows the skin, true or false overrides every skin.\",\n    \
+             \"Inside appearance, the same keys are the Custom skin's own settings for label placement and the bottom edge.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush.\"\n  ],\n  \
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
-             \"vibrance\": 0,\n  \"skin\": \"custom\",\n  \
+             \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"custom\",\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \

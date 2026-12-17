@@ -143,6 +143,7 @@ phrases! {
     ChartPreview,
     BarLabelsOutside,
     BarEdgeHighlight,
+    FollowSkin,
     ColourChartCurrent,
     ColourChartBaseline,
     ChartReference1,

@@ -129,7 +129,7 @@ fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>, colours: BarColours) -
     if x != middle {
         // Tint the surface beneath the text. A bottom border follows the same rounded outline when its highlight is enabled.
         let mut bar = Border::new().grid_column(1).corner_radius(RADIUS).background(brush(colours.tint));
-        if p.appearance.bar_edge_highlight {
+        if p.bar_edge_highlight {
             bar = bar.border_brush(brush(fill)).border_thickness(Thickness::new(0., 0., 0., 2.));
         }
         layers.push(bar.into());
@@ -158,7 +158,7 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], headers
     const FIRST_FIGURE: i32 = 6;
     let secondary_count = headers.len().saturating_sub(1);
     let primary = FIRST_FIGURE + secondary_count as i32;
-    let (start, span) = if p.appearance.bar_labels_outside { (1, primary - 1) } else { (0, primary + 1) };
+    let (start, span) = if p.bar_labels_outside { (1, primary - 1) } else { (0, primary + 1) };
     let scale = p.appearance.ui_size / 14.;
     let mut cells: Vec<View> = vec![
         p.text()

@@ -14,6 +14,8 @@ pub(crate) struct Style<'a> {
     pub(crate) appearance: &'a Appearance,
     pub(crate) palette: Palette,
     pub(crate) vibrance: u8,
+    pub(crate) bar_labels_outside: bool,
+    pub(crate) bar_edge_highlight: bool,
     dark: bool,
 }
 
@@ -33,7 +35,20 @@ impl<'a> Style<'a> {
 
     pub(crate) fn with_vibrance(appearance: &'a Appearance, dark: bool, vibrance: u8) -> Self {
         let vibrance = vibrance.min(100);
-        Self { appearance, palette: appearance.palettes.get(dark).with_vibrance(vibrance), dark, vibrance }
+        Self {
+            appearance,
+            palette: appearance.palettes.get(dark).with_vibrance(vibrance),
+            vibrance,
+            bar_labels_outside: appearance.bar_labels_outside,
+            bar_edge_highlight: appearance.bar_edge_highlight,
+            dark,
+        }
+    }
+
+    pub(crate) fn with_bar_options(mut self, outside: Option<bool>, edge: Option<bool>) -> Self {
+        self.bar_labels_outside = outside.unwrap_or(self.appearance.bar_labels_outside);
+        self.bar_edge_highlight = edge.unwrap_or(self.appearance.bar_edge_highlight);
+        self
     }
 
     pub(crate) fn bar_surface(self) -> Color {
@@ -138,6 +153,27 @@ pub(super) fn preview_backdrop(dark: bool) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_options_override_the_skin_independently() {
+        let options = [None, Some(false), Some(true)];
+        for (labels, highlight) in [(false, false), (false, true), (true, false), (true, true)] {
+            let appearance = Appearance { bar_labels_outside: labels, bar_edge_highlight: highlight, ..Default::default() };
+            let base = Style::new(&appearance, false);
+            assert_eq!((base.bar_labels_outside, base.bar_edge_highlight), (labels, highlight));
+            for outside in options {
+                for edge in options {
+                    let resolved = base.with_bar_options(outside, edge);
+                    assert_eq!(
+                        (resolved.bar_labels_outside, resolved.bar_edge_highlight),
+                        (outside.unwrap_or(labels), edge.unwrap_or(highlight))
+                    );
+                    let inherited = resolved.with_bar_options(None, None);
+                    assert_eq!((inherited.bar_labels_outside, inherited.bar_edge_highlight), (labels, highlight));
+                }
+            }
+        }
+    }
 
     #[test]
     fn caption_follows_the_active_skin_and_resolves_partial_overrides() {

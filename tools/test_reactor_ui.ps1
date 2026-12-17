@@ -532,6 +532,14 @@ if ($ProductionRoot) {
             }
         }
     }
+    function Assert-ComboSelection($id, $name) {
+        $null = Wait-For "'$name' selected in $id" {
+            $combo = Find $element::AutomationIdProperty $id $type::ComboBox
+            if (!$combo) { return $false }
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq $name
+        }
+    }
     if ($ResultDisclosure) {
         function Assert-StepPosition($state) {
             $null = Wait-For "column heading and step row to keep their vertical positions with the report $state" {
@@ -1148,11 +1156,9 @@ public static class TmrFixtureLayout {
             $null = Named 'Reference 1' $type::Text
             $null = Named 'Reference 2' $type::Text
             $null = Named 'Reference 6' $type::Text
-            $edge = (Id 'tmr-appearance-bar-edge-highlight').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-            if ($edge.Current.ToggleState -ne 'Off') { throw 'Bar edge highlight must start off' }
-            $edge.Toggle()
-            Assert-Toggle 'Highlight the bottom edge of bars' $true $true
-            (Id 'tmr-appearance-bar-labels-outside').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+            Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Follow skin (Off)'
+            Select-ComboItem (Id 'tmr-appearance-bar-edge-highlight') 'On'
+            Select-ComboItem (Id 'tmr-appearance-bar-labels-outside') 'On'
             Close-MainDialog
             foreach ($scheme in 'Light', 'Dark') {
                 Choose-MainMenu 'Settings'
@@ -1370,6 +1376,9 @@ public static class TmrFixtureCaption {
         $captionOwner = [IntPtr]$window.Current.NativeWindowHandle
         Select-ComboItem (Id 'tmr-appearance-skin') 'Mint'
         Assert-Skin 'Mint' 8
+        Select-ComboItem (Id 'tmr-appearance-bar-edge-highlight') 'Off'
+        Select-ComboItem (Id 'tmr-appearance-bar-labels-outside') 'On'
+        Assert-Skin 'Mint' 8
         foreach ($mode in 'Dark', 'Light') {
             Select-ComboItem (Id 'tmr-appearance-display-mode') $mode
             $expected = if ($mode -eq 'Dark') { 0xC9D4D1 } else { 0x303A19 }
@@ -1383,6 +1392,8 @@ public static class TmrFixtureCaption {
         Assert-Skin 'Mint' 8
         Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
         Assert-Skin 'Ember' 8
+        Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Off'
+        Assert-ComboSelection 'tmr-appearance-bar-labels-outside' 'On'
         if ((Id 'tmr-appearance-vibrance').GetCurrentPattern($rangePattern).Current.Value -ne 75) {
             throw 'Switching skins lost the vibrance preference'
         }
@@ -1416,13 +1427,16 @@ public static class TmrFixtureCaption {
             Open-FixtureFile $themePath
             $null = Wait-For 'a theme parse error' { (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name -like 'Couldn*load theme*' }
             Assert-Skin 'Custom' 12
-            [IO.File]::WriteAllText($themePath, '{"appearance":{"outer_margin":17},"live_history":true}')
+            [IO.File]::WriteAllText($themePath, '{"appearance":{"outer_margin":17,"bar_edge_highlight":true},"live_history":true}')
             Open-FixtureFile $themePath
             $null = Wait-For 'the name of the successfully loaded theme' {
                 $status = (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name
                 $status -match 'Theme loaded' -and $status.Contains([IO.Path]::GetFileName($themePath))
             }
             Assert-Skin 'Custom' 17
+            Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Off'
+            Select-ComboItem (Id 'tmr-appearance-bar-edge-highlight') 'Follow skin (On)'
+            Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Follow skin (On)'
         } finally {
             [IO.File]::Delete($themePath)
         }

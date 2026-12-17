@@ -99,6 +99,7 @@ ColourGrid = 网格与分隔线
 ChartPreview = 图表示例
 BarLabelsOutside = 在条形外侧显示标签和数值
 BarEdgeHighlight = 高亮显示条形的下边缘
+FollowSkin = 跟随皮肤
 ColourChartCurrent = 图表 · 当前运行
 ColourChartBaseline = 图表 · 基准
 ChartReference1 = 参考组 1

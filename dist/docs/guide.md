@@ -277,13 +277,16 @@ The Memory report's 4 KB column says which kind a run took.
   A shared theme can override `chart_series_1` through `chart_series_8` in either palette. Older themes retain their
   saved colours and inherit TMR's light or dark defaults for any missing ones.
   **Place labels and values outside bars** moves the operation and its measured value to either side of the track.
-  The default places them inside for a wider plot. **Highlight the bottom edge of bars** adds a bright series-colour
-  line to each measured fill. It starts off. The example chart previews both settings for Run and Compare.
+  **Highlight the bottom edge of bars** adds a bright series-colour line to each measured fill.
+  Each has three choices. **Follow skin** uses the selected skin's setting, including one supplied in a shared file.
+  Built-ins place the labels inside and leave the edge off. Choose **On** or **Off** to keep your preference across
+  every skin and import. The preview, Run and Compare use these choices. When sharing a theme, the two fields under
+  `appearance` carry the author's defaults. Your display overrides stay in your own window settings.
   **Control background** colours buttons and inputs. When sharing a custom skin, keep the
   light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
   items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar
   have their own roles. Restore an individual colour or use **Restore appearance defaults** to
-  reset fonts, spacing, both palettes and Vibrance. Close Settings to save your edits.
+  reset fonts, spacing, both palettes and Vibrance, and return both bar options to **Follow skin**. Close Settings to save your edits.
 
   The window keeps its settings in
   `settings\window.json` in TMR's home (beside tmr.exe, or as [below](#where-tmr-keeps-its-files);

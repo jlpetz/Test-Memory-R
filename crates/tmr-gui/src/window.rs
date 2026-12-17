@@ -439,6 +439,7 @@ impl Window {
     fn style(&self) -> Style<'_> {
         let vibrance = if placement::high_contrast() { 0 } else { self.settings.vibrance };
         Style::with_vibrance(self.settings.active_appearance(), self.dark, vibrance)
+            .with_bar_options(self.settings.bar_labels_outside, self.settings.bar_edge_highlight)
     }
 
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
