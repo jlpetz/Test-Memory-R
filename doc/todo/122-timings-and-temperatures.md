@@ -323,6 +323,28 @@ readings retain their own labels. Each DIMM keeps its provider identity. The rec
 snapshot. GUI, collector and writer tests cover missing, stale and repeated readings, settings persistence and failed recording.
 Hardware verification on the 5700X and 8600G and post-run plots remain follow-ups. [Setup and indicators](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) · [Intel core sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs#L304-L378) · [AMD CCD sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L298-L327)
 
+## Hardware captures before the preview
+
+On 2026-12-17 the owner prioritised trying the shipped recorder on real hardware before building TODO 140.
+The first retained GUI recording had 165 consecutive v3 samples in 328.561 s. Its median sample spacing was 2.001 s at a
+configured 2 s. The last row had `ended: true` and zero errors. Both providers reported `unavailable` during discovery,
+so the header had zero sensor columns and no startup timings. The JSONL, log and result have the same run ID.
+The three files are under `../baselines/2026-12-17-flight-recorder/recorder-only/` relative to the checkout.
+The earlier 5700X and 8600G ZenTimings exports provide per-channel and DIMM reference values for the next captures.
+
+1. On a 5700X or 8600G, use **Record live history** and **Keep a separate history for each run**. Start both companions
+   and let them populate before the run. For the first capture use **ZT-T** for startup timings and **LHM** for live
+   sensors, with **ZT-S** off. Once **ZT-T** shows captured, close ZenTimings and check that LHM readings continue.
+2. Repeat with **ZT-S** on and ZenTimings open. Record the versions, TMR interval, ZenTimings auto-refresh and live-write
+   intervals, and LHM update interval. Compare the header's channels, DIMM labels and units with the provider windows.
+   Examine non-null temperatures and rails through the run, gaps in `seq` and the ZenTimings refresh times in `feeds`.
+   For LHM, use TMR's observation time because the feed omits the hardware refresh time. Keep the JSONL, log and result together.
+   For a short CLI run use
+   `tmr plan=quick duration=120 memory=2GiB-target cpus=2 record=full live=on live-keep=paired`.
+3. Repeat on the other memory generation. Use the planned controlled timing change to check that the per-channel
+   difference survives in the saved result. When a run records a failure, try the existing first-error reader on it.
+   [Companion setup](../../dist/docs/connected-apps.md) · [Recorder fields and first-error command](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
+
 ## Companion setup and calibration planned for 0.1.4
 
 Put each companion's minimum version, official release link and the versioned setup guide in **Settings → Integrations**.
@@ -334,13 +356,28 @@ Make **Start with TMR** opt-in per companion and available from the GUI and CLI.
 selected apps before discovery and give them a bounded wait to produce a usable feed. If the app is running with its export
 off, show the relevant setup step. When the wait expires, start testing with the available feeds and identify the missing ones.
 
+The owner wants startup choices to apply to one session. Ask each provider for a supported way to request a refresh interval
+and selected data in memory. A companion TMR starts can exit when its last requested service finishes. For a user-opened
+instance, attach to its existing feed or request a temporary session and release it afterwards. Preserve the user's GUI
+preferences and their open instance. TMR's generic startup command supervises its process tree for at most 60 seconds.
+It does not wait for sensor discovery. [Command lifetime](../../dist/docs/guide.md#run-notifications)
+
 Standalone calibrations now use the same sensor discovery, fixed columns and reconnect behavior as stability runs.
 The CLI and GUI give each recorded calibration its own run ID and header. **Keep latest** writes `Live-calibration.jsonl`,
 and **Keep each run** pairs `<run>.<id>.calibration.live.jsonl` with the text log when enabled. A combined cache and seal calibration uses
 one recording with two steps. Calibration files stay outside stability recovery. The
 [recording preview](140-flight-recorder-preview.md#recovery-after-an-unexpected-shutdown) describes the planned last-three-samples view.
 
-## ZenTimings maintainer requests, refreshed 2026-12-02
+## ZenTimings maintainer requests, refreshed 2026-12-17
+
+In v143.791, **File → Export…** can save a one-off JSON snapshot from the GUI. Live Snapshot replaces the whole file
+with the selected sections on a completed auto-refresh when the write interval is due (default five seconds). If timings
+and sensors are both selected, each published file contains both. TMR saves the startup timings once and reads subsequent
+files only for enabled live readings. The release accepts no launch override for export sections, cadence or a one-shot
+capture. A second invocation normally brings the existing window forward.
+[Startup](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/App.xaml.cs#L116-L163) ·
+[Manual export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Windows/ExportDialog.xaml.cs#L293-L335) ·
+[Live writer](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L122-L157)
 
 ### Discord draft for Ivan
 
@@ -356,15 +393,17 @@ one recording with two steps. Calibration files stay outside stability recovery.
 > discovery is ready. Then we can distinguish a sensor holding at 40 °C from a feed that stopped updating. Would HTTP fit your plans,
 > or would you prefer a Windows named pipe or a small readings-only file? We can use the same JSON fields with any of those.
 >
-> A one-shot JSON export would also help people who only want startup timings. If the CPU temperature work in PR 109 lands, could
-> Tctl/Tdie be included in `readings`? We credit ZenTimings as the source and would be happy to use your preferred attribution.
+> Could TMR request those options for one session at launch, or attach if ZenTimings is already open? For a timings-only run,
+> one shareable JSON snapshot on stdout or over the local connection would be enough. For live sensors we'd also request a refresh
+> interval, e.g. two seconds. We'd like someone to finish a TMR run with their usual ZenTimings preferences intact.
+> If the CPU temperature work in PR 109 lands, could Tctl/Tdie be included in `readings`? We credit ZenTimings as the source.
 > [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
 
 ### What to ask for first
 
 1. **Let another app read ZenTimings' latest completed refresh.** LibreHardwareMonitor already serves current values on local HTTP.
    ZenTimings' builder already constructs `zentimings.snapshot` from cached data. The live writer periodically replaces a file
-   containing the selected sections. Both the stable v142.713 and the v143.751 beta use this approach. The existing export and its
+   containing the selected sections. The v142.713 release and v143.751 beta already used this approach. The existing export and its
    per-channel timings are what made the TMR integration possible. [Snapshot export PR](https://github.com/irusanov/ZenTimings/pull/107) ·
    [Snapshot builder](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L19-L37) ·
    [Live file writer](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/LiveSnapshot.cs#L199-L249)
@@ -393,6 +432,10 @@ The smallest file-based improvement would be a discoverable readings-only export
 atomic file replacement and still writes each refresh to disk. At one poll every two seconds, a latest-value response fits TMR's
 recorder even if ZenTimings refreshes faster. [Windows named pipes](https://learn.microsoft.com/en-us/dotnet/standard/io/pipe-operations)
 
+A shared-memory latest-sample slot could expose the same snapshot if the maintainer prefers it. A ring buffer would add
+the ability to retrieve intervening samples after a late poll. Use the hardware recordings to judge whether that history
+would answer a question the latest sample and its refresh sequence leave open.
+
 ### Follow-ups from the original list
 
 - **Unattended timings and discovery.** Ask about a supported one-shot capture that writes a shareable JSON snapshot and exits.
@@ -413,6 +456,22 @@ recorder even if ZenTimings refreshes faster. [Windows named pipes](https://lear
 - **Intel and credit.** Ask separately whether Intel timings fit the project or a sibling if hardware and maintainers become
   available. TMR identifies ZenTimings as the source and can follow Ivan's preferred attribution. Keep the first conversation
   focused on the read-only feed.
+
+## LibreHardwareMonitor maintainer request
+
+The v0.9.6 Windows Forms app already serves cached sensor values over HTTP. Its listener, CPU/RAM selection and hardware
+update interval come from saved preferences. Its entry point accepts no command-line options for them. TMR reads
+`http://127.0.0.1:8085/data.json`. The explicit loopback address choice landed after v0.9.6.
+[Entry point](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/Program.cs#L16-L30) ·
+[Web and update settings](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L302-L422) ·
+[Loopback option](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2579)
+
+> We use LibreHardwareMonitor's local HTTP feed in Test Memory R to line up CPU and DIMM temperatures with memory-test
+> errors. Could the Windows app accept launch options for a single session to enable CPU and RAM monitoring, serve
+> `/data.json` on loopback and select the hardware update interval? Today users set these manually in LHM. We'd like
+> their ordinary settings to survive a TMR session. If a copy is already running, what would you recommend for attaching
+> to it? A timestamp or sequence for the last completed hardware refresh would also help us distinguish a steady
+> reading from a sampler that has stopped updating. [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
 
 ## Intel
 

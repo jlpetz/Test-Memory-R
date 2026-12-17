@@ -3,6 +3,10 @@
 Planned for 0.1.4. The first question to answer is “What was the test doing, and how warm were the DIMMs when the
 first error occurred?” A recording from a machine without sensor companions should still show the test and its progress.
 
+On 2026-12-17 the owner put preview implementation on hold to try the shipped recorder on hardware first. Review paired
+recordings with startup timings and live readings alongside the existing recorder-only run. Use the observed discovery,
+sensor cadence and gaps to decide what the first preview should show. [Capture plan and findings](122-timings-and-temperatures.md#hardware-captures-before-the-preview)
+
 Offer **Open recording…** and a shortcut to the current `logs\Live.jsonl`. Read a snapshot of the latest file or a dated, paired
 recording. Show elapsed time, step, cumulative errors and the last complete sample. In v3, `ended: true` means the recorder wrote
 its final sample. Use a result with the same run ID for the exact verdict when available. A recording that ends mid-line or lacks

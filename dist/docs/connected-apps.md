@@ -30,6 +30,12 @@ These minimums come from the tagged source and releases. Which sensors produce a
 4. Before **Start**, hover over `ZT-T` to check that TMR sees fresh timings. If you only want timings, turn off the ZenTimings
    live input and close ZenTimings once the tooltip says the run captured them. For temperatures and voltages, keep it refreshing.
 
+For a single timings capture in ZenTimings v143.791, you can also use **File → Export…** with auto refresh on. Include
+**Timings, all channels** and omit serial numbers and raw dumps. Use **Choose…** in TMR to select the saved JSON and start the
+run while the snapshot is fresh (up to 30 seconds old at discovery). TMR saves the timings once. With the live file enabled,
+ZenTimings includes all its selected sections each time it writes, even when TMR only uses the live sensors after startup.
+[ZenTimings manual export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Windows/ExportDialog.xaml.cs#L293-L335)
+
 ## Set up LibreHardwareMonitor on AMD or Intel
 
 1. Start the LibreHardwareMonitor Windows app. Under **File → Hardware**, enable **CPU** and **RAM**. Look for a temperature
