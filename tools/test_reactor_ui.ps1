@@ -1,6 +1,6 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
-    [switch]$Placement, [switch]$CompareCharts, [switch]$ResultsFollow, [string]$Baseline, [string]$Compared)
+    [switch]$Placement, [switch]$CompareCharts, [switch]$ResultsFollow, [switch]$ThroughputBar, [string]$Baseline, [string]$Compared)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -336,6 +336,56 @@ if ($ProductionRoot) {
             }
         }
         $selection.Select()
+    }
+    if ($ThroughputBar) {
+        function Assert-ThroughputBar($action) {
+            Wait-For "full-width progress track with centred percentage and left $action button" {
+                # The track Border has no UIA peer. These dashboard controls share its outer left and right margins.
+                $heading = Find $element::AutomationIdProperty 'tmr-app-heading'
+                $menu = Find $element::NameProperty 'Menu' $type::Button
+                $percent = Find $element::AutomationIdProperty 'tmr-progress-percent' $type::Text
+                $button = Find $element::AutomationIdProperty 'tmr-throughput-toggle' $type::Button
+                if (!$heading -or !$menu -or !$percent -or !$button) { return }
+                $left = $heading.Current.BoundingRectangle.Left
+                $right = $menu.Current.BoundingRectangle.Right
+                $label = $percent.Current.BoundingRectangle
+                $control = $button.Current.BoundingRectangle
+                if ($right - $left -lt 0.9 * $window.Current.BoundingRectangle.Width -or $label.Width -le 0 -or $control.Width -le 0) { return }
+                if ($button.Current.IsOffscreen -or !$button.Current.IsKeyboardFocusable -or !$button.Current.IsEnabled) { return }
+                if ($button.Current.Name -notlike "$action throughput chart*" -or $percent.Current.Name -notmatch '^\d+%$') { return }
+                if ($control.Left -lt $left - 1 -or $control.Left - $left -gt $control.Height -or $control.Right -gt $label.Left) { return }
+                if ($control.Top -gt $label.Top -or $control.Bottom -lt $label.Bottom -or [Math]::Abs(($label.Left - $left) - ($right - $label.Right)) -gt 3) { return }
+                return [pscustomobject]@{ Button = $control; Percent = $label }
+            }
+        }
+        $opened = Assert-ThroughputBar 'Hide'
+        $null = Id 'tmr-throughput-chart'
+        Click (Id 'tmr-throughput-toggle')
+        $closed = Assert-ThroughputBar 'Show'
+        $null = Wait-For 'collapsed chart releases its chart and title row' {
+            if (Find $element::AutomationIdProperty 'tmr-throughput-chart') { return }
+            foreach ($node in $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text))) {
+                if (!$node.Current.IsOffscreen -and $node.Current.Name -like 'Throughput*' -and !$closed.Button.Contains($node.Current.BoundingRectangle)) { return }
+            }
+            return $true
+        }
+        if ([Math]::Abs($opened.Button.Left - $closed.Button.Left) -gt 1 -or [Math]::Abs($opened.Percent.Left - $closed.Percent.Left) -gt 1) {
+            throw 'Hiding the throughput chart moved the bar control or percentage'
+        }
+        Choose-MainMenu 'Demo'
+        $null = Wait-For 'recent chart rate available in the collapsed button beside the live step figures' {
+            $button = Find $element::AutomationIdProperty 'tmr-throughput-toggle'
+            $step = Find $element::AutomationIdProperty 'tmr-step-throughput'
+            $button -and $button.Current.Name -match '^Show throughput chart.*\d[\d,]* MiB/s' -and
+                $step -and $step.Current.Name -match '\d+\.\d+ MiB/s'
+        }
+        Click (Id 'tmr-throughput-toggle')
+        $null = Assert-ThroughputBar 'Hide'
+        $null = Id 'tmr-throughput-chart'
+        Click (Named 'Exit demo' $type::Button)
+        $null = Named 'Start' $type::Button
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     # Exercise actual mouse and arrow input in the Run list. Guard the active window to keep input inside the fixture.
     function Assert-ResultKeyboard {
@@ -1042,7 +1092,9 @@ public static class TmrFixtureCaption {
     $null = Text-Matching '^Results .+ Steps:'
     Choose-MainMenu 'Demo'
     $null = Named 'Exit demo' $type::Button
-    $null = Text-Matching '^Throughput .+60 s .+ [\d,]+'
+    $null = Wait-For 'throughput disclosure with a current demo rate' {
+        (Find $element::AutomationIdProperty 'tmr-throughput-toggle').Current.Name -match '^Hide throughput chart.*\d[\d,]* MiB/s'
+    }
     Click (Id 'tmr-expand-results')
     $null = Id 'tmr-live-results-heading'
     $null = Text-Matching '^Results .+ Steps:'

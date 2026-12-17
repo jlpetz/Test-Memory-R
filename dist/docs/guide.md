@@ -150,6 +150,10 @@ The Memory report's 4 KB column says which kind a run took.
   TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
   Press **Start** to test. Setup collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.
+  The ticker shows the data processed and the average speed since the current step began. The left end of the progress
+  bar shows the recent speed across workers in MiB/s. Select its chevron or rate to open the last minute of throughput
+  below the bar. **3 s avg** uses roughly the last three seconds of each worker’s active time. **Seal avg** measures
+  from the start of the seal stage. The percentage in the middle tracks overall run progress.
   Finished steps appear in run order, oldest first. The list follows new steps while you are at the bottom.
   Scroll up to read an earlier result and return to the bottom to resume following. The final summary follows the
   last step. Click a row to open its report and use **↑** and **↓** to browse neighbouring reports.

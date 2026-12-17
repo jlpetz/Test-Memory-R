@@ -377,6 +377,12 @@ fn desktop_main_window() {
 }
 
 #[test]
+#[ignore = "requires a Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_throughput_bar() {
+    drive_main_window("window::ui_fixture::desktop_throughput_bar", &["-ProductionRoot", "-ThroughputBar"]);
+}
+
+#[test]
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_settings_layout() {
     drive_main_window("window::ui_fixture::desktop_settings_layout", &["-ProductionRoot", "-SettingsLayout"]);

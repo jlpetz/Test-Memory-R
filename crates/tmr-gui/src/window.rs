@@ -42,8 +42,8 @@ use crate::settings::{Settings, Theme};
 use crate::{Feed, GuiFrontend, chart, placement, recovery, update};
 
 const SETTINGS_PAGES: [P; 4] = [P::GeneralSettings, P::RunNotifications, P::Integrations, P::Appearance];
-/// egui's look: a tall, fully rounded bar with the percentage inside.
-const PROGRESS_HEIGHT: f64 = 22.0;
+/// Includes the track's two hairlines around the 24 px chart button.
+const PROGRESS_HEIGHT: f64 = 26.0;
 /// The window's clock: the waiter returns at least this often while the session runs
 const TICK: Duration = Duration::from_millis(500);
 /// The rows and error lines drawn, the newest: a night's run has thousands, and every redraw builds the ones drawn. Every row drawn opens
@@ -1960,9 +1960,8 @@ impl Window {
     /// error colour once there are any; under it the test, its stage and figures beside it. Then the progress bar. A line's left part keeps
     /// its width beside its right, which gives way when the window is narrow; alone, it takes the line, and is cut short past it, its
     /// tooltip having it all.
-    fn position(&self, row: i32) -> View {
+    fn position(&self, row: i32, context: &ViewContext<Self>) -> View {
         let p = self.style();
-        let paused = matches!(self.model.status, Status::Stopping | Status::Interrupted);
         let line = |left: TextBlock, about: String, right: Option<View>| -> View {
             let left = left.text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center);
             let mut parts: Vec<KeyedView> = vec![keyed(0u64, left.grid_column(0).tooltip(about))];
@@ -1983,12 +1982,42 @@ impl Window {
         let cycle = p.text_at(16.).text(position.clone()).font_weight(FontWeight::SEMI_BOLD).foreground(brush(p.text_primary));
         let mut lines: Vec<KeyedView> = vec![keyed(0u64, line(cycle, position.clone(), None))];
         if let Some(test) = &self.model.test_position {
-            let figures =
-                self.model.live.as_ref().map(|live| right(p.text().text(live.clone()).foreground(brush(p.text_secondary)), live.clone()));
+            let figures = self.model.step_throughput(self.language).map(|(label, tip)| {
+                right(p.text().automation_id("tmr-step-throughput").text(label).foreground(brush(p.text_secondary)), tip)
+            });
             lines.push(keyed(1u64, line(p.text().text(test.clone()).foreground(brush(p.text_primary)), test.clone(), figures)));
         }
-        lines.push(keyed(2u64, progress_bar(&self.model.bar, paused, self.width - 2.0 * p.appearance.outer_margin, p)));
+        lines.push(keyed(2u64, self.progress_bar(context)));
+        if self.settings.chart {
+            lines.push(keyed(3u64, self.chart_card()));
+        }
         StackPanel::new().grid_row(row).spacing(p.appearance.item_spacing).keyed_children(lines).into()
+    }
+
+    fn progress_bar(&self, context: &ViewContext<Self>) -> View {
+        let p = self.style();
+        let rate = self.model.recent_throughput(self.language);
+        let (chevron, action) = if self.settings.chart { ("▾", P::HideThroughput) } else { ("▸", P::ShowThroughput) };
+        let name = format!("{} · {rate}", self.tr(action));
+        let toggle = Button::new()
+            .automation_id("tmr-throughput-toggle")
+            .automation_name(&name)
+            .style(ButtonStyle::Subtle)
+            .min_height(24.)
+            .min_width(0.)
+            .padding(Thickness::xy(8., 0.))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .content(
+                p.text_at(12.)
+                    .text(format!("{chevron}  {rate}"))
+                    .foreground(brush(p.progress_text))
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+            )
+            .on_click(context.callback(|()| Message::Chart))
+            .tooltip(format!("{name}\n{}", self.tr(P::RecentThroughputTip)));
+        let paused = matches!(self.model.status, Status::Stopping | Status::Interrupted);
+        progress_bar(&self.model.bar, paused, self.width - 2. * p.appearance.outer_margin, p, Some(toggle))
     }
 
     /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
@@ -2106,18 +2135,11 @@ impl Window {
                 .row_spacing(self.settings.active_appearance().group_spacing)
                 .rows([
                     GridLength::Auto,      // expanded run configuration
-                    GridLength::Auto,      // position + progress
-                    GridLength::Auto,      // chart
+                    GridLength::Auto,      // position, progress and optional chart
                     GridLength::Star(3.0), // results
                     GridLength::Star(1.4), // errors
                 ])
-                .children((
-                    self.config_panel(context),
-                    self.position(1),
-                    self.chart_card(2, context),
-                    self.results(3, context),
-                    self.error_list(4, context),
-                ))
+                .children((self.config_panel(context), self.position(1, context), self.results(2, context), self.error_list(3, context)))
                 .into(),
             Tab::Log => self.log_card(row, context),
             Tab::Compare => self.compare_card(row, context),
@@ -2346,44 +2368,14 @@ impl Window {
         card(row, p, header, body)
     }
 
-    fn chart_card(&self, row: i32, context: &ViewContext<Self>) -> View {
+    fn chart_card(&self) -> View {
         let p = self.style();
         let series = &self.model.series;
-        let latest = match series.latest() {
-            Some(crate::model::Sample::Test(mib_s)) => crate::model::thousands(mib_s),
-            Some(crate::model::Sample::Seal(mib_s)) => format!("{} (seal)", crate::model::thousands(mib_s)),
-            Some(crate::model::Sample::SealedPass(mib_s)) => format!("{} (sealed pass)", crate::model::thousands(mib_s)),
-            _ => "–".to_owned(),
-        };
         let marks = series.marks().count();
-        let title = format!("{} (MiB/s · 3 s) · 60 s · {latest}", self.tr(P::Throughput));
-        // Its ▾ hides it, and its ▸ shows it (TODO 109): hidden, its title line stays, with the speed now, and its shapes aren't built
-        let chevron = p
-            .button(Button::new(), if self.settings.chart { "▾" } else { "▸" }, ButtonStyle::Subtle)
-            .margin(Thickness::new(-11.0, -5.0, 0.0, -6.0))
-            .grid_column(0)
-            .on_click(context.callback(|()| Message::Chart));
-        if !self.settings.chart {
-            let header = Grid::new()
-                .columns([GridLength::Auto, GridLength::STAR])
-                .column_spacing(p.appearance.item_spacing / 2.)
-                .children((chevron, card_title(title, p).vertical_alignment(VerticalAlignment::Center).grid_column(1)));
-            return Border::new()
-                .grid_row(row)
-                .background(brush(p.card_background))
-                .border_brush(brush(p.card_stroke))
-                .border_thickness(1.0)
-                .corner_radius(8.0)
-                .padding(p.appearance.group_spacing)
-                .content(header)
-                .into();
-        }
-        // The chevron and the title on the left, a legend on the right (line = MiB/s, the seal's line, red mark = errors rose). A
-        // temperature series would add an item here.
-        let header = Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing / 2.).children((
-            chevron,
-            card_title(title, p).vertical_alignment(VerticalAlignment::Center).grid_column(1),
-            StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
+        let title = format!("{} · 60 s", self.tr(P::Throughput));
+        let header = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing / 2.).children((
+            card_title(title, p).automation_id("tmr-throughput-chart").vertical_alignment(VerticalAlignment::Center),
+            StackPanel::new().grid_column(1).orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((
                 Border::new().width(16.0).height(2.0).vertical_alignment(VerticalAlignment::Center).background(brush(p.accent)),
                 legend_text("MiB/s", p),
                 Border::new()
@@ -2392,7 +2384,7 @@ impl Window {
                     .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
                     .vertical_alignment(VerticalAlignment::Center)
                     .background(brush(p.chart_seal)),
-                legend_text("seal", p).tooltip(
+                legend_text(self.tr(P::Seal), p).tooltip(
                     "The seal's work, and a step's first pass while the seal wraps each chunk: the check before a chunk leaves it in cache \
                      for the test's first touch, so that pass can run apart from the rest",
                 ),
@@ -2406,7 +2398,7 @@ impl Window {
             )),
         ));
         let width = (self.width - 2.0 * p.appearance.outer_margin - 2.0 * p.appearance.group_spacing - 2.0).max(100.0);
-        card(row, p, header, chart::shapes_chart(series, width, p))
+        card(0, p, header, chart::shapes_chart(series, width, p))
     }
 
     fn error_list(&self, row: i32, context: &ViewContext<Self>) -> View {
@@ -3016,40 +3008,33 @@ fn report_table(table: &TableData, p: Style<'_>) -> View {
     StackPanel::new().spacing(p.appearance.item_spacing / 2.).keyed_children(parts).into()
 }
 
-/// egui's progress bar, from reactor primitives: a fully rounded track, `width` wide, a rounded fill sized to the fraction by two star
-/// columns, and the percentage centred over both, the model's, rounded down as the ticker's are. Its tooltip says what it follows.
-/// Determinate, no animation; a stopped run dims the fill. A fill begun is never narrower than it is high (egui's `min_width`), so its
-/// rounding stays round: a run's first percent is a dot.
-fn progress_bar(bar: &Bar, paused: bool, width: f64, p: Style<'_>) -> View {
-    let f = bar.fraction.clamp(0.0, 1.0);
+/// The dashboard and Appearance preview share the same track and percentage. Equal side columns keep the percentage centred
+/// independently of the chart button; its label can trim within the left half.
+fn progress_bar(bar: &Bar, paused: bool, width: f64, p: Style<'_>, toggle: Option<View>) -> View {
     let height = (PROGRESS_HEIGHT * p.appearance.ui_size / 14.).max(PROGRESS_HEIGHT);
-    let inner_radius = (height - 2.0) / 2.0;
-    let fill = if f > 0.0 { f.max(height / width.max(height)) } else { 0.0 };
+    let f = bar.fraction.clamp(0., 1.);
+    let fill = if f > 0. { f.max(height / width.max(height)) } else { 0. };
+    let segment = Border::new().corner_radius((height - 2.) / 2.).background(brush(p.progress_fill)).opacity(if paused { 0.5 } else { 1. });
+    let track = Grid::new().columns([GridLength::Star(fill), GridLength::Star(1. - fill)]).children((segment,));
+    let percent = p
+        .text_at(12.)
+        .automation_id("tmr-progress-percent")
+        .grid_column(1)
+        .text(format!("{}%", bar.percent))
+        .font_weight(FontWeight::SEMI_BOLD)
+        .foreground(brush(p.progress_text))
+        .vertical_alignment(VerticalAlignment::Center);
+    let mut labels: Vec<View> = toggle.into_iter().collect();
+    labels.push(percent.into());
+    let overlay = Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::STAR]).children(labels);
     Border::new()
+        .automation_id("tmr-progress-bar")
         .min_height(height)
-        .corner_radius(height / 2.0)
+        .corner_radius(height / 2.)
         .background(brush(p.progress_track))
         .border_brush(brush(p.card_stroke))
-        .border_thickness(1.0)
-        .content(
-            Grid::new().columns([GridLength::Star(fill), GridLength::Star(1.0 - fill)]).children((
-                Border::new().grid_column(0).corner_radius(inner_radius).background(brush(p.progress_fill)).opacity(
-                    match (f > 0.0, paused) {
-                        (false, _) => 0.0,
-                        (true, true) => 0.5,
-                        (true, false) => 1.0,
-                    },
-                ),
-                p.text_at(12.)
-                    .text(format!("{}%", bar.percent))
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(brush(p.progress_text))
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(0)
-                    .grid_column_span(2),
-            )),
-        )
+        .border_thickness(1.)
+        .content(Grid::new().children((track, overlay)))
         .tooltip(bar.about)
 }
 

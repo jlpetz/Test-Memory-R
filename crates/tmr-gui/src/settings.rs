@@ -4,7 +4,7 @@
 //!
 //! | key             | what it is                                                                     | default   |
 //! |-----------------|--------------------------------------------------------------------------------|-----------|
-//! | `chart`         | the throughput chart shows; its ▾ hides it, leaving its title line             | `true`    |
+//! | `chart`         | show the throughput chart below the progress bar; the rate in the bar toggles it | `true`    |
 //! | `meters`        | CPU and RAM usage shown as `"both"`, `"text"` or `"gauges"`                     | `both`    |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
 //! | `start_on_open` | the run starts as the window opens, as `--start` does                          | `false`   |

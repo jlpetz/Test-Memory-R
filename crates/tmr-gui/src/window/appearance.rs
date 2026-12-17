@@ -504,7 +504,7 @@ impl Window {
         };
         let example: View = match role {
             P::ColourTrack | P::ColourFill | P::ColourPercentage => {
-                super::progress_bar(&Bar { fraction: 0.5, percent: 50, about: label }, false, 120., style)
+                super::progress_bar(&Bar { fraction: 0.5, percent: 50, about: label }, false, 120., style, None)
             }
             P::ColourCritical => chip(style.on_status, colour, self.tr(P::Failed)),
             P::ColourSuccess => chip(style.on_status, colour, self.tr(P::Passed)),

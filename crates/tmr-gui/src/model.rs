@@ -3,8 +3,8 @@
 //!
 //! The events come as the engine sends them, at most a batch every 500 ms; a snapshot comes with each batch, and with each 500 ms that
 //! brought none (`tick`), and so do the lines logged since (`logged`). The fast figures, the runtime and the time left, the live error
-//! count, the position, the test's figures, the progress and the chart's speed, are the snapshot's, each in the words of the console's
-//! ticker (crates/tmr-cli's `render/ticker.rs`, whose golden the tests check them against); the events give the rest: the setup's the
+//! count, the position, the test's figures, the progress and the chart's speed, come from the snapshot. The GUI labels the recent and
+//! step averages separately; its tests check the figures against the console ticker's golden. The events give the rest: the setup's the
 //! system panel, the first facts and the tabs' sections (`sections.rs`), the run's the rest, each step's report and the final summary's
 //! among them (`report.rs`, TODO 109).
 
@@ -22,6 +22,7 @@ use tmr::frontend::{
     ProgressSnapshot, ProgressTracker, Run, RunOutcome, RunStatus, SealOp, Setup, StepReport, TestConfigurationReport, TestSnapshot,
     ThreadPriority,
 };
+use tmr::language::{Language, Phrase as P};
 use tmr::session::{SessionEnd, Stopped};
 
 use crate::logger::LogLine;
@@ -509,10 +510,10 @@ pub struct Model {
     /// Where the run is: the cycle, with its clock, as the ticker gives it (`cycle_line`), and before the suite and after it what the
     /// session is doing and how the run ended. The run's errors go beside it (TODO 109: the dynamic figures together, as the ticker's).
     pub position: String,
-    /// The test running, with its clock, as the ticker's second line starts (`test_line`); its figures go beside it (`live`)
+    /// The test running, with its clock, as the ticker's second line starts (`test_line`); its figures go beside it.
     pub test_position: Option<String>,
-    /// What the running test is doing, beside the position: its stage and its figures (`live`)
-    pub live: Option<String>,
+    /// The current snapshot's test, also held between tests until the next snapshot. Format its stage and figures in the window's language.
+    test: Option<TestSnapshot>,
     /// How far the run is: its cycles, or its time when that ends it sooner
     pub bar: Bar,
     /// The physical memory Windows reports, from setup's memory status and the memory plan
@@ -598,7 +599,7 @@ impl Model {
             error_count: ErrorCount::of(ErrorCounts { sealed: true, ..Default::default() }),
             position: "Ready".to_string(),
             test_position: None,
-            live: None,
+            test: None,
             bar: Bar::NONE,
             ram_bytes: None,
             system: None,
@@ -1224,7 +1225,7 @@ impl Model {
                 self.position = self.ended_line(outcome);
                 // The run's count holds, its last, beside the position line; no test runs and no time is left
                 self.error_count = ErrorCount::of(errors);
-                (self.time_left, self.live, self.test_position) = (None, None, None);
+                (self.time_left, self.test, self.test_position) = (None, None, None);
                 if matches!(outcome, RunOutcome::Completed | RunOutcome::TimeLimit) {
                     (self.bar.fraction, self.bar.percent) = (1.0, 100);
                 }
@@ -1257,7 +1258,6 @@ impl Model {
         self.time_left = time_left(&s);
         self.error_count = ErrorCount::of(s.errors());
         (self.position, self.test_position) = (cycle_line(&s), test_line(&s));
-        self.live = live(&s);
         self.bar = bar(&s);
         self.series.push(sample(&s));
         if let Some(test) = s.test.as_ref().filter(|test| !test.finished) {
@@ -1272,6 +1272,43 @@ impl Model {
             self.errors_seen = errors;
             self.series.mark_newest();
         }
+        self.test = s.test;
+    }
+
+    /// The Dashboard's in-bar reading uses the chart's newest sample while a test is active. Its stored trace survives the run.
+    pub fn recent_throughput(&self, language: Language) -> String {
+        let active = self.test.as_ref().filter(|t| !t.finished);
+        let sample = active.and(self.series.latest()).unwrap_or(Sample::None);
+        let average = language.text(if active.is_some_and(|t| t.sealing) { P::SealAverage } else { P::RecentAverage });
+        let rate = sample.value().map_or_else(|| "–".to_owned(), thousands);
+        let mut label = format!("{average} {rate} MiB/s");
+        if matches!(sample, Sample::SealedPass(_)) {
+            label.push_str(&format!(" ({})", language.text(P::SealedPass)));
+        }
+        label
+    }
+
+    /// The ticker's stage, wait countdown, processed GiB and average since the step (or seal) began.
+    /// Keep the equivalent GiB/s figure in the tooltip.
+    pub fn step_throughput(&self, language: Language) -> Option<(String, String)> {
+        let test = self.test.as_ref()?;
+        let live = &test.live;
+        let figures = if live.published {
+            let average = language.text(if test.sealing { P::SealAverage } else { P::StepAverage });
+            let rate = grouped(live.bytes_per_sec / MIB, 1);
+            format!("{:.2} GiB · {average} {rate} MiB/s", live.bytes as f64 / GIB)
+        } else {
+            language.text(if test.publishes { P::Pending } else { P::NoData }).to_owned()
+        };
+        let label = match live.stage.map(|stage| stage.label()).filter(|label| !label.is_empty()) {
+            Some(stage) => match &live.wait {
+                Some(wait) => format!("{stage}, {} · {figures}", wait.text()),
+                None => format!("{stage} · {figures}"),
+            },
+            None => figures,
+        };
+        let tip = if live.published { format!("{label} ({:.2} GiB/s)", live.bytes_per_sec / GIB) } else { label.clone() };
+        Some((label, tip))
     }
 
     /// The priority the window's thread is to be at now (`window-priority=`, the owner's, 2026-11-02): the session's, from setup's
@@ -1357,7 +1394,7 @@ impl Model {
             self.status = Status::NotRun;
         }
         self.position = position.to_string();
-        (self.time_left, self.live, self.test_position) = (None, None, None);
+        (self.time_left, self.test, self.test_position) = (None, None, None);
         self.ended_at = Some(Instant::now());
     }
 
@@ -1572,29 +1609,6 @@ fn time_left(s: &ProgressSnapshot) -> Option<String> {
     })
 }
 
-/// What the test running is doing, in the ticker's words: its stage when it isn't just testing, then its figures, the data it has
-/// processed and its speed, `285.00 GiB @ 19108.7 MiB/s (18.66 GiB/s)`, or `pending` before its workers have published them, or
-/// `no live data` for a test that publishes none. `None` before the first test.
-fn live(s: &ProgressSnapshot) -> Option<String> {
-    let test = s.test.as_ref()?;
-    let live = &test.live;
-    let figures = if live.published {
-        format!("{:.2} GiB @ {:.1} MiB/s ({:.2} GiB/s)", live.bytes as f64 / GIB, live.bytes_per_sec / MIB, live.bytes_per_sec / GIB)
-    } else if test.publishes {
-        "pending".to_string()
-    } else {
-        "no live data".to_string()
-    };
-    Some(match live.stage.map(|stage| stage.label()).filter(|label| !label.is_empty()) {
-        // Mem-Refresh's wait, with what's left of it (TODO 112)
-        Some(stage) => match &live.wait {
-            Some(wait) => format!("{stage}, {} · {figures}", wait.text()),
-            None => format!("{stage} · {figures}"),
-        },
-        None => figures,
-    })
-}
-
 /// The cache calibration tmr-cfg.json holds, as the info line says it before a run (TODO 110): its date and CPU, and what the run does
 /// when it measured one thread only; with none, that the first run measures one
 pub fn stored_calibration_text(stored: Option<&tmr::session::StoredCalibration>) -> String {
@@ -1684,7 +1698,12 @@ fn stage_label(s: &ProgressSnapshot, test: &TestSnapshot) -> String {
 
 /// `{:.0}`, the console's rounding, with thousands separated: `19,109`
 pub fn thousands(value: f64) -> String {
-    let digits = format!("{value:.0}");
+    grouped(value, 0)
+}
+
+fn grouped(value: f64, precision: usize) -> String {
+    let formatted = format!("{value:.precision$}");
+    let (digits, tail) = formatted.split_at(formatted.find('.').unwrap_or(formatted.len()));
     let (sign, digits) = digits.split_at(usize::from(digits.starts_with('-')));
     let mut out = String::from(sign);
     for (i, ch) in digits.chars().enumerate() {
@@ -1693,6 +1712,7 @@ pub fn thousands(value: f64) -> String {
         }
         out.push(ch);
     }
+    out.push_str(tail);
     out
 }
 
@@ -2747,7 +2767,7 @@ mod tests {
         );
         assert_eq!((m.bar.fraction, m.bar.percent), (1.0, 100));
         let ended = ErrorCount { text: "⚠️ 3 errors (3 test + 0 seal + 0 WHEA)".to_string(), alarm: true };
-        assert_eq!((&m.error_count, m.live.as_ref()), (&ended, None), "the run's count holds, and no test runs");
+        assert_eq!((&m.error_count, m.step_throughput(Language::English)), (&ended, None), "the run's count holds, and no test runs");
         let later = ProgressSnapshot { runtime: Duration::from_secs(500), time_limit: Some(Duration::from_secs(600)), ..snapshot(0) };
         m.tick(Some(later), Vec::new());
         assert_eq!((m.runtime, m.series.received, m.time_left.as_ref()), (Duration::from_secs(95), 4, None));
@@ -2771,10 +2791,15 @@ mod tests {
         };
         m.tick(Some(s.clone()), Vec::new());
         assert_eq!(m.series.latest(), Some(Sample::SealedPass(600.0)));
-        assert!(m.live.as_deref().is_some_and(|live| live.contains("@ 900.0 MiB/s")), "the figures since it began: {:?}", m.live);
+        assert_eq!(m.recent_throughput(Language::English), "3 s avg 600 MiB/s (sealed pass)");
+        assert_eq!(
+            m.step_throughput(Language::English),
+            Some(("1.00 GiB · Step avg 900.0 MiB/s".into(), "1.00 GiB · Step avg 900.0 MiB/s (0.88 GiB/s)".into()))
+        );
         s.test.as_mut().unwrap().live.sealed_pass = false;
         m.tick(Some(s), Vec::new());
         assert_eq!(m.series.latest(), Some(Sample::Test(600.0)), "the plain passes");
+        assert_eq!(m.recent_throughput(Language::English), "3 s avg 600 MiB/s");
     }
 
     /// TODO 109: the chart's samples are the test's speed, the seal's when its figures are the seal's work, and a gap where there are
@@ -2788,12 +2813,19 @@ mod tests {
             (test.number, test.name, test.sealing, test.live.published) = (number, name.to_string(), sealing, published);
             s
         };
+        assert_eq!(m.recent_throughput(Language::English), "3 s avg – MiB/s", "no run yet");
+        let mut starting = model();
+        starting.tick(Some(with(0, "Sealing memory", true, false)), Vec::new());
+        assert_eq!(starting.recent_throughput(Language::English), "Seal avg – MiB/s");
         m.tick(Some(with(0, "Sealing memory", true, true)), Vec::new());
         assert!(matches!(m.series.latest(), Some(Sample::Seal(_))), "a run-wide seal stage's figures are the seal's");
+        assert_eq!(m.recent_throughput(Language::English), "Seal avg 19,109 MiB/s");
+        assert!(m.step_throughput(Language::English).unwrap().0.contains("Seal avg 19,108.7 MiB/s"));
         m.tick(Some(with(3, "Mem-Refresh128", true, true)), Vec::new());
         assert!(matches!(m.series.latest(), Some(Sample::Seal(_))), "and the seal's before a step's test");
         m.tick(Some(with(3, "Mem-Refresh128", false, false)), Vec::new());
         assert_eq!(m.series.latest(), Some(Sample::None), "the test, before its first figures: a gap");
+        assert_eq!(m.recent_throughput(Language::English), "3 s avg – MiB/s");
         m.tick(Some(with(3, "Mem-Refresh128", false, true)), Vec::new());
         assert!(matches!(m.series.latest(), Some(Sample::Test(_))));
         m.tick(Some(with(4, "Mem-MovingInv256", false, true)), Vec::new());
@@ -3117,17 +3149,22 @@ mod tests {
         live: Option<String>,
     }
 
-    /// What a tick of `snapshot` shows, each part checked word for word against the ticker golden's `case` when it has one
+    /// Compare the GUI's figures, including the tooltip's GiB/s, with the CLI golden in its original notation.
     fn shown(snapshot: ProgressSnapshot, case: Option<&str>) -> Shown {
         let mut m = model();
         m.tick(Some(snapshot), Vec::new());
         // The ticker's two lines' starts, as the window has them, one under the other
         let runtime = m.runtime_line();
+        let figures = m.step_throughput(Language::English);
         let position = std::iter::once(m.position).chain(m.test_position).collect::<Vec<_>>().join(" · ");
-        let shown = Shown { runtime, time_left: m.time_left, errors: m.error_count, position, live: m.live };
+        let (label, tip) = figures.unzip();
+        let shown = Shown { runtime, time_left: m.time_left, errors: m.error_count, position, live: label };
         if let Some(case) = case {
-            let parts =
-                [Some(&shown.runtime), shown.time_left.as_ref(), Some(&shown.errors.text), Some(&shown.position), shown.live.as_ref()];
+            let cli_tip = tip.map(|tip| match tip.split_once(" · Step avg ") {
+                Some((work, rate)) => format!("{work} @ {}", rate.replace(',', "")),
+                None => tip,
+            });
+            let parts = [Some(&shown.runtime), shown.time_left.as_ref(), Some(&shown.errors.text), Some(&shown.position), cli_tip.as_ref()];
             in_the_ticker(case, &parts.into_iter().flatten().map(String::as_str).collect::<Vec<_>>());
         }
         shown
@@ -3145,7 +3182,7 @@ mod tests {
             time_left: some("remaining 00:18:50"),
             errors: count("0 errors (0 test + 0 seal + 0 WHEA)", false),
             position: "Cycle 4/8 (00:12:34, 39%) · Test 2/6 Mem-Refresh128 (00:05:12, 52%)".to_string(),
-            live: some("285.00 GiB @ 19108.7 MiB/s (18.66 GiB/s)"),
+            live: some("285.00 GiB · Step avg 19,108.7 MiB/s"),
         });
 
         let mut unlimited = ticker_snapshot();
@@ -3219,7 +3256,7 @@ mod tests {
                 m.apply(run.into());
             }
             m.tick(Some(ProgressSnapshot { live_errors, ..ticker_snapshot() }), Vec::new());
-            assert!(m.live.is_some() && m.time_left.is_some());
+            assert!(m.step_throughput(Language::English).is_some() && m.time_left.is_some());
             let before = Instant::now();
             let later = before + Duration::from_secs(60);
             assert_eq!(m.feed_time(later), later);
@@ -3227,7 +3264,8 @@ mod tests {
             let end = m.feed_time(later);
             assert!(before <= end && end < later);
             assert_eq!(m.feed_time(later + Duration::from_secs(60)), end);
-            assert_eq!((m.live, m.time_left), (None, None));
+            assert_eq!((m.step_throughput(Language::English), m.time_left.as_deref()), (None, None));
+            assert_eq!(m.recent_throughput(Language::English), "3 s avg – MiB/s", "no stale rate from the chart's retained trace");
             assert_eq!(m.position, "The session ended mid-suite, with no verdict: the log file has why");
             (m.status, m.error_count.text)
         };
