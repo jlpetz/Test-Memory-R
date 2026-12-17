@@ -382,18 +382,22 @@ their own scheduling. These runs support retaining the existing priorities on th
 
 The remaining hardware checks cover LHM, DDR4 and a controlled timing change.
 
-1. On a 5700X or 8600G, use **Record live history** and **Keep a separate history for each run**. Start both companions
-   and let them populate before the run. For the first capture use **ZT-T** for startup timings and **LHM** for live
-   sensors, with **ZT-S** off. Once **ZT-T** shows captured, close ZenTimings and check that LHM readings continue.
-2. Repeat with **ZT-S** on and ZenTimings open. Record the versions, TMR interval, ZenTimings auto-refresh and live-write
-   intervals, and LHM update interval. Compare the header's channels, DIMM labels and units with the provider windows.
+1. On the same 8600G, capture **LHM alone** first. Run LibreHardwareMonitor with ZenTimings closed. In TMR enable
+   **LHM**, turn off **ZT-T** and **ZT-S**, and use **Record live history** and **Keep a separate history for each run**.
+   Save an inventory of the live LHM feed and compare its sensor labels, IDs and units with the columns TMR records.
+2. Repeat the same workload and TMR polling interval with both companions open and populated. Enable **ZT-T** for startup
+   timings and **ZT-S** for live readings alongside **LHM**. Compare the results with the archived ZenTimings-only
+   capture of the same workload. Record the versions, TMR interval, ZenTimings auto-refresh and live-write intervals,
+   and LHM update interval. Compare the header's channels, DIMM labels and units with the provider windows.
    Examine non-null temperatures and rails through the run and gaps in TMR's `seq`. For ZenTimings, compare observation
    UTC with the provider time in `feeds`. Record typical and high sample ages under load and how often the timestamp repeats.
    The current export's whole-second precision limits this check. The proposed provider sequence would quantify skipped refreshes.
    For LHM, use TMR's observation time because the feed omits the hardware refresh time. Keep the JSONL, log and result together.
    For one stability cycle use `tmr plan=stability cycles=1 memory=6GiB-target record=full live=on live-keep=paired`.
    The global `duration=` is checked between cycles. Step limits determine how long an individual cycle runs.
-3. Repeat on the other memory generation. Use the planned controlled timing change to check that the per-channel
+3. For the separate startup-timings check, use **ZT-T** and **LHM** with **ZT-S** off. Once TMR captures the timings,
+   close ZenTimings and check that LHM readings continue. Repeat the provider comparison on the other memory generation.
+   Use the planned controlled timing change to check that the per-channel
    difference survives in the saved result. When a run records a failure, try the existing first-error reader on it.
    [Companion setup](../../dist/docs/connected-apps.md) · [Recorder fields and first-error command](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
 

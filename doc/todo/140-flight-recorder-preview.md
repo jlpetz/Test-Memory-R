@@ -7,6 +7,11 @@ On 2026-12-17 the owner put preview implementation on hold to try the shipped re
 recordings with startup timings and live readings alongside the existing recorder-only run. Use the observed discovery,
 sensor cadence and gaps to decide what the first preview should show. [Capture plan and findings](122-timings-and-temperatures.md#hardware-captures-before-the-preview)
 
+The private 2026-12-18 flight-recorder baseline has a `VISUALISER.md` index in the host directory. It links eleven
+verified ZenTimings recordings to their logs and results, including two 18 s gaps with continuous test progress,
+a controlled read failure with recovery on the next poll, and matched runs with different export frequencies.
+It also links the earlier sensor-free recording. All eleven runs passed, so a first-error marker still needs a separate case.
+
 Offer **Open recording…** and a shortcut to the current `logs\Live.jsonl`. Read a snapshot of the latest file or a dated, paired
 recording. Show elapsed time, step, cumulative errors and the last complete sample. In v3, `ended: true` means the recorder wrote
 its final sample. Use a result with the same run ID for the exact verdict when available. A recording that ends mid-line or lacks
