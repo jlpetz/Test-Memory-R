@@ -1435,6 +1435,13 @@ impl Slot {
     pub fn letter(self) -> &'static str {
         ["A", "B", "C", "D", "E", "F", "G", "H"][self.index()]
     }
+
+    /// A normally uses the baseline colour and B the current run colour. Only the baseline's role can move to another slot.
+    pub fn chart_colour(self, baseline: Self) -> usize {
+        let mut colours = [1, 0, 2, 3, 4, 5, 6, 7];
+        colours.swap(Self::Baseline.index(), baseline.index());
+        colours[self.index()]
+    }
 }
 
 pub type FileSelection = Vec<(Slot, PathBuf)>;
@@ -2711,6 +2718,23 @@ mod tests {
         assert_eq!(tab.next().unwrap().1, [(Slot::Compared, PathBuf::from("a.json"))]);
         assert!(!tab.set_files(Vec::new()), "the dialog cancelled");
         assert!(tab.is_comparing());
+    }
+
+    #[test]
+    fn comparison_colours_stay_unique_with_any_remaining_baseline() {
+        let original = Slot::ALL.map(|slot| slot.chart_colour(Slot::Baseline));
+        assert_eq!(original, [1, 0, 2, 3, 4, 5, 6, 7]);
+        for baseline in Slot::ALL {
+            let colours = Slot::ALL.map(|slot| slot.chart_colour(baseline));
+            assert_eq!(colours[baseline.index()], 1);
+            for slot in Slot::ALL {
+                let i = slot.index();
+                assert!(!colours[..i].contains(&colours[i]));
+                if slot != Slot::Baseline && slot != baseline {
+                    assert_eq!(colours[i], original[i]);
+                }
+            }
+        }
     }
 
     #[test]

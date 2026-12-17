@@ -23,8 +23,7 @@
 //! | `chart_grid`      | the chart's gridlines, the header divider                            |
 //! | `chart_series_1`  | current run in performance charts                                    |
 //! | `chart_series_2`  | baseline run in performance charts                                   |
-//! | `chart_series_3`  | first additional reference                                           |
-//! | `chart_series_4`  | second additional reference                                          |
+//! | `chart_series_3` through `chart_series_8` | six additional references                       |
 //! | `card_background` | card fill                                                            |
 //! | `card_stroke`     | card hairline border, the progress track's border                    |
 //! | `stripe`          | alternate table rows                                                 |
@@ -57,6 +56,10 @@ pub struct Palette {
     pub chart_series_2: Color,
     pub chart_series_3: Color,
     pub chart_series_4: Color,
+    pub chart_series_5: Color,
+    pub chart_series_6: Color,
+    pub chart_series_7: Color,
+    pub chart_series_8: Color,
     pub card_background: Color,
     pub card_stroke: Color,
     pub stripe: Color,
@@ -88,6 +91,10 @@ pub const KEYS: &[(&str, Field)] = &[
     ("chart_series_2", |p| &mut p.chart_series_2),
     ("chart_series_3", |p| &mut p.chart_series_3),
     ("chart_series_4", |p| &mut p.chart_series_4),
+    ("chart_series_5", |p| &mut p.chart_series_5),
+    ("chart_series_6", |p| &mut p.chart_series_6),
+    ("chart_series_7", |p| &mut p.chart_series_7),
+    ("chart_series_8", |p| &mut p.chart_series_8),
     ("card_background", |p| &mut p.card_background),
     ("card_stroke", |p| &mut p.card_stroke),
     ("stripe", |p| &mut p.stripe),
@@ -123,6 +130,10 @@ impl Palette {
         chart_series_2: rgb(0xF3, 0xAC, 0x63),
         chart_series_3: rgb(0x65, 0xC9, 0xAC),
         chart_series_4: rgb(0xBC, 0x9A, 0xE4),
+        chart_series_5: rgb(0xFF, 0x63, 0x74),
+        chart_series_6: rgb(0xAC, 0xDC, 0x5F),
+        chart_series_7: rgb(0xB1, 0xB8, 0xC5),
+        chart_series_8: rgb(0xFC, 0x8A, 0xCC),
         card_background: argb(0x0D, 0xFF, 0xFF, 0xFF), // CardBackgroundFillColorDefault
         card_stroke: argb(0x19, 0x00, 0x00, 0x00),     // CardStrokeColorDefault
         stripe: argb(0x0F, 0xFF, 0xFF, 0xFF),          // SubtleFillColorSecondary
@@ -149,6 +160,10 @@ impl Palette {
         chart_series_2: rgb(0xA9, 0x54, 0x0C),
         chart_series_3: rgb(0x02, 0x75, 0x5B),
         chart_series_4: rgb(0x76, 0x50, 0xAA),
+        chart_series_5: rgb(0xA6, 0x2B, 0x3E),
+        chart_series_6: rgb(0x44, 0x72, 0x0A),
+        chart_series_7: rgb(0x41, 0x46, 0x53),
+        chart_series_8: rgb(0x9E, 0x29, 0x74),
         card_background: argb(0xB3, 0xFF, 0xFF, 0xFF),
         card_stroke: argb(0x0F, 0x00, 0x00, 0x00),
         stripe: argb(0x09, 0x00, 0x00, 0x00),
@@ -158,9 +173,12 @@ impl Palette {
         overrides: 0,
     };
 
-    /// Stable order across reports, Compare and Appearance: current, baseline, then the two additional references.
-    pub fn chart_series(&self) -> [Color; 4] {
-        [self.chart_series_1, self.chart_series_2, self.chart_series_3, self.chart_series_4]
+    /// Stable order across reports, Compare and Appearance: current, baseline, then the six additional references.
+    pub fn chart_series(&self) -> [Color; 8] {
+        [
+            self.chart_series_1, self.chart_series_2, self.chart_series_3, self.chart_series_4, self.chart_series_5, self.chart_series_6,
+            self.chart_series_7, self.chart_series_8,
+        ]
     }
 
     pub fn colour(&self, key: &str) -> Option<Color> {
@@ -264,7 +282,7 @@ pub fn parse_colour(text: &str) -> Option<Color> {
 
 /// What each key colours, for the example file (same order as `KEYS`).
 #[cfg(test)]
-const ABOUT: [&str; 22] = [
+const ABOUT: [&str; 26] = [
     "window and title bar background, transparent for the Windows backdrop",
     "button and input background",
     "most text: title, table cells, error lines, card titles, CPU name",
@@ -281,6 +299,10 @@ const ABOUT: [&str; 22] = [
     "baseline run in performance charts",
     "first additional chart reference",
     "second additional chart reference",
+    "third additional chart reference",
+    "fourth additional chart reference",
+    "fifth additional chart reference",
+    "sixth additional chart reference",
     "card fill",
     "card border, progress track border",
     "alternate table rows",

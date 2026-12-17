@@ -1147,6 +1147,7 @@ public static class TmrFixtureLayout {
             $null = Named 'Example chart' $type::Text
             $null = Named 'Reference 1' $type::Text
             $null = Named 'Reference 2' $type::Text
+            $null = Named 'Reference 6' $type::Text
             $edge = (Id 'tmr-appearance-bar-edge-highlight').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
             if ($edge.Current.ToggleState -ne 'Off') { throw 'Bar edge highlight must start off' }
             $edge.Toggle()

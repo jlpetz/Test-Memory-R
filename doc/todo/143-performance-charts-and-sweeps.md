@@ -11,14 +11,14 @@ for two runs and show which captured memory timings changed.
 ## Implemented for 0.1.4
 
 Stages 1–3 below are implemented. Open **Final summary → As chart** at run end or choose one to eight files in **Compare**.
-Shared Reactor controls draw horizontal bars for cache and DRAM, and XY lines for turnaround. The four-colour Appearance
+Shared Reactor controls draw horizontal bars for cache and DRAM, and XY lines for turnaround. The eight-colour Appearance
 preview uses the same bar control and series palette. Performance owns grouping, measurement compatibility and clipboard text.
 The chart adapter takes a list of series and an explicit baseline. A future community reference can use another series.
 Working-set curves still require measured sweep data. [Shared bars](../../crates/tmr-gui/src/chart/bars.rs) ·
 [Shared XY plot](../../crates/tmr-gui/src/chart/lines.rs) ·
 [Performance charts](../../crates/tmr-gui/src/perf_chart.rs) · [Saved measurement extraction](../../src/reporting/perf/charts.rs)
 
-All skins have separate current, baseline and two reference colours in both schemes. Missing colours in an imported skin inherit the
+All skins have separate current, baseline and six reference colours in both schemes. Missing colours in an imported skin inherit the
 corresponding defaults. Run setup previews the allocation after worker rounding, current usage, and remaining headroom or shortfall.
 One slider sets the reserve or target as a percentage or in GiB; the selected amount is printed beside it. Absolute-size sliders
 span zero to installed RAM in 0.25 GiB steps. A command-line value keeps its exact size, including values outside the slider range.
@@ -130,7 +130,7 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    Show how many paths were retained on overflow. Pass the renderer labelled series with stable identities and an
    explicit baseline, so a later [community reference catalogue](145-community-performance-references.md) can supply
    additional series without changing saved run files. Resolve series colours through the [skin palette](../../crates/tmr-gui/src/palette.rs).
-   Offer all four colours in Appearance with light/dark defaults for older skins. Keep A–H labels and
+   Offer all eight colours in Appearance with light/dark defaults for older skins. Keep A–H labels and
    distinguish sweep lines by style as well as colour. Preserve the existing error, pass and seal colour meanings.
    **Check** identical runs, changed settings, unequal load targets, an older result with a missing series, and an imported
    skin that omits the comparison colours. Both series must remain identifiable in monochrome. In [TODO 122's desktop
@@ -185,9 +185,10 @@ or unit mismatch visible and compute a numeric difference only for compatible me
 
 ## Bandwidth bar colours and layout
 
-Single-run bandwidth uses distinct skin colours for Read, Write and Copy across all tiers. In Compare, the baseline
-has a dedicated colour and the references cycle through the three remaining skin colours. Each series keeps its
-letter across operations and tiers. Legend order follows the slots. Ascending and Descending rank complete bars
+Single-run bandwidth uses distinct skin colours for Read, Write and Copy across all tiers. In a multi-run comparison
+each file slot has its own theme colour. Sorting or removing a reference leaves the other run colours alone. Removing the
+baseline promotes the first remaining slot to the baseline colour. Each series keeps its letter across operations and tiers.
+Legend order follows the slots. Ascending and Descending rank complete bars
 within each measurement by raw value and keep equal results in slot order. The baseline still supplies all deltas.
 Turnaround lines retain their offered-load x-axis order. Each legend entry gives the CPU model followed by the local start date
 and time (`YYYY-MM-DD HH:mm`). Entries for different systems using the same CPU can also show the system model.

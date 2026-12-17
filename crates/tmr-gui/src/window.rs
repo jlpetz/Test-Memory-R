@@ -2300,8 +2300,7 @@ impl Window {
 
     fn compare_series<'a>(&self, slot: Slot, baseline: Slot, chart: &'a tmr::commands::ChartRun) -> perf_chart::Series<'a> {
         let id = slot.index();
-        // Slot B starts with Current. Each later group of three repeats the same colours, including after another file is cleared.
-        let colour = if slot == baseline { 1 } else { [0, 2, 3][(id - 1) % 3] };
+        let colour = slot.chart_colour(baseline);
         let label = self.compare_role(slot, baseline);
         perf_chart::Series { id, colour, letter: slot.letter(), label, run: chart }
     }

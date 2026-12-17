@@ -31,6 +31,10 @@ const COLOURS: &[(&str, P)] = &[
     ("chart_series_2", P::ColourChartBaseline),
     ("chart_series_3", P::ChartReference1),
     ("chart_series_4", P::ChartReference2),
+    ("chart_series_5", P::ChartReference3),
+    ("chart_series_6", P::ChartReference4),
+    ("chart_series_7", P::ChartReference5),
+    ("chart_series_8", P::ChartReference6),
     ("progress_track", P::ColourTrack),
     ("progress_fill", P::ColourFill),
     ("progress_text", P::ColourPercentage),
@@ -459,17 +463,26 @@ impl Window {
 
     fn chart_sample(&self, dark: bool, context: &ViewContext<Self>) -> View {
         let style = Style::new(self.settings.active_appearance(), dark);
-        let rows = [(P::ThisRun, 72), (P::Baseline, 64), (P::ChartReference1, 84), (P::ChartReference2, 56)]
-            .into_iter()
-            .enumerate()
-            .map(|(series, (label, value))| bars::Bar {
-                series,
-                label: self.tr(label).to_owned(),
-                value: Some(f64::from(value)),
-                printed: value.to_string(),
-                ..Default::default()
-            })
-            .collect::<Vec<_>>();
+        let rows = [
+            (P::ThisRun, 72),
+            (P::Baseline, 64),
+            (P::ChartReference1, 84),
+            (P::ChartReference2, 56),
+            (P::ChartReference3, 80),
+            (P::ChartReference4, 95),
+            (P::ChartReference5, 61),
+            (P::ChartReference6, 89),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(series, (label, value))| bars::Bar {
+            series,
+            label: self.tr(label).to_owned(),
+            value: Some(f64::from(value)),
+            printed: value.to_string(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
         let chart = bars::panel(self.tr(P::ChartPreview), "GiB/s", false, &rows, &[], style);
         let preview = Border::new()
             .automation_id("tmr-appearance-chart-preview")
@@ -539,14 +552,9 @@ impl Window {
             P::ColourCritical => chip(style.on_status, colour, self.tr(P::Failed)),
             P::ColourSuccess => chip(style.on_status, colour, self.tr(P::Passed)),
             P::ColourNeutral | P::ColourOnStatus => chip(style.on_status, style.neutral, self.tr(P::Ready)),
-            P::ColourAccent
-            | P::ColourSeal
-            | P::ColourGrid
-            | P::ColourBorder
-            | P::ColourChartCurrent
-            | P::ColourChartBaseline
-            | P::ChartReference1
-            | P::ChartReference2 => Border::new().height(3.).background(brush(colour)).vertical_alignment(VerticalAlignment::Center).into(),
+            _ if key.starts_with("chart_") || matches!(role, P::ColourAccent | P::ColourBorder) => {
+                Border::new().height(3.).background(brush(colour)).vertical_alignment(VerticalAlignment::Center).into()
+            }
             P::ColourWindow | P::ColourCard | P::ColourControl | P::ColourStripe => chip(style.text_primary, colour, "Aa 123"),
             _ => text("Aa 123", colour).into(),
         };

@@ -106,12 +106,24 @@ mod tests {
 
     #[test]
     fn comparison_colours_inherit_individually_in_older_or_partial_skins() {
-        let old = parse(br##"{"theme_version":1,"colours":{"dark":{"accent":"#0055AA"}}}"##).unwrap();
-        let partial = parse(br##"{"theme_version":1,"colours":{"dark":{"chart_series_2":"#F08D54"}}}"##).unwrap();
+        let old = parse(
+            br##"{"theme_version":1,"colours":{"dark":{
+            "chart_series_1":"#113355","chart_series_2":"#F08D54","chart_series_3":"#778899","chart_series_4":"#112266"
+        }}}"##,
+        )
+        .unwrap();
+        let partial = parse(br##"{"theme_version":1,"colours":{"dark":{"chart_series_8":"#F08D54"}}}"##).unwrap();
         let defaults = Appearance::default().palettes;
-        assert_eq!(old.palettes.dark.chart_series(), defaults.dark.chart_series());
+        let old_series = old.palettes.dark.chart_series();
+        assert_eq!(old_series[..4], [
+            Color::rgb(0x11, 0x33, 0x55),
+            Color::rgb(0xF0, 0x8D, 0x54),
+            Color::rgb(0x77, 0x88, 0x99),
+            Color::rgb(0x11, 0x22, 0x66)
+        ]);
+        assert_eq!(old_series[4..], defaults.dark.chart_series()[4..]);
         let mut expected = defaults.dark.chart_series();
-        expected[1] = Color::rgb(0xF0, 0x8D, 0x54);
+        expected[7] = Color::rgb(0xF0, 0x8D, 0x54);
         assert_eq!(partial.palettes.dark.chart_series(), expected);
         assert_eq!(partial.palettes.light.chart_series(), defaults.light.chart_series());
     }

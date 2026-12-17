@@ -186,7 +186,9 @@ The Memory report's 4 KB column says which kind a run took.
   conditions and differences.
 
   In a single bandwidth chart, colour identifies Read, Write or Copy. With multiple runs, the baseline has a
-  dedicated colour. Each reference carries its file letter. **Chart order** defaults to **Legend**.
+  dedicated colour and each reference carries its own colour and file letter. Sorting or removing a reference keeps
+  the remaining colours stable. If you clear the baseline, the first remaining file takes the baseline colour.
+  **Chart order** defaults to **Legend**.
   **Ascending** puts the lowest value first for each measurement, useful for latency. **Descending** puts the
   highest first, useful for bandwidth. Ties follow legend order, and partial or missing results follow the ranked
   bars. Sorting preserves file assignments and the comparison baseline. The legend gives the CPU model followed
@@ -261,11 +263,10 @@ The Memory report's 4 KB column says which kind a run took.
   Under **Colours**, choose the light or dark palette and the role you want to edit. The sample shows the chosen
   palette even when the window is using the other one. **Window background** and **Primary text** also colour the
   title bar. **Accent and throughput** colours the selected tab, slider range and selected controls as well as
-  the live throughput line. The example chart previews four independent colours for Performance and Compare.
-  **Chart · Baseline** is reserved for the baseline. The other slots cycle through **Chart · Current run**,
-  **Reference 1** and **Reference 2**. With all eight slots filled, B/E/H share a colour, as do C/F and D/G.
-  A shared theme can override `chart_series_1` through `chart_series_4`
-  in either palette. Older themes inherit TMR's defaults for missing colours.
+  the live throughput line. The example chart previews all eight series colours. With a full comparison, A uses
+  **Chart · Baseline**, B uses **Chart · Current run**, and C through H use **Reference 1** through **Reference 6**.
+  A shared theme can override `chart_series_1` through `chart_series_8` in either palette. Older themes retain their
+  saved colours and inherit TMR's light or dark defaults for any missing ones.
   **Place labels and values outside bars** moves the operation and its measured value to either side of the track.
   The default places them inside for a wider plot. **Highlight the bottom edge of bars** adds a bright series-colour
   line to each measured fill. It starts off. The example chart previews both settings for Run and Compare.
