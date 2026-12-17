@@ -856,6 +856,48 @@ public static class TmrFixtureLayout {
                     $true
                 }
             }
+            function Assert-LatencyColumns($clientWidth, $rowCount) {
+                $null = Wait-For "aligned DRAM percentile headings and values at client width $clientWidth" {
+                    $frame = Client-Frame
+                    if ([Math]::Abs($frame.Width - $clientWidth) -gt 1) { return }
+                    $title = (Find $element::NameProperty "DRAM${dot}latency" $type::Text).Current.BoundingRectangle
+                    if (!$title -or $title.IsEmpty) { return }
+                    $first = Find $element::AutomationIdProperty 'tmr-bar-column-heading-0'
+                    # A P50-only DRAM capture can still have percentile headings in the Cache panel below it.
+                    $hasColumns = $first -and $first.Current.BoundingRectangle.Top -lt $title.Bottom -and
+                        $first.Current.BoundingRectangle.Bottom -gt $title.Top
+                    $headings = @('P5', 'P95', 'P99', 'P50')
+                    for ($index = 0; $index -lt $rowCount; $index++) {
+                        $row = Find $element::AutomationIdProperty "tmr-bar-row-$index"
+                        if (!$row -or $row.Current.IsOffscreen -or $row.Current.Name -notmatch 'DRAM') { return }
+                        $bounds = $row.Current.BoundingRectangle
+                        $help = $row.Current.HelpText
+                        if (!$hasColumns) {
+                            if ($help -match 'P(5|95|99) [\d.]+ ns') { return }
+                            continue
+                        }
+                        $right = $bounds.Left
+                        for ($col = 0; $col -lt $headings.Count; $col++) {
+                            $heading = Find $element::AutomationIdProperty "tmr-bar-column-heading-$col"
+                            if (!$heading -or $heading.Current.Name -cne $headings[$col]) { return }
+                            $h = $heading.Current.BoundingRectangle
+                            if ($h.Top -ge $title.Bottom -or $h.Bottom -le $title.Top) { return }
+                            $cell = if ($col -eq 3) { Find $element::AutomationIdProperty "tmr-bar-value-$index" }
+                                else { Find $element::AutomationIdProperty "tmr-bar-column-$index-$col" }
+                            if (!$cell -or $cell.Current.IsOffscreen) { return }
+                            $b = $cell.Current.BoundingRectangle
+                            if ($b.Width -le 0 -or !$bounds.Contains($b) -or !$frame.Contains($b) -or
+                                $b.Left -lt $right - 1 -or [Math]::Abs($b.Right - $h.Right) -gt 1) { return }
+                            if ($col -lt 3) {
+                                $expected = if ($help -match "$($headings[$col]) ([\d.]+) ns") { $Matches[1] } else { [string][char]0x2013 }
+                                if ($cell.Current.Name -cne $expected) { return }
+                            }
+                            $right = $b.Right
+                        }
+                    }
+                    $true
+                }
+            }
             function Open-CompareResult($path, $slot) {
                 $choose = Wait-For 'the two Choose buttons in Compare' {
                     $nodes = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Button)) |
@@ -909,6 +951,7 @@ public static class TmrFixtureLayout {
             Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As text'
             Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
             $null = Text-Matching '^DRAM . Read P50$'
+            if ($CompareBars) { Assert-LatencyColumns $width 1 }
             Select-ComboItem (Id 'tmr-performance-metric') 'Turnaround'
             $null = Text-Matching '^Read latency under competing writes'
             Select-MainTab 'System'
@@ -973,25 +1016,13 @@ public static class TmrFixtureLayout {
             if ($CompareBars) {
                 Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
                 $null = Text-Matching '^DRAM . Read P50$'
-                $row = Id 'tmr-bar-row-0'
-                $details = $row.Current.HelpText
-                if (Find $element::AutomationIdProperty 'tmr-bar-annotation-0') { throw 'Percentiles crowded the minimum-width chart' }
-                if ($details -match 'P(5|95|99) [\d.]+ ns') {
-                    [TmrFixtureLayout]::ResizeClient($hwnd, [Math]::Round(1200 * $scale), $height)
-                    $null = Wait-For 'recorded percentiles on the same row beside P50 in the wide latency chart' {
-                        $extra = Find $element::AutomationIdProperty 'tmr-bar-annotation-0'
-                        $p50 = Find $element::AutomationIdProperty 'tmr-bar-value-0'
-                        if (!$extra -or !$p50 -or $extra.Current.IsOffscreen) { return }
-                        $a = $extra.Current.BoundingRectangle
-                        $b = $p50.Current.BoundingRectangle
-                        $extra.Current.Name -match 'P(5|95|99) [\d.]+' -and $a.Width -gt 0 -and
-                            $a.Right -le $b.Left + 1 -and $a.Top -lt $b.Bottom -and $b.Top -lt $a.Bottom
-                    }
-                    [TmrFixtureLayout]::ResizeClient($hwnd, $width, $height)
-                    $null = Wait-For 'percentiles return to details only when the pane narrows' {
-                        !(Find $element::AutomationIdProperty 'tmr-bar-annotation-0')
-                    }
-                }
+                Assert-LatencyColumns $width 2
+                $wide = [Math]::Round(1200 * $scale)
+                [TmrFixtureLayout]::ResizeClient($hwnd, $wide, $height)
+                Assert-LatencyColumns $wide 2
+                [TmrFixtureLayout]::ResizeClient($hwnd, $width, $height)
+                Assert-LatencyColumns $width 2
+                $details = (Id 'tmr-bar-row-0').Current.HelpText
                 Click (Id 'tmr-bar-row-0')
                 $detailText = Id 'tmr-bar-detail'
                 if ($detailText.Current.Name -ne $details -or $detailText.Current.BoundingRectangle.Width -gt 441 * $scale) {

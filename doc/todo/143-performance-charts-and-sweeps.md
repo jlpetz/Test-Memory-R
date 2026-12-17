@@ -191,8 +191,9 @@ change from A. The scale supplies the measurement unit for both the raw value an
 changes keep their percent signs. Clipboard text and hover details include units.
 
 The fill and track have rounded corners. **Highlight the bottom edge of bars** defaults off. Unsigned bars have
-a coloured tick for a measured zero and an empty track for a missing value. Wide latency panels show recorded
-P5, P95 and P99 in the spare space beside P50, on the same row. Narrow panels keep them available on hover.
+a coloured tick for a measured zero and an empty track for a missing value. Latency panels with recorded percentiles
+show P5, P95, P99 and P50 in separate right-aligned columns at every width. The panel title shares its row with the
+column headings. A dash marks a missing percentile, and P50 sets the bar length.
 
 The native 720 × 680 desktop fixture checks label and value placement against the axis in both layouts. With the
 December 15 Xeon and November 13 Ryzen results, it also verifies the percentage, absolute difference and warning

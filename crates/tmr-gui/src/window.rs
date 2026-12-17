@@ -2332,7 +2332,7 @@ impl Window {
                     .foreground(brush(p.text_primary)),
             ));
         }
-        // Both the turnaround canvas and inline latency percentiles follow the report pane's measured width.
+        // The turnaround canvas follows the report pane's measured width.
         let reference = self.performance_scroll.clone();
         let resized = context.callback(Message::PerformanceWidth);
         let width = std::cell::Cell::new(self.performance_width);

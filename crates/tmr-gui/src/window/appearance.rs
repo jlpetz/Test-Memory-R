@@ -470,7 +470,7 @@ impl Window {
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        let chart = bars::panel(self.tr(P::ChartPreview), "GiB/s", false, &rows, style);
+        let chart = bars::panel(self.tr(P::ChartPreview), "GiB/s", false, &rows, &[], style);
         let preview = Border::new()
             .automation_id("tmr-appearance-chart-preview")
             .background(brush(preview_backdrop(dark)))

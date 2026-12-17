@@ -18,8 +18,8 @@ pub(crate) struct Bar {
     pub percent: String,
     pub difference: String,
     pub warning: bool,
-    /// Optional secondary figures for the space between the comparison columns and the raw value.
-    pub annotation: String,
+    /// Secondary values in panel header order. An empty entry denotes an unrecorded value.
+    pub columns: Vec<String>,
     /// Short measurement details for hover. Clicking the row opens the full detail.
     pub hover: String,
     pub detail: String,
@@ -92,16 +92,38 @@ fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Border {
 }
 
 /// Rows share one native grid, so each column follows the widest actual caption in the selected font.
-pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Style<'_>) -> View {
+/// Optional headers cover the secondary values followed by the primary value that sets the bar length.
+pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], headers: &[&str], p: Style<'_>) -> View {
     let end = limit(rows);
-    // Group | run | percent | absolute difference | warning | flexible space | raw value.
-    const VALUE: i32 = 6;
-    let (start, span) = if p.appearance.bar_labels_outside { (1, VALUE - 1) } else { (0, VALUE + 1) };
-    let mut cells: Vec<View> = vec![axis(unit, end, signed, p).grid_column(start).grid_column_span(span).into()];
+    // Group | run | percent | absolute difference | warning | flexible space | secondary values | primary value.
+    const FIRST_FIGURE: i32 = 6;
+    let secondary_count = headers.len().saturating_sub(1);
+    let primary = FIRST_FIGURE + secondary_count as i32;
+    let (start, span) = if p.appearance.bar_labels_outside { (1, primary - 1) } else { (0, primary + 1) };
     let scale = p.appearance.ui_size / 14.;
+    let mut cells: Vec<View> = vec![
+        p.text()
+            .text(title)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text_wrapping(TextWrapping::Wrap)
+            .grid_column_span(if headers.is_empty() { primary + 1 } else { FIRST_FIGURE })
+            .into(),
+        axis(unit, end, signed, p).grid_row(1).grid_column(start).grid_column_span(span).into(),
+    ];
+    for (col, &heading) in headers.iter().enumerate() {
+        cells.push(
+            caption(p, heading)
+                .text_alignment(TextAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Center)
+                .padding(Thickness::xy(3. * scale, 0.))
+                .grid_column(FIRST_FIGURE + col as i32)
+                .automation_id(format!("tmr-bar-column-heading-{col}"))
+                .into(),
+        );
+    }
     let mut group = "";
     for (index, row) in rows.iter().enumerate() {
-        let line = index as i32 + 1;
+        let line = index as i32 + 2;
         if !row.label.is_empty() {
             group = &row.label;
         }
@@ -149,20 +171,26 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Styl
         if row.warning {
             cells.push(cell("⚠", 4, TextAlignment::Center).into());
         }
-        if !row.annotation.is_empty() {
+        for col in 0..secondary_count {
+            let value = row.columns.get(col).filter(|s| !s.is_empty()).map_or("–", String::as_str);
             cells.push(
-                cell(&row.annotation, 5, TextAlignment::Right)
+                cell(value, FIRST_FIGURE + col as i32, TextAlignment::Right)
+                    .font_family(p.appearance.mono_family())
                     .foreground(brush(p.text_secondary))
-                    .automation_id(format!("tmr-bar-annotation-{index}"))
+                    .automation_id(format!("tmr-bar-column-{index}-{col}"))
                     .into(),
             );
         }
-        cells.push(cell(&row.printed, VALUE, TextAlignment::Right).automation_id(format!("tmr-bar-value-{index}")).into());
+        let mut raw = cell(&row.printed, primary, TextAlignment::Right);
+        if !headers.is_empty() {
+            raw = raw.font_family(p.appearance.mono_family());
+        }
+        cells.push(raw.automation_id(format!("tmr-bar-value-{index}")).into());
         // A button supplies the row's UI Automation peer and focus cue. Keyboard, touch and mouse can open the same details.
         cells.push(
             Button::new()
                 .grid_row(line)
-                .grid_column_span(VALUE + 1)
+                .grid_column_span(primary + 1)
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .vertical_alignment(VerticalAlignment::Stretch)
                 .min_height(0.)
@@ -184,29 +212,17 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Styl
                 )),
         );
     }
-    let grid = Grid::new()
-        .columns([
-            GridLength::Auto,
-            GridLength::Auto,
-            GridLength::Auto,
-            GridLength::Auto,
-            GridLength::Auto,
-            GridLength::STAR,
-            GridLength::Auto,
-        ])
-        .rows(std::iter::repeat_n(GridLength::Auto, rows.len() + 1))
-        .row_spacing(2. * scale)
-        .children(cells);
+    let layout = [GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR]
+        .into_iter()
+        .chain(std::iter::repeat_n(GridLength::Auto, secondary_count + 1));
+    let grid =
+        Grid::new().columns(layout).rows(std::iter::repeat_n(GridLength::Auto, rows.len() + 2)).row_spacing(2. * scale).children(cells);
     Border::new()
         .background(brush(p.card_background))
         .border_brush(brush(p.card_stroke))
         .border_thickness(1.)
         .corner_radius(6.)
         .padding(p.appearance.item_spacing)
-        .content(
-            StackPanel::new()
-                .spacing(p.appearance.item_spacing / 2.)
-                .children((p.text().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap), grid)),
-        )
+        .content(grid)
         .into()
 }

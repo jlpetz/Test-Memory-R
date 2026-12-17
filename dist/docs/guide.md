@@ -185,8 +185,8 @@ The Memory report's 4 KB column says which kind a run took.
   the unit. A completed latency test using the same measurement method shows its observed change even when the
   working set changed. The warning glyph flags conditions such as worker count, working-set size or the mix of page
   sizes. Hover for the measurement, conditions and reason for the warning. Click the row or press Enter for the
-  full details. Wide latency charts show recorded P5, P95 and P99 beside the P50 value on the same row. Narrow
-  charts keep those percentiles in the tooltip and details.
+  full details. Latency charts show recorded P5, P95 and P99 in right-aligned columns beside P50, even at minimum
+  window width. The bar length represents P50. A dash marks a percentile the run did not record.
 
   Select **Open in Run** beside either file to inspect that saved run across the tabs. The compact header shows
   the saved run’s verdict, elapsed time and error count. Hover over the time and errors to see the file path.

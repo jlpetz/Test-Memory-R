@@ -103,12 +103,15 @@ fn measured(point: &ChartPoint) -> Option<f64> {
     }
 }
 
-fn percentiles(point: &ChartPoint, unit: &str) -> String {
-    [("P5", point.p5_ns), ("P95", point.p95_ns), ("P99", point.p99_ns)]
-        .into_iter()
-        .filter_map(|(label, ns)| ns.filter(|n| n.is_finite()).map(|ns| format!("{label} {ns:.2}{unit}")))
-        .collect::<Vec<_>>()
-        .join(" · ")
+// P50 is the primary bar value. The preceding columns use the same units and precision.
+const LATENCY_COLUMNS: [&str; 4] = ["P5", "P95", "P99", "P50"];
+
+fn percentile_cells(point: &ChartPoint) -> Vec<String> {
+    let values = [point.p5_ns, point.p95_ns, point.p99_ns].map(|ns| ns.filter(|n| n.is_finite()));
+    if values.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    values.into_iter().map(|ns| ns.map_or_else(String::new, |v| format!("{v:.2}"))).collect()
 }
 
 fn metadata(point: &ChartPoint) -> Vec<String> {
@@ -276,7 +279,7 @@ fn system_details(run: &ChartRun) -> String {
     [run.system.as_str(), &run.platform, &run.pages.describe()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel, inline_percentiles: bool) -> Vec<Bar> {
+fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel) -> Vec<Bar> {
     let baseline = baseline.and_then(|id| series.iter().position(|s| s.id == id));
     let mut rows = Vec::new();
     for group in grouped(series, panel) {
@@ -297,8 +300,16 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
                 format!("{} · {}", machine_label(run.run), run.run.started),
                 format!("{reading} · run elapsed {}", crate::model::hms(Duration::from_secs(run.run.elapsed_secs))),
             ];
+            let columns = point.map_or_else(Vec::new, percentile_cells);
             if let Some(p) = point {
-                for line in [metadata(p).join(" · "), percentiles(p, " ns")] {
+                let percentiles = LATENCY_COLUMNS
+                    .iter()
+                    .zip(&columns)
+                    .filter(|(_, value)| !value.is_empty())
+                    .map(|(label, value)| format!("{label} {value} ns"))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                for line in [metadata(p).join(" · "), percentiles] {
                     if !line.is_empty() {
                         hover.push(line.clone());
                         detail.push(line);
@@ -333,11 +344,7 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
                 label: if i == 0 { group_label.to_string() } else { String::new() },
                 value,
                 printed,
-                annotation: if inline_percentiles && metric == Metric::Latency {
-                    point.map_or_else(String::new, |p| percentiles(p, ""))
-                } else {
-                    String::new()
-                },
+                columns: if metric == Metric::Latency { columns } else { Vec::new() },
                 hover: hover.join("\n"),
                 detail: detail.join("\n"),
                 percent: change.percent(),
@@ -498,9 +505,9 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
             }
             parts.extend(notes.into_iter().map(note));
         } else {
-            // Reserve room for the operation, comparison columns and P50 at either end of the track.
-            let inline_percentiles = width >= 900. * p.appearance.ui_size / 14.;
-            parts.push(bars::panel(title, metric.unit(), false, &rows(series, baseline, metric, panel, inline_percentiles), p));
+            let rows = rows(series, baseline, metric, panel);
+            let headers = if rows.iter().any(|row| !row.columns.is_empty()) { LATENCY_COLUMNS.as_slice() } else { &[] };
+            parts.push(bars::panel(title, metric.unit(), false, &rows, headers, p));
         }
     }
     if parts.len() == first_panel {
@@ -515,7 +522,7 @@ pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
     for (metric, panel, title) in panels(series, filter) {
         lines.push(String::new());
         lines.push(title.into());
-        for row in rows(series, baseline, metric, panel, false) {
+        for row in rows(series, baseline, metric, panel) {
             // Run identities are already in the clipboard header. Every row keeps its full operation, units, conditions and delta.
             lines.push(row.detail.lines().skip(1).collect::<Vec<_>>().join("  "));
         }
@@ -711,10 +718,10 @@ mod tests {
         assert_eq!(legend_label(&runs[..1], 0), "Test CPU · 2026-12-17 00:00");
         assert_eq!(legend_label(&runs, 0), "A · Test CPU · 2026-12-17 00:00");
         assert_eq!(legend_label(&runs, 1), "B · Other CPU · 2026-12-18 14:06");
-        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth, false);
+        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth);
         assert_eq!(single.iter().map(|b| b.series).collect::<Vec<_>>(), [0, 1, 2, 0]);
         assert!(single.iter().all(|b| b.run.is_empty() && !b.label.is_empty()));
-        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth, false);
+        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth);
         assert_eq!(grouped.iter().map(|b| b.series).collect::<Vec<_>>(), [1, 0, 1, 0, 1, 0, 1, 0]);
         assert!(grouped.iter().step_by(2).all(|b| b.run == "A" && !b.label.is_empty()));
         assert!(grouped.iter().skip(1).step_by(2).all(|b| b.run == "B" && b.label.is_empty()));
@@ -735,25 +742,31 @@ mod tests {
 
     #[test]
     fn charts_keep_recorded_percentiles_and_the_same_view_between_ticks() {
-        let sample = ChartPoint { p5_ns: Some(65.), p95_ns: Some(71.5), ..sample(ChartPanel::DramLatency, "Read P50", 68.) };
-        let mut measured = run(vec![sample]);
+        let panel = ChartPanel::DramLatency;
+        let mut measured = run(vec![
+            ChartPoint { p95_ns: Some(71.5), p99_ns: Some(122.375), ..sample(panel, "Read P50", 68.) },
+            ChartPoint { p5_ns: Some(0.), p95_ns: Some(f64::NAN), p99_ns: Some(2.5), ..sample(panel, "Clean read P50", 2.) },
+            sample(panel, "Full read P50", 113.),
+        ]);
         measured.system = "Saved machine model".into();
         let series = [Series { id: 0, label: "Current", run: &measured }];
         let output = text(&series, None, Some(Metric::Latency));
-        assert!(output.contains("P95 71.50 ns"));
-        assert!(!output.contains("P99"));
-        for wide in [true, false] {
-            let row = rows(&series, None, Metric::Latency, ChartPanel::DramLatency, wide).pop().unwrap();
-            assert_eq!(row.annotation, if wide { "P5 65.00 · P95 71.50" } else { "" });
-            assert!(row.hover.contains("P95 71.50 ns") && row.hover.contains("4 threads"));
-            for context in ["Test CPU", "2026-12-17", "Saved machine model", "run elapsed"] {
-                assert!(!row.hover.contains(context) && row.detail.contains(context), "{context}");
-            }
+        assert!(output.contains("P95 71.50 ns · P99 122.38 ns"));
+        assert!(output.contains("P5 0.00 ns · P99 2.50 ns"));
+        let rows = rows(&series, None, Metric::Latency, panel);
+        assert_eq!(rows[0].columns, ["", "71.50", "122.38"]);
+        assert_eq!(rows[1].columns, ["0.00", "", "2.50"]);
+        assert!(rows[2].columns.is_empty());
+        let row = &rows[0];
+        assert!(row.hover.contains("P95 71.50 ns") && row.hover.contains("4 threads"));
+        for context in ["Test CPU", "2026-12-17", "Saved machine model", "run elapsed"] {
+            assert!(!row.hover.contains(context) && row.detail.contains(context), "{context}");
         }
         let appearance = crate::settings::Appearance::default();
         let p = Style::new(&appearance, false);
         let chart = view(&series, None, Some(Metric::Latency), 640., p);
         assert_eq!(chart, view(&series, None, Some(Metric::Latency), 640., p));
+        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 1200., p));
         assert_ne!(chart, view(&series, None, Some(Metric::Turnaround), 640., p));
     }
 }
