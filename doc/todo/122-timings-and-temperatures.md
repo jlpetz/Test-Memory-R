@@ -337,7 +337,9 @@ The earlier 5700X and 8600G ZenTimings exports provide per-channel and DIMM refe
    sensors, with **ZT-S** off. Once **ZT-T** shows captured, close ZenTimings and check that LHM readings continue.
 2. Repeat with **ZT-S** on and ZenTimings open. Record the versions, TMR interval, ZenTimings auto-refresh and live-write
    intervals, and LHM update interval. Compare the header's channels, DIMM labels and units with the provider windows.
-   Examine non-null temperatures and rails through the run, gaps in `seq` and the ZenTimings refresh times in `feeds`.
+   Examine non-null temperatures and rails through the run and gaps in TMR's `seq`. For ZenTimings, compare observation
+   UTC with the provider time in `feeds`. Record typical and high sample ages under load and how often the timestamp repeats.
+   The current export's whole-second precision limits this check. The proposed provider sequence would quantify skipped refreshes.
    For LHM, use TMR's observation time because the feed omits the hardware refresh time. Keep the JSONL, log and result together.
    For a short CLI run use
    `tmr plan=quick duration=120 memory=2GiB-target cpus=2 record=full live=on live-keep=paired`.
@@ -382,63 +384,97 @@ capture. A second invocation normally brings the existing window forward.
 ### Discord draft for Ivan
 
 > Hi Ivan, I maintain Test Memory R, an open-source Windows memory stability tester. Thanks to you and b1zya for Live Snapshot.
-> We save the applied timings for each channel at run start, then line up DIMM temperatures and voltages with the first memory error.
-> The per-channel detail already pays off. In one DDR4 comparison, `PHYRDL` changed on just one channel while all four primary timings stayed the same.
+> The per-channel export helped us find a DDR4 run where only one channel's `PHYRDL` changed. During a test we also want to
+> see how recently a DIMM's temperature and voltage were sampled when the first memory error occurred.
 >
-> Would you consider an opt-in, read-only local feed from the running ZenTimings app? We need the full snapshot once. Every two seconds
-> after that we only need the latest `readings` from a completed refresh. A localhost HTTP endpoint serving those cached values would
-> work well for us. Clients could poll without triggering another hardware read or requiring a file write.
+> Would you consider an opt-in, read-only local Windows named pipe that serves your existing JSON? We would ask once for the shareable
+> snapshot with all channels' timings, then read only the latest completed sensor refresh, usually every two seconds.
+> ZenTimings could answer each poll entirely from memory and share the same completed readings across clients.
 >
-> The details that matter to us are a refresh timestamp or sequence, stable DIMM and rail IDs with units, and a way to tell when DIMM
-> discovery is ready. Then we can distinguish a sensor holding at 40 °C from a feed that stopped updating. Would HTTP fit your plans,
-> or would you prefer a Windows named pipe or a small readings-only file? We can use the same JSON fields with any of those.
+> Could each reading set carry its UTC refresh-completion time to milliseconds, a sequence that advances on every completed
+> refresh even if values stay level, and a session ID that changes when the counter resets? Our timers can fall either side
+> of yours. The time gives us the age of the values. The sequence tells us if we read the same refresh twice or skipped one.
 >
-> Could TMR request those options for one session at launch, or attach if ZenTimings is already open? For a timings-only run,
-> one shareable JSON snapshot on stdout or over the local connection would be enough. For live sensors we'd also request a refresh
-> interval, e.g. two seconds. We'd like someone to finish a TMR run with their usual ZenTimings preferences intact.
-> If the CPU temperature work in PR 109 lands, could Tctl/Tdie be included in `readings`? We credit ZenTimings as the source.
+> Could a launch option enable this for one session, select timings-only or live readings and request a refresh interval?
+> If ZenTimings is already open, we'd like to attach and use its effective interval. Either way the user keeps their GUI settings.
+>
+> A pipe fits our two small JSON requests and needs no TCP port. A single shared-memory snapshot could suit high-rate readers,
+> and loopback HTTP would make access easier for scripts. Does one of those fit the other tools you want to support?
 > [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
 
 ### What to ask for first
 
-1. **Let another app read ZenTimings' latest completed refresh.** LibreHardwareMonitor already serves current values on local HTTP.
-   ZenTimings' builder already constructs `zentimings.snapshot` from cached data. The live writer periodically replaces a file
-   containing the selected sections. The v142.713 release and v143.751 beta already used this approach. The existing export and its
-   per-channel timings are what made the TMR integration possible. [Snapshot export PR](https://github.com/irusanov/ZenTimings/pull/107) ·
-   [Snapshot builder](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L19-L37) ·
-   [Live file writer](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/LiveSnapshot.cs#L199-L249)
-2. **Reuse the full snapshot at startup and just `readings` during a run.** An example would be `GET /v1/snapshot` for configuration
-   and discovery, and `GET /v1/readings` for subsequent ticks. Enable the interface explicitly, bind HTTP to loopback, and publish
-   the user's selected shareable sections with serials and raw dumps omitted. ZenTimings would publish one completed refresh for all
-   readers. A conditional GET could return `304` when the client already has that refresh. If used, the ETag should change on each new
-   refresh even when every temperature stays level, and a restart must be distinguishable from an unchanged sample. [HTTP conditional GET](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-none-match)
-3. **Document freshness, identity and discovery once.** Keep `readings.sampled_at` on the provider's clock. The beta emits whole
-   UTC seconds. Fractional seconds or a refresh sequence would distinguish successive updates within a second. A stable module ID
-   for the session, slot label where known, rail name, unit and nullable value let a client register its columns once. The beta
-   initializes SPD and DIMM telemetry in the background, so a discovery-ready indication would distinguish a warming-up provider
-   from a system with no supported DIMM sensors. Ask which schema changes are additive and which require a version bump.
-   [Timestamp format](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L237-L240) ·
-   [Beta release notes](https://github.com/irusanov/ZenTimings/releases/tag/v143.751)
+Recommend a local, current-user Windows named pipe with two read operations. Both applications run on Windows,
+ZenTimings targets .NET Framework 4.7.2 with built-in pipe support, and its snapshot builder already works from cached
+data. A client can connect after ZenTimings starts. Across five 5700X and 8600G exports, the compact JSON snapshot
+was **9.6–13.4 KiB** and the `readings` object **1.0–1.2 KiB**. At TMR's usual two-second cadence that is about
+**0.5–0.6 KiB/s** of sensor payload for one reader. We have measurements of payload size only.
+[ZenTimings target framework](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/ZenTimings.csproj#L7-L16) ·
+[Snapshot builder](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L23-L36) ·
+[.NET pipe operations](https://learn.microsoft.com/en-us/dotnet/standard/io/pipe-operations)
 
-Across five saved 5700X and 8600G captures, the complete snapshot occupied **9.6–13.4 KiB** after compact JSON serialization.
-The existing `readings` object occupied **1.0–1.2 KiB** under the same encoding (UTF-8, no indentation). Those are payload sizes.
-They establish how much repeated data can be omitted. Runtime overhead under test load still needs measurement.
+- **Startup snapshot.** Return the existing shareable snapshot once with per-channel timings, sensor IDs, labels and units.
+  Indicate when DIMM discovery is ready and report the effective refresh interval. Omit serials and raw dumps. A timings-only
+  client is finished here. A client that starts ZenTimings can request the interval and feed mode for that invocation.
+- **Latest readings.** Publish the selected sensor values, source time and sequence together after each completed refresh.
+  Keep an immutable copy available to all readers and serve replies outside hardware acquisition and UI work. Requesting
+  the latest copy on demand avoids a backlog for a paused client. Preserve missing or known stale values. DIMM telemetry has its own
+  throttling, so the completion time describes the batch and an individual sensor can be older.
+  [ZenTimings refresh](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L1320-L1380)
 
-With today's file TMR could watch for replacements and reuse its parsed snapshot between writes. This would save rereads on our
-side while leaving the rate of new observations tied to ZenTimings' file interval.
-Loopback HTTP is our first choice because ordinary scripts can query it and TMR already has a local HTTP reader. A user-scoped,
-local Windows named pipe can carry the same two responses without reserving a TCP port. Both consume the existing refresh cache.
-The smallest file-based improvement would be a discoverable readings-only export alongside the one-time full snapshot. It keeps
-atomic file replacement and still writes each refresh to disk. At one poll every two seconds, a latest-value response fits TMR's
-recorder even if ZenTimings refreshes faster. [Windows named pipes](https://learn.microsoft.com/en-us/dotnet/standard/io/pipe-operations)
+### Proposed handling of independent refresh and recording clocks
 
-A shared-memory latest-sample slot could expose the same snapshot if the maintainer prefers it. A ring buffer would add
-the ability to retrieve intervening samples after a late poll. Use the hardware recordings to judge whether that history
-would answer a question the latest sample and its refresh sequence leave open.
+Give each set of readings a **UTC refresh-completion time with milliseconds**, a **refresh sequence** and a
+**provider session ID**. Stamp a batch when acquisition finishes. Increment its sequence once even if every value
+is unchanged. Reading or exporting that cached batch returns the same fields. A new session ID establishes a new
+baseline whenever the counter resets. In v143.791 the exporter formats UTC to whole seconds and its export handler
+updates a timestamp when the timer fires. A timer can fire while the preceding refresh is busy.
+[Export timer](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L2516-L2540) ·
+[Timestamp format](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L237-L240)
+
+For example, suppose ZenTimings finishes refreshes 40, 41 and 42 at 1.990, 4.010 and 5.990 seconds. Both apps aim for two seconds.
+
+| TMR poll | Latest source refresh | Age at the poll | What TMR can record |
+|---|---|---|---|
+| 2.000 s | 40 | 10 ms | First observation of 40. |
+| 4.000 s | 40 | 2,010 ms | Same refresh. Keep the display value with its age and leave the new reading empty. |
+| 6.000 s | 42 | 10 ms | Accept 42 immediately. One intervening refresh, 41, went unobserved. |
+
+Within a session, two advancing sequences give the unseen count as `new - previous - 1`. A faster provider can produce
+gaps in normal operation. Conversely, consecutive sequences can all be nearly a period old if TMR consistently polls just
+before the provider finishes. TMR already records its observation UTC, elapsed run time and the latest known source UTC.
+Today it recognises a repeated ZenTimings timestamp. The current recorder's `seq` counts TMR rows. A provider sequence
+and session ID would let the recorder distinguish skipped source updates and restarts. For error correlation, use the
+source time to date the readings and the observation time to establish when TMR received them. A wall-clock correction
+can distort their difference. Use sequence for ordering and monotonic elapsed time since the last advance to detect a stall.
+[Collector](../../src/hardware/collector.rs) · [Recorder](../../src/live_history.rs)
+
+Keep the recorder on its existing cadence and take the newest completed batch on each poll. After a late poll, one read
+brings TMR current. If hardware captures show that polling persistently just before refresh gives unhelpfully old samples
+around failures, try scheduling the next read just after the expected completion and retain its actual observation time.
+Keep the test workers independent of this scheduling. If clients need delivery immediately on refresh, a change notification
+can wake a reader to fetch the latest batch. Either approach can be evaluated using sample
+age under load. A ring read at the original instant would still contain only the batches that had finished by then.
+
+### Transport choices for the maintainer
+
+| Interface | Who benefits | Work the provider takes on |
+|---|---|---|
+| **Local named pipe** (recommended for TMR) | Windows clients can attach to an open app and request either variable-length JSON response. The pipe needs no TCP port. | Frame the replies, scope access to the local user, handle disconnects and serve slow clients off the refresh path. |
+| **One pagefile-backed shared snapshot** | Many native readers can copy the latest values independently, with no request to service per reader. | Specify capacity, layout, version and access. Readers need a way to obtain a coherent copy during an update and to recognise a restarted writer. [Memory-mapped files](https://learn.microsoft.com/en-us/dotnet/standard/io/memory-mapped-files) |
+| **Loopback HTTP** | Scripts and existing HTTP tools can inspect the JSON directly. LHM already offers this interface. | Own the local listener, address and port, requests and client lifetime. An existing web API or a broader scripting audience would favour this choice. |
+
+A **ring buffer** adds bounded history to an interface. It earns its space when a client needs the intervening values,
+such as a voltage excursion between TMR polls. The publisher and readers then need a capacity and a way to report
+overwritten samples. For the latest-value use case, the counter already quantifies the gap.
+
+As a smaller upstream change, the existing file export could carry the same session ID, sequence and precise completion
+time. That would let us measure age and skipped refreshes on the hardware runs ahead of any IPC work. With the file,
+both the configured write interval and TMR's poll timing can contribute to the observed gaps.
 
 ### Follow-ups from the original list
 
-- **Unattended timings and discovery.** Ask about a supported one-shot capture that writes a shareable JSON snapshot and exits.
+- **Unattended timings and discovery.** A supported one-shot mode could return a shareable JSON snapshot on stdout and exit.
   This serves users who want timings once and then close ZenTimings. ZenTimings would own its usual elevation and driver lifecycle.
   A documented way to discover the user-selected file or endpoint would help portable installations. Ivan has already pointed
   library consumers to ZenStates-Core for memory configuration. A separate experimental one-shot CLI fork currently targets a
@@ -470,8 +506,9 @@ update interval come from saved preferences. Its entry point accepts no command-
 > errors. Could the Windows app accept launch options for a single session to enable CPU and RAM monitoring, serve
 > `/data.json` on loopback and select the hardware update interval? Today users set these manually in LHM. We'd like
 > their ordinary settings to survive a TMR session. If a copy is already running, what would you recommend for attaching
-> to it? A timestamp or sequence for the last completed hardware refresh would also help us distinguish a steady
-> reading from a sampler that has stopped updating. [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
+> to it? Could the existing feed also expose the last completed refresh time to milliseconds, a sequence that advances on
+> every completed refresh and an ID that changes when the sequence resets? Then clients could tell how old a sample is,
+> count skipped refreshes and recognise a provider restart. [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
 
 ## Intel
 
