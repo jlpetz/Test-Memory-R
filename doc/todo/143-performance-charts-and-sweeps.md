@@ -36,6 +36,9 @@ Run and Compare open their chart at **All** with one scroll through the recorded
 The header holds the optional metric filter. Compare offers **Choose files…** directly to replace the selection.
 **Files (N/8)** shows the selected count and limit and starts collapsed. Expanding it reveals **Choose…**, **This run**,
 **Open in Run** and **×** for individual slots, plus **Swap** for A/B and **Make baseline** for C through H.
+The first usable comparison opens the compact live header. **Dashboard** and **Expand results** switch layouts on Compare.
+The choice lasts through tab changes and file edits until the selection is empty. Removing a file retains the active chart metric
+when another run supplies it. The scrollable legend keeps one entry per run; wrapping remains an open visual choice.
 Each tab remembers its report mode and filter. Run setup exits the
 chart and opens the controls. **Expand results** gives live results the same space as a reopened run. Its compact
 header retains the status, elapsed time, errors and run action. Expanding the list transfers keyboard focus to the

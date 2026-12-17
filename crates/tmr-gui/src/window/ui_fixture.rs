@@ -411,7 +411,7 @@ fn desktop_compare_bar_layouts() {
 fn desktop_compare_eight_files() {
     let test = "window::ui_fixture::desktop_compare_eight_files";
     if std::env::var_os(CHILD).is_some() {
-        drive_main_window(test, &[]);
+        drive_main_window(test, &["-CompareFolder"]);
         return;
     }
     let source = tmr::test_support::results_file_performance();
@@ -539,8 +539,11 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
         settings.maximized = true;
         settings.save().unwrap();
     }
-    let name =
-        if driver_args.contains(&"-ResultsFollow") || driver_args.contains(&"-ResultDisclosure") { RESULTS_FIXTURE } else { "tmr-ui-test" };
+    let name = if driver_args.iter().any(|arg| matches!(*arg, "-ResultsFollow" | "-ResultDisclosure" | "-CompareFolder")) {
+        RESULTS_FIXTURE
+    } else {
+        "tmr-ui-test"
+    };
     let args = vec![name.into(), "--no-update-check".into()];
     App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
     if check_placement {

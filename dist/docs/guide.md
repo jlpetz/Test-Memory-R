@@ -172,7 +172,9 @@ The Memory report's 4 KB column says which kind a run took.
   **Performance charts.** In a finished Performance run, open **Final summary → As chart**. In **Compare**, use
   **Choose files…** to replace the selection with one or more saved runs. TMR takes the first eight paths
   Windows returns and assigns them to A through H in that order, with A as the initial baseline. Windows can return
-  files in a different order from your Ctrl/Shift clicks.
+  files in a different order from your Ctrl/Shift clicks. Opening a comparison gives the report the space used by
+  the live gauges. The compact header shows the current session's status, elapsed time and errors, with **Stop**
+  available during a live test. **Dashboard** restores the gauges on Compare. **Expand results** hides them again.
   **Files (2/8)** means two of eight slots are filled. The list starts collapsed. Expand it to **Choose…** a file for one slot,
   use **This run**, or remove a file with **×**. **Swap** exchanges A and B. **Make baseline** exchanges A with
   the selected file in C through H. The chart header starts at **All**.
@@ -202,7 +204,8 @@ The Memory report's 4 KB column says which kind a run took.
   than 200 steps. **Plan**, **System**,
   **Threads** and **Memory** show the configuration, machine and allocation recorded when the test ran. **Log** shows
   the last 1,000 lines when it finds a log with the same filename stem and run ID, first in the sibling `logs` folder,
-  then beside the JSON. **Back to live** returns to the current session’s Run tab.
+  then beside the JSON. If a test is running, it continues while you inspect the saved run, including any enabled
+  flight recording. **Stop live run** stops that test. **Back to live** returns to its current progress on the Run tab.
 
   Reopened steps use the live report layout in table, text and clipboard views. A full recording made with this
   version saves each measuring worker’s sample count and latency percentiles in its results JSON. For earlier full

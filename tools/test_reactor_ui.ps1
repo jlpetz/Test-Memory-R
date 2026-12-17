@@ -839,6 +839,9 @@ public static class TmrFixtureLayout {
             [TmrFixtureLayout]::ResizeClient($hwnd, [Math]::Round(720 * $scale), [Math]::Round(680 * $scale))
             Select-MainTab 'Compare'
             Assert-FilesCollapsed
+            $null = Id 'tmr-app-heading'
+            Click (Id 'fixture-results-append')
+            $null = Wait-For 'a live simulated run before opening comparison files' { (Id 'tmr-run-status').Current.Name -eq 'Running' }
             $files = 1..9 | ForEach-Object { Join-Path $CompareFolder "run-$_.json" }
             # The file-name field supplies an explicit ordered list. Its first eight are the expected A-H assignments.
             $names = ($files | ForEach-Object { '"' + $_ + '"' }) -join ' '
@@ -897,10 +900,17 @@ public static class TmrFixtureLayout {
             if ($cap.Current.Name -notmatch '8.*9') { throw "Unexpected eight-file limit notice: $($cap.Current.Name)" }
             Assert-FilesCollapsed
             if ((Id 'tmr-compare-files-toggle').Current.Name -cne 'Selected files (8/8)') { throw 'The collapsed disclosure did not count eight runs' }
+            $null = Id 'tmr-live-results-heading'
+            $null = Named 'Stop' $type::Button
+            if (Find $element::AutomationIdProperty 'tmr-app-heading') { throw 'Loading files kept the live gauges in Compare' }
             Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
             Assert-ChartOrder $letters
             Assert-CopiedComparisons (1..8)
             Select-ComboItem (Id 'tmr-compare-sort') 'Descending'
+            Assert-ChartOrder 'HGFEDCBA'
+            Click (Id 'tmr-results-dashboard')
+            $null = Id 'tmr-app-heading'
+            $null = Id 'tmr-compare-select-files'
             Assert-ChartOrder 'HGFEDCBA'
             Open-FileControls
             Assert-EditableFiles (1..8)
@@ -909,6 +919,9 @@ public static class TmrFixtureLayout {
             Select-MainTab 'System'
             Select-MainTab 'Compare'
             Assert-FilesCollapsed
+            $null = Id 'tmr-app-heading'
+            Click (Id 'tmr-expand-results')
+            $null = Id 'tmr-live-results-heading'
             Assert-ChartOrder 'HGFEDCBA'
             Select-ComboItem (Id 'tmr-compare-sort') 'Ascending'
             Assert-ChartOrder $letters
@@ -938,6 +951,16 @@ public static class TmrFixtureLayout {
             Click (Id 'tmr-compare-clear-b')
             if (Find $element::AutomationIdProperty 'tmr-compare-path-a') { Click (Id 'tmr-compare-files-toggle') }
             Assert-ChartOrder 'ACDEFGH'
+            Open-FileControls
+            Click (Id 'tmr-baseline-inspect')
+            $saved = (Id 'tmr-history-heading').Current.Name
+            $null = Named 'Stop live run' $type::Button
+            Click (Id 'fixture-results-append')
+            if ((Id 'tmr-history-heading').Current.Name -ne $saved) { throw 'Live steps replaced the saved result header' }
+            Click (Id 'tmr-history-back')
+            $null = Text-Matching '^Results .+ Steps: 192\b'
+            $null = Named 'Stop' $type::Button
+            Click (Id 'fixture-results-finish')
             $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
             return
         }

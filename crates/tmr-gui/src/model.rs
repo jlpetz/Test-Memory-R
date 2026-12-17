@@ -1459,6 +1459,8 @@ pub enum FileReport {
 pub struct CompareTab {
     paths: [Option<PathBuf>; Slot::ALL.len()],
     pub skipped: usize,
+    /// A first successful read expands Compare. Keep the reader's layout choice until the last file is removed.
+    pub expanded: Option<bool>,
     generation: u64,
     loading: bool,
     done: Option<Result<FileReport, String>>,
@@ -1489,6 +1491,9 @@ impl CompareTab {
     pub fn clear(&mut self, slot: Slot) {
         self.invalidate();
         self.paths[slot.index()] = None;
+        if self.paths.iter().all(Option::is_none) {
+            self.expanded = None;
+        }
     }
 
     /// Use the first eight paths in the order returned by Windows. Cancelling preserves the current report and pending request.
@@ -1519,6 +1524,9 @@ impl CompareTab {
     pub fn finished(&mut self, generation: u64, result: Result<FileReport, String>) {
         if self.loading && self.generation == generation {
             self.loading = false;
+            if result.is_ok() {
+                self.expanded.get_or_insert(true);
+            }
             self.done = Some(result);
         }
     }
@@ -2731,6 +2739,38 @@ mod tests {
         assert_eq!(tab.skipped, 0);
         assert!(tab.set_files(vec![files[2].clone()]));
         assert_eq!(tab.next().unwrap().1, [(Slot::Baseline, files[2].clone())]);
+    }
+
+    #[test]
+    fn compare_expands_on_success_and_keeps_the_dashboard_choice_until_empty() {
+        let file = tmr::test_support::results_file_performance();
+        let path = PathBuf::from(&file.path);
+        let mut tab = CompareTab::default();
+        let finish = |tab: &mut CompareTab| {
+            let (generation, selection) = tab.next().unwrap();
+            tab.finished(generation, compare(&selection));
+        };
+        tab.set(Slot::Baseline, path.clone());
+        let (superseded, old) = tab.next().unwrap();
+        tab.set(Slot::Baseline, path.with_extension("missing"));
+        finish(&mut tab);
+        tab.finished(superseded, compare(&old));
+        assert_eq!(tab.expanded, None, "a failed load and a superseded success leave the dashboard in place");
+
+        tab.set_files(vec![path.clone(), path.clone()]);
+        finish(&mut tab);
+        assert_eq!(tab.expanded, Some(true));
+        tab.expanded = Some(false);
+        tab.clear(Slot::Baseline);
+        finish(&mut tab);
+        assert_eq!(tab.expanded, Some(false), "refining or cancelling keeps the chosen layout");
+        assert!(!tab.set_files(vec![]));
+        assert_eq!(tab.expanded, Some(false));
+        tab.clear(Slot::Compared);
+        assert_eq!(tab.expanded, None);
+        tab.set(Slot::Compared, path);
+        finish(&mut tab);
+        assert_eq!(tab.expanded, Some(true), "a new selection gets the compact header again");
     }
 
     /// TODO 109: Run again's model is a new run's, for the command the parameters box has, keeping the Compare tab's files

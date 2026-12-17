@@ -688,7 +688,8 @@ impl Window {
     fn compare(&mut self, context: &ComponentContext<Self>) {
         self.history_load.cancel();
         let view = &mut self.output.reports[Tab::Compare as usize];
-        *view = ReportView { chart: true, order: view.order, ..Default::default() };
+        let metric = if self.model.compare.expanded.is_some() { view.metric } else { None };
+        *view = ReportView { chart: true, metric, order: view.order, ..Default::default() };
         self.copy_feedback = None;
         if let Some((generation, selection)) = self.model.compare.next() {
             context.spawn_background(move |_| {
@@ -1151,12 +1152,16 @@ impl Component for Window {
                         self.close_result();
                     } else if self.live_results_expanded() {
                         self.live_results_layout = LiveResultsLayout::Dashboard;
+                    } else if self.compare_expanded() {
+                        self.model.compare.expanded = Some(false);
                     }
                     self.copy_feedback = None;
                 }
             }
             Message::ExpandResults(expand) => {
-                if self.tab == Tab::Run && self.history.is_none() {
+                if self.tab == Tab::Compare && self.history.is_none() && self.model.compare.expanded.is_some() {
+                    self.model.compare.expanded = Some(expand);
+                } else if self.tab == Tab::Run && self.history.is_none() {
                     self.output.results.focus_after_layout();
                     self.live_results_layout = if expand { LiveResultsLayout::Expanded } else { LiveResultsLayout::Dashboard };
                     self.config_open = false;
@@ -1384,6 +1389,9 @@ impl Component for Window {
             Message::Theme(None) => {}
             Message::Tab(label) => {
                 if let Some(tab) = Tab::ALL.into_iter().find(|tab| label.as_deref() == Some(tab.label(self.language))) {
+                    if self.tab == Tab::Compare && tab != Tab::Compare && self.history_load.loading {
+                        self.history_load.cancel();
+                    }
                     self.tab = tab;
                 }
             }
@@ -1596,6 +1604,10 @@ impl Window {
         self.tab == Tab::Run && self.history.is_none() && self.live_results_layout != LiveResultsLayout::Dashboard
     }
 
+    fn compare_expanded(&self) -> bool {
+        self.tab == Tab::Compare && self.history.is_none() && self.model.compare.expanded == Some(true)
+    }
+
     fn set_result_chart(&mut self, open: bool) {
         let output = self.output_views_mut();
         output.steps_hidden = open;
@@ -1620,7 +1632,8 @@ impl Window {
 
     fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
         let style = self.style();
-        let layout = if self.history.is_some() || self.live_results_expanded() {
+        let compact = self.live_results_expanded() || self.compare_expanded();
+        let layout = if self.history.is_some() || compact {
             Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]).row_spacing(style.appearance.group_spacing).children((
                 self.results_header(context),
                 self.tab_bar(1, context),
@@ -1642,7 +1655,7 @@ impl Window {
         };
         let dashboard = Border::new().content(layout);
         let report_open = self.tab == Tab::Run && self.display_model().opened.is_some();
-        if self.panel.is_none() && (report_open || self.live_results_expanded() || (self.tab == Tab::Compare && self.report_view().chart)) {
+        if self.panel.is_none() && (report_open || compact || (self.tab == Tab::Compare && self.report_view().chart)) {
             let escape = context.callback(|()| Message::EscapeReport);
             dashboard
                 .on_key_up(RoutedCallback::new(move |event: KeyEventInfo| {
@@ -1773,6 +1786,9 @@ impl Window {
             actions.push(self.run_button(0, context));
         } else if self.model.status == Status::Running || self.model.calibrating() {
             actions.push(p.stop_button(Button::new(), self.tr(P::StopLiveRun)).on_click(context.callback(|()| Message::Stop)).into());
+        }
+        if self.compare_expanded() {
+            actions.push(self.main_menu_button(0, context));
         }
         Grid::new()
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -2078,8 +2094,7 @@ impl Window {
         progress_bar(&self.model.bar, paused, self.width - 2. * p.appearance.outer_margin, p, Some(toggle))
     }
 
-    /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
-    fn command_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
+    fn main_menu_button(&self, column: i32, context: &ViewContext<Self>) -> View {
         let takes = self.can_edit();
         let item = |on: bool, phrase: P| {
             let label = self.tr(phrase);
@@ -2099,15 +2114,20 @@ impl Window {
             item(true, P::Settings),
             item(true, P::About),
         ];
-        let expand = self.tab == Tab::Run && (self.model.status != Status::Ready || self.model.summary.is_some());
-        let run_column = if expand { 3 } else { 2 };
-        let more = self
-            .style()
+        self.style()
             .button(Button::new().element_ref(&self.menu_focus), "☰", ButtonStyle::Subtle)
-            .grid_column(run_column + 1)
+            .grid_column(column)
             .vertical_alignment(VerticalAlignment::Center)
             .automation_name(self.tr(P::MenuButton))
-            .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))));
+            .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))))
+            .into()
+    }
+
+    /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
+    fn command_bar(&self, row: i32, context: &ViewContext<Self>) -> View {
+        let expand = (self.tab == Tab::Run && (self.model.status != Status::Ready || self.model.summary.is_some()))
+            || (self.tab == Tab::Compare && self.model.compare.expanded == Some(false));
+        let run_column = if expand { 3 } else { 2 };
         let mut actions = vec![self.config_button(context), self.config_caption()];
         let mut columns = vec![GridLength::Auto, GridLength::STAR];
         if expand {
@@ -2122,7 +2142,7 @@ impl Window {
             );
         }
         columns.extend([GridLength::Auto, GridLength::Auto]);
-        actions.extend([self.run_button(run_column, context), more.into()]);
+        actions.extend([self.run_button(run_column, context), self.main_menu_button(run_column + 1, context)]);
         let bar = Grid::new().column_spacing(self.settings.active_appearance().item_spacing).columns(columns).children(actions);
         let mut rows = vec![keyed(0_u64, bar)];
         if let Some(notice) = self.demo.as_ref().and_then(|demo| demo.latest_notice(self.language)) {
