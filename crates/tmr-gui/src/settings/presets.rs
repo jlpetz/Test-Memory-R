@@ -14,6 +14,8 @@ macro_rules! skins {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub(crate) enum Skin {
             Custom,
+            Custom2,
+            Custom3,
             #[default]
             Default,
             DefaultNarrow,
@@ -21,11 +23,13 @@ macro_rules! skins {
         }
 
         impl Skin {
-            pub(crate) const ALL: &'static [Self] = &[Self::Custom, Self::Default, Self::DefaultNarrow, $(Self::$variant,)+];
+            pub(crate) const ALL: &'static [Self] = &[Self::Custom, Self::Custom2, Self::Custom3, Self::Default, Self::DefaultNarrow, $(Self::$variant,)+];
 
             pub(crate) fn id(self) -> &'static str {
                 match self {
                     Self::Custom => "custom",
+                    Self::Custom2 => "custom-2",
+                    Self::Custom3 => "custom-3",
                     Self::Default => "default",
                     Self::DefaultNarrow => "default-narrow",
                     $(Self::$variant => $id,)+
@@ -34,7 +38,9 @@ macro_rules! skins {
 
             pub(crate) fn name(self) -> &'static str {
                 match self {
-                    Self::Custom => "Custom",
+                    Self::Custom => "Custom 1",
+                    Self::Custom2 => "Custom 2",
+                    Self::Custom3 => "Custom 3",
                     Self::Default => "TMR default (spaced)",
                     Self::DefaultNarrow => "TMR default (narrow)",
                     $(Self::$variant => $name,)+
@@ -43,7 +49,7 @@ macro_rules! skins {
 
             pub(crate) fn appearance(self) -> Option<&'static Appearance> {
                 match self {
-                    Self::Custom => None,
+                    Self::Custom | Self::Custom2 | Self::Custom3 => None,
                     Self::Default => {
                         static DEFAULT: LazyLock<Appearance> = LazyLock::new(Appearance::default);
                         Some(&DEFAULT)
@@ -111,6 +117,12 @@ skins! {
 }
 
 impl Skin {
+    pub(crate) const CUSTOM_SLOTS: [Self; 3] = [Self::Custom, Self::Custom2, Self::Custom3];
+
+    pub(crate) fn custom_index(self) -> Option<usize> {
+        Self::CUSTOM_SLOTS.iter().position(|slot| *slot == self)
+    }
+
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|skin| skin.id() == id)
     }
@@ -383,7 +395,10 @@ mod tests {
 
     #[test]
     fn skin_ids_cover_the_picker_and_each_coloured_preset_keeps_text_readable() {
-        assert!(Skin::Custom.appearance().is_none());
+        for (index, slot) in Skin::CUSTOM_SLOTS.into_iter().enumerate() {
+            assert_eq!(slot.custom_index(), Some(index));
+            assert!(slot.appearance().is_none());
+        }
         let spaced = Skin::from_id("default").unwrap().appearance().unwrap();
         assert_eq!(spaced, &Appearance::default());
         assert_eq!((spaced.outer_margin, spaced.group_spacing, spaced.item_spacing), (8., 8., 6.));
@@ -393,7 +408,7 @@ mod tests {
         for &skin in Skin::ALL {
             assert_eq!(Skin::from_id(skin.id()), Some(skin));
         }
-        for &skin in Skin::ALL.iter().filter(|skin| !matches!(skin, Skin::Custom | Skin::Default | Skin::DefaultNarrow)) {
+        for &skin in Skin::ALL.iter().filter(|skin| skin.custom_index().is_none() && !matches!(skin, Skin::Default | Skin::DefaultNarrow)) {
             for dark in [false, true] {
                 let palette = skin.appearance().unwrap().palettes.get(dark);
                 assert!(KEYS.iter().all(|(role, _)| palette.is_overridden(role)));

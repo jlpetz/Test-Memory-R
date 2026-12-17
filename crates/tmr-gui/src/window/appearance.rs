@@ -83,7 +83,7 @@ impl ThemeFile {
 struct ThemeRequest {
     id: u64,
     task: ThemeFile,
-    accept_result: bool,
+    load_skin: Option<Skin>,
 }
 
 pub(crate) enum Edit {
@@ -147,7 +147,7 @@ impl Page {
         if let Some(request) = &mut self.pending_theme
             && request.task == ThemeFile::Load
         {
-            request.accept_result = false;
+            request.load_skin = None;
         }
     }
 
@@ -181,7 +181,7 @@ impl Window {
             Edit::ThemeChosen(generation, choice) => {
                 let page = &mut self.appearance_page;
                 let Some(request) = page.pending_theme.as_mut().filter(|request| request.id == generation) else { return };
-                if request.task == ThemeFile::Load && (!editing || !request.accept_result) {
+                if request.task == ThemeFile::Load && (!editing || request.load_skin != Some(self.settings.skin)) {
                     page.pending_theme = None;
                     return;
                 }
@@ -209,7 +209,7 @@ impl Window {
             Edit::ThemeLoaded(generation, result) => {
                 let page = &mut self.appearance_page;
                 let Some(request) = page.pending_theme.take_if(|request| request.id == generation) else { return };
-                if !editing || !request.accept_result {
+                if !editing || request.load_skin != Some(self.settings.skin) {
                     return;
                 }
                 page.theme_feedback = Some((
@@ -333,7 +333,7 @@ impl Window {
         let page = &mut self.appearance_page;
         page.theme_generation += 1;
         let id = page.theme_generation;
-        page.pending_theme = Some(ThemeRequest { id, task, accept_result: true });
+        page.pending_theme = Some(ThemeRequest { id, task, load_skin: (task == ThemeFile::Load).then_some(self.settings.skin) });
         page.theme_feedback = None;
         let complete = move |choice| Message::Appearance(Edit::ThemeChosen(id, choice));
         if task == ThemeFile::Save {
@@ -342,7 +342,7 @@ impl Window {
                 context,
                 self.tr(P::SaveTheme),
                 self.tr(P::ThemeFiles),
-                format!("tmr-{}.theme.json", self.settings.skin.id()),
+                format!("tmr-{}.theme.json", if self.settings.skin == Skin::Custom { "custom-1" } else { self.settings.skin.id() }),
                 move |path| theme_file::export(path, &snapshot),
                 complete,
             );
@@ -360,7 +360,9 @@ impl Window {
     fn skin_controls(&self, context: &ViewContext<Self>) -> View {
         let style = self.style();
         let skin_name = |skin: Skin| match skin {
-            Skin::Custom => self.tr(P::CustomSkin),
+            Skin::Custom => self.tr(P::CustomSkin1),
+            Skin::Custom2 => self.tr(P::CustomSkin2),
+            Skin::Custom3 => self.tr(P::CustomSkin3),
             Skin::Default => self.tr(P::TmrDefaultSkin),
             Skin::DefaultNarrow => self.tr(P::TmrDefaultNarrowSkin),
             _ => skin.name(),

@@ -1297,7 +1297,7 @@ public static class TmrFixtureLayout {
         Assert-PanelBounds 'at the launch size'
         Assert-SkinRow
         Assert-Skin 'TMR default (spaced)' 8
-        foreach ($skin in 'TMR default (narrow)', "PC $([char]0xB7) ASUS ROG", 'Dracula', 'Black', 'Custom') {
+        foreach ($skin in 'TMR default (narrow)', "PC $([char]0xB7) ASUS ROG", 'Dracula', 'Black', 'Custom 1') {
             Select-ComboItem (Id 'tmr-appearance-skin') $skin
             Assert-Skin $skin 8
         }
@@ -1447,31 +1447,31 @@ public static class TmrFixtureCaption {
                 [TmrFixtureCaption]::Background($captionOwner, [int]$window.Current.BoundingRectangle.Width) -in 0xF5EBE3, 0x25171E
             }
         }
-        Select-ComboItem (Id 'tmr-appearance-skin') 'Custom'
-        Assert-Skin 'Custom' 24
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Custom 1'
+        Assert-Skin 'Custom 1' 24
         Select-ComboItem (Id 'tmr-appearance-skin') 'Retro'
         Assert-Skin 'Retro' 8
         (Margin-Range).SetValue(12)
-        Assert-Skin 'Custom' 12
+        Assert-Skin 'Custom 1' 12
         Select-ComboItem (Id 'tmr-appearance-skin') 'Retro'
         Assert-Skin 'Retro' 8
         Close-MainDialog
         Choose-MainMenu 'Settings'
         Assert-Skin 'Retro' 8
-        Select-ComboItem (Id 'tmr-appearance-skin') 'Custom'
-        Assert-Skin 'Custom' 12
+        Select-ComboItem (Id 'tmr-appearance-skin') 'Custom 1'
+        Assert-Skin 'Custom 1' 12
 
         $themePath = Join-Path ([IO.Path]::GetTempPath()) ("tmr-test-theme-$([guid]::NewGuid().ToString('N')).json")
         try {
             Open-FixtureFile $null -trigger (Id 'tmr-appearance-save')
-            Assert-Skin 'Custom' 12
+            Assert-Skin 'Custom 1' 12
             Open-FixtureFile $null -trigger (Id 'tmr-appearance-save') -SaveSuggested
             $exported = Wait-For 'the suggested theme in the disposable fixture folder' {
                 $status = (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name
                 if ($status) {
                     if (!$status.StartsWith("Theme saved${dot}")) {throw "Unexpected export status: '$status'"}
                     $file = $status.Substring("Theme saved${dot}".Length)
-                    if ([IO.Path]::GetFileName($file) -cne 'tmr-custom.theme.json' -or
+                    if ([IO.Path]::GetFileName($file) -cne 'tmr-custom-1.theme.json' -or
                         [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($file)) -notmatch '^tmr-test-home-[{(]?[0-9A-Fa-f]{8}-' -or
                         ![IO.File]::Exists($file)) {
                         throw "Unexpected fixture export path: '$file'"
@@ -1479,28 +1479,37 @@ public static class TmrFixtureCaption {
                     return $file
                 }
             }
-            Assert-Skin 'Custom' 12
+            Assert-Skin 'Custom 1' 12
             Select-ComboItem (Id 'tmr-appearance-skin') 'Mint'
             Assert-Skin 'Mint' 8
             Open-FixtureFile $exported
-            Assert-Skin 'Custom' 12
+            Assert-Skin 'Custom 1' 12
             Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Off'
+            Select-ComboItem (Id 'tmr-appearance-skin') 'Custom 2'
             Open-FixtureFile $null
-            Assert-Skin 'Custom' 12
+            Assert-Skin 'Custom 2' 8
             [IO.File]::WriteAllText($themePath, '{broken')
             Open-FixtureFile $themePath
             $null = Wait-For 'a theme parse error' { (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name -like 'Couldn*load theme*' }
-            Assert-Skin 'Custom' 12
+            Assert-Skin 'Custom 2' 8
             [IO.File]::WriteAllText($themePath, '{"appearance":{"outer_margin":17,"bar_edge_highlight":true},"live_history":true}')
             Open-FixtureFile $themePath
             $null = Wait-For 'the name of the successfully loaded theme' {
                 $status = (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name
                 $status -match 'Theme loaded' -and $status.Contains([IO.Path]::GetFileName($themePath))
             }
-            Assert-Skin 'Custom' 17
+            Assert-Skin 'Custom 2' 17
             Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Off'
             Select-ComboItem (Id 'tmr-appearance-bar-edge-highlight') 'Follow skin (On)'
             Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Follow skin (On)'
+            (Margin-Range).SetValue(18)
+            Assert-Skin 'Custom 2' 18
+            Select-ComboItem (Id 'tmr-appearance-skin') 'Custom 1'
+            Assert-Skin 'Custom 1' 12
+            Select-ComboItem (Id 'tmr-appearance-skin') 'Custom 3'
+            Assert-Skin 'Custom 3' 8
+            Select-ComboItem (Id 'tmr-appearance-skin') 'Custom 2'
+            Assert-Skin 'Custom 2' 18
         } finally {
             [IO.File]::Delete($themePath)
         }

@@ -19,7 +19,8 @@
 //! | `maximized`     | it closed maximized and opens so, restoring to `size` and `position`           | `false`   |
 //! | `colours`       | the palette over its defaults, a `"dark"` and a `"light"` object (`palette.rs`) | none      |
 //! | `appearance`    | fonts, sizes, spacing and chart label placement from Settings → Appearance     | built-in  |
-//! | `skin`          | selected appearance preset; `appearance` and `colours` hold the saved Custom   | `default` |
+//! | `skin`          | selected preset or Custom slot. Custom 1 uses the top-level appearance and colours | `default` |
+//! | `custom_slots`  | appearance and colour overrides for Custom 2 and 3                             | none      |
 //!
 //! `position` and `maximized` are put back only onto the screens there now: mostly off them, the window opens where Windows puts it
 //! (`placement.rs`). The window writes `chart` as it changes, `parameters` at Start, `size`, `position` and `maximized` as it closes (and
@@ -96,6 +97,38 @@ fn vibrance_percent(value: &Value) -> Option<u8> {
     value.as_u64().filter(|&n| n <= 100).map(|n| n as u8)
 }
 
+/// Resolve a custom slot in a saved window. Missing entries inherit the default appearance.
+fn custom_slot_fields(file: &Map<String, Value>, skin: Skin) -> Result<Option<&Map<String, Value>>, String> {
+    if skin == Skin::Custom {
+        return Ok(Some(file));
+    }
+    let Some(slots) = file.get("custom_slots") else { return Ok(None) };
+    let slots = slots.as_object().ok_or("custom_slots is not an object")?;
+    slots.get(skin.id()).map(|slot| slot.as_object().ok_or_else(|| format!("custom_slots.{} is not an object", skin.id()))).transpose()
+}
+
+fn read_custom_slots(file: &Map<String, Value>, problems: &mut Vec<String>) -> [Appearance; Skin::CUSTOM_SLOTS.len()] {
+    Skin::CUSTOM_SLOTS.map(|skin| match custom_slot_fields(file, skin) {
+        Ok(Some(fields)) => {
+            let first = problems.len();
+            let appearance = Appearance::read(fields, problems);
+            if skin != Skin::Custom {
+                for message in &mut problems[first..] {
+                    *message = format!("custom_slots.{}.{message}", skin.id());
+                }
+            }
+            appearance
+        }
+        Ok(None) => Appearance::default(),
+        Err(error) => {
+            if !problems.contains(&error) {
+                problems.push(error);
+            }
+            Appearance::default()
+        }
+    })
+}
+
 fn write_bar_preference(file: &mut Map<String, Value>, key: &str, setting: Option<bool>) {
     if let Some(value) = setting {
         file.insert(key.into(), Value::Bool(value));
@@ -121,8 +154,8 @@ pub struct Settings {
     pub bar_labels_outside: Option<bool>,
     pub bar_edge_highlight: Option<bool>,
     pub(crate) skin: Skin,
-    /// The user's Custom appearance is retained while a built-in is selected.
-    pub appearance: Appearance,
+    /// Indexed by Skin::custom_index. Custom 1 uses the original on-disk location.
+    custom_slots: [Appearance; Skin::CUSTOM_SLOTS.len()],
     pub start_on_open: bool,
     /// Display state of the protected per-account switch. Only its own toggle writes the switch.
     pub allow_admin: bool,
@@ -137,8 +170,8 @@ pub struct Settings {
     pub maximized: bool,
     /// Last loaded/saved file. Appearance edits are merged against this baseline on the next save.
     file: Map<String, Value>,
-    /// Applying an imported theme, editing a built-in, or restoring defaults replaces all known Custom fields.
-    replace_appearance: bool,
+    /// A full-slot import or reset also replaces fields that have changed on disk since this window opened.
+    replace_slots: [bool; Skin::CUSTOM_SLOTS.len()],
     /// An explicit restore clears the chart overrides and vibrance even when another window has changed them.
     reset_display_preferences: bool,
     /// The file can't be read or isn't JSON, and wasn't kept aside: the window doesn't write over it
@@ -162,7 +195,7 @@ impl Default for Settings {
             bar_labels_outside: None,
             bar_edge_highlight: None,
             skin: Skin::Default,
-            appearance: Appearance::default(),
+            custom_slots: Default::default(),
             start_on_open: false,
             allow_admin: false,
             keep_serials: false,
@@ -172,7 +205,7 @@ impl Default for Settings {
             frame_size: None,
             maximized: false,
             file: Map::new(),
-            replace_appearance: false,
+            replace_slots: Default::default(),
             reset_display_preferences: false,
             unreadable: false,
         }
@@ -262,7 +295,7 @@ impl Settings {
     /// `file`'s settings and colours over the defaults; what it gets wrong into `problems`, each keeping its default
     fn over_defaults(mut file: Map<String, Value>, problems: &mut Vec<String>) -> Self {
         let mut settings =
-            Self { skin: Self::saved_skin(&file, problems), appearance: Appearance::read(&file, problems), ..Self::default() };
+            Self { skin: Self::saved_skin(&file, problems), custom_slots: read_custom_slots(&file, problems), ..Self::default() };
         // The setting before `keep_serials`, which every window.json has had (`true`, its default, as the window wrote it): not read, so a
         // file written then doesn't keep the serials, and gone from the next save
         file.remove(RETIRED_SERIALS);
@@ -349,7 +382,7 @@ impl Settings {
                     Some(maximized) => settings.maximized = maximized,
                     None => problems.push(wrong("true or false")),
                 },
-                "skin" | "appearance" | "colours" => {}
+                "skin" | "appearance" | "colours" | "custom_slots" => {}
                 key => problems.push(format!("{key} is not a setting")),
             }
         }
@@ -418,31 +451,32 @@ impl Settings {
     }
 
     pub(crate) fn active_appearance(&self) -> &Appearance {
-        self.skin.appearance().unwrap_or(&self.appearance)
+        self.skin.appearance().unwrap_or_else(|| &self.custom_slots[self.skin.custom_index().expect("custom skin")])
     }
 
     pub(crate) fn select_skin(&mut self, skin: Skin) {
         self.skin = skin;
     }
 
-    /// Called after an edit differs from the displayed value. Starting from a preset copies the whole displayed look into Custom.
+    /// Called after an edit differs from the displayed value. Editing a preset first copies the displayed look into Custom 1.
     pub(crate) fn edit_custom(&mut self) -> &mut Appearance {
         if let Some(preset) = self.skin.appearance() {
             self.replace_custom(preset.clone());
         }
-        &mut self.appearance
+        &mut self.custom_slots[self.skin.custom_index().expect("editing a custom skin")]
     }
 
     pub(crate) fn replace_custom(&mut self, appearance: Appearance) {
-        self.appearance = appearance;
-        self.skin = Skin::Custom;
-        self.replace_appearance = true;
+        let slot = self.skin.custom_index().unwrap_or(0);
+        self.custom_slots[slot] = appearance;
+        self.skin = Skin::CUSTOM_SLOTS[slot];
+        self.replace_slots[slot] = true;
     }
 
     pub fn reset_appearance(&mut self) {
-        self.appearance = Appearance::default();
+        self.custom_slots = Default::default();
         self.skin = Skin::Default;
-        self.replace_appearance = true;
+        self.replace_slots.fill(true);
         self.vibrance = 0;
         self.bar_labels_outside = None;
         self.bar_edge_highlight = None;
@@ -510,11 +544,26 @@ impl Settings {
     }
 
     fn merge_appearance(&self, merged: &mut Map<String, Value>, before: &Self) {
-        self.appearance.merge_into(merged, &before.appearance, self.replace_appearance);
-        if self.replace_appearance || self.skin != before.skin {
+        for (index, skin) in Skin::CUSTOM_SLOTS.into_iter().enumerate() {
+            let current = &self.custom_slots[index];
+            let old = &before.custom_slots[index];
+            let replace = self.replace_slots[index];
+            if !replace && current == old {
+                continue;
+            }
+            if skin == Skin::Custom {
+                current.merge_into(merged, old, replace);
+            } else {
+                let mut fields = custom_slot_fields(merged, skin).ok().flatten().cloned().unwrap_or_default();
+                current.merge_into(&mut fields, old, replace);
+                let value = (!fields.is_empty()).then_some(Value::Object(fields));
+                appearance::write_key(merged, &["custom_slots", skin.id()], value);
+            }
+        }
+        if self.replace_slots.contains(&true) || self.skin != before.skin {
             merged.insert("skin".into(), Value::from(self.skin.id()));
         } else if before.skin == Skin::Custom
-            && self.appearance != before.appearance
+            && self.custom_slots[0] != before.custom_slots[0]
             && !["skin", "appearance", "colours"].iter().any(|key| merged.contains_key(*key))
         {
             // An edit can remove a legacy file's last override. Keep its selected Custom slot across the next restart.
@@ -541,9 +590,9 @@ impl Settings {
             return Ok(());
         }
         let before = Self::over_defaults(self.file.clone(), &mut Vec::new());
-        if !self.replace_appearance
+        if !self.replace_slots.contains(&true)
             && self.skin == before.skin
-            && self.appearance == before.appearance
+            && self.custom_slots == before.custom_slots
             && self.theme == before.theme
             && self.vibrance == before.vibrance
             && self.bar_labels_outside == before.bar_labels_outside
@@ -561,20 +610,20 @@ impl Settings {
 
     /// Adopt the merged skin after a successful write. Other pending local preferences keep their existing baseline.
     fn saved_appearance(&mut self, mut merged: Map<String, Value>) {
-        self.appearance = Appearance::read(&merged, &mut Vec::new());
+        self.custom_slots = read_custom_slots(&merged, &mut Vec::new());
         self.skin = Self::saved_skin(&merged, &mut Vec::new());
         self.theme = merged.get("theme").and_then(Theme::parse).unwrap_or(Theme::System);
         self.vibrance = merged.get("vibrance").and_then(vibrance_percent).unwrap_or_default();
         self.bar_labels_outside = merged.get("bar_labels_outside").and_then(Value::as_bool);
         self.bar_edge_highlight = merged.get("bar_edge_highlight").and_then(Value::as_bool);
-        for key in ["skin", "appearance", "colours", "theme", "vibrance", "bar_labels_outside", "bar_edge_highlight"] {
+        for key in ["skin", "appearance", "colours", "custom_slots", "theme", "vibrance", "bar_labels_outside", "bar_edge_highlight"] {
             if let Some(section) = merged.remove(key) {
                 self.file.insert(key.into(), section);
             } else {
                 self.file.remove(key);
             }
         }
-        self.replace_appearance = false;
+        self.replace_slots.fill(false);
         self.reset_display_preferences = false;
     }
 
@@ -677,7 +726,8 @@ mod tests {
              \"size: [width, height], as it last closed.\",\n    \
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
-             \"skin: default and default-narrow select the spaced and narrow presets. Select custom to use the appearance and colours below.\",\n    \
+             \"skin: default and default-narrow select the spaced and narrow presets. custom, custom-2 and custom-3 select editable slots.\",\n    \
+             \"custom_slots: Custom 2 and Custom 3 have their own appearance and colours. Custom 1 uses the top-level appearance and colours.\",\n    \
              \"appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.\",\n    \
              \"bar_labels_outside and bar_edge_highlight: null or omitted follows the skin, true or false overrides every skin.\",\n    \
              \"Inside appearance, the same keys are the Custom skin's own settings for label placement and the bottom edge.\",\n    \
@@ -686,7 +736,7 @@ mod tests {
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
-             \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \
+             \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \"custom_slots\": {{}},\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
@@ -720,12 +770,12 @@ mod tests {
         assert_eq!((settings.position, settings.maximized), (None, false));
         for dark in [false, true] {
             for &(key, _) in KEYS {
-                let palette = settings.appearance.palettes.get(dark);
+                let palette = settings.custom_slots[0].palettes.get(dark);
                 assert_eq!(palette.colour(key), Palettes::DEFAULT.get(dark).colour(key));
                 assert!(palette.is_overridden(key));
             }
         }
-        assert_eq!(Appearance { palettes: Palettes::DEFAULT, ..settings.appearance }, Appearance::default());
+        assert_eq!(Appearance { palettes: Palettes::DEFAULT, ..settings.custom_slots[0].clone() }, Appearance::default());
         assert!(problems.is_empty(), "{problems:?}");
     }
 
@@ -744,7 +794,7 @@ mod tests {
         let mut problems = Vec::new();
         let text = r#"{"appearance":{"ui_font":"Segoe UI","mono_font":"file://path#family","ui_size":"14","mono_size":10.5,
                      "outer_margin":0,"item_spacing":-1,"group_spacing":1000,"_note":"my colours"}}"#;
-        let a = Settings::parse(text, &mut problems).unwrap().appearance;
+        let [a, _, _] = Settings::parse(text, &mut problems).unwrap().custom_slots;
         assert_eq!(a.ui_font, "Segoe UI");
         assert_eq!(a.mono_family(), "Cascadia Mono, Consolas");
         assert_eq!((a.ui_size, a.mono_size, a.outer_margin, a.item_spacing, a.group_spacing), (14., 10.5, 0., 6., 8.));
@@ -768,26 +818,26 @@ mod tests {
         tmr::settings_file::save(&file, original.as_bytes()).unwrap();
         let (mut first, _) = Settings::load_from(&file);
         let mut second = first.clone();
-        first.appearance.mono_font = "Other Mono".into();
-        first.appearance.bar_labels_outside = true;
-        let accent = first.appearance.palettes.dark.accent;
-        first.appearance.palettes.set_colour(true, "accent", Some(accent));
+        first.custom_slots[0].mono_font = "Other Mono".into();
+        first.custom_slots[0].bar_labels_outside = true;
+        let accent = first.custom_slots[0].palettes.dark.accent;
+        first.custom_slots[0].palettes.set_colour(true, "accent", Some(accent));
         first.save_to(&file).unwrap();
-        second.appearance.outer_margin = 4.;
-        second.appearance.bar_edge_highlight = true;
-        second.appearance.palettes.set_colour(false, "error", Some(accent));
+        second.custom_slots[0].outer_margin = 4.;
+        second.custom_slots[0].bar_edge_highlight = true;
+        second.custom_slots[0].palettes.set_colour(false, "error", Some(accent));
         second.save_to(&file).unwrap();
         first.chart = false;
         first.save_to(&file).unwrap();
         let (loaded, _) = Settings::load_from(&file);
-        assert_eq!(loaded.appearance.outer_margin, 4.);
-        assert!(loaded.appearance.bar_labels_outside);
-        assert!(loaded.appearance.bar_edge_highlight);
-        assert_eq!(loaded.appearance.mono_family(), "Other Mono, Cascadia Mono, Consolas");
-        assert!(loaded.appearance.palettes.dark.is_overridden("accent"), "an explicit default can override a Windows brush");
-        assert_eq!(loaded.appearance.palettes.light.error, accent);
+        assert_eq!(loaded.custom_slots[0].outer_margin, 4.);
+        assert!(loaded.custom_slots[0].bar_labels_outside);
+        assert!(loaded.custom_slots[0].bar_edge_highlight);
+        assert_eq!(loaded.custom_slots[0].mono_family(), "Other Mono, Cascadia Mono, Consolas");
+        assert!(loaded.custom_slots[0].palettes.dark.is_overridden("accent"), "an explicit default can override a Windows brush");
+        assert_eq!(loaded.custom_slots[0].palettes.light.error, accent);
 
-        second.appearance.palettes.set_colour(true, "accent", None);
+        second.custom_slots[0].palettes.set_colour(true, "accent", None);
         second.save_to(&file).unwrap();
         let data = read(&file).unwrap().unwrap();
         assert_eq!(data["colours"]["dark"].get("accent"), None);
@@ -804,7 +854,7 @@ mod tests {
         assert_eq!(data["start_on_open"], true);
         assert_eq!(data["chart"], false);
         assert_eq!(data["future_top"], 9);
-        assert_eq!(Settings::load_from(&file).0.appearance, Appearance::default());
+        assert_eq!(Settings::load_from(&file).0.custom_slots[0], Appearance::default());
     }
 
     #[test]
@@ -813,7 +863,7 @@ mod tests {
         let original = br##"{"appearance":{"outer_margin":1},"colours":{"dark":{"error":"#654321"}},"chart":false,"_note":"keep"}"##;
         tmr::settings_file::save(&file, original).unwrap();
         let (mut settings, _) = Settings::load_from(&file);
-        settings.appearance.outer_margin = 4.;
+        settings.custom_slots[0].outer_margin = 4.;
         std::fs::write(&file, b"{broken").unwrap();
         std::fs::write(tmr::settings_file::backup_of(&file), b"[]").unwrap();
         assert!(settings.save_to(&file).is_err());
@@ -821,8 +871,8 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         settings.save_to(&file).unwrap();
         let (reloaded, problems) = Settings::load_from(&file);
-        assert_eq!(reloaded.appearance.outer_margin, 4.);
-        assert!(reloaded.appearance.palettes.dark.is_overridden("error"));
+        assert_eq!(reloaded.custom_slots[0].outer_margin, 4.);
+        assert!(reloaded.custom_slots[0].palettes.dark.is_overridden("error"));
         assert_eq!(reloaded.file["_note"], "keep");
         assert!(!reloaded.chart);
         assert!(problems.is_empty());
@@ -836,7 +886,7 @@ mod tests {
         let (mut settings, _) = Settings::load_from(&file);
         settings.chart = false;
         settings.live_keep = tmr::live_history::Retention::Paired;
-        settings.appearance.outer_margin = 3.;
+        settings.custom_slots[0].outer_margin = 3.;
         settings.save_appearance_to(&file).unwrap();
         let mut just_skin = original;
         just_skin["appearance"] = serde_json::json!({"outer_margin":3.0});
@@ -849,8 +899,8 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), just_skin.to_string().as_bytes());
         settings.save_to(&file).unwrap();
         let (saved, _) = Settings::load_from(&file);
-        assert_eq!(saved.appearance.group_spacing, 2.);
-        assert_eq!(saved.appearance.outer_margin, 3.);
+        assert_eq!(saved.custom_slots[0].group_spacing, 2.);
+        assert_eq!(saved.custom_slots[0].outer_margin, 3.);
         assert!(!saved.chart);
         assert_eq!(saved.live_keep, tmr::live_history::Retention::Paired);
         assert!(!saved.integrations.auto_detect);
@@ -922,7 +972,7 @@ mod tests {
         first.select_skin(Skin::Black);
         first.save_to(&file).unwrap();
         let (mut loaded, _) = Settings::load_from(&file);
-        assert_eq!((loaded.theme, loaded.vibrance, loaded.appearance.mono_size), (Theme::Light, 100, 15.));
+        assert_eq!((loaded.theme, loaded.vibrance, loaded.custom_slots[0].mono_size), (Theme::Light, 100, 15.));
         loaded.reset_appearance();
         loaded.save_appearance_to(&file).unwrap();
         let restored = Settings::load_from(&file).0;
@@ -955,7 +1005,7 @@ mod tests {
         window.save_appearance_to(&file).unwrap();
         let (saved, _) = Settings::load_from(&file);
         assert_eq!(saved.skin, Skin::Custom);
-        assert_eq!(saved.appearance, fork);
+        assert_eq!(saved.custom_slots[0], fork);
 
         // This window's old Custom matches its imported theme on some fields that the other window just changed.
         let imported = Appearance { outer_margin: 32., ..Appearance::default() };
@@ -975,6 +1025,56 @@ mod tests {
         assert_eq!(saved.skin, Skin::Default);
         assert_eq!(saved.active_appearance(), &Appearance::default());
         assert_eq!(saved.file["appearance"]["future"], 42);
+    }
+
+    #[test]
+    fn three_custom_slots_keep_edits_imports_and_selection_across_windows_and_restart() {
+        let file = tmr::test_support::test_home().join("custom-slots").join("window.json");
+        let original = br#"{"appearance":{"outer_margin":3},"custom_slots":{"custom-2":{"appearance":{"_note":1}},"future":{"data":27}}}"#;
+        tmr::settings_file::save(&file, original).unwrap();
+        let (mut first, problems) = Settings::load_from(&file);
+        assert!(problems.is_empty());
+        let mut second = first.clone();
+        let mut reset = first.clone();
+        assert_eq!(first.skin, Skin::Custom);
+        first.select_skin(Skin::Custom2);
+        first.replace_custom(Skin::Mint.appearance().unwrap().clone());
+        first.edit_custom().outer_margin = 22.;
+        first.save_appearance_to(&file).unwrap();
+
+        second.select_skin(Skin::Custom3);
+        second.edit_custom().outer_margin = 30.;
+        second.save_to(&file).unwrap();
+        first.edit_custom().ui_size = 21.;
+        first.save_appearance_to(&file).unwrap();
+        let (mut loaded, problems) = Settings::load_from(&file);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.skin, Skin::Custom3);
+        assert_eq!(loaded.active_appearance().outer_margin, 30.);
+        loaded.select_skin(Skin::Custom2);
+        let mint = Appearance { outer_margin: 22., ui_size: 21., ..Skin::Mint.appearance().unwrap().clone() };
+        assert_eq!(loaded.active_appearance(), &mint);
+        loaded.select_skin(Skin::Custom);
+        assert_eq!(loaded.active_appearance().outer_margin, 3.);
+
+        loaded.select_skin(Skin::Ember);
+        loaded.edit_custom().outer_margin = 15.;
+        assert_eq!(loaded.skin, Skin::Custom);
+        loaded.select_skin(Skin::Custom3);
+        loaded.replace_custom(Appearance { mono_size: 18., ..Appearance::default() });
+        loaded.save_appearance_to(&file).unwrap();
+        assert_eq!(loaded.skin, Skin::Custom3);
+        assert_eq!(loaded.custom_slots[0].outer_margin, 15.);
+        assert_eq!(loaded.custom_slots[1], mint);
+        assert_eq!(loaded.active_appearance().mono_size, 18.);
+
+        reset.reset_appearance();
+        reset.save_to(&file).unwrap();
+        let (loaded, problems) = Settings::load_from(&file);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded.skin, Skin::Default);
+        assert!(loaded.custom_slots.iter().all(|slot| *slot == Appearance::default()));
+        assert_eq!(loaded.file["custom_slots"], serde_json::json!({"custom-2":{"appearance":{"_note":1}},"future":{"data":27}}));
     }
 
     #[test]
@@ -1042,7 +1142,7 @@ mod tests {
         assert_eq!(settings.skin, Skin::Custom, "colour-only files predate the skin picker");
         assert_eq!((settings.chart, settings.theme, settings.start_on_open), (false, Theme::Dark, false));
         assert_eq!((settings.size, settings.parameters.as_deref()), (Some((1600.0, 1000.4)), Some("memory=50%")));
-        assert_eq!(settings.appearance.palettes.dark.accent, windows_reactor::Color::rgb(0xFF, 0, 0));
+        assert_eq!(settings.custom_slots[0].palettes.dark.accent, windows_reactor::Color::rgb(0xFF, 0, 0));
         assert_eq!(problems, ["start_on_open = \"yes\" is not true or false", "zoom is not a setting"]);
 
         settings.chart = true;

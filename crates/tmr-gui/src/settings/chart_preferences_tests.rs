@@ -25,7 +25,7 @@ fn legacy_chart_options_follow_custom_and_explicit_false_is_a_display_override()
     let mut loaded = Settings::load_from(&file).0;
     assert_eq!((loaded.bar_labels_outside, loaded.bar_edge_highlight), (Some(false), Some(true)));
     assert_eq!(loaded.skin, Skin::Mint);
-    assert!(loaded.appearance.bar_labels_outside && loaded.appearance.bar_edge_highlight);
+    assert!(loaded.custom_slots[0].bar_labels_outside && loaded.custom_slots[0].bar_edge_highlight);
     loaded.select_skin(Skin::Custom);
     loaded.bar_labels_outside = None;
     loaded.bar_edge_highlight = None;
@@ -57,8 +57,8 @@ fn importing_a_window_or_theme_keeps_the_recipients_chart_overrides() {
         assert_eq!(saved.skin, Skin::Custom);
         assert_eq!(saved.theme, Theme::Light);
         assert_eq!((saved.bar_labels_outside, saved.bar_edge_highlight), (Some(false), Some(true)));
-        assert!(saved.appearance.bar_labels_outside);
-        assert!(!saved.appearance.bar_edge_highlight);
+        assert!(saved.custom_slots[0].bar_labels_outside);
+        assert!(!saved.custom_slots[0].bar_edge_highlight);
     }
 }
 

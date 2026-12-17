@@ -210,7 +210,7 @@ fn font_stack<'a>(family: &'a str, fallback: &'static str) -> Cow<'a, str> {
 }
 
 /// Insert or remove a single owned leaf, keeping sibling keys and notes. Empty containers left by removing an override can disappear.
-fn write_key(file: &mut Map<String, Value>, path: &[&str], value: Option<Value>) {
+pub(super) fn write_key(file: &mut Map<String, Value>, path: &[&str], value: Option<Value>) {
     let Some((&key, tail)) = path.split_first() else { return };
     if tail.is_empty() {
         if let Some(value) = value {

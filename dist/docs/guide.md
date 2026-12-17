@@ -241,23 +241,25 @@ The Memory report's 4 KB column says which kind a run took.
   ROG look, choose **PC · ASUS ROG** and set the display mode beside **Skin** to **Dark**.
   **As Windows** follows the Windows app colour mode. **Light** and **Dark** switch the whole window,
   including the colour editor and its preview.
-  Select **Custom** to return to your saved appearance. Editing a built-in copies that look and your
-  edit into Custom, replacing the previous Custom.
+  The **Skin** picker includes three editable slots. Your previous Custom skin is **Custom 1**.
+  Editing a built-in's colours, fonts or spacing copies that skin and your edit into **Custom 1**,
+  replacing its previous contents. To keep working on **Custom 2** or **Custom 3**, select that slot before editing.
 
   **Vibrance** applies across skins. At 0% you see the original colours. Raise it to strengthen the accent
   on the gauge needles, selected tab, active switches and accent buttons. It also strengthens chart colours
   and increases the fill behind bar labels as their contrast allows. The picker and shared theme files
   keep the original colour values. Run verdicts and error indicators keep their status colours.
 
-  **Load theme…** opens a shared JSON file and applies it as Custom. It accepts a TMR theme file or a saved
-  `window.json`. The latter supplies the sender's selected skin and both palettes. Recorder, integration and
-  other run preferences stay yours. If a font is missing, the window uses its usual fallback.
+  **Load theme…** replaces the selected Custom slot. If a built-in is selected, the file goes into **Custom 1**.
+  To compare two themes, select **Custom 2** and load the first file, then select **Custom 3** and load the second.
+  Switch between them in **Skin** as often as you like. Closing Settings saves all three slots in the same window settings file.
+  Load accepts a portable TMR theme or a saved `window.json`. The latter supplies the sender's selected skin and
+  both palettes. Recorder, integration and other run preferences stay yours. If a font is missing, the window uses its usual fallback.
 
-  **Save theme…** exports the selected built-in or your current Custom edits to a named JSON file. It includes
+  **Save theme…** exports the selected built-in or Custom slot, including current edits, to a named JSON file. It includes
   both palettes, fonts, sizes, spacing and the skin's own chart options. Display mode, Vibrance and your two
-  chart overrides stay in your window settings. Save Custom before loading another file if you want to keep
-  both looks. Keep as many theme files as you like and choose one with **Load theme…** when you need it.
-  TMR reads your active window settings on startup and opens exported files only when you select them.
+  chart overrides stay in your window settings and apply across all slots. Keep as many theme files as you like.
+  TMR reads its window settings on startup and opens an external theme only when you select it.
   You can also share a small theme with just the changes you want. The example shipped in `docs\` sets a 4-DIP margin and
   a teal accent in both light and dark mode. [Loadable example theme](example.theme.json)
 
@@ -289,8 +291,8 @@ The Memory report's 4 KB column says which kind a run took.
   **Control background** colours buttons and inputs. When sharing a custom skin, keep the
   light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
   items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar
-  have their own roles. Restore an individual colour or use **Restore appearance defaults** to
-  reset fonts, spacing, both palettes and Vibrance, and return both bar options to **Follow skin**. Close Settings to save your edits.
+  have their own roles. Restore an individual colour or use **Restore appearance defaults (all slots)** to reset all three Custom slots,
+  select **TMR default (spaced)**, set Vibrance to zero and return both bar options to **Follow skin**. Close Settings to save your edits.
 
   The window keeps its settings in
   `settings\window.json` in TMR's home (beside tmr.exe, or as [below](#where-tmr-keeps-its-files);

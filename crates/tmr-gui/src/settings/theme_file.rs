@@ -62,7 +62,7 @@ fn parse(bytes: &[u8]) -> Result<Appearance, String> {
         // An older TMR writes these window preferences even when the user has never customised its appearance.
         let window_preferences = matches!(document.get("theme").and_then(Value::as_str), Some("system" | "light" | "dark"))
             && ["chart", "start_on_open"].iter().all(|key| document.get(*key).is_some_and(Value::is_boolean));
-        if !window_preferences {
+        if !window_preferences && !document.get("custom_slots").is_some_and(Value::is_object) {
             return Err("The file contains no TMR appearance settings.".into());
         }
     }
@@ -70,6 +70,10 @@ fn parse(bytes: &[u8]) -> Result<Appearance, String> {
         None => Skin::Custom,
         Some(id) => id.as_str().and_then(Skin::from_id).ok_or("The skin ID is unrecognised by this version of TMR.")?,
     };
+    // A shared window file contributes just the look selected by its sender. An unused slot inherits the default appearance.
+    if matches!(skin, Skin::Custom2 | Skin::Custom3) {
+        document = super::custom_slot_fields(&document, skin)?.cloned().unwrap_or_default();
+    }
 
     // Local settings flag unrecognised spellings. Portable themes admit additions within the same format version.
     // Filter only unknown entries so malformed known sections and fields still pass through the shared validation.
@@ -229,6 +233,28 @@ mod tests {
     }
 
     #[test]
+    fn importing_window_settings_reads_only_the_selected_custom_slot() {
+        let mut file = serde_json::json!({
+            "appearance": {"outer_margin":12},
+            "custom_slots": {
+                "custom-2": {"appearance":{"outer_margin":3, "future_font_style":{}}},
+                "custom-3": {"colours":{"dark":{"accent":"#123456"}}}
+            }
+        });
+        for (slot, margin, dark_accent) in [(Skin::Custom, 12., None), (Skin::Custom2, 3., None), (Skin::Custom3, 8., Some(0x12))] {
+            file["skin"] = slot.id().into();
+            let loaded = parse(&serde_json::to_vec(&file).unwrap()).unwrap();
+            assert_eq!(loaded.outer_margin, margin);
+            let dark = loaded.palettes.dark;
+            assert_eq!(dark.is_overridden("accent").then_some(dark.accent.r), dark_accent);
+        }
+        assert_eq!(parse(br#"{"skin":"custom-2","appearance":{"ui_size":19}}"#).unwrap(), Appearance::default());
+        for malformed in [br#"{"skin":"custom-3","custom_slots":[]}"#.as_slice(), br#"{"skin":"custom-2","custom_slots":{"custom-2":4}}"#] {
+            assert!(parse(malformed).is_err());
+        }
+    }
+
+    #[test]
     fn shared_theme_rejects_bad_versions_fields_and_unrelated_documents() {
         for (json, expected) in [
             (r#"{"theme_version":2,"appearance":{}}"#, "Unsupported theme_version 2"),
@@ -243,6 +269,7 @@ mod tests {
             (r#"{"appearance":{"mono_font":"file:///share/font.ttf#Family"}}"#, "appearance.mono_font"),
             (r#"{"appearance":{"outer_margin":2},"colours":{"light":{"error":"red"}}}"#, "colours.light.error"),
             (r#"{"start_on_open":true}"#, "no TMR appearance settings"),
+            (r#"{"custom_slots":false}"#, "no TMR appearance settings"),
             (r#"[]"#, "Invalid theme JSON"),
             (r#"{"appearance":{"ui_size":12}"#, "Invalid theme JSON"),
         ] {
