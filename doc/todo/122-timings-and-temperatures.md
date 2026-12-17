@@ -133,7 +133,8 @@ in newer source. [Tagged web server](https://github.com/LibreHardwareMonitor/Lib
    rate in MT/s and the primaries. Compare decoded timing keys by DCT number and name, preserving source units and missing values.
    Start the tests on schedule even when a source is slow. Intel can use the temperature reader independently.
 2. **Record individual temperatures.** Poll LibreHardwareMonitor's `/data.json` on loopback every 2 s for CPU package/Tctl/Tdie,
-   each exposed CCD and each DIMM's live temperature. On loss, mark the source unavailable once and retry every 15 s. Follow the
+   each exposed CCD and each DIMM's live temperature. The original design marked the source unavailable on loss and retried
+   every 15 s. The [8600G recordings](#hardware-captures-before-the-preview) led to the shorter retry for registered sources. Follow the
    subscription pattern in `src/system_load.rs`. Keep sensor I/O independent of the Windows load sampler, workers, progress ticker
    and disk writer. GUI, CLI and recorder consume the same published observations. A missing device produces a gap in its series.
 3. **Extend the existing JSONL.** Put the sensors already discovered in the header, each with source, provider `SensorId`, label and
@@ -344,17 +345,40 @@ export exactly. The three differences were measured frequency and the two nanose
 Each total includes a final row without a poll. TMR's median row spacing was 2.008 s in both runs. TMR polling,
 ZenTimings auto-refresh and live export were all set to 2 s. Every observed timestamp change in performance was 4 s.
 After TMR exited, five consecutive file versions also had timestamps 4 s apart when checked directly every 250 ms.
+ZenTimings v143.791 attempts DDR5 telemetry reads on accepted Auto Refresh ticks, with a minimum interval of half
+the configured refresh period. Its snapshot writer separately checks whether the full configured write interval has
+elapsed at the start of the tick, then records its write tick after refresh. Two equal 2 s settings can therefore
+publish on alternate ticks. The owner lowered only the export minimum to 1 s. At idle, 23 successive file versions
+had a median interval of 1.999 s. In matched 12-thread high-priority runs, the median file publication interval fell
+from 3.982 s to 2.011 s. TMR went from 24 first reads and 23 repeats to 47 first reads and no repeats. The 47 new
+files in the second recording window gave 46 complete intervals, with a maximum of 2.893 s. These are publication
+times. The individual sensor chips' conversion times are not supplied.
+[Hardware tick](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L1365-L1380) · [DDR5 reads](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Hardware/DRAM/MemoryConfig.cs#L754-L829) · [Export eligibility](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L122-L159)
 In stability, two gaps of about 18 s each began with an unsuccessful request. TMR's 15 s retry delay suppressed the
 next seven polls each time. TMR's row sequence stayed continuous and all ten sensors resumed in their original columns.
 The target file's NTFS rename and close records show that it was replaced about every 4 s through both gaps.
 For each first miss, the TMR row time fell between rename-old and close, within replacement windows lasting 6 and 10 ms.
-A transient read failure during replacement is the leading explanation. The recording omits the operation and OS error.
-Capture the failure stage, Windows error or missed deadline, elapsed time and next retry. For a previously available
-file, test retrying transient access errors at the next normal tick before applying a longer delay.
+A transient read failure during replacement is the leading explanation for those two misses. The 0.1.3 recording omits
+the operation and OS error. The 15 s delay came from the contributor's GUI discovery loop, which avoided timing out
+on a closed port on every tick. The original design adopted that interval before the collector froze its columns at startup.
+Main now retries registered sources after one, two and at most three polling intervals. On a readable response the delay
+resets. The default run log records the first missed request and recovery. A failed ZenTimings file operation identifies
+the stage and Windows error where available. A reader deadline or full queue gets its own reason. Subsequent failed
+attempts appear at debug level. [Original rationale](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/crates/tmr-gui/src/window.rs#L322-L329)
 
 Sample age is TMR's UTC time after reading and parsing minus ZenTimings' whole-second `readings.sampled_at`.
 The largest apparent age, 4.733 s, was a successful repeat read about 15 ms before the next file reached the live name.
 The paired files, target-file journal extract, manual reference, plot and report are under `../baselines/2026-12-18-flight-recorder/`.
+
+Five matched 8600G runs at `b483b7c` used Mem-PageExchange, Mem-MovingInv and Mem-ModuloX, 30 s each.
+Four compared six physical cores and all twelve logical CPUs at normal and high priority with 12 GiB allocated.
+The fifth used all twelve at high priority and reserved 2 GiB from available RAM. TMR obtained 23.8125 GiB,
+and the Windows sampler observed a minimum of 2.73 GiB available. All allocations used 1 GiB and 2 MiB pages.
+All five runs passed. Each recorded ZenTimings through the workload with no missing TMR sequence number or failed
+poll transition. Across runs, file publication medians were 3.982–4.023 s. The Windows load sampler took up to
+14.057 s to produce its first CPU figure on twelve threads at high priority. TMR applies the worker priority to
+its collector and provider readers. The Windows load sampler, disk writer and external ZenTimings process have
+their own scheduling. These runs support retaining the existing priorities on this setup.
 
 The remaining hardware checks cover LHM, DDR4 and a controlled timing change.
 
@@ -391,6 +415,12 @@ starts the test once and exposes its normal Stop and Close controls. For a stric
 CLI under the automation account and let a separate desktop viewer follow the paired JSONL by run ID with read
 access to that recording. Closing such a viewer would leave the run active. TMR has no live GUI attach command today.
 [GUI startup](../../dist/docs/guide.md#running-a-test) · [Interactive task logon](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype) · [Selecting the session](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
+
+Microsoft Sysinternals PsExec can launch directly into a chosen interactive session with `-i`. This is a lab option
+for an authorised administrator and uses a remote service. The selected desktop and the account running TMR are
+separate choices. Ordinary RunAs or alternate PowerShell credentials alone select an identity. For a built-in
+watch mode, an opt-in helper already running in the signed-in user's session could open a viewer for a specific
+run. It would only need read access to that recording. [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) · [Per-user GUIs](https://learn.microsoft.com/en-us/windows/win32/services/interactive-services)
 
 For a suite, allocation and any in-run calibration precede sensor discovery. The two providers share a single
 500 ms discovery deadline before the first cycle. TMR builds the JSONL header from the fixed sensor catalogue and
@@ -456,8 +486,8 @@ capture. A second invocation normally brings the existing window forward.
 > 2. For live readings, request the sensors and a preferred refresh interval, usually two seconds. ZenTimings would reply with
 >    what it can supply and the interval it will actually use.
 > 3. Poll for the latest completed readings from the cache. Could each reply include the UTC refresh-completion time to milliseconds,
->    a sequence that advances on every completed refresh and an ID that changes when the counter resets? With both apps set
->    to two seconds, we saw new timestamps every four seconds in performance and two longer gaps in stability.
+>    a sequence that advances on every completed refresh and an ID that changes when the counter resets? At 2 s Auto Refresh,
+>    changing the file write minimum from 2 s to 1 s gave us roughly twice as many distinct readings under load.
 >
 > At run end, TMR could release its live request and ask for a different setup next run over the same pipe. Disconnecting
 > would also release the request. The user keeps their saved GUI preferences and can keep ZenTimings open throughout.

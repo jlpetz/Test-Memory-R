@@ -74,10 +74,13 @@ Allow the companions to populate before starting the suite. TMR fixes sensor col
 and return to its original column. A newly connected app or newly discovered sensor can join the next run. **Menu → Demo** shows
 simulated readings on a machine without sensors.
 
-**TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. ZenTimings
-normally writes at most once every five seconds. Its **Write at most every** setting and auto-refresh period both affect
-that rate. LHM’s **Options → Update Interval** defaults to one second. For a two-second feed, set the rates in each app
-as well as TMR. Polling faster cannot capture a voltage spike that the companion never sampled. [ZenTimings interval](https://github.com/irusanov/ZenTimings/blob/v140.665/WPF/Windows/ExportDialog.xaml#L93-L110) · [LHM interval](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L362-L397)
+**TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. For readings
+about every two seconds with ZenTimings v143.791, set **Auto Refresh** to **2000 ms**, Live Snapshot **Write at most every**
+to **1 second** and TMR to **2 seconds**. The write setting is a minimum interval checked on each refresh. With both
+ZenTimings settings at two seconds, the next refresh can arrive just before the write is due and skip that export. On an
+8600G, changing only the write minimum from two seconds to one doubled the number of files published during a matched run.
+LHM’s **Options → Update Interval** defaults to one second. The timing of brief voltage excursions depends on when the
+companion actually samples them. [ZenTimings export timing](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L122-L159) · [LHM interval](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L362-L397)
 
 The GUI shows the current CPU core average, hottest core and DIMM temperatures where available. With only die, CCD or package
 readings it names the measurement. These live values also work with recording off. To examine temperatures and voltages
