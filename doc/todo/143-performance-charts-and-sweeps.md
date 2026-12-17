@@ -218,6 +218,66 @@ occupy separate positions on the same row, including with Ember in the light and
   and the reason for a comparison warning. Click or press Enter for the full record, including machine, run time
   and measuring setup. The legend carries the CPU model and local start time.
 
+## Proposed memory performance index v1
+
+This is a proposal for Compare. The question is “How much did memory performance change relative to my baseline?”
+Give the selected baseline 100 points. Show the overall index alongside bandwidth and read-latency indices so a gain in
+one cannot hide a loss in the other. Keep each measurement's existing numeric sort and each run's legend colour.
+
+| Tier | Weight within each index | Bandwidth inputs (aggregate GiB/s) | Read-latency input (ns) |
+| --- | ---: | --- | --- |
+| DRAM | 50% | DRAM Small sequential Read, Write, Copy | `Lat-DRAM-Read` configured P50 |
+| L3 | 25% | L3 sequential Read, Write, Copy | `Lat-L3-Read` configured P50 |
+| L2 | 12.5% | L2 sequential Read, Write, Copy | `Lat-L2-Read` configured P50 |
+| L1 | 12.5% | L1 sequential Read, Write, Copy | `Lat-L1-Read` configured P50 |
+
+Weight bandwidth and read latency equally. Give DRAM half of each because DIMM tuning is the target, and give shared
+L3 more weight than either private cache. These are proposed weights for memory tuning. Predicting application speedups
+would require measurements of those workloads. Read, Write and Copy each get one third of their tier's bandwidth weight.
+
+For each tier `t`, take the unrounded saved Performance figures from baseline `A` and candidate `B`.
+Use `overall_stats.perf.grid.tiers` (`read_mib_s`, `write_mib_s`, `copy_mib_s`, `latency_p50_ns`) and the recorded steps
+to confirm their methods. TMR's grid can fall back to DRAM Full when `memory_full` is true. Require the actual DRAM Small
+steps for this profile. Let `s[t]` be the geometric mean of the three throughput ratios `B/A`, and `l[t]` be
+`A_P50/B_P50`. With tier weights `w[t]` above,
+`BW = 100 × exp(Σ w[t] × ln(s[t]))`, `LAT = 100 × exp(Σ w[t] × ln(l[t]))` and `index = √(BW × LAT)`.
+An index of 105 means 5% higher on this profile. The chart and Copy would identify the baseline and profile version
+and label the dimensionless score “points (baseline = 100)”.
+Changing the baseline recomputes each ratio. Removing another run, or sorting the chart, preserves the values.
+
+**Example from the Xeon VM.** Use `TMR_2026-12-17_10-31-40.json` as A and `TMR_2026-12-17_10-44-15.json` as B. The 16 scored
+measurements used the same build, four pinned workers, 512-bit bandwidth kernels, working sets and 2 MiB pages.
+The 28 and 24 GiB total allocations affected other measurements. The resulting bandwidth index is **97.55**,
+read latency **99.86**, and overall **98.70**. Reversing the baseline gives **101.32** overall.
+
+**Eligibility and scope**
+
+- Require a finished, passed built-in Performance run on both sides, zero recorded test, seal and WHEA errors,
+  and all 16 required figures finite, positive and complete. Report “WHEA unmonitored” when applicable.
+  Withhold the overall score for an errored, interrupted, mid-run or pruned result missing required evidence.
+  Name the missing or incompatible input and keep the measured rows available. Keep the published weights fixed.
+- Match the scored kernel and effective SIMD width, Copy byte accounting, step budget, actual per-worker footprints,
+  and page-size composition. Different total allocations are fine when the scored extents and page classes match.
+  Use the same clean, optimized build until an explicit list identifies other builds with equivalent kernels and accounting.
+  An older file qualifies if its steps reconstruct the required figures and conditions.
+- A different CPU or host can qualify when those checks pass and the runs match on worker count, SMT occupancy,
+  placement across NUMA/L3 domains and virtualization class. Match topology roles across hosts, allowing different logical CPU IDs.
+  If a required condition is unknown or differs, give the reason alongside the raw measurements. Show hardware differences
+  for eligible pairs. CPU clocks, DRAM clocks and DIMM timings may change intentionally. A cross-host index compares systems
+  as tested. Attributing a gain to a single timing requires controlled same-system repeats.
+- Keep DRAM Full, clean reads, fenced writes and tail percentiles available as individual diagnostics. The signed
+  turnaround difference can cross zero and has no universally better direction, so a ratio would mislead.
+  A profile that includes future random throughput or another latency method needs its own version and weights.
+- Use the same fixed baseline for independent repeat launches. Show the median and observed min–max range when the
+  user groups at least three repeats of each setting. Mark overlapping ranges as inconclusive. A single result can
+  show an observed difference. Its within-run P5–P99 describes access latency and cannot establish run-to-run variation.
+
+**Decision before implementation.** Confirm whether this DRAM-first weighting describes the owner's tuning goal.
+Test identical runs at 100, reciprocal baseline changes, unchanged ranks when adding a third valid run, a zero
+or missing input, mismatched footprints, and the Xeon example. Compare repeat spread on both Ryzen desktops before
+using the index to claim a tuning improvement. [Saved chart measurements](../../src/reporting/perf/charts.rs)
+· [Performance summary and DRAM Small/Full selection](../../src/reporting/perf.rs)
+
 ## What a write or copy latency number means
 
 The original `Lat-*-Write` and `Lat-*-Copy` follow a dependent random read chain. Write adds a cached store to a random
