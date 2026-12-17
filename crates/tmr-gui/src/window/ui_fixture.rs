@@ -406,6 +406,33 @@ fn desktop_compare_bar_layouts() {
     drive_compare_window("window::ui_fixture::desktop_compare_bar_layouts", "-CompareBars");
 }
 
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_compare_eight_files() {
+    let test = "window::ui_fixture::desktop_compare_eight_files";
+    if std::env::var_os(CHILD).is_some() {
+        drive_main_window(test, &[]);
+        return;
+    }
+    let source = tmr::test_support::results_file_performance();
+    let dir = std::path::Path::new(&source.path).parent().unwrap();
+    let mut run: serde_json::Value = serde_json::from_slice(&std::fs::read(&source.path).unwrap()).unwrap();
+    for i in 1..=9 {
+        run["identity"]["machine"]["cpu_brand"] = format!("Fixture CPU {i}").into();
+        run["metadata"]["start_time_local"] = format!("2026-11-0{i} 14:03:07 +00:00").into();
+        run["metadata"]["start_time_utc"] = format!("2026-11-0{i} 14:03:07 UTC").into();
+        run["zen_timings"] = serde_json::json!({"config":{"timings":{"per_dct":[{"dct":0,"timings":{"CL":30+i}}]}}});
+        let tiers = run["overall_stats"]["perf"]["grid"]["tiers"].as_array_mut().unwrap();
+        let dram = tiers.iter_mut().find(|row| row["tier"] == "Memory").unwrap();
+        dram["read_mib_s"] = (1024 * i).into();
+        let file = std::fs::File::create(dir.join(format!("run-{i}.json"))).unwrap();
+        serde_json::to_writer(&file, &run).unwrap();
+        // Deliberately unrelated to filename / selection order, to catch accidental chronological sorting.
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_800_000 + i * 7 % 11 * 86_400)).unwrap();
+    }
+    drive_window(test, &["-ProductionRoot", "-CompareFolder", dir.to_str().unwrap()]);
+}
+
 fn drive_compare_window(test: &str, mode: &str) {
     if std::env::var_os(CHILD).is_some() {
         drive_main_window(test, &[]);

@@ -464,6 +464,27 @@ pub struct ResultsComparison {
     pub timing_changes: Vec<String>,
 }
 
+/// One target compared with the common baseline in the window's multi-run report.
+#[derive(Debug)]
+pub struct ComparisonReport {
+    pub text: String,
+    pub per_test: crate::reporting::models::TableData,
+    pub timing_changes: Vec<String>,
+}
+
+impl ComparisonReport {
+    fn between(baseline: &TestRunResult, current: &TestRunResult) -> Self {
+        let comparison = crate::results::TestComparison::between(baseline, current);
+        let timing_changes = comparison
+            .run_differences
+            .iter()
+            .filter(|d| d.field.starts_with("ZenTimings"))
+            .map(|d| format!("{} · {} → {}", d.field, d.baseline, d.current))
+            .collect();
+        Self { text: comparison.head_text(), per_test: comparison.per_test_table(), timing_changes }
+    }
+}
+
 pub use crate::reporting::perf::charts::{ChartPanel, ChartPoint, ChartRun, ChartValue};
 
 fn load_result(file: &str) -> Result<TestRunResult, String> {
@@ -478,14 +499,23 @@ pub fn compare_results(baseline: &str, current: &str) -> Result<ResultsCompariso
     let baseline = load_result(baseline)?;
     let current = load_result(current)?;
     let charts = [ChartRun::saved(&baseline), ChartRun::saved(&current)];
-    let comparison = crate::results::TestComparison::of(baseline, current);
-    let timing_changes = comparison
-        .run_differences
-        .iter()
-        .filter(|d| d.field.starts_with("ZenTimings"))
-        .map(|d| format!("{} · {} → {}", d.field, d.baseline, d.current))
-        .collect();
-    Ok(ResultsComparison { text: comparison.head_text(), per_test: comparison.per_test_table(), charts, timing_changes })
+    let ComparisonReport { text, per_test, timing_changes } = ComparisonReport::between(&baseline, &current);
+    Ok(ResultsComparison { text, per_test, charts, timing_changes })
+}
+
+/// Read the baseline once; each subsequent file provides one chart and one report against that same snapshot.
+pub fn compare_result_files<'a>(
+    baseline: &str, others: impl Iterator<Item = &'a str>,
+) -> Result<(Vec<ChartRun>, Vec<ComparisonReport>), String> {
+    let baseline = load_result(baseline)?;
+    let mut charts = vec![ChartRun::saved(&baseline)];
+    let mut comparisons = Vec::new();
+    for file in others {
+        let current = load_result(file)?;
+        charts.push(ChartRun::saved(&current));
+        comparisons.push(ComparisonReport::between(&baseline, &current));
+    }
+    Ok((charts, comparisons))
 }
 
 /// `--compare-results <baseline.json> <current.json> [output.json]`, `args` the command line: the comparison of two results files, saved to
@@ -1387,6 +1417,28 @@ mod tests {
         assert_eq!(comparison.per_test.rows.iter().map(|row| row[6].as_str()).collect::<Vec<_>>(), ["-", "+0.00", "-"]);
         let missing = compare_results("nowhere.json", fixture).expect_err("no such file");
         assert!(missing.starts_with("Test result file does not exist: nowhere.json"), "{missing}");
+    }
+
+    #[test]
+    fn eight_file_comparison_uses_the_same_baseline_for_each_target() {
+        let dir = crate::results::TempDir::new("eight-file-comparison");
+        let mut run = crate::test_support::perf_run();
+        let slots = ["A", "B", "C", "D", "E", "F", "G", "H"];
+        let paths = slots.map(|name| {
+            let path = dir.file(&format!("{name}.json"));
+            run.metadata.filename = format!("recorded-{name}.json");
+            run.identity.machine.cpu_brand = format!("CPU {name}");
+            run.save_atomic(&path).unwrap();
+            path
+        });
+        let (charts, comparisons) = compare_result_files(&paths[0], paths[1..].iter().map(String::as_str)).unwrap();
+        assert_eq!(charts.iter().map(|c| &c.cpu).collect::<Vec<_>>(), slots.map(|name| format!("CPU {name}")).each_ref());
+        assert_eq!(comparisons.len(), slots.len() - 1);
+        for (report, slot) in comparisons.iter().zip(&slots[1..]) {
+            assert!(report.text.lines().any(|line| line.starts_with("Baseline:") && line.ends_with("(recorded-A.json)")));
+            assert!(report.text.lines().any(|line| line.starts_with("Current:") && line.ends_with(&format!("(recorded-{slot}.json)"))));
+            assert!(!report.per_test.rows.is_empty());
+        }
     }
 
     /// The commands that read and change nothing on this machine, as they write, each after a `## case` line with how it ended (TODO 29):

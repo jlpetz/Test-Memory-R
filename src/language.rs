@@ -52,11 +52,16 @@ phrases! {
     MenuButton,
     Choose,
     ThisRun,
-    ChooseBoth,
+    ChooseFiles,
     Swap,
+    MakeBaseline,
+    ChartOrder,
+    SortLegend,
+    SortAscending,
+    SortDescending,
     CompareBaseline,
     CompareOther,
-    CompareBothTitle,
+    CompareFilesTitle,
     Baseline,
     Compared,
     Plan,
@@ -455,6 +460,12 @@ impl Language {
         let mut args = FluentArgs::new();
         args.set("count", count);
         self.message("ReportedBits", args)
+    }
+    pub fn compare_capped(self, kept: usize, selected: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set("kept", kept);
+        args.set("selected", selected);
+        self.message("CompareCapped", args)
     }
 }
 

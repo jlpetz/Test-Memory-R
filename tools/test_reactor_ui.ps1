@@ -1,7 +1,7 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
-    [string]$Baseline, [string]$Compared)
+    [string]$Baseline, [string]$Compared, [string]$CompareFolder)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -721,6 +721,20 @@ public static class TmrFixtureDialog {
         }
         $null = Wait-For 'the picker to release the fixture window' { [TmrFixtureDialog]::IsWindowEnabled($owner) }
     }
+    function Read-ChartClipboard {
+        # UI Automation runs in MTA; Windows clipboard access needs an STA thread.
+        $read = [PowerShell]::Create()
+        $space = [RunspaceFactory]::CreateRunspace()
+        try {
+            $space.ApartmentState = 'STA'
+            $space.Open()
+            $read.Runspace = $space
+            $read.AddScript('Get-Clipboard -Raw').Invoke() -join "`n"
+        } finally {
+            $read.Dispose()
+            $space.Dispose()
+        }
+    }
     function Preview-Foreground {
         $text = (Named '00:12:48' $type::Text).GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
@@ -731,7 +745,7 @@ public static class TmrFixtureDialog {
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
     }
-    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars) {
+    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars -or $CompareFolder) {
         # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
         Add-Type -AssemblyName WindowsBase
         Add-Type -TypeDefinition @'
@@ -806,6 +820,95 @@ public static class TmrFixtureLayout {
         function Client-Frame {
             $r = [TmrFixtureLayout]::ClientBounds($hwnd)
             [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
+        }
+        if ($CompareFolder) {
+            $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
+            [TmrFixtureLayout]::ResizeClient($hwnd, [Math]::Round(720 * $scale), [Math]::Round(680 * $scale))
+            Select-MainTab 'Compare'
+            $files = 1..9 | ForEach-Object { Join-Path $CompareFolder "run-$_.json" }
+            # The file-name field supplies an explicit ordered list. Its first eight are the expected A-H assignments.
+            $names = ($files | ForEach-Object { '"' + $_ + '"' }) -join ' '
+            Open-FixtureFile $names -trigger (Id 'tmr-compare-select-files')
+            $letters = 'ABCDEFGH'
+            $arrow = [char]0x2192
+            function Assert-SelectedFiles($order) {
+                $null = Wait-For "file assignments for A-H: $order" {
+                    for ($i = 0; $i -lt $order.Count; $i++) {
+                        $letter = $letters.ToLowerInvariant()[$i]
+                        $node = Find $element::AutomationIdProperty "tmr-compare-path-$letter"
+                        if (!$node -or $node.Current.Name -ne $files[$order[$i]-1]) { return }
+                    }
+                    $true
+                }
+            }
+            function Assert-ChartOrder($expected) {
+                $null = Wait-For "DRAM bars ordered $expected, with the chart accessible at minimum size" {
+                    $first = Find $element::AutomationIdProperty 'tmr-bar-row-0'
+                    # Eight legends and recorded timings can occupy the first viewport. Scroll the chart independently of the file list.
+                    if ($first -and ($first.Current.IsOffscreen -or !(Client-Frame).Contains($first.Current.BoundingRectangle))) {
+                        $bring = $null
+                        if ($first.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$bring)) {
+                            $bring.ScrollIntoView()
+                        } else {
+                            $plot = Scroll-Presenter $first
+                            if ($plot) {
+                                $advance = [System.Windows.Automation.ScrollAmount]::SmallIncrement
+                                $plot.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).Scroll(
+                                    [System.Windows.Automation.ScrollAmount]::NoAmount, $advance)
+                            }
+                        }
+                        return
+                    }
+                    if (!$first -or $first.Current.IsOffscreen -or !(Client-Frame).Contains($first.Current.BoundingRectangle)) { return }
+                    for ($i = 0; $i -lt $expected.Length; $i++) {
+                        $row = Find $element::AutomationIdProperty "tmr-bar-row-$i"
+                        if (!$row -or $row.Current.Name -notmatch "^$($expected[$i]) . DRAM Small . Read") { return }
+                    }
+                    $true
+                }
+            }
+            function Assert-CopiedComparisons($order) {
+                Click (Id 'tmr-report-copy')
+                $null = Wait-For 'eight runs and seven correctly attributed timing differences in Copy' {
+                    $copy = Read-ChartClipboard
+                    if ($copy -match 'Fixture CPU 9') { return }
+                    for ($i = 1; $i -lt $order.Count; $i++) {
+                        if (!$copy.Contains("A $arrow $($letters[$i])") -or
+                            !$copy.Contains("$(30+$order[0]) $arrow $(30+$order[$i])") -or !$copy.Contains("Fixture CPU $($order[$i])")) { return }
+                    }
+                    $copy.Contains("Fixture CPU $($order[0])") -and $copy.Contains('ZenTimings DCT 0 CL')
+                }
+            }
+            Assert-SelectedFiles (1..8)
+            $cap = Id 'tmr-compare-limit-note'
+            if ($cap.Current.Name -notmatch '8.*9') { throw "Unexpected eight-file limit notice: $($cap.Current.Name)" }
+            Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
+            Assert-ChartOrder $letters
+            Assert-CopiedComparisons (1..8)
+            Select-ComboItem (Id 'tmr-compare-sort') 'Descending'
+            Assert-ChartOrder 'HGFEDCBA'
+            Select-ComboItem (Id 'tmr-compare-sort') 'Ascending'
+            Assert-ChartOrder $letters
+            Select-ComboItem (Id 'tmr-compare-sort') 'Legend'
+            $filesScroll = Id 'tmr-compare-files'
+            $scroll = $filesScroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+            if (!$scroll.Current.VerticallyScrollable) { throw 'Eight file rows need their own scrolling area at minimum size' }
+            $scroll.SetScrollPercent(-1, 100)
+            $promote = Id 'tmr-compare-promote-h'
+            $null = Wait-For 'the final file row reached in its own scrolling area' { !$promote.Current.IsOffscreen }
+            Click $promote
+            Assert-SelectedFiles @(8, 2, 3, 4, 5, 6, 7, 1)
+            Assert-ChartOrder $letters
+            Assert-CopiedComparisons @(8, 2, 3, 4, 5, 6, 7, 1)
+            Click (Id 'tmr-report-mode')
+            $content = Text-Value (Id 'tmr-report-text')
+            foreach ($letter in $letters.Substring(1).ToCharArray()) {
+                if (!$content.Contains("A $arrow $letter")) { throw "Missing A $arrow $letter in the text report" }
+            }
+            Click (Id 'tmr-compare-clear-c')
+            Assert-ChartOrder 'ABDEFGH'
+            $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+            return
         }
         if ($CompareCharts -or $CompareBars) {
             foreach ($path in $Baseline, $Compared) {
@@ -899,17 +1002,18 @@ public static class TmrFixtureLayout {
                 }
             }
             function Open-CompareResult($path, $slot) {
-                $choose = Wait-For 'the two Choose buttons in Compare' {
+                $choose = Wait-For 'the visible Choose buttons in Compare' {
                     $nodes = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Button)) |
                         Where-Object { $_.Current.Name -ceq "Choose$([char]0x2026)" } | Sort-Object { $_.Current.BoundingRectangle.Top }
-                    if ($nodes.Count -eq 2) { return $nodes[$slot] }
+                    if ($nodes.Count -gt $slot) { return $nodes[$slot] }
                 }
                 Open-FixtureFile $path -trigger $choose
             }
             function Assert-CompareHeading([bool]$canSwap) {
-                $null = Wait-For "Choose both and Swap beside the Compare title, Swap enabled=$canSwap" {
+                $null = Wait-For "Choose files and Swap beside the Compare title, Swap enabled=$canSwap" {
                     $title = Find $element::AutomationIdProperty 'tmr-compare-title' $type::Text
-                    $choose = Find $element::NameProperty "Choose both$([char]0x2026)" $type::Button
+                    $choose = Find $element::AutomationIdProperty 'tmr-compare-select-files' $type::Button
+                    if ($choose.Current.Name -cne "Choose files (max 8)$([char]0x2026)") { return }
                     $swap = Find $element::NameProperty 'Swap' $type::Button
                     if (!$title -or !$choose -or !$swap -or !$choose.Current.IsEnabled -or $swap.Current.IsEnabled -ne $canSwap) { return }
                     $frame = Client-Frame
@@ -971,20 +1075,9 @@ public static class TmrFixtureLayout {
             Click (Id 'tmr-report-copy')
             $null = Named 'Copied to clipboard' $type::Text
             $null = Wait-For 'both saved runs and DRAM rates in the chart copy' {
-                # UI Automation uses MTA; the Windows clipboard reader needs an STA thread.
-                $read = [PowerShell]::Create()
-                $space = [RunspaceFactory]::CreateRunspace()
-                try {
-                    $space.ApartmentState = 'STA'
-                    $space.Open()
-                    $read.Runspace = $space
-                    $copied = $read.AddScript('Get-Clipboard -Raw').Invoke() -join "`n"
-                    $copied -match 'Baseline . DRAM (Small|Full) . Read  [\d.]+ GiB/s' -and
-                        $copied -match 'Compared . DRAM (Small|Full) . Read  [\d.]+ GiB/s'
-                } finally {
-                    $read.Dispose()
-                    $space.Dispose()
-                }
+                $copied = Read-ChartClipboard
+                $copied -match 'Baseline . DRAM (Small|Full) . Read  [\d.]+ GiB/s' -and
+                    $copied -match 'Compared . DRAM (Small|Full) . Read  [\d.]+ GiB/s'
             }
             Click (Id 'tmr-report-chart')
             $null = Wait-For 'return to the two-file comparison table' {

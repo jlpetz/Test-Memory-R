@@ -5,7 +5,7 @@
 Answer “is this typical for a system like mine?” from the same screen that compares two saved TMR runs.
 OCCT's Memory Write screen shows the current score beside named reference systems and a same-hardware group.
 Borrow the reference labels and hardware context. TMR can present its own measured ns or GiB/s directly.
-Local A/B in 0.1.4 is useful on its own.
+TMR 0.1.4 supports local comparisons of up to eight saved runs.
 
 ## First useful version
 

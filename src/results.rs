@@ -993,6 +993,11 @@ impl TestComparison {
     /// Two runs compared: what differs between them, their plans' changes, then their overall figures' changes and those of each step both
     /// plans have, matched by test (`run_context::compare_plans`).
     pub fn of(baseline: TestRunResult, current: TestRunResult) -> Self {
+        Self::between(&baseline, &current)
+    }
+
+    /// Borrow both runs so several results can be compared against the same saved baseline.
+    pub(crate) fn between(baseline: &TestRunResult, current: &TestRunResult) -> Self {
         let comparison_time = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
 
         // A run with no cycle has no figures, so nothing in it compares, whether it was saved mid-run or finished: its first save is at
@@ -1051,7 +1056,7 @@ impl TestComparison {
             (!run.overall_stats.in_progress && (cut || matches!(outcome, Some("interrupted" | "halted")))).then_some(cut)
         };
         let mut run_differences = Vec::new();
-        if b.in_progress || c.in_progress || figureless || stopped(&baseline).is_some() || stopped(&current).is_some() {
+        if b.in_progress || c.in_progress || figureless || stopped(baseline).is_some() || stopped(current).is_some() {
             let saved = |run: &TestRunResult| {
                 let (stats, cycles) = (&run.overall_stats, run.overall_stats.cycles_completed);
                 let state = if stats.in_progress { "saved mid-run" } else { "finished" };
@@ -1068,8 +1073,8 @@ impl TestComparison {
                     None => format!("{state} {after}"),
                 }
             };
-            let cut = stopped(&baseline) == Some(true) || stopped(&current) == Some(true);
-            let (was, is) = (saved(&baseline), saved(&current));
+            let cut = stopped(baseline) == Some(true) || stopped(current) == Some(true);
+            let (was, is) = (saved(baseline), saved(current));
             run_differences.push(crate::run_context::RunDifference::new("Results file", was, is, figureless || cut));
         }
         run_differences.extend(crate::run_context::compare_identity(&baseline.identity, &current.identity));
@@ -1077,8 +1082,8 @@ impl TestComparison {
         run_differences.extend(crate::run_context::compare_config(&baseline.run_config, &current.run_config));
 
         TestComparison {
-            baseline: baseline.metadata,
-            current: current.metadata,
+            baseline: baseline.metadata.clone(),
+            current: current.metadata.clone(),
             comparison_time,
             plan_changes,
             overall_comparison,

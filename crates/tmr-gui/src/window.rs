@@ -1,6 +1,6 @@
 //! The native window draws the same run events as the CLI. Its header shows status, runtime, system load and machine information.
 //! The command bar opens Run setup, starts or stops a test, and offers the main menu. The Run tab shows progress, throughput, results
-//! and errors. Log, Plan, System, Threads and Memory show the console's sections. Compare opens two saved results files.
+//! and errors. Log, Plan, System, Threads and Memory show the console's sections. Compare opens saved results files.
 //! A session and the demo both feed `Model`. Resource updates run on a separate timer, including when the window is idle.
 
 mod about;
@@ -36,7 +36,7 @@ use crate::logger::{self, LogLine, LogLines};
 use crate::model::history::HistoricalRun;
 use crate::model::{Bar, DialogButton, FileReport, Model, Opened, Slot, Status, StepRow};
 use crate::palette::brush;
-use crate::perf_chart::{self, Metric};
+use crate::perf_chart::{self, BarOrder, Metric};
 use crate::report::{Block, Report};
 use crate::settings::{Settings, Theme};
 use crate::{Feed, GuiFrontend, chart, placement, recovery, update};
@@ -121,6 +121,7 @@ pub(crate) enum Message {
     ToggleReportText,
     TogglePerfChart,
     PerfMetric(Option<Metric>),
+    ChartOrder(BarOrder),
     PerformanceWidth(f64),
     CopyOutput,
     ClearCopyFeedback,
@@ -136,9 +137,9 @@ pub(crate) enum Message {
     /// The Compare tab's Choose…: the Open dialog, for one of its files
     Choose(Slot),
     Chosen(Slot, Result<Vec<PathBuf>, String>),
-    /// Its Choose both…: the Open dialog, for the two at once
-    ChooseBoth,
-    ChosenBoth(Result<Vec<PathBuf>, String>),
+    /// Choose a group of saved results in the same Open dialog.
+    ChooseFiles,
+    ChosenFiles(Result<Vec<PathBuf>, String>),
     /// Its This run: the run's own results file, once saved
     ThisRun(Slot),
     ClearSlot(Slot),
@@ -146,8 +147,8 @@ pub(crate) enum Message {
     Inspected(u64, Result<Box<HistoricalRun>, String>),
     HistoryPage(usize),
     BackToLive,
-    Swap,
-    /// Two files compared, and what came of it
+    MakeBaseline(Slot),
+    /// Report for the selected results files.
     Compared(u64, Result<Box<FileReport>, String>),
     /// The chart's ▾: shown or hidden, which `window.json` keeps (TODO 109)
     Chart,
@@ -335,6 +336,7 @@ struct ReportView {
     text: Option<ReportSnapshot>,
     chart: bool,
     metric: Option<Metric>,
+    order: BarOrder,
 }
 
 #[derive(Default)]
@@ -683,7 +685,8 @@ impl Window {
     /// Read the selected results on a pool thread while the file pickers remain available.
     fn compare(&mut self, context: &ComponentContext<Self>) {
         self.history_load.cancel();
-        self.output.reports[Tab::Compare as usize] = ReportView { chart: true, ..Default::default() };
+        let view = &mut self.output.reports[Tab::Compare as usize];
+        *view = ReportView { chart: true, order: view.order, ..Default::default() };
         self.copy_feedback = None;
         if let Some((generation, selection)) = self.model.compare.next() {
             context.spawn_background(move |_| {
@@ -1180,6 +1183,10 @@ impl Component for Window {
                 self.report_view_mut().metric = choice;
                 self.copy_feedback = None;
             }
+            Message::ChartOrder(order) => {
+                self.output.reports[Tab::Compare as usize].order = order;
+                self.copy_feedback = None;
+            }
             Message::PerformanceWidth(width) => self.performance_width = width,
             Message::CopyOutput => {
                 if let Some(text) = self.output_text() {
@@ -1209,10 +1216,7 @@ impl Component for Window {
             }
             Message::ConfigChosen(Err(e)) => self.model.errors.push(format!("Load config: the Open dialog failed: {e}")),
             Message::Choose(slot) => {
-                let title = match slot {
-                    Slot::Baseline => self.tr(P::CompareBaseline),
-                    Slot::Compared => self.tr(P::CompareOther),
-                };
+                let title = self.tr(if slot == Slot::Baseline { P::CompareBaseline } else { P::CompareOther });
                 let ask = Open { title, filter: RESULTS_FILES, folder: tmr::home::results(), multiple: false };
                 dialogs::open(context, ask, move |paths| Message::Chosen(slot, paths));
             }
@@ -1222,16 +1226,17 @@ impl Component for Window {
                     self.compare(context);
                 }
             }
-            Message::ChooseBoth => {
-                let ask = Open { title: self.tr(P::CompareBothTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
-                dialogs::open(context, ask, Message::ChosenBoth);
+            Message::ChooseFiles => {
+                let ask =
+                    Open { title: self.tr(P::CompareFilesTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
+                dialogs::open(context, ask, Message::ChosenFiles);
             }
-            Message::ChosenBoth(Ok(paths)) if paths.is_empty() => {}
-            Message::ChosenBoth(Ok(paths)) => match self.model.compare.set_both(paths) {
-                Ok(()) => self.compare(context),
-                Err(e) => self.model.errors.push(format!("Compare: {e}")),
-            },
-            Message::Chosen(_, Err(e)) | Message::ChosenBoth(Err(e)) => {
+            Message::ChosenFiles(Ok(files)) => {
+                if self.model.compare.set_files(files) {
+                    self.compare(context);
+                }
+            }
+            Message::Chosen(_, Err(e)) | Message::ChosenFiles(Err(e)) => {
                 self.model.errors.push(format!("Compare: the Open dialog failed: {e}"))
             }
             Message::ThisRun(slot) => {
@@ -1240,15 +1245,15 @@ impl Component for Window {
                     self.compare(context);
                 }
             }
-            Message::Swap => {
-                self.model.compare.swap();
+            Message::MakeBaseline(slot) => {
+                self.model.compare.swap_with_baseline(slot);
                 self.compare(context);
             }
             Message::ClearSlot(slot) => {
                 self.model.compare.clear(slot);
                 self.compare(context);
             }
-            Message::Compared(pair, result) => self.model.compare.finished(pair, result.map(|report| *report)),
+            Message::Compared(generation, result) => self.model.compare.finished(generation, result.map(|report| *report)),
             Message::InspectFile(slot) => self.inspect_file(slot, context),
             Message::Inspected(generation, result) => self.inspected(generation, result),
             Message::HistoryPage(page) => {
@@ -2223,16 +2228,18 @@ impl Window {
     fn current_report_text(&self) -> Option<String> {
         match self.tab {
             Tab::Run => self.display_model().opened_report().map(Report::text),
-            Tab::Compare => {
-                let file = self.model.compare.result()?.as_ref().ok()?;
-                let comparison = match file {
-                    FileReport::One { report, .. } => return Some(report.text()),
-                    FileReport::Pair(comparison) => comparison,
-                };
-                let mut text = format!("{}\n\n", comparison.text.trim_end());
-                crate::report::write_table(&mut text, &comparison.per_test);
-                Some(text)
-            }
+            Tab::Compare => match self.model.compare.result()?.as_ref().ok()? {
+                FileReport::One { report, .. } => Some(report.text()),
+                FileReport::Many { slots, comparisons, .. } => {
+                    let mut sections = Vec::new();
+                    for (slot, report) in slots.iter().skip(1).zip(comparisons) {
+                        let mut text = format!("{} → {}\n{}\n\n", slots[0].letter(), slot.letter(), report.text.trim_end());
+                        crate::report::write_table(&mut text, &report.per_test);
+                        sections.push(text);
+                    }
+                    Some(sections.join("\n\n"))
+                }
+            },
             _ => {
                 let (title, blocks) = self.startup_section()?;
                 if blocks.is_empty() {
@@ -2250,37 +2257,51 @@ impl Window {
         match self.tab {
             Tab::Run if self.display_model().opened == Some(Opened::Summary) => {
                 let label = self.tr(if self.history.is_some() { P::SavedRunTitle } else { P::ThisRun });
-                let series = self.display_model().summary.iter().map(|s| Series { id: 0, label, run: &s.chart }).collect();
+                let series =
+                    self.display_model().summary.iter().map(|s| Series { id: 0, colour: 0, letter: "", label, run: &s.chart }).collect();
                 (series, None)
             }
             Tab::Compare => match self.model.compare.result().and_then(|r| r.as_ref().ok()) {
-                Some(FileReport::One { chart, .. }) => {
-                    let (id, label) =
-                        if self.model.compare.baseline.is_some() { (1, self.tr(P::Baseline)) } else { (0, self.tr(P::Compared)) };
-                    (vec![Series { id, label, run: chart }], None)
+                Some(FileReport::One { slot, chart, .. }) => (vec![self.compare_series(*slot, *slot, chart)], None),
+                Some(FileReport::Many { slots, charts, .. }) => {
+                    let series: Vec<_> = slots.iter().zip(charts).map(|(&slot, run)| self.compare_series(slot, slots[0], run)).collect();
+                    let baseline = series.first().map(|s| s.id);
+                    (series, baseline)
                 }
-                Some(FileReport::Pair(pair)) => (
-                    vec![Series { id: 1, label: self.tr(P::Baseline), run: &pair.charts[0] }, Series {
-                        id: 0,
-                        label: self.tr(P::Compared),
-                        run: &pair.charts[1],
-                    }],
-                    Some(1),
-                ),
                 _ => (Vec::new(), None),
             },
             _ => (Vec::new(), None),
         }
     }
 
-    fn timing_changes(&self) -> Option<&[String]> {
-        if self.tab == Tab::Compare
-            && let Ok(FileReport::Pair(pair)) = self.model.compare.result()?
-            && !pair.timing_changes.is_empty()
-        {
-            return Some(&pair.timing_changes);
+    fn compare_series<'a>(&self, slot: Slot, baseline: Slot, chart: &'a tmr::commands::ChartRun) -> perf_chart::Series<'a> {
+        let id = slot.index();
+        // Slot B starts with Current. Each later group of three repeats the same colours, including after another file is cleared.
+        let colour = if slot == baseline { 1 } else { [0, 2, 3][(id - 1) % 3] };
+        let label = self.compare_role(slot, baseline);
+        perf_chart::Series { id, colour, letter: slot.letter(), label, run: chart }
+    }
+
+    fn compare_role(&self, slot: Slot, baseline: Slot) -> &'static str {
+        if slot == baseline {
+            return self.tr(P::Baseline);
         }
-        None
+        if slot == Slot::Compared { self.tr(P::Compared) } else { slot.letter() }
+    }
+
+    fn timing_changes(&self) -> Option<String> {
+        if self.tab != Tab::Compare {
+            return None;
+        }
+        let FileReport::Many { slots, comparisons, .. } = self.model.compare.result()?.as_ref().ok()? else { return None };
+        let mut changes = Vec::new();
+        for (slot, report) in slots.iter().skip(1).zip(comparisons).filter(|(_, r)| !r.timing_changes.is_empty()) {
+            if comparisons.len() > 1 {
+                changes.push(format!("{} → {}", slots[0].letter(), slot.letter()));
+            }
+            changes.extend(report.timing_changes.iter().cloned());
+        }
+        (!changes.is_empty()).then(|| changes.join("\n"))
     }
 
     fn has_performance(&self) -> bool {
@@ -2298,6 +2319,7 @@ impl Window {
         let metrics: Vec<_> = std::iter::once(None)
             .chain(Metric::ALL.into_iter().filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel)))).map(Some))
             .collect();
+        let has_bars = metrics.iter().flatten().any(|m| *m != Metric::Turnaround && metric.is_none_or(|selected| *m == selected));
         let selector = ComboBox::new()
             .automation_id("tmr-performance-metric")
             .automation_name(self.tr(P::ChartMetric))
@@ -2314,7 +2336,28 @@ impl Window {
             .on_selection_changed(
                 context.callback(move |index: Option<usize>| Message::PerfMetric(index.and_then(|i| metrics.get(i).copied()).flatten())),
             );
-        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.item_spacing).children((heading, selector))
+        let toolbar = Grid::new().column_spacing(p.appearance.item_spacing);
+        if self.tab != Tab::Compare || series.len() < 2 || !has_bars {
+            return toolbar.columns([GridLength::STAR, GridLength::Auto]).children((heading, selector));
+        }
+        let order = self.report_view().order;
+        let sorting = ComboBox::new()
+            .automation_id("tmr-compare-sort")
+            .automation_name(self.tr(P::ChartOrder))
+            .grid_column(2)
+            .items_source(BarOrder::ALL.iter().map(|choice| {
+                self.tr(match choice {
+                    BarOrder::Legend => P::SortLegend,
+                    BarOrder::Ascending => P::SortAscending,
+                    BarOrder::Descending => P::SortDescending,
+                })
+            }))
+            .selected_index(BarOrder::ALL.iter().position(|&choice| choice == order).unwrap_or(0))
+            .on_selection_changed(context.callback(move |index: Option<usize>| {
+                Message::ChartOrder(index.and_then(|i| BarOrder::ALL.get(i).copied()).unwrap_or(order))
+            }))
+            .tooltip(self.tr(P::ChartOrder));
+        toolbar.columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).children((heading, selector, sorting))
     }
 
     fn performance_body(&self, context: &mut ViewContext<Self>) -> View {
@@ -2325,11 +2368,7 @@ impl Window {
         if let Some(changes) = self.timing_changes() {
             blocks.push(keyed(
                 1u64,
-                p.text()
-                    .text(changes.join("\n"))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .is_text_selection_enabled(true)
-                    .foreground(brush(p.text_primary)),
+                p.text().text(changes).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).foreground(brush(p.text_primary)),
             ));
         }
         // The turnaround canvas follows the report pane's measured width.
@@ -2343,7 +2382,7 @@ impl Window {
                 }
             })
         });
-        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, self.performance_width, p)));
+        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, self.performance_width, p, self.report_view().order)));
         ScrollView::new()
             .element_ref(&self.performance_scroll)
             .content_orientation(ScrollingContentOrientation::Vertical)
@@ -2371,10 +2410,10 @@ impl Window {
         }
         if self.report_view().chart && self.has_performance() {
             let (series, baseline) = self.performance_series();
-            let mut text = perf_chart::text(&series, baseline, self.active_metric(&series));
+            let mut text = perf_chart::text(&series, baseline, self.active_metric(&series), self.report_view().order);
             if let Some(changes) = self.timing_changes() {
                 text.push('\n');
-                text.push_str(&changes.join("\n"));
+                text.push_str(&changes);
             }
             return Some(Cow::Owned(ReportSnapshot::text(&text)));
         }
@@ -2704,19 +2743,31 @@ impl Window {
             .content(self.style().surface(selectable_dialog_text(self.style(), &text)))
     }
 
-    /// The Compare tab (TODO 109): the baseline and the run to compare with it, each chosen in the Open dialog or the run's own results
-    /// file, both at once, swapped; then their comparison, as `--compare-results` gives it: what differs between the runs, the plans'
-    /// changes (TODO 72: the steps only one has, the settings that differ) and the overall changes, then the steps both have as a table
+    /// Compare selected runs against the first occupied slot. Keep two file rows available, and show the others when filled.
     fn compare_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         let p = self.style();
         let tab = &self.model.compare;
         let this_run = self.display_model().results_path().is_some();
-        let slot = |r: i32, label: &str, slot: Slot, path: Option<&PathBuf>| -> [KeyedView; 6] {
+        let baseline = Slot::ALL.into_iter().find(|&slot| tab.path(slot).is_some()).unwrap_or(Slot::Baseline);
+        let mut cells = Vec::new();
+        let mut rows = 0;
+        for slot in Slot::ALL {
+            let path = tab.path(slot);
+            let extra = slot.index() >= 2;
+            if path.is_none() && extra {
+                continue;
+            }
+            let r = rows;
+            rows += 1;
+            let letter = slot.letter();
+            let id = letter.to_ascii_lowercase();
+            let role = self.compare_role(slot, baseline);
+            let label = if role == letter { letter.to_owned() } else { format!("{letter} · {role}") };
             let name = path.map_or(self.tr(P::NoSelection).to_string(), |path| path.display().to_string());
             let colour = if path.is_some() { p.text_primary } else { p.text_secondary };
-            let key = |column: u64| (r as u64) * 10 + column;
-            [
-                keyed(key(0), card_title(label.to_string(), p).vertical_alignment(VerticalAlignment::Center).grid_row(r).grid_column(0)),
+            let key = |column: u64| slot.index() as u64 * 10 + column;
+            cells.extend([
+                keyed(key(0), card_title(label.clone(), p).vertical_alignment(VerticalAlignment::Center).grid_row(r).grid_column(0)),
                 keyed(
                     key(1),
                     p.text()
@@ -2726,6 +2777,7 @@ impl Window {
                         .vertical_alignment(VerticalAlignment::Center)
                         .grid_row(r)
                         .grid_column(1)
+                        .automation_id(format!("tmr-compare-path-{id}"))
                         .tooltip(name),
                 ),
                 keyed(
@@ -2733,6 +2785,7 @@ impl Window {
                     p.button(Button::new(), self.tr(P::Choose), ButtonStyle::Default)
                         .grid_row(r)
                         .grid_column(2)
+                        .automation_id(format!("tmr-compare-choose-{id}"))
                         .on_click(context.callback(move |()| Message::Choose(slot))),
                 ),
                 keyed(
@@ -2752,44 +2805,79 @@ impl Window {
                     )
                     .grid_row(r)
                     .grid_column(4)
-                    .automation_id(if r == 0 { "tmr-baseline-inspect" } else { "tmr-current-inspect" })
+                    .automation_id(match slot {
+                        Slot::Baseline => "tmr-baseline-inspect".into(),
+                        Slot::Compared => "tmr-current-inspect".into(),
+                        _ => format!("tmr-compare-inspect-{id}"),
+                    })
                     .on_click(context.callback(move |()| Message::InspectFile(slot))),
                 ),
                 keyed(
                     key(5),
                     p.button_when(Button::new(), "×", ButtonStyle::Subtle, path.is_some())
+                        .automation_id(format!("tmr-compare-clear-{id}"))
                         .automation_name(format!("{} · {label}", self.tr(P::ClearFile)))
                         .grid_row(r)
-                        .grid_column(5)
+                        .grid_column(6)
                         .on_click(context.callback(move |()| Message::ClearSlot(slot)))
                         .tooltip(self.tr(P::ClearFile)),
                 ),
-            ]
-        };
-        let mut cells: Vec<KeyedView> = Vec::new();
-        cells.extend(slot(0, self.tr(P::Baseline), Slot::Baseline, tab.baseline.as_ref()));
-        cells.extend(slot(1, self.tr(P::Compared), Slot::Compared, tab.compared.as_ref()));
+            ]);
+            if extra {
+                cells.push(keyed(
+                    key(6),
+                    p.button(Button::new(), self.tr(P::MakeBaseline), ButtonStyle::Default)
+                        .grid_row(r)
+                        .grid_column(5)
+                        .automation_id(format!("tmr-compare-promote-{id}"))
+                        .automation_name(format!("{} · {letter}", self.tr(P::MakeBaseline)))
+                        .on_click(context.callback(move |()| Message::MakeBaseline(slot))),
+                ));
+            }
+        }
         let files = Grid::new()
             .grid_row(0)
             .column_spacing(p.appearance.group_spacing)
             .row_spacing(p.appearance.item_spacing)
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto])
-            .rows([GridLength::Auto; 2])
+            .columns([
+                GridLength::Auto,
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
+            .rows(std::iter::repeat_n(GridLength::Auto, rows as usize))
             .keyed_children(cells);
+        let files: View = if rows > 4 {
+            // Let the file list scroll independently while leaving the chart visible at the minimum window height.
+            ScrollViewer::new()
+                .automation_id("tmr-compare-files")
+                .max_height(3.5 * (32. * p.appearance.ui_size / 14. + p.appearance.item_spacing))
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(files)
+                .into()
+        } else {
+            files.into()
+        };
         let note = |text: &str, colour: Color| View::from(p.text().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let mode = self.report_mode(context);
         let result = tab.result();
-        let choose = title_button(p.button(Button::new(), self.tr(P::ChooseBoth), ButtonStyle::Default))
+        let choose = title_button(p.button(Button::new(), self.tr(P::ChooseFiles), ButtonStyle::Default))
+            .automation_id("tmr-compare-select-files")
             .grid_column(1)
-            .on_click(context.callback(|()| Message::ChooseBoth));
+            .on_click(context.callback(|()| Message::ChooseFiles));
         let swap = title_button(p.button_when(
             Button::new(),
             self.tr(P::Swap),
             ButtonStyle::Default,
-            tab.baseline.is_some() && tab.compared.is_some(),
+            tab.path(Slot::Baseline).is_some() && tab.path(Slot::Compared).is_some(),
         ))
+        .automation_id("tmr-compare-swap")
         .grid_column(2)
-        .on_click(context.callback(|()| Message::Swap));
+        .on_click(context.callback(|()| Message::MakeBaseline(Slot::Compared)));
         let title = Grid::new()
             .horizontal_alignment(HorizontalAlignment::Left)
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
@@ -2808,29 +2896,53 @@ impl Window {
             _ if self.history_load.loading => note(self.tr(P::ReadingResults), p.text_secondary),
             Some(Ok(_)) if chart => self.performance_body(context),
             Some(Ok(FileReport::One { report, .. })) => mode.body(|| formatted_report(report, p, p.text_primary)).into(),
-            Some(Ok(FileReport::Pair(comparison))) => mode
+            Some(Ok(FileReport::Many { slots, comparisons, .. })) => mode
                 .body(|| {
-                    StackPanel::new()
-                        .spacing(p.appearance.item_spacing)
-                        .children((
-                            p.text().text(comparison.text.trim_end()).is_text_selection_enabled(true).foreground(brush(p.text_primary)),
-                            report_table(&comparison.per_test, p),
-                        ))
-                        .into()
+                    let mut sections: Vec<View> = Vec::new();
+                    for (slot, comparison) in slots.iter().skip(1).zip(comparisons) {
+                        if comparisons.len() > 1 {
+                            sections.push(card_title(format!("{} → {}", slots[0].letter(), slot.letter()), p).into());
+                        }
+                        sections.push(
+                            p.text()
+                                .text(comparison.text.trim_end())
+                                .is_text_selection_enabled(true)
+                                .foreground(brush(p.text_primary))
+                                .into(),
+                        );
+                        sections.push(report_table(&comparison.per_test, p).into());
+                    }
+                    StackPanel::new().spacing(p.appearance.item_spacing).children(sections).into()
                 })
                 .into(),
             Some(Err(e)) => note(e, p.error),
             None if tab.is_comparing() => note(self.tr(P::ReadingResults), p.text_secondary),
             None => note(self.tr(P::CompareChartHint), p.text_secondary),
         };
+        let mut content: Vec<View> = Vec::new();
+        if tab.skipped > 0 {
+            let count = Slot::ALL.len();
+            let message = self.language.compare_capped(count, count + tab.skipped);
+            content.push(
+                p.text_at(12.)
+                    .text(message)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .foreground(brush(p.text_secondary))
+                    .automation_id("tmr-compare-limit-note")
+                    .into(),
+            );
+        }
+        let file_row = content.len();
+        content.push(Border::new().grid_row(file_row as i32).content(files).into());
+        content.push(Border::new().grid_row(file_row as i32 + 1).content(body).into());
         card(
             row,
             p,
             title,
             Grid::new()
-                .rows([GridLength::Auto, GridLength::STAR])
+                .rows(std::iter::repeat_n(GridLength::Auto, file_row + 1).chain(std::iter::once(GridLength::STAR)))
                 .row_spacing(p.appearance.group_spacing)
-                .children((files, Border::new().grid_row(1).content(body))),
+                .children(content),
         )
     }
 }

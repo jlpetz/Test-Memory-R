@@ -1,6 +1,6 @@
 # TODO 143. Performance and Compare charts, working-set sweeps and random bandwidth
 
-**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Saved Performance charts, local A/B and the memory estimate implemented.
+**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Saved Performance charts, local file comparisons and the memory estimate implemented.
 Calibration curve persistence is next. The copy-method probe is ready for desktop trials.
 
 Give an overclocker two ways to read a Performance run. “How fast was each tier?” calls for
@@ -10,7 +10,7 @@ for two runs and show which captured memory timings changed.
 
 ## Implemented for 0.1.4
 
-Stages 1–3 below are implemented. Open **Final summary → As chart** at run end or choose one or two files in **Compare**.
+Stages 1–3 below are implemented. Open **Final summary → As chart** at run end or choose one to eight files in **Compare**.
 Shared Reactor controls draw horizontal bars for cache and DRAM, and XY lines for turnaround. The four-colour Appearance
 preview uses the same bar control and series palette. Performance owns grouping, measurement compatibility and clipboard text.
 The chart adapter takes a list of series and an explicit baseline. A future community reference can use another series.
@@ -33,7 +33,7 @@ table and opens the Ember chart preview. A second pass used the archived 8600G f
 light and dark mode at minimum size. Both the report reader and Compare now accept the original saved decimal turnaround figures.
 
 Run and Compare open their chart at **All** with one scroll through the recorded bandwidth, latency and turnaround.
-The header holds the optional metric filter. Compare keeps **Choose both** and **Swap** beside its title at the
+The header holds the optional metric filter. Compare keeps **Choose files (max 8)…** and **Swap** beside its title at the
 height of one text line, leaving the two file rows above the report. Each tab remembers its report mode and filter. Run setup exits the
 chart and opens the controls. **Expand results** gives live results the same space as a reopened run. Its compact
 header retains the status, elapsed time, errors and run action. Expanding the list transfers keyboard focus to the
@@ -121,10 +121,11 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    captures both leave the chart free of timing rows. Show material differences in thread count, page size, footprint
    or method beside the comparison. For turnaround, compare at the same traffic rate when reporting a delta.
    Independently chosen 75% targets can represent different MiB/s. Keep their original points visible.
-   Keep the picker at two local runs for 0.1.4. Pass the renderer a list of labelled series with stable identities and an
+   Support eight local files in 0.1.4. Take the first eight paths returned by the picker in their original order.
+   Show how many paths were retained on overflow. Pass the renderer labelled series with stable identities and an
    explicit baseline, so a later [community reference catalogue](145-community-performance-references.md) can supply
    additional series without changing saved run files. Resolve series colours through the [skin palette](../../crates/tmr-gui/src/palette.rs).
-   Offer baseline and current colours in Appearance with light/dark defaults for older skins. Keep A/B labels and
+   Offer all four colours in Appearance with light/dark defaults for older skins. Keep A–H labels and
    distinguish sweep lines by style as well as colour. Preserve the existing error, pass and seal colour meanings.
    **Check** identical runs, changed settings, unequal load targets, an older result with a missing series, and an imported
    skin that omits the comparison colours. Both series must remain identifiable in monochrome. In [TODO 122's desktop
@@ -179,15 +180,18 @@ or unit mismatch visible and compute a numeric difference only for compatible me
 
 ## Bandwidth bar colours and layout
 
-Single-run bandwidth uses distinct skin colours for Read, Write and Copy across all tiers. In Compare, each run has
-one colour across operations and tiers. Each legend entry gives the CPU model followed by the local start date
+Single-run bandwidth uses distinct skin colours for Read, Write and Copy across all tiers. In Compare, the baseline
+has a dedicated colour and the references cycle through the three remaining skin colours. Each series keeps its
+letter across operations and tiers. Legend order follows the slots. Ascending and Descending rank complete bars
+within each measurement by raw value and keep equal results in slot order. The baseline still supplies all deltas.
+Turnaround lines retain their offered-load x-axis order. Each legend entry gives the CPU model followed by the local start date
 and time (`YYYY-MM-DD HH:mm`). Entries for different systems using the same CPU can also show the system model.
 
 Both layouts use one row per measurement in Run and Compare. Full width is the default, with the operation on the
 left and the raw value on the right inside the track. **Settings → Appearance → Colours → Place labels and values
 outside bars** moves those two labels into aligned columns beside the track. In both layouts, the first row names
-the operation. A/B rows carry their run letter and have separate columns for the signed percentage and the absolute
-change from A. The scale supplies the measurement unit for both the raw value and the absolute change. Percentage
+the operation. Each comparison row carries its run letter and has separate columns for the signed percentage and the
+absolute change from the baseline. The scale supplies the unit for both the raw value and the absolute change. Percentage
 changes keep their percent signs. Clipboard text and hover details include units.
 
 The fill and track have rounded corners. **Highlight the bottom edge of bars** defaults off. Unsigned bars have

@@ -11,10 +11,25 @@ use crate::palette::brush;
 use crate::window::Style;
 
 pub(crate) struct Series<'a> {
-    /// Stable palette slot. The order of the series in the slice determines the order within each group.
+    /// Stable series identity, independent of its reusable palette colour.
     pub id: usize,
+    pub colour: usize,
+    /// The file's slot in Compare, even if an earlier slot is empty.
+    pub letter: &'static str,
     pub label: &'a str,
     pub run: &'a ChartRun,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum BarOrder {
+    #[default]
+    Legend,
+    Ascending,
+    Descending,
+}
+
+impl BarOrder {
+    pub const ALL: [Self; 3] = [Self::Legend, Self::Ascending, Self::Descending];
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -264,13 +279,6 @@ fn operation(label: &str) -> Option<usize> {
     BANDWIDTH_OPS.iter().position(|&name| name == op)
 }
 
-fn run_letter(position: usize) -> String {
-    match u8::try_from(position) {
-        Ok(i) if i < 26 => char::from(b'A' + i).to_string(),
-        _ => (position + 1).to_string(),
-    }
-}
-
 fn machine_label(run: &ChartRun) -> &str {
     if run.cpu.trim().is_empty() { "CPU unavailable" } else { run.cpu.trim() }
 }
@@ -279,12 +287,27 @@ fn system_details(run: &ChartRun) -> String {
     [run.system.as_str(), &run.platform, &run.pages.describe()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel) -> Vec<Bar> {
+fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel, order: BarOrder) -> Vec<Bar> {
     let baseline = baseline.and_then(|id| series.iter().position(|s| s.id == id));
     let mut rows = Vec::new();
     for group in grouped(series, panel) {
         let Some(example) = group.iter().flatten().next() else { continue };
-        for (i, (run, point)) in series.iter().zip(&group).enumerate() {
+        let mut indices: Vec<_> = (0..series.len()).collect();
+        if order != BarOrder::Legend && metric != Metric::Turnaround {
+            // Stable sort keeps ties in legend order. Incomplete and missing measurements follow the ranked runs.
+            let rank = |index: usize| match group[index]?.value {
+                ChartValue::Measured { value, partial: false } if value.is_finite() => Some(value),
+                _ => None,
+            };
+            indices.sort_by(|&a, &b| match (rank(a), rank(b)) {
+                (Some(a), Some(b)) if order == BarOrder::Ascending => a.total_cmp(&b),
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            });
+        }
+        for (position, i) in indices.into_iter().enumerate() {
+            let run = &series[i];
+            let point = &group[i];
             let group_label = point.unwrap_or(example).label.as_str();
             let measurement = if series.len() > 1 { format!("{} · {group_label}", run.label) } else { group_label.to_owned() };
             let value = point.and_then(measured);
@@ -337,11 +360,12 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
             if !change.note.is_empty() {
                 hover.push(change.note.clone());
             }
-            let colour = if series.len() == 1 && metric == Metric::Bandwidth { operation(group_label).unwrap_or(run.id) } else { run.id };
+            let colour =
+                if series.len() == 1 && metric == Metric::Bandwidth { operation(group_label).unwrap_or(run.colour) } else { run.colour };
             rows.push(Bar {
                 series: colour,
-                run: if series.len() > 1 { run_letter(i) } else { String::new() },
-                label: if i == 0 { group_label.to_string() } else { String::new() },
+                run: if series.len() > 1 { run.letter.into() } else { String::new() },
+                label: if position == 0 { group_label.to_string() } else { String::new() },
                 value,
                 printed,
                 columns: if metric == Metric::Latency { columns } else { Vec::new() },
@@ -374,14 +398,15 @@ fn printed(point: &ChartPoint, metric: Metric, with_unit: bool) -> String {
 }
 
 fn context(series: &Series<'_>) -> String {
-    [series.label, &series.run.context, &series.run.started].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    let letter = if series.letter == series.label { "" } else { series.letter };
+    [letter, series.label, &series.run.context, &series.run.started].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 fn legend_label(series: &[Series<'_>], i: usize) -> String {
     let run = series[i].run;
     let mut parts = Vec::new();
     if series.len() > 1 {
-        parts.push(run_letter(i));
+        parts.push(series[i].letter.to_owned());
     }
     parts.push(machine_label(run).into());
     if series.iter().any(|other| other.run.cpu == run.cpu && other.run.system != run.system) && !run.system.is_empty() {
@@ -413,7 +438,7 @@ fn turnaround_lines(series: &[Series<'_>], baseline: Option<usize>) -> (&'static
     let reference = baseline.and_then(|id| series.iter().find(|s| s.id == id));
     let mut notes = Vec::new();
     let mut traces = Vec::new();
-    for (i, run) in series.iter().enumerate() {
+    for run in series {
         let mut points = Vec::new();
         for point in run.run.points.iter().filter(|p| p.panel == ChartPanel::Turnaround) {
             let x = if percent_axis { percent(point) } else { point.target_mib_s.filter(|v| v.is_finite() && *v > 0.) };
@@ -438,8 +463,9 @@ fn turnaround_lines(series: &[Series<'_>], baseline: Option<usize>) -> (&'static
         for stretch in points.split_mut(|p| p.x.is_none()) {
             stretch.sort_by(|a, b| a.x.unwrap().total_cmp(&b.x.unwrap()));
         }
-        let label = if series.len() > 1 { format!("{} · {}", run_letter(i), run.label) } else { run.label.to_owned() };
-        traces.push(lines::Series { id: run.id, label, points });
+        let label =
+            if series.len() > 1 && run.letter != run.label { format!("{} · {}", run.letter, run.label) } else { run.label.to_owned() };
+        traces.push(lines::Series { id: run.id, colour: run.colour, label, points });
     }
     (axis, traces, notes)
 }
@@ -457,7 +483,9 @@ fn panels(series: &[Series<'_>], filter: Option<Metric>) -> impl Iterator<Item =
     })
 }
 
-pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, width: f64, p: Style<'_>) -> View {
+pub(crate) fn view(
+    series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, width: f64, p: Style<'_>, order: BarOrder,
+) -> View {
     let note = |text: String| {
         p.text_at(12.)
             .foreground(brush(p.text_secondary))
@@ -492,7 +520,7 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
                     .tooltip_with(crate::chart::chart_tooltip(&context(run))),
             );
         } else {
-            parts.push(key(&caption, run.id, p).tooltip_with(crate::chart::chart_tooltip(&context(run))));
+            parts.push(key(&caption, run.colour, p).tooltip_with(crate::chart::chart_tooltip(&context(run))));
         }
     }
     let first_panel = parts.len();
@@ -505,7 +533,7 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
             }
             parts.extend(notes.into_iter().map(note));
         } else {
-            let rows = rows(series, baseline, metric, panel);
+            let rows = rows(series, baseline, metric, panel, order);
             let headers = if rows.iter().any(|row| !row.columns.is_empty()) { LATENCY_COLUMNS.as_slice() } else { &[] };
             parts.push(bars::panel(title, metric.unit(), false, &rows, headers, p));
         }
@@ -516,13 +544,13 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
     StackPanel::new().spacing(p.appearance.item_spacing).children(parts).into()
 }
 
-pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>) -> String {
+pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, order: BarOrder) -> String {
     let mut lines: Vec<String> = series.iter().map(context).collect();
     let first_panel = lines.len();
     for (metric, panel, title) in panels(series, filter) {
         lines.push(String::new());
         lines.push(title.into());
-        for row in rows(series, baseline, metric, panel) {
+        for row in rows(series, baseline, metric, panel, order) {
             // Run identities are already in the clipboard header. Every row keeps its full operation, units, conditions and delta.
             lines.push(row.detail.lines().skip(1).collect::<Vec<_>>().join("  "));
         }
@@ -575,12 +603,12 @@ mod tests {
             sample(ChartPanel::Turnaround, "25%", -2.),
             sample(ChartPanel::DramBandwidth, "Read", 50.),
         ]);
-        let series = [Series { id: 0, label: "Current", run: &measured }];
+        let series = [Series { id: 0, colour: 0, letter: "", label: "Current", run: &measured }];
         let context = context(&series[0]);
-        let all = text(&series, None, None);
+        let all = text(&series, None, None, BarOrder::Legend);
         let mut expected = context.clone();
         for (metric, value) in Metric::ALL.into_iter().zip(["50.0 GiB/s", "68.00 ns", "-2.00 ns"]) {
-            let filtered = text(&series, None, Some(metric));
+            let filtered = text(&series, None, Some(metric), BarOrder::Legend);
             assert!(filtered.contains(value), "{filtered}");
             expected.push_str(filtered.strip_prefix(&context).unwrap());
         }
@@ -597,8 +625,9 @@ mod tests {
         };
         let a = run(vec![at_rate("25%", 4000., -2.), at_rate("50%", 8000., 3.)]);
         let b = run(vec![at_rate("4000 MiB/s", 4000., 2.), at_rate("50%", 8500., 7.)]);
-        let series = [Series { id: 1, label: "A", run: &a }, Series { id: 0, label: "B", run: &b }];
-        let output = text(&series, Some(1), Some(Metric::Turnaround));
+        let series =
+            [Series { id: 1, colour: 1, letter: "A", label: "A", run: &a }, Series { id: 0, colour: 0, letter: "B", label: "B", run: &b }];
+        let output = text(&series, Some(1), Some(Metric::Turnaround), BarOrder::Legend);
         for expected in ["A · 25%  -2.00 ns", "B · 4000 MiB/s  +2.00 ns", "Δ vs A +4.00 ns", "reads 4040.0 MiB/s", "writes 3960.0 MiB/s"]
         {
             assert!(output.contains(expected), "{output}");
@@ -607,8 +636,14 @@ mod tests {
         assert_eq!(output.matches("No matching target").count(), 2);
         let mut variable = a;
         variable.points[0].target_range_mib_s = Some((3900., 4100.));
-        let series = [Series { id: 1, label: "A", run: &variable }, Series { id: 0, label: "B", run: &b }];
-        let output = text(&series, Some(1), Some(Metric::Turnaround));
+        let series = [Series { id: 1, colour: 1, letter: "A", label: "A", run: &variable }, Series {
+            id: 0,
+            colour: 0,
+            letter: "B",
+            label: "B",
+            run: &b,
+        }];
+        let output = text(&series, Some(1), Some(Metric::Turnaround), BarOrder::Legend);
         assert!(output.contains("per-cycle targets 3900.00–4100.00 MiB/s"));
         assert!(output.contains("Target varied across cycles") && !output.contains("Δ vs"));
     }
@@ -626,7 +661,8 @@ mod tests {
             at("75%", 24000., -7.),
         ]);
         let b = run(vec![at("25%", 9000., 2.), at("50%", 18000., -1.), at("75%", 27000., -3.)]);
-        let runs = [Series { id: 1, label: "A", run: &a }, Series { id: 0, label: "B", run: &b }];
+        let runs =
+            [Series { id: 1, colour: 1, letter: "A", label: "A", run: &a }, Series { id: 0, colour: 0, letter: "B", label: "B", run: &b }];
         let (axis, single, _) = turnaround_lines(&runs[..1], None);
         assert_eq!(axis, "Offered load (% of lower peak)");
         assert_eq!(single[0].points.iter().filter_map(|p| p.x).collect::<Vec<_>>(), [25., 50., 75.]);
@@ -640,7 +676,13 @@ mod tests {
         assert!(!traces[1].points[0].detail.contains("Δ vs"));
         let mut old = a;
         old.points[1].target_mib_s = None;
-        let runs = [Series { id: 1, label: "A", run: &old }, Series { id: 0, label: "B", run: &b }];
+        let runs = [Series { id: 1, colour: 1, letter: "A", label: "A", run: &old }, Series {
+            id: 0,
+            colour: 0,
+            letter: "B",
+            label: "B",
+            run: &b,
+        }];
         let (_, traces, _) = turnaround_lines(&runs, Some(1));
         assert_eq!(traces[0].points.iter().map(|p| p.x).collect::<Vec<_>>(), [Some(8000.), None, Some(24000.)]);
     }
@@ -685,15 +727,16 @@ mod tests {
         b.points[1].workers = Some(2);
         b.points[2].value = ChartValue::Measured { value: 70., partial: true };
         b.points.pop();
-        let series = [Series { id: 1, label: "A", run: &a }, Series { id: 0, label: "B", run: &b }];
-        let output = text(&series, Some(1), Some(Metric::Bandwidth));
+        let series =
+            [Series { id: 1, colour: 1, letter: "A", label: "A", run: &a }, Series { id: 0, colour: 0, letter: "B", label: "B", run: &b }];
+        let output = text(&series, Some(1), Some(Metric::Bandwidth), BarOrder::Legend);
         for expected in
             ["Δ vs A +0.0 GiB/s (+0.0%)", "2 threads", "Test conditions differ", "70.0 GiB/s · partial", "Full · Read  Not recorded"]
         {
             assert!(output.contains(expected), "{output}");
         }
         assert_eq!(output.matches("Δ vs").count(), 2);
-        assert!(text(&series, Some(1), Some(Metric::Latency)).contains("No latency measurements recorded"));
+        assert!(text(&series, Some(1), Some(Metric::Latency), BarOrder::Legend).contains("No latency measurements recorded"));
     }
 
     #[test]
@@ -714,14 +757,20 @@ mod tests {
         b.points[1].method = Some("different measurement".into());
         b.points[2].width_bits = None;
         b.points[3].value = ChartValue::Measured { value: 12., partial: false };
-        let runs = [Series { id: 1, label: "Baseline", run: &a }, Series { id: 0, label: "Compared", run: &b }];
+        let runs = [Series { id: 1, colour: 1, letter: "A", label: "Baseline", run: &a }, Series {
+            id: 0,
+            colour: 0,
+            letter: "B",
+            label: "Compared",
+            run: &b,
+        }];
         assert_eq!(legend_label(&runs[..1], 0), "Test CPU · 2026-12-17 00:00");
         assert_eq!(legend_label(&runs, 0), "A · Test CPU · 2026-12-17 00:00");
         assert_eq!(legend_label(&runs, 1), "B · Other CPU · 2026-12-18 14:06");
-        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth);
+        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth, BarOrder::Legend);
         assert_eq!(single.iter().map(|b| b.series).collect::<Vec<_>>(), [0, 1, 2, 0]);
         assert!(single.iter().all(|b| b.run.is_empty() && !b.label.is_empty()));
-        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth);
+        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth, BarOrder::Legend);
         assert_eq!(grouped.iter().map(|b| b.series).collect::<Vec<_>>(), [1, 0, 1, 0, 1, 0, 1, 0]);
         assert!(grouped.iter().step_by(2).all(|b| b.run == "A" && !b.label.is_empty()));
         assert!(grouped.iter().skip(1).step_by(2).all(|b| b.run == "B" && b.label.is_empty()));
@@ -736,7 +785,13 @@ mod tests {
         }
         assert!(grouped[7].percent.is_empty());
         assert_eq!(grouped[7].difference, "+12.0");
-        let same_cpu = [Series { id: 1, label: "Baseline", run: &a }, Series { id: 0, label: "Compared", run: &a }];
+        let same_cpu = [Series { id: 1, colour: 1, letter: "A", label: "Baseline", run: &a }, Series {
+            id: 0,
+            colour: 0,
+            letter: "B",
+            label: "Compared",
+            run: &a,
+        }];
         assert_eq!(legend_label(&same_cpu, 1), "B · Test CPU · 2026-12-17 00:00");
     }
 
@@ -749,11 +804,11 @@ mod tests {
             sample(panel, "Full read P50", 113.),
         ]);
         measured.system = "Saved machine model".into();
-        let series = [Series { id: 0, label: "Current", run: &measured }];
-        let output = text(&series, None, Some(Metric::Latency));
+        let series = [Series { id: 0, colour: 0, letter: "", label: "Current", run: &measured }];
+        let output = text(&series, None, Some(Metric::Latency), BarOrder::Legend);
         assert!(output.contains("P95 71.50 ns · P99 122.38 ns"));
         assert!(output.contains("P5 0.00 ns · P99 2.50 ns"));
-        let rows = rows(&series, None, Metric::Latency, panel);
+        let rows = rows(&series, None, Metric::Latency, panel, BarOrder::Legend);
         assert_eq!(rows[0].columns, ["", "71.50", "122.38"]);
         assert_eq!(rows[1].columns, ["0.00", "", "2.50"]);
         assert!(rows[2].columns.is_empty());
@@ -764,9 +819,51 @@ mod tests {
         }
         let appearance = crate::settings::Appearance::default();
         let p = Style::new(&appearance, false);
-        let chart = view(&series, None, Some(Metric::Latency), 640., p);
-        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 640., p));
-        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 1200., p));
-        assert_ne!(chart, view(&series, None, Some(Metric::Turnaround), 640., p));
+        let chart = view(&series, None, Some(Metric::Latency), 640., p, BarOrder::Legend);
+        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 640., p, BarOrder::Legend));
+        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 1200., p, BarOrder::Legend));
+        assert_ne!(chart, view(&series, None, Some(Metric::Turnaround), 640., p, BarOrder::Legend));
+    }
+
+    #[test]
+    fn clearing_middle_slots_preserves_letters_colours_and_the_comparison_baseline() {
+        let before = run(vec![sample(ChartPanel::DramBandwidth, "DRAM · Read", 20.)]);
+        let after = run(vec![sample(ChartPanel::DramBandwidth, "DRAM · Read", 30.)]);
+        let runs = [Series { id: 0, colour: 0, letter: "B", label: "Baseline", run: &before }, Series {
+            id: 3,
+            colour: 3,
+            letter: "D",
+            label: "Reference 2",
+            run: &after,
+        }];
+        let rows = rows(&runs, Some(0), Metric::Bandwidth, ChartPanel::DramBandwidth, BarOrder::Legend);
+        assert_eq!((rows[0].run.as_str(), rows[0].series), ("B", 0));
+        assert_eq!((rows[1].run.as_str(), rows[1].series, rows[1].difference.as_str()), ("D", 3, "+10.0"));
+        assert!(legend_label(&runs, 1).starts_with("D · "));
+        assert!(text(&runs, Some(0), Some(Metric::Bandwidth), BarOrder::Legend).starts_with("B · Baseline · "));
+        let (_, traces, _) = turnaround_lines(&runs, Some(0));
+        assert_eq!(traces[1].label, "D · Reference 2");
+    }
+
+    #[test]
+    fn bars_rank_each_measurement_and_keep_the_baseline_when_colours_repeat() {
+        let panel = ChartPanel::DramBandwidth;
+        let mut data = [9., 12., 6., 12., 4.].map(|n| run(vec![sample(panel, "Read", n), sample(panel, "Write", 18. - n)]));
+        data[4].points[0].value = ChartValue::Measured { value: 4., partial: true };
+        let series = ["A", "B", "C", "D", "E"].map(|letter| {
+            let id = usize::from(letter.as_bytes()[0] - b'A');
+            Series { id, colour: [1, 0, 2, 3, 0][id], letter, label: letter, run: &data[id] }
+        });
+        for (order, expected) in
+            [(BarOrder::Legend, "ABCDEABCDE"), (BarOrder::Ascending, "CABDEBDACE"), (BarOrder::Descending, "BDACEECABD")]
+        {
+            let sorted = rows(&series, Some(0), Metric::Bandwidth, panel, order);
+            let letters: String = sorted.iter().map(|row| row.run.as_str()).collect();
+            assert_eq!(letters, expected);
+            assert_eq!((sorted[0].label.as_str(), sorted[5].label.as_str()), ("Read", "Write"));
+            assert!(sorted.iter().filter(|row| row.run == "A").all(|row| row.difference.is_empty()));
+            let compared = sorted[..5].iter().find(|row| row.run == "B").unwrap();
+            assert_eq!((compared.difference.as_str(), compared.percent.as_str()), ("+3.0", "+33.3%"));
+        }
     }
 }

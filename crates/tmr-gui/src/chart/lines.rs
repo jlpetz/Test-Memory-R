@@ -17,8 +17,9 @@ pub(crate) struct Point {
 }
 
 pub(crate) struct Series {
-    /// The palette and marker slot. Keep the ID when filtering or reordering series.
+    /// Stable marker identity. Multiple references can share a colour.
     pub id: usize,
+    pub colour: usize,
     pub label: String,
     /// In drawing order. A missing coordinate breaks the line.
     pub points: Vec<Point>,
@@ -188,7 +189,7 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
         let mut markers = Vec::new();
         let mut hit_targets = BTreeMap::<_, String>::new();
         for s in series {
-            let colour = colours[s.id % colours.len()];
+            let colour = colours[s.colour % colours.len()];
             let mut previous = None;
             let mut last_label = f64::NEG_INFINITY;
             for point in &s.points {
@@ -266,7 +267,7 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
                 .columns([GridLength::Auto, GridLength::STAR])
                 .column_spacing(p.appearance.item_spacing)
                 .children((
-                    marker(s.id, colours[s.id % colours.len()], radius).vertical_alignment(VerticalAlignment::Center),
+                    marker(s.id, colours[s.colour % colours.len()], radius).vertical_alignment(VerticalAlignment::Center),
                     label(&s.label, p).text_wrapping(TextWrapping::Wrap).grid_column(1),
                 ))
                 .into(),
@@ -289,19 +290,18 @@ mod tests {
     #[test]
     fn line_chart_uses_numeric_positions_and_actual_range_across_series() {
         let sample = |x, y, whisker| Point { x: Some(x), y, whisker, label: String::new(), detail: String::new() };
-        let runs =
-            [Series { id: 1, label: "A".into(), points: vec![sample(10., Some(-2.), Some((-4., 1.))), sample(11., None, None)] }, Series {
-                id: 0,
-                label: "B".into(),
-                points: vec![sample(20., Some(3.), None)],
-            }];
+        let runs = [
+            Series { id: 1, colour: 1, label: "A".into(), points: vec![sample(10., Some(-2.), Some((-4., 1.))), sample(11., None, None)] },
+            Series { id: 0, colour: 0, label: "B".into(), points: vec![sample(20., Some(3.), None)] },
+        ];
         let (x, y) = axes(&runs, 5).unwrap();
         assert_eq!(x.fraction(11.) - x.fraction(10.), (x.fraction(20.) - x.fraction(10.)) / 10.);
         assert!(y.low <= -4. && y.high >= 3.);
         assert!((0..=y.intervals).any(|i| y.tick(i) == 0.));
         assert!(runs[0].points[1].position().is_none());
         assert_eq!(x_labels(&runs, x, 500., 1.), [10., 20.]);
-        let levels = [Series { id: 0, label: "Targets".into(), points: [25., 50., 75.].map(|x| sample(x, Some(1.), None)).into() }];
+        let levels =
+            [Series { id: 0, colour: 0, label: "Targets".into(), points: [25., 50., 75.].map(|x| sample(x, Some(1.), None)).into() }];
         let (axis, _) = axes(&levels, 4).unwrap();
         assert_eq!(x_labels(&levels, axis, 400., 1.), [25., 50., 75.]);
         assert_eq!(x_labels(&levels, axis, 35., 1.), (0..=axis.intervals).map(|i| axis.tick(i)).collect::<Vec<_>>());
@@ -311,6 +311,7 @@ mod tests {
     fn lone_point_and_missing_whiskers_keep_their_meaning() {
         let mut runs = [Series {
             id: 1,
+            colour: 1,
             label: "A".into(),
             points: vec![Point { x: Some(4.), y: Some(0.), whisker: None, label: "0 ns".into(), detail: String::new() }],
         }];

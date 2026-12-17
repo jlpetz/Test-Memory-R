@@ -170,8 +170,10 @@ The Memory report's 4 KB column says which kind a run took.
   information.
 
   **Performance charts.** In a finished Performance run, open **Final summary → As chart**. To open a saved
-  run, go to **Compare → Choose…** in either row. Add a second results JSON for A/B, or use **Swap**
-  to reverse the baseline. **×** beside either file returns to a single run. The chart header starts at **All**.
+  run, go to **Compare → Choose…**. **Choose files (max 8)…** takes the first eight paths the Windows picker
+  returns and assigns them to A through H in that order. A is the initial baseline. The returned order can differ
+  from your Ctrl/Shift click order. **Swap** exchanges A and B. **Make baseline** moves a reference into A. Use **×**
+  to remove an individual file. The chart header starts at **All**.
   Scroll down through **Bandwidth**, **Latency** and **Turnaround**, or select one in the header to focus on it.
   The Run chart opens full width. Choose **Show steps** to browse the list beside it. Returning to **Final summary**
   restores the chart and its selected metric. This also works when inspecting a saved run.
@@ -179,16 +181,20 @@ The Memory report's 4 KB column says which kind a run took.
   each remember their view and chart filter when you switch tabs. **Copy** includes the displayed metrics, run
   conditions and differences.
 
-  In a single bandwidth chart, colour identifies Read, Write or Copy. With two runs, colour and the letters A
-  and B identify each run. The legend gives the CPU model followed by the local start date and time.
-  Read B's percentage and absolute change from A in the two columns inside the track. The axis gives
+  In a single bandwidth chart, colour identifies Read, Write or Copy. With multiple runs, the baseline has a
+  dedicated colour. Each reference carries its file letter. **Chart order** defaults to **Legend**.
+  **Ascending** puts the lowest value first for each measurement, useful for latency. **Descending** puts the
+  highest first, useful for bandwidth. Ties follow legend order, and partial or missing results follow the ranked
+  bars. Sorting preserves file assignments and the comparison baseline. The legend gives the CPU model followed
+  by the local start date and time. Read each run's
+  percentage and absolute change from the baseline in the two columns inside the track. The axis gives
   the unit. A completed latency test using the same measurement method shows its observed change even when the
   working set changed. The warning glyph flags conditions such as worker count, working-set size or the mix of page
   sizes. Hover for the measurement, conditions and reason for the warning. Click the row or press Enter for the
   full details. Latency charts show recorded P5, P95 and P99 in right-aligned columns beside P50, even at minimum
   window width. The bar length represents P50. A dash marks a percentile the run did not record.
 
-  Select **Open in Run** beside either file to inspect that saved run across the tabs. The compact header shows
+  Select **Open in Run** beside any file to inspect that saved run across the tabs. The compact header shows
   the saved run’s verdict, elapsed time and error count. Hover over the time and errors to see the file path.
   **Run** shows the summary and every recorded step, with **Older steps** and **Newer steps** on runs longer
   than 200 steps. **Plan**, **System**,
@@ -251,8 +257,9 @@ The Memory report's 4 KB column says which kind a run took.
   palette even when the window is using the other one. **Window background** and **Primary text** also colour the
   title bar. **Accent and throughput** colours the selected tab, slider range and selected controls as well as
   the live throughput line. The example chart previews four independent colours for Performance and Compare.
-  **Chart · Current run** and **Chart · Baseline** colour the two local runs. **Reference 1** and **Reference 2**
-  reserve colours for additional comparisons. A shared theme can override `chart_series_1` through `chart_series_4`
+  **Chart · Baseline** is reserved for the baseline. The other slots cycle through **Chart · Current run**,
+  **Reference 1** and **Reference 2**. With all eight slots filled, B/E/H share a colour, as do C/F and D/G.
+  A shared theme can override `chart_series_1` through `chart_series_4`
   in either palette. Older themes inherit TMR's defaults for missing colours.
   **Place labels and values outside bars** moves the operation and its measured value to either side of the track.
   The default places them inside for a wider plot. **Highlight the bottom edge of bars** adds a bright series-colour

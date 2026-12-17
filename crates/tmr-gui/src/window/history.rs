@@ -86,15 +86,10 @@ impl Window {
     }
 
     pub(super) fn inspect_file(&mut self, slot: Slot, context: &ComponentContext<Self>) {
-        let comparison = &self.model.compare;
         if self.tab != Tab::Compare {
             return;
         }
-        let path = match slot {
-            Slot::Baseline => &comparison.baseline,
-            Slot::Compared => &comparison.compared,
-        };
-        let Some(path) = path.clone() else { return };
+        let Some(path) = self.model.compare.path(slot).cloned() else { return };
         self.history_load.cancel();
         self.history_load.loading = true;
         let generation = self.history_load.generation;
