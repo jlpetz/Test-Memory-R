@@ -110,6 +110,8 @@ fn libre_filters_actual_readings_by_identity_and_normalizes_units() {
 
 #[test]
 fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_timings() {
+    use std::os::windows::fs::OpenOptionsExt;
+
     let dir = crate::results::TempDir::new("zen-poll");
     let path = PathBuf::from(dir.file("live.json"));
     let mut file = ZenFile::new(&Integrations { zen_file: Some(path.clone()), ..Default::default() }, false);
@@ -127,6 +129,9 @@ fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_
     assert!(first.fresh);
     assert_eq!(first.timings.unwrap().1["config"]["timings"]["per_dct"][0]["timings"]["CL"], 14);
     assert_eq!(file.poll(false).unwrap().sampled_at_unix_ms, first.sampled_at_unix_ms);
+    let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert_eq!(file.poll(false).err().unwrap(), "open snapshot failed (Win32 32)");
+    drop(lock);
     doc["readings"]["sampled_at"] = json!(now.to_rfc3339());
     doc["config"]["timings"]["per_dct"][0]["timings"]["CL"] = json!(16);
     write(&doc);

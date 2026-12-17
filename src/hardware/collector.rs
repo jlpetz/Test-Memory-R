@@ -5,14 +5,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Companion, Coverage, FeedData, FeedStatus, HardwareView, Integrations, LIBRE, Poll, ZEN, ZenFile, libre, remove_ambiguous};
+use super::{
+    Companion, Coverage, FeedData, FeedStatus, HardwareView, Integrations, LIBRE, Poll, PollError, ZEN, ZenFile, libre, remove_ambiguous,
+};
 use crate::progress::ProgressTracker;
 use crate::runner::ThreadPriority;
 use crate::timeline::{Place, Stamp, Timeline};
 
 // Both readers get the same deadline. A blocked file read cannot hold up the HTTP reader, the tests or a subsequent tick.
 pub(super) const DEADLINE: Duration = Duration::from_millis(500);
-const RETRY: Duration = Duration::from_secs(15);
+const MAX_RETRY_TICKS: u8 = 3;
 // Even 2048 longest round-trip f64 strings leave space for progress and both clocks in a 64 KiB sample.
 const MAX_COLUMNS: usize = 2048;
 
@@ -61,14 +63,15 @@ struct Request {
     index: usize,
     startup: bool,
     deadline: Instant,
-    reply: mpsc::Sender<(usize, Option<Reply>)>,
+    reply: mpsc::Sender<(usize, Result<Reply, PollError>)>,
 }
 
 struct Feed {
     name: &'static str,
     discovery: &'static str,
     requests: Option<mpsc::SyncSender<Request>>,
-    retry_at: Instant,
+    retry_ticks: u8,
+    ticks_to_skip: u8,
     columns: BTreeMap<String, usize>,
     refresh: Option<i64>,
     accepted_refresh: Option<i64>,
@@ -78,7 +81,7 @@ struct Feed {
 impl Feed {
     fn start(
         name: &'static str, timeline: Arc<Timeline>, priority: ThreadPriority,
-        mut poll: impl FnMut(bool) -> Option<FeedData> + Send + 'static,
+        mut poll: impl FnMut(bool) -> Result<FeedData, PollError> + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
         let worker = thread::Builder::new().name(format!("tmr-{name}")).spawn(move || {
@@ -86,11 +89,14 @@ impl Feed {
                 log::debug!("{name} reader priority: {e}");
             }
             for req in rx {
-                if Instant::now() < req.deadline {
-                    let reply = poll(req.startup).map(|data| {
-                        let (time, place) = timeline.observation();
-                        Reply { time, place, data }
-                    });
+                let started = Instant::now();
+                if started < req.deadline {
+                    let reply = poll(req.startup)
+                        .map(|data| {
+                            let (time, place) = timeline.observation();
+                            Reply { time, place, data }
+                        })
+                        .map_err(|reason| format!("{reason} after {:.2} ms", started.elapsed().as_secs_f64() * 1000.0).into());
                     if Instant::now() <= req.deadline {
                         let _ = req.reply.send((req.index, reply));
                     }
@@ -109,7 +115,8 @@ impl Feed {
             name,
             discovery: "unavailable",
             requests,
-            retry_at: Instant::now(),
+            retry_ticks: 0,
+            ticks_to_skip: 0,
             columns: BTreeMap::new(),
             refresh: None,
             accepted_refresh: None,
@@ -208,7 +215,9 @@ impl Monitor {
             feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |startup| zen.poll(startup)));
         }
         if Companion::Libre.enabled(&settings) {
-            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |_| libre::feed()));
+            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |_| {
+                libre::feed().ok_or("no usable response from the local HTTP feed".into())
+            }));
         }
         Self::register(feeds, progress, priority, settings)
     }
@@ -248,16 +257,22 @@ impl Monitor {
     }
 
     fn capture(&mut self, progress: &ProgressTracker, startup: bool) -> Frame {
-        let now = Instant::now();
-        let deadline = now + DEADLINE;
+        let deadline = Instant::now() + DEADLINE;
         let (send, receive) = mpsc::channel();
-        let mut attempted = vec![false; self.feeds.len()];
-        for (index, feed) in self.feeds.iter().enumerate() {
-            if let Some(requests) = &feed.requests
-                && now >= feed.retry_at
-            {
-                attempted[index] = true;
-                let _ = requests.try_send(Request { index, startup, deadline, reply: send.clone() });
+        // For each attempted read, keep the reason to report if the worker gives no reply for this tick.
+        let mut no_reply = vec![None; self.feeds.len()];
+        for (index, feed) in self.feeds.iter_mut().enumerate() {
+            if feed.ticks_to_skip > 0 {
+                feed.ticks_to_skip -= 1;
+                continue;
+            }
+            if let Some(requests) = &feed.requests {
+                let request = Request { index, startup, deadline, reply: send.clone() };
+                no_reply[index] = Some(match requests.try_send(request) {
+                    Ok(()) => "no reader reply within the 500 ms deadline",
+                    Err(mpsc::TrySendError::Full(_)) => "reader queue full",
+                    Err(mpsc::TrySendError::Disconnected(_)) => "reader disconnected",
+                });
             }
         }
         drop(send);
@@ -268,14 +283,24 @@ impl Monitor {
         let mut frame = self.empty_frame();
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
-            if let Some(Some(reply)) = reply {
+            if let Some(Ok(reply)) = reply {
+                if feed.retry_ticks != 0 {
+                    log::info!(target: crate::logfile::FILE_ONLY_TARGET, "{} reader responded again", feed.name);
+                    feed.retry_ticks = 0;
+                }
                 feed.accept(index, reply, startup, &mut self.columns, &mut frame, progress);
-            } else if attempted[index] || startup {
-                if startup && attempted[index] && reply.is_none() {
+            } else if no_reply[index].is_some() || startup {
+                if startup && no_reply[index].is_some() && reply.is_none() {
                     feed.discovery = "timeout";
                     log::warn!(target: crate::logfile::SHOWN_TARGET, "{} did not reply within the 500 ms discovery window. Its sensors will be checked again next run.", feed.name);
                 }
-                feed.retry_at = now + RETRY;
+                if !startup {
+                    let level = if feed.retry_ticks == 0 { log::Level::Info } else { log::Level::Debug };
+                    feed.retry_ticks = (feed.retry_ticks + 1).min(MAX_RETRY_TICKS);
+                    feed.ticks_to_skip = feed.retry_ticks - 1;
+                    let reason = reply.and_then(Result::err).unwrap_or_else(|| no_reply[index].unwrap_or("reader unavailable").into());
+                    log::log!(target: crate::logfile::FILE_ONLY_TARGET, level, "{} poll failed: {reason}, retry in {} collector tick(s)", feed.name, feed.retry_ticks);
+                }
                 let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(line) = cache.sources.get_mut(feed.name) {
                     *line = format!("{} · unavailable", feed.name);
@@ -313,8 +338,8 @@ mod tests {
         ]
         .into_iter();
         let feeds = vec![
-            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| zen.next().unwrap()),
-            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("a", Some(42.0))]))),
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| zen.next().unwrap().ok_or("read failed".into())),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("a", Some(42.0))]))),
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.sources(), [ZEN, LIBRE]);
@@ -345,15 +370,13 @@ mod tests {
         assert!(missing.feeds[0].1.is_none());
         assert_eq!(missing.feeds[0].2, Some(first_clock));
         assert_eq!(p.hardware_view().zen.status(Instant::now()), FeedStatus::Unavailable);
-        assert_eq!(monitor.sample(&p).values, missing.values); // Retry backoff.
-        monitor.feeds[0].retry_at = Instant::now();
         assert_eq!(monitor.sample(&p).values, [None, Some(0.0), Some(42.0)]);
         assert_eq!(p.hardware_view().zen.status(Instant::now()), FeedStatus::Receiving);
         let cache = p.hardware.lock().unwrap();
         assert_eq!(cache.sensors[ZEN]["a"].observations, 1);
         assert_eq!(cache.sensors[ZEN]["b"].min.value, 0.0);
         assert!(!cache.sensors[ZEN].contains_key("new"));
-        assert_eq!(cache.sensors[LIBRE]["a"].observations, 5);
+        assert_eq!(cache.sensors[LIBRE]["a"].observations, 4);
         drop(cache);
         p.finish();
         assert_eq!(monitor.sample(&p).values, [None; 3]);
@@ -365,6 +388,40 @@ mod tests {
         let final_view = p.hardware_view();
         assert_eq!(final_view.libre.status(Instant::now() + Duration::from_secs(60)), FeedStatus::Receiving);
         assert_eq!(final_view.history, crate::hardware::HistoryStatus::Failed);
+    }
+
+    #[test]
+    fn registered_feed_retries_after_one_two_then_three_ticks_and_resets_on_reply() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let progress = ProgressTracker::new();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let worker_polls = Arc::clone(&polls);
+        let mut responses = [Some(1.0), None, None, None, None, Some(2.0), None, Some(3.0)].into_iter();
+        let feed = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_| {
+            worker_polls.fetch_add(1, Ordering::Relaxed);
+            responses.next().unwrap().map(|value| data(None, &[("dimm", Some(value))])).ok_or("read failed".into())
+        });
+        let mut monitor = Monitor::register(vec![feed], &progress, ThreadPriority::Normal, Integrations::default());
+        let expected = [
+            (1, Some(1.0)), // Discovery.
+            (2, None),
+            (3, None), // First miss is retried on the next tick.
+            (3, None),
+            (4, None), // Second miss waits two ticks.
+            (4, None),
+            (4, None),
+            (5, None),
+            (5, None),
+            (5, None),
+            (6, Some(2.0)), // Both later retries took three ticks.
+            (7, None),
+            (8, Some(3.0)), // The next isolated miss again costs one tick.
+        ];
+        for (expected_polls, value) in expected {
+            assert_eq!(monitor.sample(&progress).values, [value]);
+            assert_eq!(polls.load(Ordering::Relaxed), expected_polls);
+        }
     }
 
     #[test]
@@ -417,7 +474,7 @@ mod tests {
         let name = crate::home::logs().join(format!("{}.{id}.cli.live.jsonl", crate::run_context::run_file_stem()));
         std::fs::write(&name, b"existing history").unwrap();
         let p = Arc::new(ProgressTracker::new());
-        let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("slot", Some(41.0))])));
+        let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("slot", Some(41.0))])));
         let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());
         Recorder::start(Record::Off, Some(true), Some(Retention::Paired), &p, None, monitor).unwrap().finish();
         assert_eq!(std::fs::read(&name).unwrap(), b"existing history");
@@ -434,10 +491,10 @@ mod tests {
         let feeds = vec![
             Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| {
                 let _ = blocked.recv();
-                Some(data(Some(20), &[("late", Some(90.0))]))
+                Ok(data(Some(20), &[("late", Some(90.0))]))
             }),
-            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("dimm", Some(41.0))]))),
-            Feed::start("absent", p.timeline.clone(), ThreadPriority::Normal, |_| None),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("dimm", Some(41.0))]))),
+            Feed::start("absent", p.timeline.clone(), ThreadPriority::Normal, |_| Err("absent".into())),
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         let _ = release.send(());
@@ -456,9 +513,9 @@ mod tests {
         let feeds = vec![
             Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, |_| {
                 let readings = (0..MAX_COLUMNS - 1).map(|n| Reading::new(format!("sensor/{n}"), "DIMM".into(), "°C", None)).collect();
-                Some(FeedData { readings, sampled_at_unix_ms: None, fresh: true, timings: None })
+                Ok(FeedData { readings, sampled_at_unix_ms: None, fresh: true, timings: None })
             }),
-            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Some(data(None, &[("a", Some(0.0)), ("b", Some(42.5))]))),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("a", Some(0.0)), ("b", Some(42.5))]))),
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.columns.len(), MAX_COLUMNS);
@@ -479,7 +536,7 @@ mod tests {
         for live in [false, true] {
             let p = Arc::new(ProgressTracker::new());
             let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |startup| {
-                Some(data(None, &[("slot", Some(if startup { 40.0 } else { 42.0 }))]))
+                Ok(data(None, &[("slot", Some(if startup { 40.0 } else { 42.0 }))]))
             });
             let settings = Integrations { sample_seconds: 5, ..Default::default() };
             let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, settings);

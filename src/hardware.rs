@@ -55,6 +55,8 @@ struct FeedData {
     timings: Option<(String, serde_json::Value)>,
 }
 
+type PollError = std::borrow::Cow<'static, str>;
+
 struct Poll {
     source: &'static str,
     time: Stamp,
@@ -211,8 +213,8 @@ impl ZenFile {
         }
     }
 
-    fn poll(&mut self, startup: bool) -> Option<FeedData> {
-        let mut reason = "file unavailable";
+    fn poll(&mut self, startup: bool) -> Result<FeedData, PollError> {
+        let mut reason = PollError::Borrowed("file unavailable");
         let mut stale = None;
         for (index, path) in self.paths.iter().enumerate() {
             let mut doc = match zen::read(path) {
@@ -225,7 +227,7 @@ impl ZenFile {
             let sampled = match zen::sampled_at(&doc, Utc::now()) {
                 Ok(time) => time,
                 Err(e) => {
-                    reason = e;
+                    reason = e.into();
                     if stale.is_none() && doc["schema"] == "zentimings.snapshot" && doc["schema_version"] == "1.0" {
                         stale = Some((index, FeedData {
                             readings: if startup && self.sensors { zen::readings(&doc) } else { Vec::new() },
@@ -268,18 +270,20 @@ impl ZenFile {
             } else {
                 None
             };
-            return Some(FeedData { readings, sampled_at_unix_ms: Some(sampled), fresh: true, timings });
+            return Ok(FeedData { readings, sampled_at_unix_ms: Some(sampled), fresh: true, timings });
         }
         if startup && self.report && self.explicit {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
-        stale.map(|(index, data)| {
-            // Keep the identity of a catalog discovered in a readable but stale export when several default paths exist.
-            if self.paths.len() > 1 {
-                let selected = self.paths.swap_remove(index);
-                self.paths = vec![selected];
-            }
-            data
-        })
+        stale
+            .map(|(index, data)| {
+                // Keep the identity of a catalog discovered in a readable but stale export when several default paths exist.
+                if self.paths.len() > 1 {
+                    let selected = self.paths.swap_remove(index);
+                    self.paths = vec![selected];
+                }
+                data
+            })
+            .ok_or(reason)
     }
 }

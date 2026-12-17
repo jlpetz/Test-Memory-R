@@ -251,7 +251,7 @@ impl Companion {
         }
         let start = Instant::now();
         let data = match self {
-            Self::Zen => ZenFile::new(settings, false).poll(true),
+            Self::Zen => ZenFile::new(settings, false).poll(true).ok(),
             Self::Libre => libre::feed(),
         };
         if start.elapsed() > super::collector::DEADLINE {

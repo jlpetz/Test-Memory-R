@@ -11,7 +11,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::HSTRING;
 
-use super::{MAX_INPUT, Reading, label};
+use super::{MAX_INPUT, PollError, Reading, label};
 use crate::run_context::RunDifference;
 
 const NAME: &str = "live_snapshot_device_config.json";
@@ -25,7 +25,13 @@ pub(super) fn paths(selected: Option<&Path>) -> Vec<PathBuf> {
     std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings").join(NAME)).collect()
 }
 
-pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
+pub(super) fn read(path: &Path) -> Result<Value, PollError> {
+    fn io_error(stage: &str, error: std::io::Error) -> PollError {
+        match error.raw_os_error() {
+            Some(code) => format!("{stage} failed (Win32 {code})").into(),
+            None => format!("{stage} failed ({})", error.kind()).into(),
+        }
+    }
     if !path.is_absolute()
         || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         || path.components().any(|c| match c {
@@ -35,18 +41,18 @@ pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
         })
         || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
     {
-        return Err("expected an absolute local .json file");
+        return Err("expected an absolute local .json file".into());
     }
     let parents: Vec<_> = path.ancestors().skip(1).collect();
     let root = parents.last().ok_or("expected a local drive")?;
     // SAFETY: the owned drive-root string lives through this call. 2, 3 and 6 are removable, fixed and RAM disks.
     if !matches!(unsafe { GetDriveTypeW(&HSTRING::from(root.as_os_str())) }, 2 | 3 | 6) {
-        return Err("expected a local drive");
+        return Err("expected a local drive".into());
     }
     for parent in parents.into_iter().rev() {
-        let meta = parent.symlink_metadata().map_err(|_| "folder unavailable")?;
+        let meta = parent.symlink_metadata().map_err(|e| io_error("read snapshot folder metadata", e))?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err("snapshot folder is a reparse point");
+            return Err("snapshot folder is a reparse point".into());
         }
     }
     let file = OpenOptions::new()
@@ -54,21 +60,22 @@ pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .security_qos_flags(SECURITY_IDENTIFICATION.0)
         .open(path)
-        .map_err(|_| "file unavailable")?;
-    let meta = file.metadata().map_err(|_| "file unavailable")?;
+        .map_err(|e| io_error("open snapshot", e))?;
+    let meta = file.metadata().map_err(|e| io_error("read snapshot metadata", e))?;
     if !crate::atomic_file::on_local_disk(&file)
         || !meta.is_file()
         || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
         || meta.len() > MAX_INPUT as u64
     {
-        return Err("expected a regular file of at most 1 MiB");
+        return Err("expected a regular file of at most 1 MiB".into());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes).map_err(|_| "file unreadable")?;
+    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_error("read snapshot bytes", e))?;
     if bytes.len() > MAX_INPUT {
-        return Err("snapshot exceeds 1 MiB");
+        return Err("snapshot exceeds 1 MiB".into());
     }
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(|_| "invalid JSON")
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+        .map_err(|e| format!("invalid JSON at line {}, column {}", e.line(), e.column()).into())
 }
 
 pub(super) fn refresh_time(doc: &Value) -> Option<DateTime<Utc>> {
