@@ -1,4 +1,4 @@
-//! Open files with Microsoft's Common Item Dialog wrapper. The picker pumps a modal loop, so give it a dedicated STA while Reactor
+//! Open or save files with Microsoft's Common Item Dialog wrapper. The picker pumps a modal loop, so give it a dedicated STA while Reactor
 //! continues rendering live data. Reactor supplies the actual owner. Its close is deferred until the picker returns.
 
 use std::cell::RefCell;
@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GW_OWNER, GetClassNameW, GetWindow, KillTimer, PostMessageW, SW_SHOWNORMAL, SetTimer, WM_CLOSE,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
-use windows_pickers::OpenFilePicker;
+use windows_pickers::{OpenFilePicker, SaveFilePicker};
 use windows_reactor::ComponentContext;
 
 use crate::window::{Message, Window};
@@ -54,8 +54,43 @@ pub(crate) fn finished() -> bool {
     ACTIVE.take().is_some_and(|state| state.load(Ordering::Acquire) & CLOSE_REQUESTED != 0)
 }
 
-/// Start one request. Errors, including another pending window operation, go to the original caller's normal result handler.
 pub(crate) fn open(context: &ComponentContext<Window>, ask: Open, map: impl FnOnce(Paths) -> Message + Copy + Send + 'static) {
+    pick(context, move |owner, state| ask.show(owner, state), map);
+}
+
+pub(crate) fn save(
+    context: &ComponentContext<Window>, title: &'static str, filter_label: &'static str, suggested_name: String,
+    write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+    map: impl FnOnce(Result<Option<PathBuf>, String>) -> Message + Copy + Send + 'static,
+) {
+    pick(
+        context,
+        move |owner, state| {
+            let picker = SaveFilePicker::new()
+                .title(title)
+                .filter_extensions(filter_label, ["json"])
+                .suggested_name(suggested_name)
+                .default_extension("json")
+                .overwrite_prompt(true);
+            // Desktop fixtures accept the suggested filename. Keep it in their disposable home even if Explorer remembers a real folder.
+            #[cfg(test)]
+            let picker = picker.folder(tmr::test_support::test_home());
+            let path = show_owned(owner, state, || picker.show_for_hwnd(owner.0))?;
+            // Keep the owner's close lease until the selected file has been published, even if the user closes the app at once.
+            if let Some(path) = &path {
+                write(path).inspect_err(|error| log::warn!("Could not save {}: {error}", path.display()))?;
+            }
+            Ok(path)
+        },
+        map,
+    );
+}
+
+/// Start one request. Errors, including another pending window operation, go to the original caller's normal result handler.
+fn pick<T: Send + 'static>(
+    context: &ComponentContext<Window>, show: impl FnOnce(HWND, Arc<AtomicU8>) -> Result<T, String> + Send + 'static,
+    map: impl FnOnce(Result<T, String>) -> Message + Copy + Send + 'static,
+) {
     let completion = context.completion();
     let staged = context.run_window(move |window| {
         if ACTIVE.with_borrow(Option::is_some) {
@@ -70,8 +105,8 @@ pub(crate) fn open(context: &ComponentContext<Window>, ask: Open, map: impl FnOn
         // the same guard. No window operation waits for the worker. Completion releases the lease on the owner's thread.
         let owner = window.as_raw() as usize;
         let worker = std::thread::Builder::new().name("TMR file picker".into()).spawn(move || {
-            let paths = with_apartment(|| ask.show(HWND(owner as *mut _), state));
-            _ = completion.complete(Message::PickerFinished(Box::new(map(paths))));
+            let selection = with_apartment(|| show(HWND(owner as *mut _), state));
+            _ = completion.complete(Message::PickerFinished(Box::new(map(selection))));
         });
         match worker {
             Ok(_) => Message::PickerStarted,
@@ -90,26 +125,32 @@ impl Open {
         if self.folder.read_dir().and_then(|mut entries| entries.next().transpose()).is_ok() {
             picker = picker.folder(self.folder);
         }
-        if state.compare_exchange(0, OWNER_IN_USE, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return Ok(Vec::new());
-        }
-        WORKER.replace(Some((owner, state)));
-        // SAFETY: This thread owns the modal loop. The callback is static and reads only the per-thread lease.
-        let timer = unsafe { SetTimer(None, 0, 125, Some(cancel_on_close)) };
-        if timer == 0 {
-            WORKER.take();
-            return Err("Could not watch the file picker's owner.".into());
-        }
-        let result = if self.multiple {
-            picker.show_multiple_for_hwnd(owner.0)
-        } else {
-            picker.show_for_hwnd(owner.0).map(|path| path.into_iter().collect())
-        };
-        // SAFETY: Release this thread's timer before releasing its lease and COM apartment.
-        let _ = unsafe { KillTimer(None, timer) };
-        WORKER.take();
-        result.map_err(|error| error.message())
+        show_owned(owner, state, || {
+            if self.multiple {
+                picker.show_multiple_for_hwnd(owner.0)
+            } else {
+                picker.show_for_hwnd(owner.0).map(|path| path.into_iter().collect())
+            }
+        })
     }
+}
+
+fn show_owned<T: Default>(owner: HWND, state: Arc<AtomicU8>, show: impl FnOnce() -> windows::core::Result<T>) -> Result<T, String> {
+    if state.compare_exchange(0, OWNER_IN_USE, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Ok(T::default());
+    }
+    WORKER.replace(Some((owner, state)));
+    // SAFETY: This thread owns the modal loop. The callback is static and reads only the per-thread lease.
+    let timer = unsafe { SetTimer(None, 0, 125, Some(cancel_on_close)) };
+    if timer == 0 {
+        WORKER.take();
+        return Err("Could not watch the file picker's owner.".into());
+    }
+    let result = show();
+    // SAFETY: Release this thread's timer before releasing its lease and COM apartment.
+    let _ = unsafe { KillTimer(None, timer) };
+    WORKER.take();
+    result.map_err(|error| error.message())
 }
 
 unsafe extern "system" fn cancel_on_close(_: HWND, _: u32, _: usize, _: u32) {

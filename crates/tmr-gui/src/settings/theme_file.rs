@@ -7,10 +7,37 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::{Appearance, AppearanceNumber, Skin};
-use crate::palette::KEYS;
+use crate::palette::{KEYS, format_colour};
 
 const THEME_VERSION: u64 = 1;
 const MAX_BYTES: usize = 256 * 1024;
+
+/// Capture the selected skin's own layout and colour overrides. Unset colour roles still inherit on the recipient's machine.
+pub(crate) fn export(path: &Path, appearance: &Appearance) -> Result<(), String> {
+    let mut layout = Map::from_iter([
+        ("ui_font".into(), Value::from(appearance.ui_font.as_str())),
+        ("mono_font".into(), Value::from(appearance.mono_font.as_str())),
+        ("bar_labels_outside".into(), Value::Bool(appearance.bar_labels_outside)),
+        ("bar_edge_highlight".into(), Value::Bool(appearance.bar_edge_highlight)),
+    ]);
+    for field in AppearanceNumber::ALL {
+        layout.insert(field.key().into(), Value::from(field.get(appearance)));
+    }
+    let mut colours = Map::new();
+    for (scheme, dark) in [("light", false), ("dark", true)] {
+        let palette = appearance.palettes.get(dark);
+        let overrides: Map<String, Value> = KEYS
+            .iter()
+            .filter(|(key, _)| palette.is_overridden(key))
+            .map(|&(key, _)| (key.to_owned(), Value::from(format_colour(palette.colour(key).expect("registered colour role")))))
+            .collect();
+        colours.insert(scheme.into(), Value::Object(overrides));
+    }
+    let document = serde_json::json!({"theme_version": THEME_VERSION, "appearance": layout, "colours": colours});
+    let mut bytes = serde_json::to_vec_pretty(&document).map_err(|error| format!("Couldn't encode the theme: {error}"))?;
+    bytes.push(b'\n');
+    tmr::atomic_file::write_export_atomically(path, &bytes)
+}
 
 pub(crate) fn load(path: &Path) -> Result<Appearance, String> {
     let io_error = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -74,9 +101,67 @@ fn parse(bytes: &[u8]) -> Result<Appearance, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
     use windows_reactor::Color;
 
     use super::*;
+
+    #[test]
+    fn exporting_and_replacing_a_portable_theme_round_trips_the_skin_without_window_settings() {
+        let folder = tmr::test_support::test_home().join("portable-theme-export");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("My skin.json");
+        let existing = folder.join("My skin.json.tmp");
+        fs::write(&existing, b"unrelated").unwrap();
+        let initial = Appearance::default();
+        export(&path, &initial).unwrap();
+        assert_eq!(load(&path).unwrap(), initial);
+        let mut custom = Appearance {
+            ui_font: "Segoe UI".into(),
+            mono_font: "Consolas".into(),
+            timer_size: 29.,
+            group_spacing: 2.,
+            bar_labels_outside: true,
+            bar_edge_highlight: true,
+            ..initial
+        };
+        // Explicitly choosing today's default has different native behaviour to an inherited role.
+        let default_light_accent = custom.palettes.light.accent;
+        custom.palettes.set_colour(false, "accent", Some(default_light_accent));
+        custom.palettes.set_colour(true, "card_background", Some(Color::argb(0x70, 0x22, 0x33, 0x44)));
+        for appearance in [Skin::NeonTerminal.appearance().unwrap(), &custom] {
+            export(&path, appearance).unwrap();
+            let document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(document.as_object().unwrap().len(), 3);
+            assert_eq!(document["theme_version"], THEME_VERSION);
+            assert_eq!(document["appearance"]["bar_labels_outside"], appearance.bar_labels_outside);
+            assert_eq!(document["appearance"]["bar_edge_highlight"], appearance.bar_edge_highlight);
+            for (name, dark) in [("light", false), ("dark", true)] {
+                let colours = document["colours"][name].as_object().unwrap();
+                for &(key, _) in KEYS {
+                    assert_eq!(colours.contains_key(key), appearance.palettes.get(dark).is_overridden(key));
+                }
+            }
+            assert_eq!(load(&path).unwrap(), *appearance);
+        }
+        assert_eq!(fs::read(existing).unwrap(), b"unrelated");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn export_leaves_a_locked_destination_intact() {
+        let folder = tmr::test_support::test_home().join("locked-theme-export");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("My skin.json");
+        fs::write(&path, b"previous contents").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(export(&path, &Appearance::default()).is_err());
+        drop(held);
+        assert_eq!(fs::read(&path).unwrap(), b"previous contents");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
 
     #[test]
     fn shared_theme_uses_supported_fields_and_defaults_everything_else() {

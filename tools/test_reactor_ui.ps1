@@ -521,15 +521,30 @@ if ($ProductionRoot) {
             # A chart or appearance change can replace a ComboBox before the native popup is laid out.
             $current = if ($id) { Find $element::AutomationIdProperty $id $type::ComboBox } else { Find $element::NameProperty $label $type::ComboBox }
             if (!$current -or $current.Current.IsOffscreen) { return }
+            $selection = $current.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
             $expand = $current.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($selection.Count -eq 1 -and $selection[0].Current.Name -ceq $name) {
+                if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
+                return $true
+            }
             if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
-            foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
-                $item = Find $element::NameProperty $name $type::ListItem $top
-                if ($item -and !$item.Current.IsOffscreen) {
-                    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-                    return $true
+            $match = [System.Windows.Automation.AndCondition]::new((Condition $element::NameProperty $name), (Condition $element::ControlTypeProperty $type::ListItem))
+            $item = $current.FindAll($scope, $match) | Where-Object { !$_.Current.IsOffscreen } | Select-Object -First 1
+            if (!$item) {
+                # A separate popup peer can report the popup List as its container. Disambiguate by owner or a single visible match.
+                $visible = @(foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                    $top.FindAll($scope, $match) | Where-Object { !$_.Current.IsOffscreen }
+                })
+                if ($visible.Count -eq 1) { $item = $visible[0] }
+                else {
+                    $item = $visible | Where-Object {
+                        $owner = $_.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.SelectionContainer
+                        $owner -and [System.Windows.Automation.Automation]::Compare($owner, $current)
+                    } | Select-Object -First 1
                 }
             }
+            if ($item) { $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+            # Next poll verifies that this particular combo has the requested value.
         }
     }
     function Assert-ComboSelection($id, $name) {
@@ -670,7 +685,7 @@ if ($ProductionRoot) {
                 $slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq $margin
         }
     }
-    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null) {
+    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null, [switch]$SaveSuggested) {
         if (-not ('TmrFixtureDialog' -as [type])) {
             Add-Type -TypeDefinition @'
 using System;
@@ -681,6 +696,7 @@ public static class TmrFixtureDialog {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int controlId);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
 }
 '@
@@ -702,22 +718,45 @@ public static class TmrFixtureDialog {
         # On Server, UIA reports the native file picker buttons and edit as plain panes without Value or Invoke patterns.
         # Address the fixture's real Win32 controls directly to avoid sending keystrokes to another desktop window.
         $buttonId = '2'
-        if ($path) {
+        if ($SaveSuggested) {
+            # Only the disposable fixture home may receive the suggested export. Fail before pressing Save if the picker opened elsewhere.
+            $null = Wait-For 'the isolated test-home folder in the Save picker' {
+                foreach ($item in $dialog.FindAll($scope, (Condition $element::ClassNameProperty 'ToolbarWindow32'))) {
+                    if ($item.Current.Name -match '\\tmr-test-home-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$') { return $true }
+                }
+            }
+            $buttonId = '1'
+        } elseif ($path) {
             $field = Wait-For 'the file name edit' {
+                $nameHost = Find $element::AutomationIdProperty 'FileNameControlHost' $null $dialog
+                if ($nameHost) {
+                    $edit = Find $element::ControlTypeProperty $type::Edit $null $nameHost
+                    if ($edit) { return $edit }
+                }
                 foreach ($entry in $dialog.FindAll($scope, (Condition $element::AutomationIdProperty '1148'))) {
                     if ($entry.Current.ClassName -eq 'Edit' -and $entry.Current.NativeWindowHandle) { return $entry }
                 }
             }
-            $result = [IntPtr]::Zero
-            $sent = [TmrFixtureDialog]::SendMessageTimeout([IntPtr]$field.Current.NativeWindowHandle, 0x000C, [IntPtr]::Zero, $path, 2, 3000, [ref]$result)
-            if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) {
-                throw 'Could not set the file name for the fixture'
+            $setText = $null
+            if ($field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$setText) -and !$setText.Current.IsReadOnly) {
+                $setText.SetValue($path)
+            } else {
+                $result = [IntPtr]::Zero
+                $sent = [TmrFixtureDialog]::SendMessageTimeout([IntPtr]$field.Current.NativeWindowHandle, 0x000C, [IntPtr]::Zero, $path, 2, 3000, [ref]$result)
+                if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) {
+                    throw 'Could not set the file name for the fixture'
+                }
             }
             $buttonId = '1'
         }
-        $button = Wait-For 'the native Open or Cancel button' { Find $element::AutomationIdProperty $buttonId $null $dialog }
-        if (!$button.Current.NativeWindowHandle -or ![TmrFixtureDialog]::PostMessage([IntPtr]$button.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
-            throw 'Could not press the button on the fixture file picker'
+        $button = Wait-For "file picker button $buttonId on its owned dialog" {
+            $child = [TmrFixtureDialog]::GetDlgItem($picker, [int]$buttonId)
+            if ($child -ne [IntPtr]::Zero) { return $child }
+            $match = Find $element::AutomationIdProperty $buttonId $null $dialog
+            if ($match -and $match.Current.NativeWindowHandle) { return [IntPtr]$match.Current.NativeWindowHandle }
+        }
+        if (![TmrFixtureDialog]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw "Could not press file picker button $buttonId"
         }
         if ($CloseOwner) {
             $null = Wait-For 'the missing-file prompt to disable its picker' { ![TmrFixtureDialog]::IsWindowEnabled($picker) }
@@ -1239,13 +1278,15 @@ public static class TmrFixtureLayout {
             }
         }
         function Assert-SkinRow {
-            $null = Wait-For 'the visible skin picker and Load button to use the wider editor' {
+            $null = Wait-For 'the visible skin picker and theme file buttons to use the wider editor' {
                 $skin = (Find $element::AutomationIdProperty 'tmr-appearance-skin').Current
                 $load = (Find $element::AutomationIdProperty 'tmr-appearance-load').Current
+                $save = (Find $element::AutomationIdProperty 'tmr-appearance-save').Current
                 $frame = Client-Frame
-                $skin -and $load -and !$skin.IsOffscreen -and !$load.IsOffscreen -and
+                $skin -and $load -and $save -and !$skin.IsOffscreen -and !$load.IsOffscreen -and !$save.IsOffscreen -and
                     $frame.Contains($skin.BoundingRectangle) -and $frame.Contains($load.BoundingRectangle) -and
-                    $load.BoundingRectangle.Right - $skin.BoundingRectangle.Left -ge 0.7 * $frame.Width
+                    $frame.Contains($save.BoundingRectangle) -and $load.BoundingRectangle.Right -le $save.BoundingRectangle.Left -and
+                    $save.BoundingRectangle.Right - $skin.BoundingRectangle.Left -ge 0.7 * $frame.Width
             }
         }
         Choose-MainMenu 'Settings'
@@ -1421,6 +1462,28 @@ public static class TmrFixtureCaption {
 
         $themePath = Join-Path ([IO.Path]::GetTempPath()) ("tmr-test-theme-$([guid]::NewGuid().ToString('N')).json")
         try {
+            Open-FixtureFile $null -trigger (Id 'tmr-appearance-save')
+            Assert-Skin 'Custom' 12
+            Open-FixtureFile $null -trigger (Id 'tmr-appearance-save') -SaveSuggested
+            $exported = Wait-For 'the suggested theme in the disposable fixture folder' {
+                $status = (Find $element::AutomationIdProperty 'tmr-appearance-theme-status').Current.Name
+                if ($status) {
+                    if (!$status.StartsWith("Theme saved${dot}")) {throw "Unexpected export status: '$status'"}
+                    $file = $status.Substring("Theme saved${dot}".Length)
+                    if ([IO.Path]::GetFileName($file) -cne 'tmr-custom.theme.json' -or
+                        [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($file)) -notmatch '^tmr-test-home-[{(]?[0-9A-Fa-f]{8}-' -or
+                        ![IO.File]::Exists($file)) {
+                        throw "Unexpected fixture export path: '$file'"
+                    }
+                    return $file
+                }
+            }
+            Assert-Skin 'Custom' 12
+            Select-ComboItem (Id 'tmr-appearance-skin') 'Mint'
+            Assert-Skin 'Mint' 8
+            Open-FixtureFile $exported
+            Assert-Skin 'Custom' 12
+            Assert-ComboSelection 'tmr-appearance-bar-edge-highlight' 'Off'
             Open-FixtureFile $null
             Assert-Skin 'Custom' 12
             [IO.File]::WriteAllText($themePath, '{broken')

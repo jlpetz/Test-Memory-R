@@ -63,12 +63,35 @@ pub(crate) enum BarOption {
 
 const BAR_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThemeFile {
+    Load,
+    Save,
+}
+
+impl ThemeFile {
+    fn feedback(self, ok: bool) -> P {
+        match (self, ok) {
+            (Self::Load, true) => P::ThemeLoaded,
+            (Self::Load, false) => P::ThemeLoadFailed,
+            (Self::Save, true) => P::ThemeSaved,
+            (Self::Save, false) => P::ThemeSaveFailed,
+        }
+    }
+}
+
+struct ThemeRequest {
+    id: u64,
+    task: ThemeFile,
+    accept_result: bool,
+}
+
 pub(crate) enum Edit {
     FontsLoaded(Result<Fonts, String>),
     Skin(Option<usize>),
     DisplayMode(Option<usize>),
     Vibrance(f64),
-    LoadTheme,
+    ThemeFile(ThemeFile),
     ThemeChosen(u64, Result<Option<PathBuf>, String>),
     ThemeLoaded(u64, Result<(String, Box<Appearance>), String>),
     Font(FontGroup, Option<usize>),
@@ -85,9 +108,9 @@ pub(super) struct Page {
     loading_fonts: bool,
     fonts: Option<FontChoices>,
     expanded: [bool; 3],
-    load_generation: u64,
-    pending_load: Option<u64>,
-    theme_feedback: Option<Result<String, String>>,
+    theme_generation: u64,
+    pending_theme: Option<ThemeRequest>,
+    theme_feedback: Option<(ThemeFile, Result<String, String>)>,
 }
 
 impl Default for Page {
@@ -97,8 +120,8 @@ impl Default for Page {
             loading_fonts: false,
             fonts: None,
             expanded: [true, false, false],
-            load_generation: 0,
-            pending_load: None,
+            theme_generation: 0,
+            pending_theme: None,
             theme_feedback: None,
         }
     }
@@ -112,11 +135,19 @@ struct FontChoices {
 
 impl Page {
     pub(super) fn open(&mut self, context: &ComponentContext<Window>) {
-        self.pending_load = None;
+        self.supersede_load();
         self.theme_feedback = None;
         if self.fonts.is_none() && !self.loading_fonts {
             self.loading_fonts = true;
             context.spawn_background(|_| Message::Appearance(Edit::FontsLoaded(Fonts::installed())));
+        }
+    }
+
+    fn supersede_load(&mut self) {
+        if let Some(request) = &mut self.pending_theme
+            && request.task == ThemeFile::Load
+        {
+            request.accept_result = false;
         }
     }
 
@@ -145,47 +176,60 @@ impl Window {
             self.appearance_page.loading_fonts = false;
             return;
         }
-        if self.panel != Some(Panel::Settings) || self.settings_page != P::Appearance {
-            return;
-        }
-        let appearance = self.settings.active_appearance();
+        let editing = self.panel == Some(Panel::Settings) && self.settings_page == P::Appearance;
         match edit {
-            Edit::LoadTheme => {
-                if self.appearance_page.pending_load.is_none() {
-                    self.choose_theme(context);
-                }
-                return;
-            }
             Edit::ThemeChosen(generation, choice) => {
-                if self.appearance_page.pending_load != Some(generation) {
+                let page = &mut self.appearance_page;
+                let Some(request) = page.pending_theme.as_mut().filter(|request| request.id == generation) else { return };
+                if request.task == ThemeFile::Load && (!editing || !request.accept_result) {
+                    page.pending_theme = None;
                     return;
                 }
-                if let Ok(Some(path)) = choice {
+                let task = request.task;
+                if task == ThemeFile::Save {
+                    page.pending_theme = None;
+                    let saved = choice.transpose().map(|result| result.map(|path| path.display().to_string()));
+                    if !editing && let Some(Err(error)) = &saved {
+                        self.model.errors.push(format!("{} · {error}", self.language.text(P::ThemeSaveFailed)));
+                    }
+                    page.theme_feedback = saved.map(|result| (task, result));
+                } else if let Ok(Some(path)) = choice {
                     context.spawn_background(move |_| {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        let result = theme_file::load(&path)
-                            .map(|appearance| (name.to_string(), Box::new(appearance)))
-                            .map_err(|error| format!("{name} — {error}"));
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let result =
+                            theme_file::load(&path).map_err(|error| format!("{name} — {error}")).map(|loaded| (name, Box::new(loaded)));
                         Message::Appearance(Edit::ThemeLoaded(generation, result))
                     });
                 } else {
-                    self.appearance_page.pending_load = None;
-                    self.appearance_page.theme_feedback = choice.err().map(Err);
+                    page.pending_theme = None;
+                    page.theme_feedback = choice.err().map(|error| (task, Err(error)));
                 }
                 return;
             }
             Edit::ThemeLoaded(generation, result) => {
-                if self.appearance_page.pending_load != Some(generation) {
+                let page = &mut self.appearance_page;
+                let Some(request) = page.pending_theme.take_if(|request| request.id == generation) else { return };
+                if !editing || !request.accept_result {
                     return;
                 }
-                self.appearance_page.pending_load = None;
-                match result {
-                    Ok((name, theme)) => {
-                        self.settings.replace_custom(*theme);
-                        self.appearance_page.theme_feedback = Some(Ok(name));
+                page.theme_feedback = Some((
+                    request.task,
+                    result.map(|(name, loaded)| {
+                        self.settings.replace_custom(*loaded);
                         self.settings_pending = true;
-                    }
-                    Err(error) => self.appearance_page.theme_feedback = Some(Err(error)),
+                        name
+                    }),
+                ));
+                return;
+            }
+            _ if !editing => return,
+            _ => {}
+        }
+        let appearance = self.settings.active_appearance();
+        match edit {
+            Edit::ThemeFile(task) => {
+                if self.appearance_page.pending_theme.is_none() {
+                    self.choose_theme(task, context);
                 }
                 return;
             }
@@ -280,26 +324,37 @@ impl Window {
             _ => return,
         }
         // An edit made while a file is being read takes precedence over its eventual result.
-        self.appearance_page.pending_load = None;
+        self.appearance_page.supersede_load();
         self.appearance_page.theme_feedback = None;
         self.settings_pending = true;
     }
 
-    fn choose_theme(&mut self, context: &ComponentContext<Self>) {
+    fn choose_theme(&mut self, task: ThemeFile, context: &ComponentContext<Self>) {
         let page = &mut self.appearance_page;
-        page.load_generation += 1;
-        let generation = page.load_generation;
-        page.pending_load = Some(generation);
+        page.theme_generation += 1;
+        let id = page.theme_generation;
+        page.pending_theme = Some(ThemeRequest { id, task, accept_result: true });
         page.theme_feedback = None;
+        let complete = move |choice| Message::Appearance(Edit::ThemeChosen(id, choice));
+        if task == ThemeFile::Save {
+            let snapshot = self.settings.active_appearance().clone();
+            dialogs::save(
+                context,
+                self.tr(P::SaveTheme),
+                self.tr(P::ThemeFiles),
+                format!("tmr-{}.theme.json", self.settings.skin.id()),
+                move |path| theme_file::export(path, &snapshot),
+                complete,
+            );
+            return;
+        }
         let ask = Open {
             title: self.tr(P::LoadTheme),
             filter: (self.tr(P::ThemeFiles), "*.json"),
             folder: tmr::home::dir().join(tmr::settings_file::FOLDER),
             multiple: false,
         };
-        dialogs::open(context, ask, move |paths| {
-            Message::Appearance(Edit::ThemeChosen(generation, paths.map(|paths| paths.into_iter().next())))
-        });
+        dialogs::open(context, ask, move |paths| complete(paths.map(|paths| paths.into_iter().next())));
     }
 
     fn skin_controls(&self, context: &ViewContext<Self>) -> View {
@@ -318,13 +373,20 @@ impl Window {
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .on_selection_changed(context.callback(|index| Message::Appearance(Edit::Skin(index))))
             .tooltip(self.tr(P::SkinHint));
+        let available = self.appearance_page.pending_theme.is_none();
         let load = style
-            .button_when(Button::new(), self.tr(P::LoadTheme), ButtonStyle::Default, self.appearance_page.pending_load.is_none())
+            .button_when(Button::new(), self.tr(P::LoadTheme), ButtonStyle::Default, available)
             .automation_id("tmr-appearance-load")
             .grid_column(2)
             .vertical_alignment(VerticalAlignment::Bottom)
-            .on_click(context.callback(|()| Message::Appearance(Edit::LoadTheme)))
+            .on_click(context.callback(|()| Message::Appearance(Edit::ThemeFile(ThemeFile::Load))))
             .tooltip(self.tr(P::SkinHint));
+        let save = style
+            .button_when(Button::new(), self.tr(P::SaveTheme), ButtonStyle::Default, available)
+            .automation_id("tmr-appearance-save")
+            .grid_column(3)
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .on_click(context.callback(|()| Message::Appearance(Edit::ThemeFile(ThemeFile::Save))));
         let mode = ComboBox::new()
             .automation_id("tmr-appearance-display-mode")
             .automation_name(self.tr(P::DisplayMode))
@@ -333,9 +395,9 @@ impl Window {
             .selected_index(self.settings.theme.index())
             .on_selection_changed(context.callback(|index| Message::Appearance(Edit::DisplayMode(index))));
         let row = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto])
             .column_spacing(style.appearance.item_spacing)
-            .children((style.native_surface(skin), style.native_surface(mode).grid_column(1), load));
+            .children((style.native_surface(skin), style.native_surface(mode).grid_column(1), load, save));
         let level = self.settings.vibrance;
         let vibrance = Slider::new()
             .automation_id("tmr-appearance-vibrance")
@@ -348,10 +410,11 @@ impl Window {
             .on_value_changed(context.callback(|value| Message::Appearance(Edit::Vibrance(value))))
             .tooltip(self.tr(P::VibranceHint));
         let mut parts = vec![keyed("choose", row), keyed("vibrance", style.native_surface(vibrance))];
-        if let Some(feedback) = &self.appearance_page.theme_feedback {
-            let (phrase, detail, colour) = match feedback {
-                Ok(name) => (P::ThemeLoaded, name, style.text_secondary),
-                Err(error) => (P::ThemeLoadFailed, error, style.error),
+        if let Some((task, feedback)) = &self.appearance_page.theme_feedback {
+            let phrase = task.feedback(feedback.is_ok());
+            let (detail, colour) = match feedback {
+                Ok(name) => (name, style.text_secondary),
+                Err(error) => (error, style.error),
             };
             parts.push(keyed(
                 "status",

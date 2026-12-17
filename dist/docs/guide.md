@@ -252,9 +252,12 @@ The Memory report's 4 KB column says which kind a run took.
   `window.json`. The latter supplies the sender's selected skin and both palettes. Recorder, integration and
   other run preferences stay yours. If a font is missing, the window uses its usual fallback.
 
-  To share your Custom look, close Settings to save it, then copy the `appearance` and `colours` sections
-  from your window settings into a new `.json` file with `"theme_version": 1` at the top level. You can also
-  send a small theme with just the changes you want. The example shipped in `docs\` sets a 4-DIP margin and
+  **Save theme…** exports the selected built-in or your current Custom edits to a named JSON file. It includes
+  both palettes, fonts, sizes, spacing and the skin's own chart options. Display mode, Vibrance and your two
+  chart overrides stay in your window settings. Save Custom before loading another file if you want to keep
+  both looks. Keep as many theme files as you like and choose one with **Load theme…** when you need it.
+  TMR reads your active window settings on startup and opens exported files only when you select them.
+  You can also share a small theme with just the changes you want. The example shipped in `docs\` sets a 4-DIP margin and
   a teal accent in both light and dark mode. [Loadable example theme](example.theme.json)
 
   The theme format version is independent of the TMR release. Missing fields use TMR defaults, and version 1

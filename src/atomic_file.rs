@@ -60,6 +60,17 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
     write_by(path, bytes, open, false).map(drop)
 }
 
+/// Export to a user-chosen folder. Only the chosen file and this call's newly created temporary are eligible for replacement or removal.
+pub fn write_export_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let (temp, mut made) =
+        private_temp(&temp_of(path), &open).map_err(|e| format!("Couldn't create a temporary file beside {}: {e}", path.display()))?;
+    flush_temp(path, &temp, &mut made, bytes)?;
+    replace_when_available(&made, path).map_err(|error| {
+        discard_temp(&made);
+        format!("Couldn't replace {}: {error}", path.display())
+    })
+}
+
 /// `path` opened to be written from its start: `new`, the temp (`make_temp`); else the file itself, in place (`in_place`)
 fn open(path: &Path, new: bool) -> io::Result<File> {
     if new { make_temp(path) } else { in_place(path) }
@@ -325,23 +336,8 @@ fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<
                 .map_err(|in_place| format!("Couldn't make {temp_file} ({e}) or write {file} in place ({in_place})"));
         }
     };
-    let temp_file = temp.display();
-    // A full disk would also fail in place, after emptying the file. Remove the failed temp by its owned handle, never a reused name.
-    if let Err(e) = flushed(&mut made, bytes) {
-        discard_temp(&made);
-        return Err(format!("Couldn't write {temp_file}, so {file} is as it was: {e}"));
-    }
-    // A file held by a program that doesn't let it be deleted is waited for, up to `WAIT`: an antivirus's look at the last save holds it
-    let until = Instant::now() + WAIT;
-    let replaced = loop {
-        match replace(&made, path) {
-            Err(e) if is(&e, &[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING]) && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(5))
-            }
-            replaced => break replaced,
-        }
-    };
-    if let Err(refused) = replaced {
+    flush_temp(path, &temp, &mut made, bytes)?;
+    if let Err(refused) = replace_when_available(&made, path) {
         if !allow_in_place || temp != usual {
             discard_temp(&made);
             return Err(format!("Couldn't replace {file}: {refused}"));
@@ -352,6 +348,27 @@ fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<
         return Ok(Written::InPlace);
     }
     Ok(Written::Replaced)
+}
+
+// Never fall back to truncating the destination after a failed write, for example on a full disk.
+fn flush_temp(path: &Path, temp: &Path, made: &mut File, bytes: &[u8]) -> Result<(), String> {
+    flushed(made, bytes).map_err(|e| {
+        discard_temp(made);
+        format!("Couldn't write {}, so {} is as it was: {e}", temp.display(), path.display())
+    })
+}
+
+fn replace_when_available(made: &File, path: &Path) -> io::Result<()> {
+    // A file held by a program that doesn't let it be deleted is waited for, up to `WAIT`: an antivirus's look at the last save holds it
+    let until = Instant::now() + WAIT;
+    loop {
+        match replace(made, path) {
+            Err(e) if is(&e, &[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING]) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            replaced => return replaced,
+        }
+    }
 }
 
 /// A folder that takes no new file for as long as it lives, as Program Files was to a user where an install for all users made
