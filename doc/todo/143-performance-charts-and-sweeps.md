@@ -183,13 +183,16 @@ or unit mismatch visible and compute a numeric difference only for compatible me
 distinct skin colours and keep each operation's colour across tiers. With two or more runs, give each run a stable
 colour across operations and tiers. The legend identifies what the colours mean in the current view.
 
-**Layout under review.** The owner prefers one row per measurement. Compare these arrangements at minimum window width.
+**Single-run preference, pending implementation.** Use full-width tracks with the operation inside the left edge and
+the raw GiB/s value right-aligned inside the track. Each measurement occupies one row.
 
-- **Compact.** Place the operation and run label beside the track. Right-align raw GiB/s in a dedicated column outside
-  the track. Overlay the signed percentage and absolute change from baseline near the start of the track, aligned
-  across rows.
-- **Full width.** Put the label at the left edge of the track and the raw value at the right edge. Also try one heading
-  per operation above a group of bars, with the legend and row details identifying each run.
+**Comparison layout under review.** Both candidates use one row per run for each operation. Print the operation only
+on the first row and put the short run label (A, B, etc.) on every track. Align signed percentage and GiB/s changes in
+two columns near the start of the track, separated by space. For like-for-like runs, use local start times in the
+legend (e.g. `A · 13:17`). Keep the full date, time zone and elapsed duration in the details.
+
+- **Compact.** Put the operation just left of the first track and right-align raw GiB/s in a column outside the tracks.
+- **Full width.** Put the operation inside the first track before the run label. Right-align raw GiB/s inside each track.
 - **Measurement details.** Try revealing footprint per worker, worker count and SIMD width on hover or keyboard focus.
   Flag differing conditions with a glyph beside the change. If the measurements are incompatible, put the glyph in the
   delta's place and explain the specific difference in the details. Keep partial and missing results visible on the row.
