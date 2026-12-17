@@ -321,7 +321,7 @@ The in-memory demo supplies simulated readings.
 The main window shows CPU core average and hottest core where reported or calculable from a poll. Ryzen CCD or die/control
 readings retain their own labels. Each DIMM keeps its provider identity. The recording retains the selected rails and timing
 snapshot. GUI, collector and writer tests cover missing, stale and repeated readings, settings persistence and failed recording.
-Hardware verification on the 5700X and 8600G and post-run plots remain follow-ups. [Setup and indicators](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) · [Intel core sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs#L304-L378) · [AMD CCD sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L298-L327)
+The 8600G ZenTimings runs are recorded below. The 5700X and live LHM checks are still open. [Setup and indicators](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) · [Intel core sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs#L304-L378) · [AMD CCD sensors](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L298-L327)
 
 ## Hardware captures before the preview
 
@@ -330,7 +330,26 @@ The first retained GUI recording had 165 consecutive v3 samples in 328.561 s. It
 configured 2 s. The last row had `ended: true` and zero errors. Both providers reported `unavailable` during discovery,
 so the header had zero sensor columns and no startup timings. The JSONL, log and result have the same run ID.
 The three files are under `../baselines/2026-12-17-flight-recorder/recorder-only/` relative to the checkout.
-The earlier 5700X and 8600G ZenTimings exports provide per-channel and DIMM reference values for the next captures.
+On 2026-12-18 the 8600G completed one performance cycle (26 steps) and one stability cycle (13 steps) under WinRM,
+using the existing main release build `0bb5f02`, six cores and 6 GiB. Both exited 0 with zero test, seal or WHEA errors.
+Each recording saved the startup timings once. On both channels, 90 of 93 decoded fields matched the owner's manual
+export exactly. The three differences were measured frequency and the two nanosecond values derived from it. Ten of
+15 registered ZenTimings columns supplied numbers, including both DIMM SPD-hub temperatures. LHM was unavailable.
+
+| Plan | Recorder rows | New ZenTimings timestamps | Repeated | No observation during load | A1 / B1 peak |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Performance | 153 | 77 | 75 | 0 | 46.50 / 47.75 °C |
+| Stability | 138 | 63 | 58 | 16 | 55.25 / 58.75 °C |
+
+Each total includes a final row without a poll. TMR's median row spacing was 2.008 s in both runs. TMR polling,
+ZenTimings auto-refresh and live export were all set to 2 s. Every observed timestamp change in performance was 4 s.
+After TMR exited, five consecutive file versions also had timestamps 4 s apart when checked directly every 250 ms.
+In stability, two gaps of about 18 s between successful observations were consistent with TMR's 15 s retry delay.
+The recording shows neither the initial reason for either gap nor how many provider refreshes occurred in it.
+TMR's row sequence stayed continuous and all ten sensors resumed in their original columns. The paired files,
+manual reference, sample-age plot and report are under `../baselines/2026-12-18-flight-recorder/`.
+
+The remaining hardware checks cover LHM, DDR4 and a controlled timing change.
 
 1. On a 5700X or 8600G, use **Record live history** and **Keep a separate history for each run**. Start both companions
    and let them populate before the run. For the first capture use **ZT-T** for startup timings and **LHM** for live
@@ -341,11 +360,35 @@ The earlier 5700X and 8600G ZenTimings exports provide per-channel and DIMM refe
    UTC with the provider time in `feeds`. Record typical and high sample ages under load and how often the timestamp repeats.
    The current export's whole-second precision limits this check. The proposed provider sequence would quantify skipped refreshes.
    For LHM, use TMR's observation time because the feed omits the hardware refresh time. Keep the JSONL, log and result together.
-   For a short CLI run use
-   `tmr plan=quick duration=120 memory=2GiB-target cpus=2 record=full live=on live-keep=paired`.
+   For one stability cycle use `tmr plan=stability cycles=1 memory=6GiB-target record=full live=on live-keep=paired`.
+   The global `duration=` is checked between cycles. Step limits determine how long an individual cycle runs.
 3. Repeat on the other memory generation. Use the planned controlled timing change to check that the per-channel
    difference survives in the saved result. When a run records a failure, try the existing first-error reader on it.
    [Companion setup](../../dist/docs/connected-apps.md) · [Recorder fields and first-error command](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
+
+### Unattended recording and readiness
+
+WinRM can start a recorded CLI plan with `record=full live=on live-keep=paired`. Today the selected sources,
+ZenTimings file path and polling interval come from the launch account's saved integration settings. A portable
+ZenTimings export outside the discovery paths needs an explicit `integrations.zen_file` there. In the December 18
+hardware check, a private `TMR_HOME` kept the run settings separate from the interactive user's preferences.
+
+For a suite, allocation and any in-run calibration precede sensor discovery. The two providers share a single
+500 ms discovery deadline before the first cycle. TMR builds the JSONL header from the fixed sensor catalogue and
+any accepted startup timings. The disk writer opens the file and writes the header on its own thread. The CLI can
+start the workload while that write is pending. A provider with zero registered columns at discovery can join
+the next run. The retry during this run covers sources that registered columns and subsequently stopped responding.
+[Suite startup](../../src/runner.rs) · [Discovery](../../src/hardware/collector.rs) · [Writer](../../src/live_history.rs)
+
+For scripted capture, propose run-only overrides for source selection, the live file path and the polling interval.
+An opt-in readiness timeout would let the caller specify which inputs a particular recording needs. Probe until a
+fresh shareable timings snapshot and usable readings from each requested live source are available, as applicable.
+Then freeze the columns, write the header and first sample, and have the writer acknowledge success. Emit one
+machine-readable ready event with the run ID, recording path, effective interval and registered sources before
+starting the first cycle. A timings-only request can succeed without sensors. A recording with optional sources can
+use the current best-effort behaviour. Expiry, cancellation or writer failure should identify the missing condition
+and end a required capture before that cycle. Capturing allocation and calibration themselves would require an
+earlier recorder start and separately identified setup samples.
 
 ## Companion setup and calibration planned for 0.1.4
 
@@ -384,8 +427,8 @@ capture. A second invocation normally brings the existing window forward.
 ### Discord draft for Ivan
 
 > Hi Ivan, I maintain Test Memory R, an open-source Windows memory stability tester. Thanks to you and b1zya for Live Snapshot.
-> Your per-channel export helped us spot a DDR4 timing change on just one channel. We'd also like to line up DIMM temperatures
-> and voltages with the first memory error in a run.
+> On a Ryzen 8600G we recorded both channels' timings and both DIMMs' temperatures from v143.791. We'd like to line
+> up those readings with the first memory error in a run.
 >
 > Would you consider a startup switch that just enables a local, two-way Windows named pipe? TMR could connect to a new or
 > already-listening copy of ZenTimings and make the following requests over that same connection.
@@ -394,19 +437,39 @@ capture. A second invocation normally brings the existing window forward.
 > 2. For live readings, request the sensors and a preferred refresh interval, usually two seconds. ZenTimings would reply with
 >    what it can supply and the interval it will actually use.
 > 3. Poll for the latest completed readings from the cache. Could each reply include the UTC refresh-completion time to milliseconds,
->    a sequence that advances once per completed refresh even when values stay level, and an ID that changes when the counter resets? That lets TMR
->    tell how old a reading is, count skipped refreshes and recognise a restart.
+>    a sequence that advances on every completed refresh and an ID that changes when the counter resets? With both apps set
+>    to two seconds, we saw new timestamps every four seconds in performance and two longer gaps in stability.
 >
 > At run end, TMR could release its live request and ask for a different setup next run over the same pipe. Disconnecting
 > would also release the request. The user keeps their saved GUI preferences and can keep ZenTimings open throughout.
+> Our scripted test ran via WinRM under a second account on the same PC. Could the person enabling the pipe grant a
+> second local account read/write access, including an automation account running without administrator rights?
 >
 > A duplex pipe is our preference because it would let us configure each run and read your cached JSON over one local
 > connection. Would that fit ZenTimings, or would another interface suit the other tools you want to support?
 > [Test Memory R](https://github.com/jlpetz/Test-Memory-R)
 
+### Follow-up questions for Ivan
+
+Pair the integration request with the question about applied Intel timings, then group the AMD export and tooling
+questions below it. The 5700X DDR4 snapshot supplies a concrete example of the controller encoding.
+
+> Do you see applied Intel memory timings fitting ZenTimings, a sibling project or another maintainer's tool?
+> LHM gives us temperatures, but SPD profiles cannot tell us the timings actually applied by an Intel controller.
+> If there's a platform you'd consider, which generation and hardware captures would help you assess it?
+
+> Our 5700X snapshot gives the raw DDR4 controller codes `ProcODT = 56` and `RttNom = 7`. Could the export include
+> the ohms or RZQ labels from the window alongside those codes? On AMD CPUs where you can read Tctl/Tdie, could that
+> labelled CPU temperature also appear in `readings` alongside the DIMM temperatures? We saw the sensor work in PR #109.
+>
+> TMR saves your original snapshot with each result and compares the timings per channel. Would opening two saved
+> ZenTimings JSON snapshots side by side, with changed fields highlighted, fit your plans for ZenTimings itself?
+> Can downstream readers rely on a schema version change when a field is renamed or removed? We credit ZenTimings
+> as the source. Is there wording or a link you prefer?
+
 ### What to ask for first
 
-Recommend a local, current-user duplex Windows named pipe. The startup switch enables the listener. Once connected,
+Recommend a local duplex Windows named pipe with same-user access by default. The startup switch enables the listener. Once connected,
 TMR sends requests and ZenTimings replies over the same pipe, including when TMR changes the feed between runs.
 Both applications run on Windows. ZenTimings targets .NET Framework 4.7.2 with built-in pipe support, and its snapshot builder works from cached
 data. A client can connect after ZenTimings starts. Across five 5700X and 8600G exports, the compact JSON snapshot
@@ -428,6 +491,17 @@ was **9.6–13.4 KiB** and the `readings` object **1.0–1.2 KiB**. At TMR's usu
   [ZenTimings refresh](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L1320-L1380)
 - **End of run.** Release the connection's live request. TMR can request new timings and configure the next run on the same
   connection. A disconnect also releases that client's request, including when TMR exits unexpectedly.
+
+The hardware runs exercised two Windows accounts. ZenTimings was in the owner's interactive desktop session and
+the CLI ran in session 0 through WinRM. Both processes were local to the test PC. The automation token had the
+built-in Administrators group enabled. The default Windows pipe security descriptor grants that group full control,
+which would allow this client to open a duplex pipe. A second account relying only on the default Everyone read
+grant cannot open a duplex client or send a request. An explicit client read/write grant to a chosen account or
+local group would support that case. If the producer chooses an owner-only policy, it needs an opt-in for any second
+account it intends to serve. .NET's `CurrentUserOnly` checks both account and elevation on Windows. A logon-SID-only
+grant would exclude a separate logon. A local-only listener can serve both sessions through a discoverable pipe name.
+[Windows pipe permissions](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights) ·
+[.NET PipeOptions](https://learn.microsoft.com/en-us/dotnet/api/system.io.pipes.pipeoptions)
 
 ### Proposed handling of independent refresh and recording clocks
 
@@ -467,7 +541,7 @@ age under load. A ring read at the original instant would still contain only the
 
 | Interface | Who benefits | Work the provider takes on |
 |---|---|---|
-| **Local named pipe** (recommended for TMR) | Windows clients can attach to an open app and request either variable-length JSON response. The pipe needs no TCP port. | Frame the replies, scope access to the local user, handle disconnects and serve slow clients off the refresh path. |
+| **Local named pipe** (recommended for TMR) | Windows clients can attach to an open app and configure each run. The pipe needs no TCP port. | Frame the replies, grant access to the intended local accounts, handle disconnects and serve slow clients off the refresh path. |
 | **One pagefile-backed shared snapshot** | Many native readers can copy the latest values independently, with no request to service per reader. | Specify capacity, layout, version and access. Readers need a way to obtain a coherent copy during an update and to recognise a restarted writer. [Memory-mapped files](https://learn.microsoft.com/en-us/dotnet/standard/io/memory-mapped-files) |
 | **Loopback HTTP** | Scripts and existing HTTP tools can inspect the JSON directly. LHM already offers this interface. | Own the local listener, address and port, requests and client lifetime. An existing web API or a broader scripting audience would favour this choice. |
 
@@ -487,18 +561,17 @@ both the configured write interval and TMR's poll timing can contribute to the o
   library consumers to ZenStates-Core for memory configuration. A separate experimental one-shot CLI fork currently targets a
   specific 9950X3D and motherboard. [Ivan's library answer](https://github.com/irusanov/ZenTimings/issues/44#issuecomment-3910632736) ·
   [One-shot fork and supported platform](https://github.com/POEG1726/ZenTimings-Mod#what-the-mod-adds)
-- **Sensor coverage.** The existing export already gives us per-DIMM temperatures, per-DIMM VDD/VDDQ/VPP where supported and power-table
-  voltages. Ask if CPU Tctl/Tdie could appear in the exported readings when available. PR 109 proposes CPU/IOD temperatures in the UI
-  and is open as of this review. [CPU temperature PR](https://github.com/irusanov/ZenTimings/pull/109) ·
+- **Sensor coverage.** The existing export supplies per-DIMM temperatures, VDD/VDDQ/VPP where supported and power-table
+  voltages. PR 109 proposes CPU temperatures in the UI and was open on 2026-12-18. Check the installed build's
+  exported readings when collecting the AMD runs. [CPU temperature PR](https://github.com/irusanov/ZenTimings/pull/109) ·
   [DIMM telemetry](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L821-L879)
-- **Snapshot interpretation and comparison.** Keep the request for decoded DDR4 controller termination and drive-strength values
-  (ohms or RZQ) alongside the raw codes. A view that opens and compares two saved JSON snapshots is still of interest. The beta
-  already opens debug reports and TMR Compare already reports per-channel timing differences between runs.
+- **Snapshot interpretation and comparison.** The v143.751 beta exports raw DDR4 controller termination and drive-strength
+  values, and can open a debug report. The saved JSON comparison question concerns the machine-readable snapshots.
   [Controller export](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/Export/SnapshotBuilder.cs#L681-L690) ·
   [Debug report viewer](https://github.com/irusanov/ZenTimings/blob/v143.751/WPF/MainWindow.xaml.cs#L2627-L2640)
-- **Intel and credit.** Ask separately whether Intel timings fit the project or a sibling if hardware and maintainers become
-  available. TMR identifies ZenTimings as the source and can follow Ivan's preferred attribution. Keep the first conversation
-  focused on the read-only feed.
+- **Intel scope.** Applied timings need a validated decoder for each supported controller generation and hardware
+  to check it. The [Intel notes](#intel) and [alternative providers](#provider-decision-and-alternatives-2026-12-03)
+  record the candidates already investigated.
 
 ## LibreHardwareMonitor maintainer request
 
