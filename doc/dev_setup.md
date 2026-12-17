@@ -105,10 +105,11 @@ a lost machine loses them unless they are kept somewhere else:
   `doc\todo\`, in git);
 - `..\TM5\` and `..\TM5_Source\`, the reference TM5 sources and configs, and the probe crates
   `..\*-test*\`;
-- `..\baselines\<date>\`, the hardware campaigns' results and logs, kept to compare a later build against (they
-  carry machine IDs, so they stay out of git), with `..\hw-pass\`, the kit that runs a campaign (its `README.md`:
-  "Comparing a later run"), and `..\builds\<commit>[-dirty]-<exe-hash>\`, the EXE, PDB and manifest of
-  each passing `tools/ci_local.py` run (older build directories remain where they were);
+- `..\hw-pass\docs\remote-runs.md`, the lab runbook for unattended CLI tests and visible GUI tests on a signed-in desktop.
+  It covers launch, output collection and recording verification. For a full campaign, see "Comparing a later run" in `..\hw-pass\README.md`;
+- `..\baselines\<date>\`, the hardware campaigns' results and logs, kept for comparison outside git because they carry machine IDs,
+  and `..\builds\<commit>[-dirty]-<exe-hash>\`, the EXE, PDB and manifest of each passing `tools/ci_local.py` run
+  (older build directories remain where they were);
 - the agents' memory, in the user profile (`%USERPROFILE%\.claude\projects\<the repository's path>\memory\`).
 
 No secret is in the repository: the release's tokens are GitHub secrets.
