@@ -171,7 +171,7 @@ impl Window {
 
     pub(super) fn integration_indicators(&self, context: &ViewContext<Self>, view: &HardwareView, now: Instant) -> (View, View) {
         let s = self.style();
-        let palette = s.palette;
+        let palette = &s.palette;
         let demo = self.demo.is_some();
         let idle = self.previewing_integrations();
         let finished = self.model.status.ended() && !idle && self.calibration_progress.is_none();

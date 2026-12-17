@@ -95,7 +95,7 @@ impl Window {
                 s.text_at(12.).text(label).horizontal_alignment(HorizontalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis);
             // Centre the dial in its own fixed slot. Neither reading can move either needle's pivot when a digit appears or disappears.
             let panel = StackPanel::new().width(width * s.appearance.ui_size / 14.);
-            if mode == MeterDisplay::Text { panel.children((text,)) } else { panel.children((dial(value, s.palette), text)) }
+            if mode == MeterDisplay::Text { panel.children((text,)) } else { panel.children((dial(value, &s.palette), text)) }
         };
         let meters = Button::new()
             .style(ButtonStyle::Subtle)

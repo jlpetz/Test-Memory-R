@@ -2,7 +2,7 @@
 
 use windows_reactor::*;
 
-use crate::palette::brush;
+use crate::palette::{brush, contrasting, luminance, surface_over};
 use crate::window::Style;
 
 #[derive(Default)]
@@ -54,8 +54,69 @@ fn axis(unit: &str, end: f64, signed: bool, p: Style<'_>) -> Grid {
     Grid::new().children(labels)
 }
 
+#[derive(Clone, Copy)]
+struct BarColours {
+    series: Color,
+    tint: Color,
+    primary: Color,
+    secondary: Color,
+}
+
+fn text_contrast(ink: Color, surface: Color) -> f64 {
+    let background = luminance(surface);
+    let foreground = luminance(surface_over(ink, surface));
+    (background.max(foreground) + 0.05) / (background.min(foreground) + 0.05)
+}
+
+impl BarColours {
+    fn new(p: Style<'_>, series: Color) -> Self {
+        let base_alpha = (f64::from(series.a) * 0.36).round() as u8;
+        let mut colours = Self { series, tint: Color { a: base_alpha, ..series }, primary: p.text_primary, secondary: p.text_secondary };
+        if p.vibrance == 0 {
+            return colours;
+        }
+        let track = p.bar_surface();
+        let amount = f64::from(p.vibrance) / 100.;
+        // Labels cross the fill boundary. Move chart ink towards the contrasting neutral on the skin's actual, composited track.
+        let ink = contrasting(track);
+        let lift = |text: Color| {
+            let towards = |channel, target| (f64::from(channel) + (f64::from(target) - f64::from(channel)) * amount).round() as u8;
+            Color::argb(towards(text.a, 255), towards(text.r, ink.r), towards(text.g, ink.g), towards(text.b, ink.b))
+        };
+        colours.primary = lift(p.text_primary);
+        colours.secondary = lift(p.text_secondary);
+        let proposed_alpha = (f64::from(series.a) * (0.36 + 0.34 * amount)).round() as u8;
+        // A few stock tints sit below 4.5:1 even with white ink. Approach the target from their starting contrast continuously.
+        let base = surface_over(colours.tint, track);
+        let required = |text| {
+            let target = text_contrast(text, track).min(4.5);
+            target - (target - text_contrast(text, base)).max(0.) * (1. - amount)
+        };
+        let (primary, secondary) = (required(colours.primary), required(colours.secondary));
+        let readable = |alpha| {
+            let surface = surface_over(Color { a: alpha, ..series }, track);
+            text_contrast(colours.primary, surface) >= primary && text_contrast(colours.secondary, surface) >= secondary
+        };
+        let mut alpha = proposed_alpha;
+        if !readable(alpha) {
+            let mut low = 0_u8;
+            while low + 1 < alpha {
+                let mid = low.midpoint(alpha);
+                if readable(mid) {
+                    low = mid
+                } else {
+                    alpha = mid
+                };
+            }
+            alpha = low;
+        }
+        colours.tint.a = alpha;
+        colours
+    }
+}
+
 /// Star widths keep the chart proportional to its *actual* viewport, even inside the narrow summary pane or Appearance dialog.
-fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Border {
+fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>, colours: BarColours) -> Border {
     const RADIUS: f64 = 4.;
     let middle = if signed { 0.5 } else { 0. };
     let value = row.value.filter(|v| v.is_finite());
@@ -63,13 +124,11 @@ fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Border {
     let x = if signed { (1. + fraction.clamp(-1., 1.)) / 2. } else { fraction.clamp(0., 1.) };
     let grid =
         Grid::new().columns([GridLength::Star(x.min(middle)), GridLength::Star((x - middle).abs()), GridLength::Star(1. - x.max(middle))]);
-    let colours = p.chart_series();
-    let fill = colours[row.series % colours.len()];
+    let fill = colours.series;
     let mut layers: Vec<View> = Vec::new();
     if x != middle {
         // Tint the surface beneath the text. A bottom border follows the same rounded outline when its highlight is enabled.
-        let tint = Color { a: (f64::from(fill.a) * 0.36).round() as u8, ..fill };
-        let mut bar = Border::new().grid_column(1).corner_radius(RADIUS).background(brush(tint));
+        let mut bar = Border::new().grid_column(1).corner_radius(RADIUS).background(brush(colours.tint));
         if p.appearance.bar_edge_highlight {
             bar = bar.border_brush(brush(fill)).border_thickness(Thickness::new(0., 0., 0., 2.));
         }
@@ -122,13 +181,15 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], headers
         );
     }
     let mut group = "";
+    let series = p.chart_series().map(|colour| BarColours::new(p, colour));
     for (index, row) in rows.iter().enumerate() {
+        let colours = series[row.series % series.len()];
         let line = index as i32 + 2;
         if !row.label.is_empty() {
             group = &row.label;
         }
         cells.push(
-            track(row, end, signed, p)
+            track(row, end, signed, p, colours)
                 .grid_row(line)
                 .grid_column(start)
                 .grid_column_span(span)
@@ -149,7 +210,9 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], headers
         let detail = if row.detail.is_empty() { &name } else { &row.detail };
         let hover = if row.hover.is_empty() { detail } else { &row.hover };
         let cell = |text: &str, col, align| {
+            let ink = if (start..start + span).contains(&col) { colours.primary } else { p.text_primary };
             p.text_at(13.)
+                .foreground(brush(ink))
                 .text(text)
                 .grid_row(line)
                 .grid_column(col)
@@ -176,7 +239,7 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], headers
             cells.push(
                 cell(value, FIRST_FIGURE + col as i32, TextAlignment::Right)
                     .font_family(p.appearance.mono_family())
-                    .foreground(brush(p.text_secondary))
+                    .foreground(brush(colours.secondary))
                     .automation_id(format!("tmr-bar-column-{index}-{col}"))
                     .into(),
             );
@@ -225,4 +288,36 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], headers
         .padding(p.appearance.item_spacing)
         .content(grid)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Skin;
+
+    #[test]
+    fn vibrance_preserves_original_bars_at_zero_and_reads_on_fill_and_track_at_max() {
+        for (name, appearance) in Skin::ALL.iter().filter_map(|skin| Some((skin.name(), skin.appearance()?))) {
+            for dark in [false, true] {
+                let base = Style::new(appearance, dark);
+                let first = Style::with_vibrance(appearance, dark, 1);
+                for colour in first.chart_series() {
+                    let original = (0.36 * f64::from(colour.a)).round() as u8;
+                    assert!(BarColours::new(first, colour).tint.a.abs_diff(original) <= 4, "{name} dark={dark} jumped at 1%");
+                }
+                let boosted = Style::with_vibrance(appearance, dark, 100);
+                let track = boosted.bar_surface();
+                for (original, series) in base.chart_series().into_iter().zip(boosted.chart_series()) {
+                    let zero = BarColours::new(base, original);
+                    assert_eq!(zero.tint, Color { a: (f64::from(original.a) * 0.36).round() as u8, ..original });
+                    assert_eq!((zero.primary, zero.secondary), (base.text_primary, base.text_secondary));
+                    let colours = BarColours::new(boosted, series);
+                    for ink in [colours.primary, colours.secondary] {
+                        assert!(text_contrast(ink, track) >= 4.5);
+                        assert!(text_contrast(ink, surface_over(colours.tint, track)) >= 4.5, "{name} dark={dark} ink={ink:?}");
+                    }
+                }
+            }
+        }
+    }
 }

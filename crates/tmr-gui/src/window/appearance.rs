@@ -58,6 +58,8 @@ impl FontGroup {
 pub(crate) enum Edit {
     FontsLoaded(Result<Fonts, String>),
     Skin(Option<usize>),
+    DisplayMode(Option<usize>),
+    Vibrance(f64),
     LoadTheme,
     ThemeChosen(u64, Result<Option<PathBuf>, String>),
     ThemeLoaded(u64, Result<(String, Box<Appearance>), String>),
@@ -66,14 +68,12 @@ pub(crate) enum Edit {
     BarLabelsOutside(bool),
     BarEdgeHighlight(bool),
     Section(usize, bool),
-    Scheme(Option<usize>),
     Role(Option<usize>),
     Colour { dark: bool, key: &'static str, value: Option<Color> },
     Restore,
 }
 
 pub(super) struct Page {
-    edit_dark: bool,
     role: usize,
     loading_fonts: bool,
     fonts: Option<FontChoices>,
@@ -86,7 +86,6 @@ pub(super) struct Page {
 impl Default for Page {
     fn default() -> Self {
         Self {
-            edit_dark: false,
             role: 0,
             loading_fonts: false,
             fonts: None,
@@ -105,8 +104,7 @@ struct FontChoices {
 }
 
 impl Page {
-    pub(super) fn open(&mut self, dark: bool, context: &ComponentContext<Window>) {
-        self.edit_dark = dark;
+    pub(super) fn open(&mut self, context: &ComponentContext<Window>) {
         self.pending_load = None;
         self.theme_feedback = None;
         if self.fonts.is_none() && !self.loading_fonts {
@@ -191,6 +189,30 @@ impl Window {
                 }
                 self.settings.select_skin(skin);
             }
+            Edit::DisplayMode(Some(index @ 0..=2)) => {
+                let mode = Theme::at(index);
+                if self.settings.theme != mode {
+                    self.settings.theme = mode;
+                    // Explicit choices apply to the editor and window together. Reactor reports the effective Windows mode.
+                    self.dark = match mode {
+                        Theme::Dark => true,
+                        Theme::Light => false,
+                        Theme::System => self.dark,
+                    };
+                    self.save_settings();
+                }
+                return;
+            }
+            Edit::Vibrance(value) => {
+                if value.is_finite() {
+                    let level = value.round().clamp(0., 100.) as u8;
+                    if self.settings.vibrance != level {
+                        self.settings.vibrance = level;
+                        self.settings_pending = true;
+                    }
+                }
+                return;
+            }
             Edit::Font(group, Some(index)) => {
                 let name = match index.checked_sub(1) {
                     None => "",
@@ -232,17 +254,13 @@ impl Window {
                 }
                 return;
             }
-            Edit::Scheme(Some(index @ 0..=1)) => {
-                self.appearance_page.edit_dark = index == 1;
-                return;
-            }
             Edit::Role(Some(index)) if index < COLOURS.len() => {
                 self.appearance_page.role = index;
                 return;
             }
             Edit::Colour { dark, key, value } => {
                 // An old control can finish dispatching after the user switches roles or palettes.
-                if self.appearance_page.edit_dark != dark || COLOURS[self.appearance_page.role].0 != key {
+                if self.dark != dark || COLOURS[self.appearance_page.role].0 != key {
                     return;
                 }
                 let palette = appearance.palettes.get(dark);
@@ -296,15 +314,33 @@ impl Window {
         let load = style
             .button_when(Button::new(), self.tr(P::LoadTheme), ButtonStyle::Default, self.appearance_page.pending_load.is_none())
             .automation_id("tmr-appearance-load")
-            .grid_column(1)
+            .grid_column(2)
             .vertical_alignment(VerticalAlignment::Bottom)
             .on_click(context.callback(|()| Message::Appearance(Edit::LoadTheme)))
             .tooltip(self.tr(P::SkinHint));
+        let mode = ComboBox::new()
+            .automation_id("tmr-appearance-display-mode")
+            .automation_name(self.tr(P::DisplayMode))
+            .header(style.text().text(self.tr(P::DisplayMode)))
+            .items_source([P::AsWindows, P::Light, P::Dark].map(|phrase| self.tr(phrase)))
+            .selected_index(self.settings.theme.index())
+            .on_selection_changed(context.callback(|index| Message::Appearance(Edit::DisplayMode(index))));
         let row = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(style.appearance.item_spacing)
-            .children((style.native_surface(skin), load));
-        let mut parts = vec![keyed("choose", row)];
+            .children((style.native_surface(skin), style.native_surface(mode).grid_column(1), load));
+        let level = self.settings.vibrance;
+        let vibrance = Slider::new()
+            .automation_id("tmr-appearance-vibrance")
+            .automation_name(self.tr(P::Vibrance))
+            .header(style.text().text(format!("{} · {level}%", self.tr(P::Vibrance))))
+            .minimum(0.)
+            .maximum(100.)
+            .step_frequency(1.)
+            .value(f64::from(level))
+            .on_value_changed(context.callback(|value| Message::Appearance(Edit::Vibrance(value))))
+            .tooltip(self.tr(P::VibranceHint));
+        let mut parts = vec![keyed("choose", row), keyed("vibrance", style.native_surface(vibrance))];
         if let Some(feedback) = &self.appearance_page.theme_feedback {
             let (phrase, detail, colour) = match feedback {
                 Ok(name) => (P::ThemeLoaded, name, style.text_secondary),
@@ -322,7 +358,7 @@ impl Window {
         }
         // Keep the preview beside the skin picker when browsing presets, and beside the colour picker while editing.
         if !self.appearance_page.expanded[2] {
-            parts.push(keyed("chart", self.chart_sample(self.appearance_page.edit_dark, context)));
+            parts.push(keyed("chart", self.chart_sample(context)));
         }
         StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(parts).into()
     }
@@ -428,15 +464,12 @@ impl Window {
     fn colour_controls(&self, context: &ViewContext<Self>) -> View {
         let style = self.style();
         let page = &self.appearance_page;
-        let dark = page.edit_dark;
+        let dark = self.dark;
         let (key, role) = COLOURS[page.role];
         let palette = style.appearance.palettes.get(dark);
-        let choose = |label| ComboBox::new().header(style.text().text(self.tr(label))).automation_name(self.tr(label));
-        let theme = choose(P::EditPalette)
-            .items_source([self.tr(P::Light), self.tr(P::Dark)])
-            .selected_index(usize::from(dark))
-            .on_selection_changed(context.callback(|i| Message::Appearance(Edit::Scheme(i))));
-        let roles = choose(P::ColourRole)
+        let roles = ComboBox::new()
+            .header(style.text().text(self.tr(P::ColourRole)))
+            .automation_name(self.tr(P::ColourRole))
             .items_source(COLOURS.iter().map(|(_, role)| self.tr(*role)))
             .selected_index(page.role)
             .on_selection_changed(context.callback(|i| Message::Appearance(Edit::Role(i))));
@@ -452,17 +485,17 @@ impl Window {
             ButtonStyle::Default,
             palette.is_overridden(key),
         );
-        let mut fields = vec![keyed("scheme", style.native_surface(theme)), keyed("role", style.native_surface(roles))];
+        let mut fields = vec![keyed("role", style.native_surface(roles))];
         if page.expanded[2] {
-            fields.push(keyed("chart", self.chart_sample(dark, context)));
+            fields.push(keyed("chart", self.chart_sample(context)));
         }
         fields.push(keyed("picker", style.native_surface(picker)));
         fields.push(keyed("reset", reset));
         StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(fields).into()
     }
 
-    fn chart_sample(&self, dark: bool, context: &ViewContext<Self>) -> View {
-        let style = Style::new(self.settings.active_appearance(), dark);
+    fn chart_sample(&self, context: &ViewContext<Self>) -> View {
+        let style = self.style();
         let rows = [
             (P::ThisRun, 72),
             (P::Baseline, 64),
@@ -486,7 +519,7 @@ impl Window {
         let chart = bars::panel(self.tr(P::ChartPreview), "GiB/s", false, &rows, &[], style);
         let preview = Border::new()
             .automation_id("tmr-appearance-chart-preview")
-            .background(brush(preview_backdrop(dark)))
+            .background(brush(preview_backdrop(self.dark)))
             .content(Border::new().background(brush(style.window_background)).content(chart));
         let placement = switch_row(
             self.style(),
@@ -507,10 +540,9 @@ impl Window {
         StackPanel::new().spacing(style.appearance.item_spacing).children((placement, highlight, preview)).into()
     }
 
-    /// An explicitly themed sample also previews the palette being edited when the application is using the other theme.
     fn appearance_sample(&self) -> View {
-        let appearance = self.settings.active_appearance();
-        let style = Style::new(appearance, self.appearance_page.edit_dark);
+        let style = self.style();
+        let appearance = style.appearance;
         let clock = style.mono(TextBlock::new().text("00:12:48"), appearance.timer_size).foreground(brush(style.text_primary));
         let digits = style
             .mono(TextBlock::new().text("CPU    62.4 °C\nDIMM   48.0 °C"), appearance.mono_size)
@@ -530,9 +562,8 @@ impl Window {
             .background(brush(style.card_background))
             .padding(appearance.item_spacing)
             .content(StackPanel::new().spacing(appearance.item_spacing).keyed_children(sample));
-        // Mica adapts to the real desktop. Compose an inactive theme's translucent surfaces onto its neutral backdrop in the preview.
         Border::new()
-            .background(brush(preview_backdrop(self.appearance_page.edit_dark)))
+            .background(brush(preview_backdrop(self.dark)))
             .content(Border::new().background(brush(style.window_background)).padding(appearance.outer_margin).content(card))
             .into()
     }

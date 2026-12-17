@@ -1156,8 +1156,8 @@ public static class TmrFixtureLayout {
             Close-MainDialog
             foreach ($scheme in 'Light', 'Dark') {
                 Choose-MainMenu 'Settings'
-                Select-MainTab 'General'
-                Select-MainTab $scheme
+                Select-MainTab 'Appearance'
+                Select-ComboItem (Id 'tmr-appearance-display-mode') $scheme
                 Close-MainDialog
                 if ($scheme -eq 'Light') { Click (Id 'tmr-report-chart') }
                 Assert-BarLayout $true $true
@@ -1370,9 +1370,23 @@ public static class TmrFixtureCaption {
         $captionOwner = [IntPtr]$window.Current.NativeWindowHandle
         Select-ComboItem (Id 'tmr-appearance-skin') 'Mint'
         Assert-Skin 'Mint' 8
-        $null = Wait-For 'Mint text drawn on the preview' { (Preview-Foreground) -in 0x303A19, 0xC9D4D1 }
+        foreach ($mode in 'Dark', 'Light') {
+            Select-ComboItem (Id 'tmr-appearance-display-mode') $mode
+            $expected = if ($mode -eq 'Dark') { 0xC9D4D1 } else { 0x303A19 }
+            $null = Wait-For "Mint $mode text on the preview and the window button" {
+                (Preview-Foreground) -eq $expected -and (Restore-ButtonForeground) -eq $expected
+            }
+        }
+        Select-ComboItem (Id 'tmr-appearance-display-mode') 'As Windows'
+        $rangePattern = [System.Windows.Automation.RangeValuePattern]::Pattern
+        (Id 'tmr-appearance-vibrance').GetCurrentPattern($rangePattern).SetValue(75)
+        Assert-Skin 'Mint' 8
         Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
         Assert-Skin 'Ember' 8
+        if ((Id 'tmr-appearance-vibrance').GetCurrentPattern($rangePattern).Current.Value -ne 75) {
+            throw 'Switching skins lost the vibrance preference'
+        }
+        (Id 'tmr-appearance-vibrance').GetCurrentPattern($rangePattern).SetValue(0)
         # Windows 11 build 22000 introduced native caption colours. TMR leaves high-contrast colours to Windows.
         $windowsBuild = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CurrentBuildNumber
         if ([int]$windowsBuild -ge 22000 -and ![System.Windows.SystemParameters]::HighContrast) {

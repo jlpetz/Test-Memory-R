@@ -232,12 +232,21 @@ The Memory report's 4 KB column says which kind a run took.
   **Menu → Settings** uses the main window's available space. You can resize the window while editing.
   The tabs and **Close** button stay visible as you scroll. **Esc** also closes Settings.
 
-  **Appearance → Skin** offers **TMR default**, **Mint**, **Ember**, **Retro**, **Dracula** and **Black**.
+  **Appearance → Skin** includes **TMR default**, **Mint**, **Ember**, **Retro**, **Dracula** and **Black**.
+  For brighter controls and charts, try **Neon Terminal** (cyan on near-black), **Afterglow** (pink on violet)
+  or **Signal Studio** (orange controls and a cyan baseline). Each has a light palette too.
   Look for **PC ·** for hardware and utilities, **F1 ·** for the 2026 Formula 1 liveries, **Moto ·** for
   motorcycles and **Car ·** for road cars. Each skin has light and dark colours. For the red-on-black
-  ROG look, choose **PC · ASUS ROG** and set **General → Theme** to **Dark**.
+  ROG look, choose **PC · ASUS ROG** and set the display mode beside **Skin** to **Dark**.
+  **As Windows** follows the Windows app colour mode. **Light** and **Dark** switch the whole window,
+  including the colour editor and its preview.
   Select **Custom** to return to your saved appearance. Editing a built-in copies that look and your
   edit into Custom, replacing the previous Custom.
+
+  **Vibrance** applies across skins. At 0% you see the original colours. Raise it to strengthen the accent
+  on the gauge needles, selected tab, active switches and accent buttons. It also strengthens chart colours
+  and increases the fill behind bar labels as their contrast allows. The picker and shared theme files
+  keep the original colour values. Run verdicts and error indicators keep their status colours.
 
   **Load theme…** opens a shared JSON file and applies it as Custom. It accepts a TMR theme file or a saved
   `window.json`. The latter supplies the sender's selected skin and both palettes. Recorder, integration and
@@ -260,8 +269,8 @@ The Memory report's 4 KB column says which kind a run took.
   and timer share a monospaced family, with separate sizes for the timer and report text. The default is
   Cascadia Mono with Consolas as a fallback. The CLI uses your terminal profile's font.
 
-  Under **Colours**, choose the light or dark palette and the role you want to edit. The sample shows the chosen
-  palette even when the window is using the other one. **Window background** and **Primary text** also colour the
+  Under **Colours**, choose the role to edit in the active palette. Use the display mode beside **Skin** to
+  work on the other palette. **Window background** and **Primary text** also colour the
   title bar. **Accent and throughput** colours the selected tab, slider range and selected controls as well as
   the live throughput line. The example chart previews all eight series colours. With a full comparison, A uses
   **Chart · Baseline**, B uses **Chart · Current run**, and C through H use **Reference 1** through **Reference 6**.
@@ -274,7 +283,7 @@ The Memory report's 4 KB column says which kind a run took.
   light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
   items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar
   have their own roles. Restore an individual colour or use **Restore appearance defaults** to
-  reset fonts, spacing and both palettes. Close Settings to save your edits.
+  reset fonts, spacing, both palettes and Vibrance. Close Settings to save your edits.
 
   The window keeps its settings in
   `settings\window.json` in TMR's home (beside tmr.exe, or as [below](#where-tmr-keeps-its-files);

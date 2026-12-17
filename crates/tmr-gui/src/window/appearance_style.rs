@@ -6,12 +6,14 @@ use windows_reactor::{Border, Button, ButtonStyle, Color, ResourceOverrides, Tex
 
 use super::native_theme::Role;
 use crate::palette::{Palette, brush};
+pub(super) use crate::palette::{contrasting, surface_over};
 use crate::settings::Appearance;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Style<'a> {
     pub(crate) appearance: &'a Appearance,
-    pub(crate) palette: &'a Palette,
+    pub(crate) palette: Palette,
+    pub(crate) vibrance: u8,
     dark: bool,
 }
 
@@ -19,13 +21,25 @@ impl Deref for Style<'_> {
     type Target = Palette;
 
     fn deref(&self) -> &Palette {
-        self.palette
+        &self.palette
     }
 }
 
 impl<'a> Style<'a> {
+    #[cfg(test)]
     pub(crate) fn new(appearance: &'a Appearance, dark: bool) -> Self {
-        Self { appearance, palette: appearance.palettes.get(dark), dark }
+        Self::with_vibrance(appearance, dark, 0)
+    }
+
+    pub(crate) fn with_vibrance(appearance: &'a Appearance, dark: bool, vibrance: u8) -> Self {
+        let vibrance = vibrance.min(100);
+        Self { appearance, palette: appearance.palettes.get(dark).with_vibrance(vibrance), dark, vibrance }
+    }
+
+    pub(crate) fn bar_surface(self) -> Color {
+        let window = surface_over(self.window_background, preview_backdrop(self.dark));
+        let card = surface_over(self.card_background, window);
+        surface_over(self.control_background, card)
     }
 
     pub(super) fn caption_colours(self) -> Option<(Color, Color)> {
@@ -80,8 +94,8 @@ impl<'a> Style<'a> {
         let mut caption = self.label().text(label).text_wrapping(windows_reactor::TextWrapping::Wrap);
         if enabled && !crate::placement::high_contrast() {
             let colour = match style {
-                ButtonStyle::Default | ButtonStyle::Subtle => Role::Text.colour(self.palette, self.dark),
-                ButtonStyle::Accent => Role::OnAccent.colour(self.palette, self.dark),
+                ButtonStyle::Default | ButtonStyle::Subtle => Role::Text.colour(&self.palette, self.dark),
+                ButtonStyle::Accent => Role::OnAccent.colour(&self.palette, self.dark),
                 _ => None,
             };
             if let Some(colour) = colour {
@@ -119,23 +133,6 @@ impl<'a> Style<'a> {
 
 pub(super) fn preview_backdrop(dark: bool) -> Color {
     if dark { Color::rgb(32, 32, 32) } else { Color::rgb(243, 243, 243) }
-}
-
-/// Composite a translucent surface onto an opaque backdrop.
-pub(super) fn surface_over(colour: Color, opaque: Color) -> Color {
-    let alpha = u32::from(colour.a);
-    let blend = |front: u8, back: u8| ((u32::from(front) * alpha + u32::from(back) * (255 - alpha) + 127) / 255) as u8;
-    Color::rgb(blend(colour.r, opaque.r), blend(colour.g, opaque.g), blend(colour.b, opaque.b))
-}
-
-/// Choose the higher of the black and white WCAG contrast ratios using linearised sRGB.
-pub(super) fn contrasting(colour: Color) -> Color {
-    let linear = |byte: u8| {
-        let value = f64::from(byte) / 255.;
-        if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
-    };
-    let luminance = 0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b);
-    if luminance > 0.179 { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) }
 }
 
 #[cfg(test)]

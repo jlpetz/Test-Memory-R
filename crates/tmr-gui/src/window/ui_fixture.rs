@@ -86,7 +86,6 @@ impl Fixture {
                     |_: bool| {},
                     (true, |_: bool| {}),
                     |_: Option<usize>| {},
-                    |_: Option<usize>| {},
                 );
                 let history = super::history_controls(s, lang, &self.settings, true, |_: bool| {}, |_: bool| {});
                 super::preference_panel(

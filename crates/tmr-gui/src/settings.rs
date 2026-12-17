@@ -7,6 +7,7 @@
 //! | `chart`         | show the throughput chart below the progress bar; the rate in the bar toggles it | `true`    |
 //! | `meters`        | CPU and RAM usage shown as `"both"`, `"text"` or `"gauges"`                     | `both`    |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
+//! | `vibrance`      | strength of the display adjustment for all skins, from 0 to 100                 | 0         |
 //! | `start_on_open` | the run starts as the window opens, as `--start` does                          | `false`   |
 //! | `keep_serials`  | the DIMMs' serials, the system's UUID and fingerprints in the run's output, log | `false`   |
 //! |                 | and results, as `--serials` keeps them                                         |           |
@@ -82,6 +83,14 @@ impl Theme {
     fn name(self) -> &'static str {
         Self::NAMES.iter().find(|(_, theme)| *theme == self).map_or("system", |(name, _)| name)
     }
+
+    fn parse(value: &Value) -> Option<Self> {
+        Self::NAMES.iter().find(|(name, _)| value.as_str() == Some(name)).map(|&(_, theme)| theme)
+    }
+}
+
+fn vibrance_percent(value: &Value) -> Option<u8> {
+    value.as_u64().filter(|&n| n <= 100).map(|n| n as u8)
 }
 
 /// The settings, and the file they came from
@@ -97,6 +106,7 @@ pub struct Settings {
     pub dismissed_run: Option<String>,
     pub meters: MeterDisplay,
     pub theme: Theme,
+    pub vibrance: u8,
     pub(crate) skin: Skin,
     /// The user's Custom appearance is retained while a built-in is selected.
     pub appearance: Appearance,
@@ -116,6 +126,8 @@ pub struct Settings {
     file: Map<String, Value>,
     /// Applying an imported theme, editing a built-in, or restoring defaults replaces all known Custom fields.
     replace_appearance: bool,
+    /// An explicit restore also resets this display preference, even if another window changed it after this one opened.
+    reset_vibrance: bool,
     /// The file can't be read or isn't JSON, and wasn't kept aside: the window doesn't write over it
     unreadable: bool,
 }
@@ -133,6 +145,7 @@ impl Default for Settings {
             dismissed_run: None,
             meters: MeterDisplay::Both,
             theme: Theme::System,
+            vibrance: 0,
             skin: Skin::Custom,
             appearance: Appearance::default(),
             start_on_open: false,
@@ -145,6 +158,7 @@ impl Default for Settings {
             maximized: false,
             file: Map::new(),
             replace_appearance: false,
+            reset_vibrance: false,
             unreadable: false,
         }
     }
@@ -280,9 +294,13 @@ impl Settings {
                     Some(keep) => settings.keep_serials = keep,
                     None => problems.push(wrong("true or false")),
                 },
-                "theme" => match Theme::NAMES.iter().find(|(name, _)| value.as_str() == Some(name)) {
-                    Some((_, theme)) => settings.theme = *theme,
+                "theme" => match Theme::parse(value) {
+                    Some(theme) => settings.theme = theme,
                     None => problems.push(wrong("\"system\", \"light\" or \"dark\"")),
+                },
+                "vibrance" => match vibrance_percent(value) {
+                    Some(percent) => settings.vibrance = percent,
+                    None => problems.push(wrong("a whole percentage from 0 to 100")),
                 },
                 "skin" => match value.as_str().and_then(Skin::from_id) {
                     Some(skin) => settings.skin = skin,
@@ -338,6 +356,7 @@ impl Settings {
         file.insert("chart".to_string(), Value::Bool(self.chart));
         file.insert("meters".into(), Value::from(MeterDisplay::OPTIONS[self.meters.index()].1));
         file.insert("theme".to_string(), Value::String(self.theme.name().to_string()));
+        file.insert("vibrance".into(), Value::from(self.vibrance));
         file.insert("start_on_open".to_string(), Value::Bool(self.start_on_open));
         file.insert("keep_serials".to_string(), Value::Bool(self.keep_serials));
         file.insert("parameters".to_string(), self.parameters.clone().map_or(Value::Null, Value::String));
@@ -399,6 +418,8 @@ impl Settings {
 
     pub fn reset_appearance(&mut self) {
         self.replace_custom(Appearance::default());
+        self.vibrance = 0;
+        self.reset_vibrance = true;
     }
 
     /// Both recorder controls persist just this preference. Another window's later placement save must preserve it.
@@ -454,16 +475,30 @@ impl Settings {
         file.get("skin").and_then(Value::as_str).and_then(Skin::from_id).unwrap_or(Skin::Custom)
     }
 
-    fn merge_appearance(&self, merged: &mut Map<String, Value>, before: &Appearance) {
-        self.appearance.merge_into(merged, before, self.replace_appearance);
-        if self.replace_appearance || self.skin != Self::saved_skin(&self.file) {
+    fn merge_appearance(&self, merged: &mut Map<String, Value>, before: &Self) {
+        self.appearance.merge_into(merged, &before.appearance, self.replace_appearance);
+        if self.replace_appearance || self.skin != before.skin {
             merged.insert("skin".into(), Value::from(self.skin.id()));
+        }
+        if self.theme != before.theme {
+            merged.insert("theme".into(), Value::from(self.theme.name()));
+        }
+        if self.reset_vibrance || self.vibrance != before.vibrance {
+            merged.insert("vibrance".into(), Value::from(self.vibrance));
         }
     }
 
     fn save_appearance_to(&mut self, path: &Path) -> Result<(), String> {
-        let before = Appearance::read(&self.file, &mut Vec::new());
-        if self.unreadable || (self.appearance == before && self.skin == Self::saved_skin(&self.file) && !self.replace_appearance) {
+        if self.unreadable {
+            return Ok(());
+        }
+        let before = Self::over_defaults(self.file.clone(), &mut Vec::new());
+        if !self.replace_appearance
+            && self.skin == before.skin
+            && self.appearance == before.appearance
+            && self.theme == before.theme
+            && self.vibrance == before.vibrance
+        {
             return Ok(());
         }
         let _held = tmr::settings_file::lock(path)?;
@@ -478,7 +513,9 @@ impl Settings {
     fn saved_appearance(&mut self, mut merged: Map<String, Value>) {
         self.appearance = Appearance::read(&merged, &mut Vec::new());
         self.skin = Self::saved_skin(&merged);
-        for key in ["skin", "appearance", "colours"] {
+        self.theme = merged.get("theme").and_then(Theme::parse).unwrap_or(Theme::System);
+        self.vibrance = merged.get("vibrance").and_then(vibrance_percent).unwrap_or_default();
+        for key in ["skin", "appearance", "colours", "theme", "vibrance"] {
             if let Some(section) = merged.remove(key) {
                 self.file.insert(key.into(), section);
             } else {
@@ -486,6 +523,7 @@ impl Settings {
             }
         }
         self.replace_appearance = false;
+        self.reset_vibrance = false;
     }
 
     /// `save`, to the settings file at `path`
@@ -524,7 +562,7 @@ impl Settings {
         for key in previous.keys().filter(|key| !local.contains_key(*key)) {
             merged.remove(key);
         }
-        self.merge_appearance(&mut merged, &before.appearance);
+        self.merge_appearance(&mut merged, &before);
         tmr::settings_file::save(path, Self::file_text(&merged).as_bytes())?;
         self.file = local;
         self.saved_appearance(merged);
@@ -579,6 +617,7 @@ mod tests {
              \"Copy this file into the settings folder in TMR's home (beside tmr.exe, or TMR_HOME) as window.json and edit it.\",\n    \
              \"It is read when the window opens. Keys starting with _ are notes.\",\n    \
              \"chart: the throughput chart shows. theme: system, light or dark.\",\n    \
+             \"vibrance: display adjustment from 0 to 100. Zero shows the skin's original colours.\",\n    \
              \"start_on_open: the run starts as the window opens, as --start does.\",\n    \
              \"keep_serials: the DIMMs' serials, the system's UUID and fingerprints in the run's output, log and results, as --serials \
              keeps them; false, the default, leaves them out.\",\n    \
@@ -594,7 +633,8 @@ mod tests {
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
-             \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \"skin\": \"custom\",\n  \
+             \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
+             \"vibrance\": 0,\n  \"skin\": \"custom\",\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
@@ -624,6 +664,7 @@ mod tests {
         let settings = Settings::parse(&text, &mut problems).expect("an object");
         assert_eq!((settings.chart, settings.theme, settings.start_on_open, settings.parameters), (true, Theme::System, false, None));
         assert_eq!(settings.skin, Skin::Custom);
+        assert_eq!(settings.vibrance, 0);
         assert_eq!((settings.position, settings.maximized), (None, false));
         for dark in [false, true] {
             for &(key, _) in KEYS {
@@ -793,6 +834,45 @@ mod tests {
         assert_eq!(reopened.skin, Skin::Custom);
         assert!(!reopened.live_history);
         assert_eq!(reopened.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn vibrance_and_display_mode_save_during_a_run_without_overwriting_custom_or_each_other() {
+        let file = tmr::test_support::test_home().join("vibrance").join("window.json");
+        let original = serde_json::json!({"skin":"mint","appearance":{"mono_size":15},"theme":"system"});
+        tmr::settings_file::save(&file, original.to_string().as_bytes()).unwrap();
+        let (mut first, _) = Settings::load_from(&file);
+        let mut second = first.clone();
+        let mut stale = first.clone();
+        first.vibrance = 100;
+        first.live_keep = tmr::live_history::Retention::Paired;
+        first.save_appearance_to(&file).unwrap();
+        second.theme = Theme::Light;
+        second.save_appearance_to(&file).unwrap();
+        assert_eq!(second.vibrance, 100);
+        assert_eq!(second.skin, Skin::Mint);
+        assert_eq!(read(&file).unwrap().unwrap().get("live_keep"), None);
+        first.select_skin(Skin::Black);
+        first.save_to(&file).unwrap();
+        let (mut loaded, _) = Settings::load_from(&file);
+        assert_eq!((loaded.theme, loaded.vibrance, loaded.appearance.mono_size), (Theme::Light, 100, 15.));
+        loaded.reset_appearance();
+        loaded.save_appearance_to(&file).unwrap();
+        let restored = Settings::load_from(&file).0;
+        assert_eq!((restored.theme, restored.vibrance, restored.skin), (Theme::Light, 0, Skin::Custom));
+
+        loaded.vibrance = 80;
+        loaded.save_appearance_to(&file).unwrap();
+        stale.reset_appearance();
+        stale.save_appearance_to(&file).unwrap();
+        assert_eq!(Settings::load_from(&file).0.vibrance, 0);
+
+        for invalid in ["-1", "101", "0.5", "\"90\""] {
+            let mut problems = Vec::new();
+            let parsed = Settings::parse(&format!(r#"{{"vibrance":{invalid}}}"#), &mut problems).unwrap();
+            assert_eq!(parsed.vibrance, 0);
+            assert_eq!(problems.len(), 1);
+        }
     }
 
     #[test]

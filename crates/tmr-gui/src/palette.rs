@@ -36,6 +36,8 @@
 //! `error_fg_color` (`#FF0000` in both schemes), the darker, richer red the owner chose over WinUI's critical red. The progress bar takes
 //! egui's colours (track `extreme_bg_color`, fill `selection.bg_fill`, text `selection.stroke`).
 
+use std::sync::LazyLock;
+
 use windows_reactor::{Brush, Color};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,6 +192,65 @@ impl Palette {
     pub fn is_overridden(&self, key: &str) -> bool {
         KEYS.iter().position(|(name, _)| *name == key).is_some_and(|index| self.overrides & (1 << index) != 0)
     }
+
+    pub(crate) fn with_vibrance(mut self, level: u8) -> Self {
+        if level != 0 {
+            for colour in [
+                &mut self.accent, &mut self.chart_seal, &mut self.progress_fill, &mut self.chart_series_1, &mut self.chart_series_2,
+                &mut self.chart_series_3, &mut self.chart_series_4, &mut self.chart_series_5, &mut self.chart_series_6,
+                &mut self.chart_series_7, &mut self.chart_series_8,
+            ] {
+                *colour = vibrant(*colour, level);
+            }
+        }
+        self
+    }
+}
+
+/// Decode sRGB once. These 256 entries also give us the nearest representable channel when increasing saturation.
+static LINEAR: LazyLock<[f64; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let value = i as f64 / 255.;
+        if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    })
+});
+
+pub(crate) fn luminance(colour: Color) -> f64 {
+    0.2126 * LINEAR[usize::from(colour.r)] + 0.7152 * LINEAR[usize::from(colour.g)] + 0.0722 * LINEAR[usize::from(colour.b)]
+}
+
+/// Expand RGB away from its neutral at the same relative luminance. One common scale keeps channel proportions inside the sRGB gamut.
+/// This preserves the skin's contrast on accent buttons, progress percentages and chart lines, up to 8-bit rounding.
+pub(crate) fn vibrant(colour: Color, level: u8) -> Color {
+    if level == 0 {
+        return colour;
+    }
+    let [red, green, blue] = [colour.r, colour.g, colour.b].map(|v| LINEAR[usize::from(v)]);
+    let neutral = luminance(colour);
+    let min = red.min(green).min(blue);
+    let max = red.max(green).max(blue);
+    if min == max {
+        return colour;
+    }
+    let scale = (1. + 1.5 * f64::from(level.min(100)) / 100.).min(neutral / (neutral - min)).min((1. - neutral) / (max - neutral));
+    let encode = |channel| {
+        let value = neutral + (channel - neutral) * scale;
+        let upper = LINEAR.partition_point(|&x| x < value).clamp(1, 255);
+        if value - LINEAR[upper - 1] < LINEAR[upper] - value { (upper - 1) as u8 } else { upper as u8 }
+    };
+    Color::argb(colour.a, encode(red), encode(green), encode(blue))
+}
+
+/// Composite a translucent colour over an opaque backdrop.
+pub(crate) fn surface_over(colour: Color, opaque: Color) -> Color {
+    let alpha = u32::from(colour.a);
+    let blend = |front: u8, back: u8| ((u32::from(front) * alpha + u32::from(back) * (255 - alpha) + 127) / 255) as u8;
+    Color::rgb(blend(colour.r, opaque.r), blend(colour.g, opaque.g), blend(colour.b, opaque.b))
+}
+
+/// Choose the higher of the black and white WCAG contrast ratios using linearised sRGB.
+pub(crate) fn contrasting(colour: Color) -> Color {
+    if luminance(colour) > 0.179 { Color::rgb(0, 0, 0) } else { Color::rgb(255, 255, 255) }
 }
 
 /// Shorthand for a solid brush from a palette colour.
@@ -206,6 +267,10 @@ pub struct Palettes {
 impl Palettes {
     pub fn get(&self, dark: bool) -> &Palette {
         if dark { &self.dark } else { &self.light }
+    }
+
+    pub(crate) fn with_vibrance(self, level: u8) -> Self {
+        Self { light: self.light.with_vibrance(level), dark: self.dark.with_vibrance(level) }
     }
 
     pub const DEFAULT: Self = Self { light: Palette::LIGHT, dark: Palette::DARK };
@@ -343,6 +408,28 @@ pub(crate) fn example_colours() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vibrance_preserves_alpha_luminance_and_semantic_colours() {
+        let muted = Color::argb(128, 180, 155, 135);
+        let boosted = vibrant(muted, 100);
+        assert_eq!(vibrant(muted, 0), muted);
+        assert_eq!(boosted.a, muted.a);
+        assert!(boosted.r - boosted.b > muted.r - muted.b);
+        assert!((luminance(muted) - luminance(boosted)).abs() < 0.003);
+        let grey = Color::argb(36, 92, 92, 92);
+        assert_eq!(vibrant(grey, 100), grey);
+        assert_eq!(Palettes::DEFAULT.with_vibrance(0), Palettes::DEFAULT);
+        for base in [Palette::LIGHT, Palette::DARK] {
+            let effective = base.with_vibrance(100);
+            assert_ne!(effective.accent, base.accent);
+            assert_eq!(effective.overrides, base.overrides);
+            assert_eq!(
+                (effective.success, effective.critical, effective.error, effective.on_status),
+                (base.success, base.critical, base.error, base.on_status)
+            );
+        }
+    }
 
     /// The settings' colours replace the defaults key by key; a bad one keeps its default and is reported
     #[test]

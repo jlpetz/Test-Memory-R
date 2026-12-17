@@ -62,6 +62,9 @@ skins! {
     Retro,   "retro",   "Retro",   RETRO_COLOURS;
     Dracula, "dracula", "Dracula", DRACULA_COLOURS;
     Black,   "black",   "Black",   BLACK_COLOURS;
+    NeonTerminal, "neon-terminal", "Neon Terminal", NEON_TERMINAL_COLOURS;
+    Afterglow,    "afterglow",     "Afterglow",     AFTERGLOW_COLOURS;
+    SignalStudio, "signal-studio", "Signal Studio", SIGNAL_STUDIO_COLOURS;
 
     AsusRog,     "asus-rog",        "PC · ASUS ROG",                        ASUS_ROG_COLOURS;
     Radeon,      "pc-radeon",       "PC · AMD Radeon · Adrenalin",          branded::RADEON;
@@ -266,6 +269,81 @@ const BLACK_COLOURS: &[ColourPair] = &[
     ("progress_track",     0xF0F2F5, 0x16181B),
     ("progress_fill",      0xBACAD8, 0x435364),
     ("progress_text",      0x26303B, 0xF1F5FA),
+];
+
+#[rustfmt::skip]
+const NEON_TERMINAL_COLOURS: &[ColourPair] = &[
+    ("window_background",  0xEFF7F3, 0x030605),
+    ("card_background",    0xFAFFFC, 0x0C100F),
+    ("control_background", 0xDEE9E2, 0x171E1B),
+    ("text_primary",       0x16251E, 0xF4FFF8),
+    ("text_secondary",     0x40574B, 0xBDCEC5),
+    ("accent",             0x006F71, 0x68FDFE),
+    ("chart_seal",         0xA91585, 0xFF45D7),
+    ("chart_grid",         0xC6D8CE, 0x304138),
+    ("chart_series_1",     0xA91585, 0xFF45D7),
+    ("chart_series_2",     0x006F71, 0x68FDFE),
+    ("chart_series_3",     0x6D7700, 0xDFFF30),
+    ("chart_series_4",     0x6134AB, 0x9E84FF),
+    ("chart_series_5",     0xA0410B, 0xFF8751),
+    ("chart_series_6",     0x11713C, 0x53F895),
+    ("chart_series_7",     0x145EB1, 0x5CA7FF),
+    ("chart_series_8",     0xB62749, 0xFF677D),
+    ("card_stroke",        0xB6C9BE, 0x384B40),
+    ("stripe",             0xEBF4EF, 0x111916),
+    ("progress_track",     0xE7F1EC, 0x101814),
+    ("progress_fill",      0x40D9C6, 0x00797A),
+    ("progress_text",      0x10251E, 0xF4FFF8),
+];
+
+#[rustfmt::skip]
+const AFTERGLOW_COLOURS: &[ColourPair] = &[
+    ("window_background",  0xF3EAF7, 0x171520),
+    ("card_background",    0xFFF9FF, 0x262335),
+    ("control_background", 0xE9DFED, 0x373045),
+    ("text_primary",       0x2D1733, 0xFFF6FF),
+    ("text_secondary",     0x604968, 0xD6C7DE),
+    ("accent",             0x9B267D, 0xFF7EDB),
+    ("chart_seal",         0x006E79, 0x03EDF9),
+    ("chart_grid",         0xD7C5DC, 0x493E59),
+    ("chart_series_1",     0x9B267D, 0xFF7EDB),
+    ("chart_series_2",     0x805B00, 0xFEDE5D),
+    ("chart_series_3",     0x006E79, 0x03EDF9),
+    ("chart_series_4",     0x6636A9, 0xA991FF),
+    ("chart_series_5",     0xA04819, 0xFF905D),
+    ("chart_series_6",     0x0C7046, 0x72F1B8),
+    ("chart_series_7",     0x295BB7, 0x6DA9FF),
+    ("chart_series_8",     0xAB3044, 0xFF6374),
+    ("card_stroke",        0xC4A8CE, 0x665173),
+    ("stripe",             0xF5ECF7, 0x2C273B),
+    ("progress_track",     0xF3E8F2, 0x201B2C),
+    ("progress_fill",      0xEC7DC3, 0x9D277E),
+    ("progress_text",      0x2D1733, 0xFFF6FF),
+];
+
+#[rustfmt::skip]
+const SIGNAL_STUDIO_COLOURS: &[ColourPair] = &[
+    ("window_background",  0xE7EAEE, 0x080B10),
+    ("card_background",    0xF7F8FA, 0x11151C),
+    ("control_background", 0xE6EAEE, 0x171C24),
+    ("text_primary",       0x17202D, 0xF4F7FA),
+    ("text_secondary",     0x2C3948, 0xDDE5EE),
+    ("accent",             0xA84705, 0xFF9146),
+    ("chart_seal",         0x006F80, 0x23DEF2),
+    ("chart_grid",         0xCFD4DA, 0x35404E),
+    ("chart_series_1",     0xA84705, 0xFF9146),
+    ("chart_series_2",     0x006F80, 0x23DEF2),
+    ("chart_series_3",     0x6B30A9, 0xBC78FF),
+    ("chart_series_4",     0x597900, 0xB8F039),
+    ("chart_series_5",     0xAB2469, 0xFF68B9),
+    ("chart_series_6",     0x006E4B, 0x22CB8A),
+    ("chart_series_7",     0x896500, 0xFFD34F),
+    ("chart_series_8",     0x215ECC, 0x437CFF),
+    ("card_stroke",        0xBFC6CF, 0x445263),
+    ("stripe",             0xEDF0F3, 0x171E26),
+    ("progress_track",     0xEDEFF2, 0x171B22),
+    ("progress_fill",      0xFF9A54, 0xAB4905),
+    ("progress_text",      0x17202D, 0xF4F7FA),
 ];
 
 fn themed(colours: &[ColourPair]) -> Appearance {

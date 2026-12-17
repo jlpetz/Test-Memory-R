@@ -191,7 +191,6 @@ pub(crate) enum Message {
     AdminAnswer(ContentDialogResult),
     SaveCalibration(ContentDialogResult),
     KeepSerials(bool),
-    Theme(Option<usize>),
     Scheme(ColorScheme),
     Size(WindowSize),
     Placement(WindowPlacement),
@@ -438,7 +437,8 @@ impl Window {
     }
 
     fn style(&self) -> Style<'_> {
-        Style::new(self.settings.active_appearance(), self.dark)
+        let vibrance = if placement::high_contrast() { 0 } else { self.settings.vibrance };
+        Style::with_vibrance(self.settings.active_appearance(), self.dark, vibrance)
     }
 
     /// Runs the parameters box's command line on the session's own thread, its events to the window's feed. The log file opens now, with
@@ -743,7 +743,7 @@ impl Window {
                     self.refresh_startup();
                 }
                 if self.settings_page == P::Appearance {
-                    self.appearance_page.open(self.dark, context);
+                    self.appearance_page.open(context);
                 }
                 if self.settings_page == P::RunNotifications && self.demo.is_none() {
                     self.notifications.open();
@@ -1324,7 +1324,7 @@ impl Component for Window {
                         self.refresh_startup();
                     }
                     if page == P::Appearance && self.settings_page != page {
-                        self.appearance_page.open(self.dark, context);
+                        self.appearance_page.open(context);
                     }
                     if page == P::RunNotifications && self.settings_page != page && self.demo.is_none() {
                         self.notifications.open();
@@ -1382,11 +1382,6 @@ impl Component for Window {
                 self.settings.keep_serials = on;
                 self.save_settings();
             }
-            Message::Theme(Some(index)) => {
-                self.settings.theme = crate::settings::Theme::at(index);
-                self.save_settings();
-            }
-            Message::Theme(None) => {}
             Message::Tab(label) => {
                 if let Some(tab) = Tab::ALL.into_iter().find(|tab| label.as_deref() == Some(tab.label(self.language))) {
                     if self.tab == Tab::Compare && tab != Tab::Compare && self.history_load.loading {
@@ -1501,7 +1496,7 @@ impl Component for Window {
         context.on_window_placement(context.callback(Message::Placement));
 
         let style = self.style();
-        self.native_theme.apply(&style.appearance.palettes, placement::high_contrast());
+        self.native_theme.apply(&style.appearance.palettes, placement::high_contrast(), self.settings.vibrance);
         // Closing an inline pane collapses its native controls without destroying the Log's scroll position or a selected report range.
         // The stock pane has an opaque fill. Paint the same Mica and skin layers behind the dashboard as the surrounding window.
         let dashboard = Grid::new().children((
@@ -2707,7 +2702,6 @@ impl Window {
             context.callback(Message::StartOnOpen),
             context.callback(Message::KeepSerials),
             (tmr::home::elevated(), context.callback(Message::AllowAdmin)),
-            context.callback(Message::Theme),
             context.callback(Message::Meters),
         );
         let content = StackPanel::new().spacing(self.settings.active_appearance().item_spacing).children((
@@ -3380,20 +3374,10 @@ fn switch_row(p: Style<'_>, words: &str, switch: ToggleSwitch) -> View {
 fn settings_content(
     p: Style<'_>, (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
     on_serials: impl IntoPayloadCallback<bool>, (elevated, on_admin): (bool, impl IntoPayloadCallback<bool>),
-    on_theme: impl IntoPayloadCallback<Option<usize>>, on_meters: impl IntoPayloadCallback<Option<usize>>,
+    on_meters: impl IntoPayloadCallback<Option<usize>>,
 ) -> View {
     let start = switch_row(p, lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
     let serials = switch_row(p, lang.text(P::Serials), ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials));
-    let theme = StackPanel::new().spacing(p.appearance.item_spacing / 2.).children((
-        p.text().text(lang.text(P::Theme)),
-        p.native_surface(
-            RadioButtons::new()
-                .items_source([P::AsWindows, P::Light, P::Dark].map(|p| lang.text(p)))
-                .max_columns(3)
-                .selected_index(settings.theme.index())
-                .on_selection_changed(on_theme),
-        ),
-    ));
     let meters = StackPanel::new().spacing(p.appearance.item_spacing / 2.).children((
         p.text().text(lang.text(P::Meters)),
         p.native_surface(
@@ -3408,9 +3392,9 @@ fn settings_content(
     let panel = StackPanel::new().spacing(p.appearance.group_spacing);
     if elevated {
         let admin = switch_row(p, lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
-        panel.children((start, serials, admin, theme, meters, kept)).into()
+        panel.children((start, serials, admin, meters, kept)).into()
     } else {
-        panel.children((start, serials, theme, meters, kept)).into()
+        panel.children((start, serials, meters, kept)).into()
     }
 }
 

@@ -15,7 +15,7 @@ use windows::core::{HRESULT, HSTRING, IInspectable, IInspectable_Vtbl, Interface
 use windows_reactor::Color;
 
 use super::appearance_style::{contrasting, preview_backdrop, surface_over};
-use crate::palette::{Palette, Palettes};
+use crate::palette::{Palette, Palettes, vibrant};
 
 // The resource keys below supply the original brushes for Slider, SelectorBar, ToggleSwitch, RadioButton, TextBox and ComboBox.
 // Work with the shared semantic keys once. Their template-specific StaticResource aliases reference the very same objects.
@@ -110,7 +110,7 @@ const RESOURCES: &[(Role, &[&str])] = &[
 
 #[derive(Default)]
 pub(super) struct NativeTheme {
-    applied: Cell<Option<Palettes>>,
+    applied: Cell<Option<(Palettes, u8)>>,
     brushes: RefCell<Vec<ThemeBrush>>,
     windows: OnceCell<Option<UISettings>>,
     revision: Cell<u64>,
@@ -118,18 +118,20 @@ pub(super) struct NativeTheme {
 }
 
 impl NativeTheme {
-    pub(super) fn apply(&self, palettes: &Palettes, high_contrast: bool) {
-        let palettes = if high_contrast { &Palettes::DEFAULT } else { palettes };
+    pub(super) fn apply(&self, source: &Palettes, high_contrast: bool, vibrance: u8) {
+        let input = if high_contrast { (Palettes::DEFAULT, 0) } else { (*source, vibrance) };
         // After an accent override, our solid brushes no longer have XAML's original ThemeResource expression.
         // Continue to follow Windows' current accent shades when the skin inherits them.
         let revision = crate::placement::theme_revision();
         let system_changed = self.revision.replace(revision) != revision;
         let retry_due = self.retry_at.get().is_some_and(|at| Instant::now() >= at);
-        if !system_changed && !retry_due && self.applied.get().as_ref() == Some(palettes) {
+        if !system_changed && !retry_due && self.applied.get() == Some(input) {
             return;
         }
+        let (source, vibrance) = input;
+        let palettes = source.with_vibrance(vibrance);
         let mut brushes = self.brushes.borrow_mut();
-        if brushes.is_empty() && *palettes != Palettes::DEFAULT {
+        if brushes.is_empty() && (vibrance != 0 || source != Palettes::DEFAULT) {
             match theme_brushes() {
                 Ok(loaded) => *brushes = loaded,
                 Err(error) => {
@@ -137,7 +139,7 @@ impl NativeTheme {
                         log::warn!("Could not read WinUI theme resources: {error}");
                     }
                     self.retry_at.set(Some(Instant::now() + Duration::from_secs(5)));
-                    self.applied.set(Some(*palettes));
+                    self.applied.set(Some(input));
                     return;
                 }
             }
@@ -145,7 +147,12 @@ impl NativeTheme {
         let windows = (!brushes.is_empty()).then(|| self.windows.get_or_init(|| UISettings::new().ok()).as_ref()).flatten();
         let mut failed = false;
         for brush in brushes.iter_mut() {
-            let colour = brush.role.colour(palettes.get(brush.dark), brush.dark).map(xaml_colour);
+            let colour = if vibrance != 0 && matches!(brush.role, Role::Accent) && !source.get(brush.dark).is_overridden("accent") {
+                // Inherited native controls keep the hue selected in Windows, including subsequent system accent changes.
+                brush.stock_accent(windows).map(|c| xaml_colour(vibrant(Color::argb(c.A, c.R, c.G, c.B), vibrance)))
+            } else {
+                brush.role.colour(palettes.get(brush.dark), brush.dark).map(xaml_colour)
+            };
             if brush.applied == Ok(colour) && !(system_changed && brush.follow_windows && colour.is_none()) {
                 continue;
             }
@@ -158,7 +165,7 @@ impl NativeTheme {
             }
         }
         self.retry_at.set(failed.then(|| Instant::now() + Duration::from_secs(5)));
-        self.applied.set(Some(*palettes));
+        self.applied.set(Some(input));
     }
 }
 
@@ -173,29 +180,29 @@ struct ThemeBrush {
 }
 
 impl ThemeBrush {
-    fn update(&mut self, colour: Option<XamlColor>, windows: Option<&UISettings>) -> Result<()> {
-        let stock_accent = if colour.is_none() && self.follow_windows {
-            let shade = match self.name {
-                "AccentFillColorSelectedTextBackgroundBrush" => UIColorType::Accent,
-                "AccentTextFillColorPrimaryBrush" | "AccentTextFillColorSecondaryBrush" => {
-                    if self.dark {
-                        UIColorType::AccentLight3
-                    } else {
-                        UIColorType::AccentDark2
-                    }
+    fn stock_accent(&self, windows: Option<&UISettings>) -> Option<XamlColor> {
+        let shade = match self.name {
+            "AccentFillColorSelectedTextBackgroundBrush" => UIColorType::Accent,
+            "AccentTextFillColorPrimaryBrush" | "AccentTextFillColorSecondaryBrush" => {
+                if self.dark {
+                    UIColorType::AccentLight3
+                } else {
+                    UIColorType::AccentDark2
                 }
-                _ => {
-                    if self.dark {
-                        UIColorType::AccentLight2
-                    } else {
-                        UIColorType::AccentDark1
-                    }
+            }
+            _ => {
+                if self.dark {
+                    UIColorType::AccentLight2
+                } else {
+                    UIColorType::AccentDark1
                 }
-            };
-            windows.and_then(|s| s.GetColorValue(shade).ok())
-        } else {
-            None
+            }
         };
+        windows?.GetColorValue(shade).ok()
+    }
+
+    fn update(&mut self, colour: Option<XamlColor>, windows: Option<&UISettings>) -> Result<()> {
+        let stock_accent = if colour.is_none() && self.follow_windows { self.stock_accent(windows) } else { None };
         self.brush.set(colour.or(stock_accent))?;
         self.follow_windows |= matches!(self.role, Role::Accent);
         self.applied = Ok(colour);
