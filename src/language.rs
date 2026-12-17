@@ -133,6 +133,7 @@ phrases! {
     ColourSeal,
     ColourGrid,
     ChartPreview,
+    BarLabelsOutside,
     ColourChartCurrent,
     ColourChartBaseline,
     ChartReference1,

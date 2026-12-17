@@ -179,6 +179,12 @@ The Memory report's 4 KB column says which kind a run took.
   each remember their view and chart filter when you switch tabs. **Copy** includes the displayed metrics, run
   conditions and differences.
 
+  In a single bandwidth chart, colour identifies Read, Write or Copy. With two runs, colour and the letters A
+  and B identify each run. The legend gives the CPU model followed by the local start date and time.
+  Read B's percentage and absolute change from A in the two columns inside the track. The axis gives
+  the unit. Hover over a row, click it or focus it and press Enter for the full measurement and test conditions.
+  The warning glyph flags differences such as worker count or working-set size that can affect the comparison.
+
   Select **Open in Run** beside either file to inspect that saved run across the tabs. The compact header shows
   the saved run’s verdict, elapsed time and error count. Hover over the time and errors to see the file path.
   **Run** shows the summary and every recorded step, with **Older steps** and **Newer steps** on runs longer
@@ -245,6 +251,8 @@ The Memory report's 4 KB column says which kind a run took.
   **Chart · Current run** and **Chart · Baseline** colour the two local runs. **Reference 1** and **Reference 2**
   reserve colours for additional comparisons. A shared theme can override `chart_series_1` through `chart_series_4`
   in either palette. Older themes inherit TMR's defaults for missing colours.
+  **Place labels and values outside bars** moves the operation and its measured value to either side of the track.
+  The default places them inside for a wider plot. The example chart previews the choice for both Run and Compare.
   **Control background** colours buttons and inputs. When sharing a custom skin, keep the
   light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
   items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar

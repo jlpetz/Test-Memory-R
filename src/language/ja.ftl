@@ -88,6 +88,7 @@ ColourAccent = アクセントとスループット
 ColourSeal = シールのスループット
 ColourGrid = グリッドと区切り線
 ChartPreview = グラフのプレビュー
+BarLabelsOutside = ラベルと値をバーの外側に表示
 ColourChartCurrent = グラフ · 今回の実行
 ColourChartBaseline = グラフ · ベースライン
 ChartReference1 = 比較対象 1

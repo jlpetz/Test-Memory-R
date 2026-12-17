@@ -88,6 +88,7 @@ ColourAccent = 强调色与吞吐量
 ColourSeal = 封存吞吐量
 ColourGrid = 网格与分隔线
 ChartPreview = 图表示例
+BarLabelsOutside = 在条形外侧显示标签和数值
 ColourChartCurrent = 图表 · 当前运行
 ColourChartBaseline = 图表 · 基准
 ChartReference1 = 参考组 1

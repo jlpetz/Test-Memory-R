@@ -2,6 +2,32 @@ use super::*;
 use crate::test_support::{PerfStep, loaded_summary, perf_run_of};
 
 #[test]
+fn chart_start_uses_the_recorded_local_minute_and_identifies_utc_fallback() {
+    let mut metadata = crate::results::TestRunMetadata {
+        start_time_local: "2026-12-17 00:06:14 +11:00".into(),
+        start_time_utc: "2026-12-16 13:06:14 UTC".into(),
+        ..Default::default()
+    };
+    assert_eq!(start_minute(&metadata), "2026-12-17 00:06");
+    metadata.start_time_local = "malformed".into();
+    assert_eq!(start_minute(&metadata), "2026-12-16 13:06 UTC");
+    metadata.start_time_utc.clear();
+    assert_eq!(start_minute(&metadata), "Start time unavailable");
+}
+
+#[test]
+fn results_without_performance_points_retain_the_saved_machine_and_start_time() {
+    let mut run = perf_run_of(&[], &[]);
+    run.run_config.config_name = Some("TM5 config".into());
+    run.identity.machine.cpu_brand = "Test CPU".into();
+    run.metadata.start_time_local = "2026-12-17 14:06:00 +11:00".into();
+    run.overall_stats.total_runtime_secs = 325;
+    let chart = ChartRun::saved(&run);
+    assert!(chart.points.is_empty());
+    assert_eq!((chart.cpu.as_str(), chart.started.as_str(), chart.elapsed_secs), ("Test CPU", "2026-12-17 14:06", 325));
+}
+
+#[test]
 fn small_and_full_bandwidth_survive_summary_reconstruction() {
     let steps = [
         PerfStep { extent_bytes: 1 << 30, ..PerfStep::speed("Spd-DRAMSmall-Read-Auto", "Spd-DRAMSmall-Read-512_A", 51_200.0) },

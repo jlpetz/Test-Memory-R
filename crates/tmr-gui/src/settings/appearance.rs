@@ -17,6 +17,7 @@ pub struct Appearance {
     pub outer_margin: f64,
     pub group_spacing: f64,
     pub item_spacing: f64,
+    pub bar_labels_outside: bool,
     pub palettes: Palettes,
 }
 
@@ -31,6 +32,7 @@ impl Default for Appearance {
             outer_margin: 8.,
             group_spacing: 8.,
             item_spacing: 6.,
+            bar_labels_outside: false,
             palettes: Palettes::DEFAULT,
         }
     }
@@ -124,6 +126,14 @@ impl Appearance {
             if key.starts_with('_') {
                 continue;
             }
+            if key == "bar_labels_outside" {
+                if let Some(outside) = value.as_bool() {
+                    appearance.bar_labels_outside = outside;
+                } else {
+                    problems.push(format!("appearance.{key} = {value} must be true or false"));
+                }
+                continue;
+            }
             if let Some(field) = AppearanceNumber::ALL.into_iter().find(|field| field.key() == key) {
                 let (min, max) = field.bounds();
                 if let Some(number) = value.as_f64().filter(|n| (min..=max).contains(n)) {
@@ -156,6 +166,9 @@ impl Appearance {
     /// both themes, including hand-edited invalid values, while retaining other preferences and unknown JSON entries.
     pub(super) fn merge_into(&self, latest: &mut Map<String, Value>, before: &Self, reset: bool) {
         let defaults = Self::default();
+        if reset || self.bar_labels_outside != before.bar_labels_outside {
+            write_key(latest, &["appearance", "bar_labels_outside"], self.bar_labels_outside.then_some(Value::Bool(true)));
+        }
         for (key, value, old) in [("ui_font", &self.ui_font, &before.ui_font), ("mono_font", &self.mono_font, &before.mono_font)] {
             if reset || value != old {
                 write_key(latest, &["appearance", key], (!value.is_empty()).then(|| Value::from(value.clone())));

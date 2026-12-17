@@ -1,5 +1,7 @@
 //! Turn saved Performance measurements into the same labelled chart rows for the run report, Compare and the clipboard.
 
+use std::time::Duration;
+
 use tmr::commands::{ChartPanel, ChartPoint, ChartRun, ChartValue};
 use windows_reactor::*;
 
@@ -103,12 +105,12 @@ fn measured(point: &ChartPoint) -> Option<f64> {
 
 fn metadata(point: &ChartPoint) -> Vec<String> {
     let mut details = Vec::new();
+    if let Some(workers) = point.workers {
+        details.push(if workers == 1 { "1 thread".into() } else { format!("{workers} threads") });
+    }
     if let Some(extent) = point.extent_bytes {
         let size = crate::sysinfo::size(extent as usize);
         details.push(if point.panel == ChartPanel::Turnaround { format!("{size} read chain") } else { format!("{size}/thread (min)") });
-    }
-    if let Some(workers) = point.workers {
-        details.push(if workers == 1 { "1 thread".into() } else { format!("{workers} threads") });
     }
     if let Some(width) = point.width_bits {
         details.push(format!("{width}-bit"));
@@ -140,15 +142,54 @@ fn metadata(point: &ChartPoint) -> Vec<String> {
     details
 }
 
-fn delta(point: &ChartPoint, base: &ChartPoint, base_label: &str, metric: Metric) -> Option<String> {
+/// A configuration warning can accompany a valid difference between two completed tier bandwidth measurements.
+#[derive(Default)]
+struct Change {
+    amount: Option<f64>,
+    percent: Option<f64>,
+    note: String,
+}
+
+impl Change {
+    fn reason(note: impl Into<String>) -> Self {
+        Self { note: note.into(), ..Default::default() }
+    }
+
+    fn amount(&self, metric: Metric) -> String {
+        self.amount.map(|n| if metric == Metric::Bandwidth { format!("{n:+.1}") } else { format!("{n:+.2}") }).unwrap_or_default()
+    }
+
+    fn percent(&self) -> String {
+        self.percent.map(|n| format!("{n:+.1}%")).unwrap_or_default()
+    }
+
+    fn describe(&self, base_label: &str, metric: Metric) -> String {
+        let mut text = String::new();
+        if self.amount.is_some() {
+            text = format!("Δ vs {base_label} {} {}", self.amount(metric), metric.unit());
+            if self.percent.is_some() {
+                text.push_str(&format!(" ({})", self.percent()));
+            }
+        }
+        if !self.note.is_empty() {
+            if !text.is_empty() {
+                text.push_str(" · ");
+            }
+            text.push_str(&self.note);
+        }
+        text
+    }
+}
+
+fn delta(point: &ChartPoint, base: &ChartPoint, run: &ChartRun, reference_run: &ChartRun, metric: Metric) -> Option<Change> {
     let (value, reference) = (measured(point)?, measured(base)?);
     if metric == Metric::Turnaround && (point.target_range_mib_s.is_some() || base.target_range_mib_s.is_some()) {
-        return Some("Target varied across cycles".into());
+        return Some(Change::reason("Target varied across cycles"));
     }
     if !matches!(point.value, ChartValue::Measured { partial: false, .. })
         || !matches!(base.value, ChartValue::Measured { partial: false, .. })
     {
-        return Some("Incomplete measurement".into());
+        return Some(Change::reason("Incomplete measurement"));
     }
     if point.extent_bytes.is_none()
         || base.extent_bytes.is_none()
@@ -156,29 +197,65 @@ fn delta(point: &ChartPoint, base: &ChartPoint, base_label: &str, metric: Metric
         || base.workers.is_none()
         || (metric == Metric::Bandwidth && (point.width_bits.is_none() || base.width_bits.is_none()))
     {
-        return Some("Test conditions unavailable".into());
+        return Some(Change::reason("Test conditions unavailable"));
     }
     if point.method != base.method {
-        return Some(format!(
+        return Some(Change::reason(format!(
             "Measurement setup changed · {} → {}",
             base.method.as_deref().unwrap_or("all workers"),
             point.method.as_deref().unwrap_or("all workers")
-        ));
-    }
-    if point.extent_bytes != base.extent_bytes || point.workers != base.workers || point.width_bits != base.width_bits {
-        return Some("Test conditions differ".into());
+        )));
     }
     if metric == Metric::Turnaround && !point.target_mib_s.zip(base.target_mib_s).is_some_and(|(a, b)| same_rate(a, b)) {
         return None;
     }
-    let difference = value - reference;
-    let dp = if metric == Metric::Bandwidth { 1 } else { 2 };
-    let mut change = format!("Δ vs {base_label} {difference:+.dp$} {}", metric.unit());
-    // The signed paired difference can cross zero. A change in ns remains meaningful in both directions.
-    if metric != Metric::Turnaround && reference > 0. {
-        change.push_str(&format!(" ({:+.1}%)", difference / reference * 100.));
+    let mut differing: Vec<&str> = [
+        (point.workers != base.workers, "workers"),
+        (point.extent_bytes != base.extent_bytes, "working set"),
+        (point.width_bits != base.width_bits, "SIMD width"),
+    ]
+    .into_iter()
+    .filter_map(|(different, name)| different.then_some(name))
+    .collect();
+    if metric != Metric::Bandwidth && !differing.is_empty() {
+        return Some(Change::reason(format!("Test conditions differ · {}", differing.join(", "))));
     }
-    Some(change)
+    for (current, base, name) in [
+        (&run.cpu, &reference_run.cpu, "CPU"),
+        (&run.system, &reference_run.system, "system"),
+        (&run.platform, &reference_run.platform, "VM status"),
+        (&run.pages, &reference_run.pages, "page allocation"),
+    ] {
+        if current != base {
+            differing.push(name);
+        }
+    }
+    let difference = value - reference;
+    let percent = (metric != Metric::Turnaround && reference > 0.).then(|| difference / reference * 100.).filter(|n| n.is_finite());
+    let note = if differing.is_empty() { String::new() } else { format!("Test conditions differ · {}", differing.join(", ")) };
+    difference.is_finite().then_some(Change { amount: Some(difference), percent, note })
+}
+
+const BANDWIDTH_OPS: [&str; 3] = ["Read", "Write", "Copy"];
+
+fn operation(label: &str) -> Option<usize> {
+    let op = label.rsplit(" · ").next()?;
+    BANDWIDTH_OPS.iter().position(|&name| name == op)
+}
+
+fn run_letter(position: usize) -> String {
+    match u8::try_from(position) {
+        Ok(i) if i < 26 => char::from(b'A' + i).to_string(),
+        _ => (position + 1).to_string(),
+    }
+}
+
+fn machine_label(run: &ChartRun) -> &str {
+    if run.cpu.trim().is_empty() { "CPU unavailable" } else { run.cpu.trim() }
+}
+
+fn system_details(run: &ChartRun) -> String {
+    [run.system.as_str(), &run.platform, &run.pages].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel) -> Vec<Bar> {
@@ -188,27 +265,54 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
         let Some(example) = group.iter().flatten().next() else { continue };
         for (i, (run, point)) in series.iter().zip(&group).enumerate() {
             let group_label = point.unwrap_or(example).label.as_str();
-            let label = if series.len() > 1 { format!("{} · {group_label}", run.label) } else { group_label.to_owned() };
-            let mut detail = point.map(metadata).unwrap_or_default();
+            let measurement = if series.len() > 1 { format!("{} · {group_label}", run.label) } else { group_label.to_owned() };
             let value = point.and_then(measured);
-            let printed = match point {
-                Some(p) => printed(p, metric),
+            let figure = match point {
+                Some(p) => printed(p, metric, true),
                 None if metric == Metric::Turnaround && example.target_mib_s.is_some() => "No matching target".into(),
                 None => "Not recorded".into(),
             };
-            if let Some(base) = baseline.filter(|base| *base != i)
-                && let (Some(point), Some(reference)) = (point, group[base])
-                && let Some(change) = delta(point, reference, series[base].label, metric)
-            {
-                detail.push(change);
+            let printed = point.map_or_else(|| figure.clone(), |p| printed(p, metric, false));
+            let mut detail = vec![
+                format!("{} · {}", machine_label(run.run), run.run.started),
+                format!("{measurement}  {figure} · run elapsed {}", crate::model::hms(Duration::from_secs(run.run.elapsed_secs))),
+            ];
+            if let Some(p) = point {
+                let meta = metadata(p);
+                if !meta.is_empty() {
+                    detail.push(meta.join(" · "));
+                }
             }
-            rows.push(Bar { series: run.id, label, value, printed, detail: detail.join(" · ") });
+            let system = system_details(run.run);
+            if !system.is_empty() {
+                detail.push(system);
+            }
+            let change = baseline
+                .filter(|&base| base != i)
+                .and_then(|base| {
+                    let change = delta((*point)?, group[base]?, run.run, series[base].run, metric)?;
+                    detail.push(change.describe(series[base].label, metric));
+                    Some(change)
+                })
+                .unwrap_or_default();
+            let colour = if series.len() == 1 && metric == Metric::Bandwidth { operation(group_label).unwrap_or(run.id) } else { run.id };
+            rows.push(Bar {
+                series: colour,
+                run: if series.len() > 1 { run_letter(i) } else { String::new() },
+                label: if i == 0 { group_label.to_string() } else { String::new() },
+                value,
+                printed,
+                detail: detail.join("\n"),
+                percent: change.percent(),
+                difference: change.amount(metric),
+                warning: !change.note.is_empty(),
+            });
         }
     }
     rows
 }
 
-fn printed(point: &ChartPoint, metric: Metric) -> String {
+fn printed(point: &ChartPoint, metric: Metric, with_unit: bool) -> String {
     match point.value {
         ChartValue::Measured { value, partial } if value.is_finite() => {
             let amount = match metric {
@@ -217,7 +321,7 @@ fn printed(point: &ChartPoint, metric: Metric) -> String {
                 Metric::Turnaround => format!("{value:+.2}"),
             };
             let state = if partial { " · partial" } else { "" };
-            format!("{amount} {}{state}", metric.unit())
+            if with_unit { format!("{amount} {}{state}", metric.unit()) } else { format!("{amount}{state}") }
         }
         ChartValue::NotReached => "Not reached".into(),
         ChartValue::NotMatched => "Unmatched load".into(),
@@ -226,7 +330,32 @@ fn printed(point: &ChartPoint, metric: Metric) -> String {
 }
 
 fn context(series: &Series<'_>) -> String {
-    if series.run.context.is_empty() { series.label.to_string() } else { format!("{} · {}", series.label, series.run.context) }
+    [series.label, &series.run.context, &series.run.started].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+fn legend_label(series: &[Series<'_>], i: usize) -> String {
+    let run = series[i].run;
+    let mut parts = Vec::new();
+    if series.len() > 1 {
+        parts.push(run_letter(i));
+    }
+    parts.push(machine_label(run).into());
+    if series.iter().any(|other| other.run.cpu == run.cpu && other.run.system != run.system) && !run.system.is_empty() {
+        parts.push(run.system.clone());
+    }
+    parts.push(run.started.clone());
+    if !run.state.is_empty() {
+        parts.push(run.state.into());
+    }
+    parts.join(" · ")
+}
+
+fn key(label: &str, slot: usize, p: Style<'_>) -> Grid {
+    let colours = p.chart_series();
+    Grid::new().columns([GridLength::Auto, GridLength::STAR]).column_spacing(4.).children((
+        Ellipse::new().height(8.).width(8.).fill(brush(colours[slot % colours.len()])).vertical_alignment(VerticalAlignment::Center),
+        p.text_at(12.).text(label).grid_column(1).text_wrapping(TextWrapping::Wrap).foreground(brush(p.text_secondary)),
+    ))
 }
 
 /// One percentage sweep uses its own lower peak. Overlay runs at their resolved traffic rates, since two
@@ -240,21 +369,22 @@ fn turnaround_lines(series: &[Series<'_>], baseline: Option<usize>) -> (&'static
     let reference = baseline.and_then(|id| series.iter().find(|s| s.id == id));
     let mut notes = Vec::new();
     let mut traces = Vec::new();
-    for run in series {
+    for (i, run) in series.iter().enumerate() {
         let mut points = Vec::new();
         for point in run.run.points.iter().filter(|p| p.panel == ChartPanel::Turnaround) {
             let x = if percent_axis { percent(point) } else { point.target_mib_s.filter(|v| v.is_finite() && *v > 0.) };
             let value = measured(point);
-            let printed = printed(point, Metric::Turnaround);
-            let mut details = vec![format!("{} · {} · {printed}", run.label, point.label)];
-            details.extend(metadata(point));
+            let printed = printed(point, Metric::Turnaround, true);
+            let mut details =
+                vec![format!("{} · {}", machine_label(run.run), run.run.started), format!("{} · {} · {printed}", run.label, point.label)];
+            details.extend([metadata(point).join(" · "), system_details(run.run)].into_iter().filter(|s| !s.is_empty()));
             if let Some(base) = reference.filter(|s| s.id != run.id)
                 && let Some(other) = base.run.points.iter().find(|p| p.panel == ChartPanel::Turnaround && same_measurement(p, point))
-                && let Some(change) = delta(point, other, base.label, Metric::Turnaround)
+                && let Some(change) = delta(point, other, run.run, base.run, Metric::Turnaround)
             {
-                details.push(change);
+                details.push(change.describe(base.label, Metric::Turnaround));
             }
-            let detail = details.join(" · ");
+            let detail = details.join("\n");
             if value.is_none() || x.is_none() || (!percent_axis && point.target_range_mib_s.is_some()) {
                 notes.push(detail.clone());
             }
@@ -265,7 +395,8 @@ fn turnaround_lines(series: &[Series<'_>], baseline: Option<usize>) -> (&'static
         for stretch in points.split_mut(|p| p.x.is_none()) {
             stretch.sort_by(|a, b| a.x.unwrap().total_cmp(&b.x.unwrap()));
         }
-        traces.push(lines::Series { id: run.id, label: run.label.to_owned(), points });
+        let label = if series.len() > 1 { format!("{} · {}", run_letter(i), run.label) } else { run.label.to_owned() };
+        traces.push(lines::Series { id: run.id, label, points });
     }
     (axis, traces, notes)
 }
@@ -292,7 +423,29 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
             .is_text_selection_enabled(true)
             .into()
     };
-    let mut parts: Vec<View> = series.iter().map(|run| note(context(run))).collect();
+    let mut parts: Vec<View> = Vec::new();
+    for (i, run) in series.iter().enumerate() {
+        let caption = legend_label(series, i);
+        if series.len() == 1 {
+            let has_ops =
+                filter.is_none_or(|f| f == Metric::Bandwidth) && run.run.points.iter().any(|point| Metric::Bandwidth.contains(point.panel));
+            let mut header =
+                vec![p.text_at(12.).text(caption).text_wrapping(TextWrapping::Wrap).foreground(brush(p.text_secondary)).into()];
+            if has_ops {
+                header.push(
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.)
+                        .children(BANDWIDTH_OPS.iter().enumerate().map(|(i, label)| key(label, i, p).into()).collect::<Vec<View>>())
+                        .into(),
+                );
+            }
+            parts.push(Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.).children(header).tooltip(context(run)));
+        } else {
+            parts.push(key(&caption, run.id, p).tooltip(context(run)).into());
+        }
+    }
     let first_panel = parts.len();
     for (metric, panel, title) in panels(series, filter) {
         if metric == Metric::Turnaround {
@@ -319,12 +472,8 @@ pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
         lines.push(String::new());
         lines.push(title.into());
         for row in rows(series, baseline, metric, panel) {
-            let mut line = format!("{}  {}", row.label, row.printed);
-            if !row.detail.is_empty() {
-                line.push_str("  ");
-                line.push_str(&row.detail);
-            }
-            lines.push(line);
+            // Run identities are already in the clipboard header. Every row keeps its full operation, units, conditions and delta.
+            lines.push(row.detail.lines().skip(1).collect::<Vec<_>>().join("  "));
         }
     }
     if lines.len() == first_panel {
@@ -358,7 +507,13 @@ mod tests {
     }
 
     fn run(points: Vec<ChartPoint>) -> ChartRun {
-        ChartRun { context: "test machine".into(), points }
+        ChartRun {
+            cpu: "Test CPU".into(),
+            context: "test machine".into(),
+            started: "2026-12-17 00:00".into(),
+            points,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -457,8 +612,52 @@ mod tests {
         {
             assert!(output.contains(expected), "{output}");
         }
-        assert_eq!(output.matches("Δ vs").count(), 1);
+        assert_eq!(output.matches("Δ vs").count(), 2);
         assert!(text(&series, Some(1), Some(Metric::Latency)).contains("No latency measurements recorded"));
+    }
+
+    #[test]
+    fn bar_colours_labels_units_and_warning_follow_the_number_of_displayed_runs() {
+        let a = run(vec![
+            sample(ChartPanel::DramBandwidth, "Small · Read", 50.),
+            sample(ChartPanel::DramBandwidth, "Small · Write", 90.),
+            sample(ChartPanel::DramBandwidth, "Small · Copy", 75.),
+            sample(ChartPanel::DramBandwidth, "Full · Read", 0.),
+        ]);
+        let mut b = a.clone();
+        b.cpu = "Other CPU".into();
+        b.platform = "HyperV VM".into();
+        b.pages = "4.00 GiB 2 MiB pages".into();
+        b.started = "2026-12-18 14:06".into();
+        b.points[0].value = ChartValue::Measured { value: 45., partial: false };
+        b.points[0].workers = Some(2);
+        b.points[1].method = Some("different measurement".into());
+        b.points[2].width_bits = None;
+        b.points[3].value = ChartValue::Measured { value: 12., partial: false };
+        let runs = [Series { id: 1, label: "Baseline", run: &a }, Series { id: 0, label: "Compared", run: &b }];
+        assert_eq!(legend_label(&runs[..1], 0), "Test CPU · 2026-12-17 00:00");
+        assert_eq!(legend_label(&runs, 0), "A · Test CPU · 2026-12-17 00:00");
+        assert_eq!(legend_label(&runs, 1), "B · Other CPU · 2026-12-18 14:06");
+        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth);
+        assert_eq!(single.iter().map(|b| b.series).collect::<Vec<_>>(), [0, 1, 2, 0]);
+        assert!(single.iter().all(|b| b.run.is_empty() && !b.label.is_empty()));
+        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth);
+        assert_eq!(grouped.iter().map(|b| b.series).collect::<Vec<_>>(), [1, 0, 1, 0, 1, 0, 1, 0]);
+        assert!(grouped.iter().step_by(2).all(|b| b.run == "A" && !b.label.is_empty()));
+        assert!(grouped.iter().skip(1).step_by(2).all(|b| b.run == "B" && b.label.is_empty()));
+        let b = &grouped[1];
+        assert_eq!((b.percent.as_str(), b.difference.as_str(), b.printed.as_str(), b.warning), ("-10.0%", "-5.0", "45.0", true));
+        assert!(b.detail.starts_with("Other CPU · 2026-12-18 14:06\nCompared · Small · Read  45.0 GiB/s"));
+        assert!(b.detail.contains("2 threads · 64 KiB/thread (min) · 256-bit"));
+        assert!(b.detail.contains("HyperV VM · 4.00 GiB 2 MiB pages"));
+        assert!(b.detail.contains("Δ vs Baseline -5.0 GiB/s (-10.0%) · Test conditions differ · workers, CPU"));
+        for i in [3, 5] {
+            assert!(grouped[i].warning && grouped[i].percent.is_empty() && grouped[i].difference.is_empty());
+        }
+        assert!(grouped[7].percent.is_empty());
+        assert_eq!(grouped[7].difference, "+12.0");
+        let same_cpu = [Series { id: 1, label: "Baseline", run: &a }, Series { id: 0, label: "Compared", run: &a }];
+        assert_eq!(legend_label(&same_cpu, 1), "B · Test CPU · 2026-12-17 00:00");
     }
 
     #[test]

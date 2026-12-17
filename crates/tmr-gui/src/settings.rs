@@ -16,7 +16,7 @@
 //! | `frame_size`    | restored outer size in physical pixels, to identify its monitor at mixed DPI  | none      |
 //! | `maximized`     | it closed maximized and opens so, restoring to `size` and `position`           | `false`   |
 //! | `colours`       | the palette over its defaults, a `"dark"` and a `"light"` object (`palette.rs`) | none      |
-//! | `appearance`    | font families, sizes and spacing from Settings → Appearance                     | built-in  |
+//! | `appearance`    | fonts, sizes, spacing and chart label placement from Settings → Appearance     | built-in  |
 //! | `skin`          | selected appearance preset; `appearance` and `colours` hold the saved Custom   | `custom`  |
 //!
 //! `position` and `maximized` are put back only onto the screens there now: mostly off them, the window opens where Windows puts it
@@ -588,6 +588,7 @@ mod tests {
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
              \"skin: selected preset. The appearance and colours below belong to Custom even when a built-in is selected.\",\n    \
              \"appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.\",\n    \
+             \"bar_labels_outside: place chart labels and values outside the bars (default false).\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush.\"\n  ],\n  \
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
@@ -597,7 +598,7 @@ mod tests {
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
              \"ui_size\": 14,\n    \"mono_size\": 12,\n    \"timer_size\": 20,\n    \
-             \"outer_margin\": 8,\n    \"group_spacing\": 8,\n    \"item_spacing\": 6\n  }},\n  \"colours\": {colours}\n}}\n"
+             \"outer_margin\": 8,\n    \"group_spacing\": 8,\n    \"item_spacing\": 6,\n    \"bar_labels_outside\": false\n  }},\n  \"colours\": {colours}\n}}\n"
         )
     }
 
@@ -673,6 +674,7 @@ mod tests {
         let (mut first, _) = Settings::load_from(&file);
         let mut second = first.clone();
         first.appearance.mono_font = "Other Mono".into();
+        first.appearance.bar_labels_outside = true;
         let accent = first.appearance.palettes.dark.accent;
         first.appearance.palettes.set_colour(true, "accent", Some(accent));
         first.save_to(&file).unwrap();
@@ -683,6 +685,7 @@ mod tests {
         first.save_to(&file).unwrap();
         let (loaded, _) = Settings::load_from(&file);
         assert_eq!(loaded.appearance.outer_margin, 4.);
+        assert!(loaded.appearance.bar_labels_outside);
         assert_eq!(loaded.appearance.mono_family(), "Other Mono, Cascadia Mono, Consolas");
         assert!(loaded.appearance.palettes.dark.is_overridden("accent"), "an explicit default can override a Windows brush");
         assert_eq!(loaded.appearance.palettes.light.error, accent);

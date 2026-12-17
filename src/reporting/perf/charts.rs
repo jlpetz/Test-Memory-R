@@ -48,13 +48,31 @@ pub struct ChartPoint {
 #[derive(Clone, Debug, Default)]
 pub struct ChartRun {
     pub context: String,
+    pub cpu: String,
+    pub system: String,
+    pub platform: String,
+    pub pages: String,
+    pub state: &'static str,
+    /// The originating machine's local minute. A UTC fallback stays explicitly labelled.
+    pub started: String,
+    pub elapsed_secs: u64,
     pub points: Vec<ChartPoint>,
 }
 
+fn start_minute(metadata: &crate::results::TestRunMetadata) -> String {
+    if let Ok(time) = chrono::DateTime::parse_from_str(&metadata.start_time_local, "%Y-%m-%d %H:%M:%S %:z") {
+        return time.format("%Y-%m-%d %H:%M").to_string();
+    }
+    if let Ok(utc) = chrono::NaiveDateTime::parse_from_str(&metadata.start_time_utc, "%Y-%m-%d %H:%M:%S UTC") {
+        return utc.format("%Y-%m-%d %H:%M UTC").to_string();
+    }
+    String::from("Start time unavailable")
+}
+
 impl ChartRun {
-    pub(crate) fn from_result(result: &TestRunResult, summary: Option<&PerfSummary>) -> Self {
+    fn points(result: &TestRunResult, summary: Option<&PerfSummary>) -> Vec<ChartPoint> {
         if result.run_config.config_name.is_some() {
-            return Self::default();
+            return Vec::new();
         }
         let reconstructed = result.overall_stats.perf.is_none().then(|| summary.map(PerfRecord::from)).flatten();
         let record = result.overall_stats.perf.as_ref().or(reconstructed.as_ref());
@@ -107,22 +125,41 @@ impl ChartRun {
         if let Some(load) = record.and_then(|r| r.under_load.as_ref()) {
             turnaround(&mut points, load, &steps);
         }
+        points
+    }
+
+    pub(crate) fn from_result(result: &TestRunResult, summary: Option<&PerfSummary>) -> Self {
+        let threads = result.run_config.threads.thread_count;
         let pages = result.run_config.memory.page_mix.describe();
         let state = if result.overall_stats.in_progress {
-            " · saved in progress"
+            "saved in progress"
         } else if result.cycles.last().is_some_and(|c| c.partial) {
-            " · partial final cycle"
+            "partial final cycle"
         } else {
             ""
         };
         let cpu = &result.identity.machine.cpu_brand;
-        let vm = if result.identity.virtualized {
-            format!(" · {} VM", result.identity.hypervisor.as_deref().unwrap_or("guest"))
+        let platform = if result.identity.virtualized {
+            format!("{} VM", result.identity.hypervisor.as_deref().unwrap_or("guest"))
         } else {
-            String::new()
+            "Bare metal".to_owned()
         };
-        let context = format!("{cpu}{vm} · {threads} workers · {pages}{state}");
-        Self { context, points }
+        let mut context = format!("{cpu} · {platform} · {threads} workers · {pages}");
+        if !state.is_empty() {
+            context.push_str(" · ");
+            context.push_str(state);
+        }
+        Self {
+            context,
+            cpu: cpu.clone(),
+            system: result.identity.machine.system_product.clone(),
+            platform,
+            pages,
+            state,
+            started: start_minute(&result.metadata),
+            elapsed_secs: result.overall_stats.total_runtime_secs,
+            points: Self::points(result, summary),
+        }
     }
 
     pub(crate) fn saved(result: &TestRunResult) -> Self {

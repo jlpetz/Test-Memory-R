@@ -59,6 +59,7 @@ pub(crate) enum Edit {
     ThemeLoaded(u64, Result<(String, Box<Appearance>), String>),
     Font(FontGroup, Option<usize>),
     Number(AppearanceNumber, f64),
+    BarLabelsOutside(bool),
     Section(usize, bool),
     Scheme(Option<usize>),
     Role(Option<usize>),
@@ -208,6 +209,12 @@ impl Window {
                 }
                 number.set(self.settings.edit_custom(), value.round());
             }
+            Edit::BarLabelsOutside(outside) => {
+                if outside == appearance.bar_labels_outside {
+                    return;
+                }
+                self.settings.edit_custom().bar_labels_outside = outside;
+            }
             Edit::Section(section, expanded) => {
                 if let Some(state) = self.appearance_page.expanded.get_mut(section) {
                     *state = expanded;
@@ -304,7 +311,7 @@ impl Window {
         }
         // Keep the preview beside the skin picker when browsing presets, and beside the colour picker while editing.
         if !self.appearance_page.expanded[2] {
-            parts.push(keyed("chart", self.chart_sample(self.appearance_page.edit_dark)));
+            parts.push(keyed("chart", self.chart_sample(self.appearance_page.edit_dark, context)));
         }
         StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(parts).into()
     }
@@ -436,14 +443,14 @@ impl Window {
         );
         let mut fields = vec![keyed("scheme", style.native_surface(theme)), keyed("role", style.native_surface(roles))];
         if page.expanded[2] {
-            fields.push(keyed("chart", self.chart_sample(dark)));
+            fields.push(keyed("chart", self.chart_sample(dark, context)));
         }
         fields.push(keyed("picker", style.native_surface(picker)));
         fields.push(keyed("reset", reset));
         StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(fields).into()
     }
 
-    fn chart_sample(&self, dark: bool) -> View {
+    fn chart_sample(&self, dark: bool, context: &ViewContext<Self>) -> View {
         let style = Style::new(self.settings.active_appearance(), dark);
         let rows = [(P::ThisRun, 72), (P::Baseline, 64), (P::ChartReference1, 84), (P::ChartReference2, 56)]
             .into_iter()
@@ -452,16 +459,24 @@ impl Window {
                 series,
                 label: self.tr(label).to_owned(),
                 value: Some(f64::from(value)),
-                printed: format!("{value} GiB/s"),
-                detail: String::new(),
+                printed: value.to_string(),
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         let chart = bars::panel(self.tr(P::ChartPreview), "GiB/s", false, &rows, style);
-        Border::new()
+        let preview = Border::new()
             .automation_id("tmr-appearance-chart-preview")
             .background(brush(preview_backdrop(dark)))
-            .content(Border::new().background(brush(style.window_background)).content(chart))
-            .into()
+            .content(Border::new().background(brush(style.window_background)).content(chart));
+        let placement = switch_row(
+            self.style(),
+            self.tr(P::BarLabelsOutside),
+            ToggleSwitch::new()
+                .automation_id("tmr-appearance-bar-labels-outside")
+                .is_on(style.appearance.bar_labels_outside)
+                .on_toggled(context.callback(|outside| Message::Appearance(Edit::BarLabelsOutside(outside)))),
+        );
+        StackPanel::new().spacing(style.appearance.item_spacing).children((placement, preview)).into()
     }
 
     /// An explicitly themed sample also previews the palette being edited when the application is using the other theme.

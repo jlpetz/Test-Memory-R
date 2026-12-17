@@ -5,13 +5,20 @@ use windows_reactor::*;
 use crate::palette::brush;
 use crate::window::Style;
 
+#[derive(Default)]
 pub(crate) struct Bar {
-    /// Stable palette slot across reports: current, baseline, then additional references.
+    /// Palette slot for the operation in a single run or the run in a comparison.
     pub series: usize,
+    /// A continuation row leaves the label empty and inherits the previous row's group.
     pub label: String,
+    pub run: String,
     /// A missing reading leaves a gap. The caller can still give its reason in `printed`.
     pub value: Option<f64>,
     pub printed: String,
+    pub percent: String,
+    pub difference: String,
+    pub warning: bool,
+    /// Full measurement details with units for pointer, keyboard and assistive technology.
     pub detail: String,
 }
 
@@ -35,8 +42,8 @@ fn axis(unit: &str, end: f64, signed: bool, p: Style<'_>) -> Grid {
         caption(p, &text)
     };
     let mut labels: Vec<View> = vec![
-        label(if signed { -end } else { 0. }).horizontal_alignment(HorizontalAlignment::Left).into(),
-        label(end).horizontal_alignment(HorizontalAlignment::Right).into(),
+        label(if signed { -end } else { 0. }).horizontal_alignment(HorizontalAlignment::Left).automation_id("tmr-bar-axis-start").into(),
+        label(end).horizontal_alignment(HorizontalAlignment::Right).automation_id("tmr-bar-axis-end").into(),
     ];
     if signed {
         labels.push(caption(p, "0").horizontal_alignment(HorizontalAlignment::Center).into());
@@ -50,18 +57,18 @@ fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Grid {
     let value = row.value.filter(|v| v.is_finite());
     let fraction = value.unwrap_or_default() / end;
     let x = if signed { (1. + fraction.clamp(-1., 1.)) / 2. } else { fraction.clamp(0., 1.) };
-    let grid = Grid::new().height(8.).columns([
+    let grid = Grid::new().background(brush(p.control_background)).columns([
         GridLength::Star(x.min(middle)),
         GridLength::Star((x - middle).abs()),
         GridLength::Star(1. - x.max(middle)),
     ]);
     let colours = p.chart_series();
     let fill = colours[row.series % colours.len()];
-    let mut layers: Vec<View> = vec![
-        Border::new().height(1.).vertical_alignment(VerticalAlignment::Center).background(brush(p.chart_grid)).grid_column_span(3).into(),
-    ];
+    let mut layers: Vec<View> = Vec::new();
     if value.is_some_and(|v| v != 0.) {
-        layers.push(Border::new().grid_column(1).background(brush(fill)).corner_radius(2.).into());
+        // Tint the reading surface so the same text stays legible across both halves. Keep the palette colour at the edge.
+        layers.push(Border::new().grid_column(1).background(brush(fill)).opacity(0.36).into());
+        layers.push(Border::new().grid_column(1).height(2.).vertical_alignment(VerticalAlignment::Bottom).background(brush(fill)).into());
     }
     // A measured zero gets its own coloured tick. The neutral origin stays visible even on rows with missing measurements.
     let measured_zero = value == Some(0.);
@@ -76,31 +83,111 @@ fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Grid {
     grid.children(layers)
 }
 
-/// `signed` centres zero; otherwise bars start at the left. Print values outside the bar so short bars keep a legible value.
+/// Rows share one native grid, so each column follows the widest actual caption in the selected font.
 pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Style<'_>) -> View {
     let end = limit(rows);
-    let mut contents: Vec<View> = vec![
-        p.text().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap).into(),
-        axis(unit, end, signed, p).into(),
-    ];
-    for row in rows {
-        let captions =
-            Grid::new().columns([GridLength::Star(3.), GridLength::Star(2.)]).column_spacing(p.appearance.item_spacing).children((
-                p.text_at(13.).text(&row.label).text_wrapping(TextWrapping::Wrap),
-                p.text_at(13.).grid_column(1).text(&row.printed).text_alignment(TextAlignment::Right).text_wrapping(TextWrapping::Wrap),
-            ));
-        let mut parts = vec![captions.into(), track(row, end, signed, p).into()];
-        if !row.detail.is_empty() {
-            parts.push(caption(p, &row.detail).is_text_selection_enabled(true).into());
+    // Group | run | percent | absolute difference | warning | flexible space | raw value.
+    const VALUE: i32 = 6;
+    let (start, span) = if p.appearance.bar_labels_outside { (1, VALUE - 1) } else { (0, VALUE + 1) };
+    let mut cells: Vec<View> = vec![axis(unit, end, signed, p).grid_column(start).grid_column_span(span).into()];
+    let scale = p.appearance.ui_size / 14.;
+    let mut group = "";
+    for (index, row) in rows.iter().enumerate() {
+        let line = index as i32 + 1;
+        if !row.label.is_empty() {
+            group = &row.label;
         }
-        contents.push(StackPanel::new().spacing(1.).children(parts).into());
+        cells.push(
+            track(row, end, signed, p)
+                .grid_row(line)
+                .grid_column(start)
+                .grid_column_span(span)
+                .automation_id(format!("tmr-bar-track-{index}"))
+                .into(),
+        );
+        let name = if row.run.is_empty() { group.to_owned() } else { format!("{} · {group}", row.run) };
+        let mut name = format!("{name} · {}", row.printed);
+        if row.value.is_some() && !unit.is_empty() {
+            name.push_str(&format!(" {unit}"));
+        }
+        if !row.percent.is_empty() {
+            name.push_str(&format!(" · {}", row.percent));
+        }
+        if !row.difference.is_empty() {
+            name.push_str(&format!(" · {} {unit}", row.difference));
+        }
+        let tip = if row.detail.is_empty() { &name } else { &row.detail };
+        let cell = |text: &str, col, align| {
+            p.text_at(13.)
+                .text(text)
+                .grid_row(line)
+                .grid_column(col)
+                .vertical_alignment(VerticalAlignment::Center)
+                .text_alignment(align)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .padding(Thickness::xy(3. * scale, 2. * scale))
+        };
+        if !row.label.is_empty() {
+            cells.push(
+                cell(&row.label, 0, TextAlignment::Left).max_width(180. * scale).automation_id(format!("tmr-bar-label-{index}")).into(),
+            );
+        }
+        for (col, text) in [(1, &row.run), (2, &row.percent), (3, &row.difference)] {
+            if !text.is_empty() {
+                cells.push(cell(text, col, TextAlignment::Right).into());
+            }
+        }
+        if row.warning {
+            cells.push(cell("⚠", 4, TextAlignment::Center).into());
+        }
+        cells.push(cell(&row.printed, VALUE, TextAlignment::Right).automation_id(format!("tmr-bar-value-{index}")).into());
+        // A button supplies the row's UI Automation peer and focus cue. Keyboard, touch and mouse can open the same details.
+        cells.push(
+            Button::new()
+                .grid_row(line)
+                .grid_column_span(VALUE + 1)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .vertical_alignment(VerticalAlignment::Stretch)
+                .min_height(0.)
+                .min_width(0.)
+                .padding(0.)
+                .background(brush(Color::transparent()))
+                .resource_overrides(
+                    ResourceOverrides::new()
+                        .set("ButtonBorderThemeThickness", Thickness::uniform(0.))
+                        .set("ButtonBackgroundPointerOver", Color::transparent())
+                        .set("ButtonBackgroundPressed", Color::transparent()),
+                )
+                .automation_id(format!("tmr-bar-row-{index}"))
+                .automation_name(&name)
+                .automation_help_text(tip)
+                .tooltip(tip)
+                .flyout(tip),
+        );
     }
+    let grid = Grid::new()
+        .columns([
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::STAR,
+            GridLength::Auto,
+        ])
+        .rows(std::iter::repeat_n(GridLength::Auto, rows.len() + 1))
+        .row_spacing(2. * scale)
+        .children(cells);
     Border::new()
         .background(brush(p.card_background))
         .border_brush(brush(p.card_stroke))
         .border_thickness(1.)
         .corner_radius(6.)
         .padding(p.appearance.item_spacing)
-        .content(StackPanel::new().spacing(p.appearance.item_spacing / 2.).children(contents))
+        .content(
+            StackPanel::new()
+                .spacing(p.appearance.item_spacing / 2.)
+                .children((p.text().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap), grid)),
+        )
         .into()
 }

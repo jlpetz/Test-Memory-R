@@ -397,7 +397,16 @@ fn desktop_theme_picker() {
 #[test]
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_compare_charts() {
-    let test = "window::ui_fixture::desktop_compare_charts";
+    drive_compare_window("window::ui_fixture::desktop_compare_charts", "-CompareCharts");
+}
+
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_compare_bar_layouts() {
+    drive_compare_window("window::ui_fixture::desktop_compare_bar_layouts", "-CompareBars");
+}
+
+fn drive_compare_window(test: &str, mode: &str) {
     if std::env::var_os(CHILD).is_some() {
         drive_main_window(test, &[]);
         return;
@@ -412,7 +421,7 @@ fn desktop_compare_charts() {
         }
         _ => panic!("Supply both saved Performance results, or neither to use the synthetic pair"),
     };
-    drive_window(test, &["-ProductionRoot", "-CompareCharts", "-Baseline", &paths[0], "-Compared", &paths[1]]);
+    drive_window(test, &["-ProductionRoot", mode, "-Baseline", &paths[0], "-Compared", &paths[1]]);
 }
 
 #[test]

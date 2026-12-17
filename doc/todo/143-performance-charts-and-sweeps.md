@@ -179,21 +179,20 @@ or unit mismatch visible and compute a numeric difference only for compatible me
 
 ## Bandwidth bar colours and layout
 
-**Agreed colour rule, pending implementation.** With one run open in Run or Compare, give Read, Write and Copy
-distinct skin colours and keep each operation's colour across tiers. With two or more runs, give each run a stable
-colour across operations and tiers. The legend identifies what the colours mean in the current view.
+Single-run bandwidth uses distinct skin colours for Read, Write and Copy across all tiers. In Compare, each run has
+one colour across operations and tiers. Each legend entry gives the CPU model followed by the local start date
+and time (`YYYY-MM-DD HH:mm`). Entries for different systems using the same CPU can also show the system model.
 
-**Single-run preference, pending implementation.** Use full-width tracks with the operation inside the left edge and
-the raw GiB/s value right-aligned inside the track. Each measurement occupies one row.
+Both layouts use one row per measurement in Run and Compare. Full width is the default, with the operation on the
+left and the raw value on the right inside the track. **Settings → Appearance → Colours → Place labels and values
+outside bars** moves those two labels into aligned columns beside the track. In both layouts, the first row names
+the operation. A/B rows carry their run letter and have separate columns for the signed percentage and the absolute
+change from A. The scale supplies the measurement unit for both the raw value and the absolute change. Percentage
+changes keep their percent signs. Clipboard text and hover details include units.
 
-**Comparison layout under review.** Full width is the current preference. Both candidates use one row per run for
-each operation. Print the operation only on the first row and put the short run label (A, B, etc.) on every track.
-Align signed percentage and GiB/s changes in two columns near the start of the track, separated by space.
-Label each run with its local start date and time
-(e.g. `A · 2026-12-15 13:17`). If the systems differ, append the first distinguishing hardware detail, such as the CPU model.
-
-- **Compact.** Put the operation just left of the first track and right-align raw GiB/s in a column outside the tracks.
-- **Full width.** Put the operation inside the first track before the run label. Right-align raw GiB/s inside each track.
+The native 720 × 680 desktop fixture checks label and value placement against the axis in both layouts. With the
+December 15 Xeon and November 13 Ryzen results, it also verifies the percentage, absolute difference and warning
+occupy separate positions on the same row, including with Ember in the light and dark schemes.
 - **Tier bandwidth differences.** For two completed measurements of the same operation, method and unit, show the
   observed GiB/s difference from A and the percentage change when A exceeds zero. Keep both figures visible when the
   CPU, worker count or footprint differs. Add a separate glyph beside the figures to flag those conditions. Keep

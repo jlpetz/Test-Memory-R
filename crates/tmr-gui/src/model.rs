@@ -1655,7 +1655,7 @@ fn percent(part: u128, whole: u128) -> u128 {
 }
 
 /// `00:41:10`, the ticker's clock
-fn hms(d: Duration) -> String {
+pub(crate) fn hms(d: Duration) -> String {
     let secs = d.as_secs();
     format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }

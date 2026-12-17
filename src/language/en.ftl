@@ -88,6 +88,7 @@ ColourAccent = Accent and throughput
 ColourSeal = Seal throughput
 ColourGrid = Grid and dividers
 ChartPreview = Example chart
+BarLabelsOutside = Place labels and values outside bars
 ColourChartCurrent = Chart · Current run
 ColourChartBaseline = Chart · Baseline
 ChartReference1 = Reference 1

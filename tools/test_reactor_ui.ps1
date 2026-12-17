@@ -1,6 +1,6 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
-    [switch]$Placement, [switch]$CompareCharts, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
+    [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
     [string]$Baseline, [string]$Compared)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -731,7 +731,7 @@ public static class TmrFixtureDialog {
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
     }
-    if ($SettingsLayout -or $Placement -or $CompareCharts) {
+    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars) {
         # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
         Add-Type -AssemblyName WindowsBase
         Add-Type -TypeDefinition @'
@@ -807,7 +807,7 @@ public static class TmrFixtureLayout {
             $r = [TmrFixtureLayout]::ClientBounds($hwnd)
             [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
         }
-        if ($CompareCharts) {
+        if ($CompareCharts -or $CompareBars) {
             foreach ($path in $Baseline, $Compared) {
                 if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Performance result: $path" }
             }
@@ -820,15 +820,40 @@ public static class TmrFixtureLayout {
                 [Math]::Abs($frame.Width - $width) -le 1 -and [Math]::Abs($frame.Height - $height) -le 1
             }
             Select-MainTab 'Compare'
-            function Assert-VisibleRow($pattern) {
-                $null = Wait-For "visible, unclipped chart label '$pattern'" {
-                    foreach ($node in $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text))) {
-                        if ($node.Current.Name -notmatch $pattern) { continue }
-                        $box = $node.Current.BoundingRectangle
-                        if (!$box.IsEmpty -and $box.Width -gt 0 -and $box.Height -gt 0 -and !$node.Current.IsOffscreen -and
-                            (Client-Frame).Contains($box)) { return $true }
+            function Assert-BarLayout([bool]$outside, [bool]$pair) {
+                $null = Wait-For "visible DRAM read bars, labels outside=$outside, paired=$pair" {
+                    $start = (Find $element::AutomationIdProperty 'tmr-bar-axis-start').Current.BoundingRectangle
+                    $end = (Find $element::AutomationIdProperty 'tmr-bar-axis-end').Current.BoundingRectangle
+                    $label = (Find $element::AutomationIdProperty 'tmr-bar-label-0').Current.BoundingRectangle
+                    $value = (Find $element::AutomationIdProperty 'tmr-bar-value-0').Current.BoundingRectangle
+                    $first = Find $element::AutomationIdProperty 'tmr-bar-row-0'
+                    if (!$first -or !$start -or !$end -or $end.Right -le $start.Left -or !$label -or !$value -or
+                        !(Client-Frame).Contains($first.Current.BoundingRectangle)) { return }
+                    if ($outside) {
+                        if ($label.Right -gt $start.Left + 1 -or $value.Left -lt $end.Right - 1) { return }
+                    } elseif ($label.Left -lt $start.Left - 1 -or $value.Right -gt $end.Right + 1) { return }
+                    if (!$pair) { return $first.Current.Name -match 'DRAM (Small|Full) . Read' }
+                    $second = Find $element::AutomationIdProperty 'tmr-bar-row-1'
+                    if (!$second -or !(Client-Frame).Contains($second.Current.BoundingRectangle) -or
+                        $first.Current.Name -notmatch '^A . DRAM (Small|Full) . Read' -or $second.Current.Name -notmatch '^B . DRAM (Small|Full) . Read') { return }
+                    # Use the full, unit-bearing accessible description to check the abbreviated visible columns on that same row.
+                    $help = $second.Current.HelpText
+                    if ($help -match 'vs Baseline ([-+][\d.]+) GiB/s \(([-+][\d.]+%)\)') {
+                        $expected = @($Matches[2], $Matches[1])
+                        if ($help -match 'Test conditions differ') { $expected += [string][char]0x26A0 }
+                        $bounds = $second.Current.BoundingRectangle
+                        $last = $bounds.Left
+                        foreach ($caption in $expected) {
+                            $nodes = $window.FindAll($scope, (Condition $element::NameProperty $caption))
+                            $cell = $nodes | Where-Object {
+                                $_.Current.ControlType -eq $type::Text -and !$_.Current.IsOffscreen -and
+                                    $bounds.Contains($_.Current.BoundingRectangle)
+                            } | Select-Object -First 1
+                            if (!$cell -or $cell.Current.BoundingRectangle.Left -lt $last - 1) { return }
+                            $last = $cell.Current.BoundingRectangle.Right
+                        }
                     }
-                    return $false
+                    $true
                 }
             }
             function Open-CompareResult($path, $slot) {
@@ -880,7 +905,7 @@ public static class TmrFixtureLayout {
             foreach ($operation in 'Read', 'Write', 'Copy') {
                 $null = Text-Matching "^DRAM (Small|Full) . $operation$"
             }
-            Assert-VisibleRow '^DRAM (Small|Full) . Read$'
+            Assert-BarLayout $false $false
             Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As text'
             Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
             $null = Text-Matching '^DRAM . Read P50$'
@@ -898,8 +923,7 @@ public static class TmrFixtureLayout {
             Click (Id 'tmr-report-chart')
             Open-CompareResult $Compared 1
             Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
-            $null = Text-Matching '^Baseline . DRAM (Small|Full) . Read$'
-            $null = Text-Matching '^Compared . DRAM (Small|Full) . Read$'
+            Assert-BarLayout $false $true
             Assert-CompareHeading $true
             Click (Id 'tmr-report-copy')
             $null = Named 'Copied to clipboard' $type::Text
@@ -932,6 +956,7 @@ public static class TmrFixtureLayout {
             $null = Named 'Example chart' $type::Text
             $null = Named 'Reference 1' $type::Text
             $null = Named 'Reference 2' $type::Text
+            (Id 'tmr-appearance-bar-labels-outside').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
             Close-MainDialog
             foreach ($scheme in 'Light', 'Dark') {
                 Choose-MainMenu 'Settings'
@@ -939,8 +964,11 @@ public static class TmrFixtureLayout {
                 Select-MainTab $scheme
                 Close-MainDialog
                 if ($scheme -eq 'Light') { Click (Id 'tmr-report-chart') }
-                Assert-VisibleRow '^Baseline . DRAM (Small|Full) . Read$'
-                Assert-VisibleRow '^Compared . DRAM (Small|Full) . Read$'
+                Assert-BarLayout $true $true
+            }
+            if ($CompareBars) {
+                $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+                return
             }
             $stats = (Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8 | ConvertFrom-Json).overall_stats
             $verdict = @{passed = 'Passed'; failed = 'Failed'; interrupted = 'Interrupted'; not_run = 'Not run'}[[string]$stats.status]
@@ -976,7 +1004,7 @@ public static class TmrFixtureLayout {
             }
             Assert-MemoryTarget
             Select-MainTab 'Compare'
-            Assert-VisibleRow '^Baseline . DRAM (Small|Full) . Read$'
+            Assert-BarLayout $true $true
             $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
             return
         }
