@@ -423,6 +423,11 @@ Passed. Mem-MovingInv completed one 30 s step on a single worker using 256 MiB o
 ended cleanly. For repeated scripted runs, use one named on-demand task for the TMR executable and select the run
 configuration per launch. The trial tasks were removed after verification.
 
+In the follow-up desktop check, the hardware launcher opened TMR in the upper left and a read-only viewer of that
+run's log below it. The viewer appeared after placement. Windows measured a 6-pixel gap between the two visible
+frames and the right half of the 2560 × 1392 work area remained available. Both windows can be moved after startup.
+This layout belongs to the hardware launcher. An ordinary TMR launch uses its saved window placement.
+
 The real GUI run also checked the new read-error diagnostic. An exclusive read handle briefly locked a private copy
 of the export. The ordinary INFO log reported `open snapshot failed (Win32 32) after 0.60 ms` and a one-tick retry.
 Recovery was logged 2.018 s later. The next row had all ten numeric readings again. The six earlier post-fix load
