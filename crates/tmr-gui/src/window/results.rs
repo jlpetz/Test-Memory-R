@@ -8,6 +8,7 @@ use std::rc::Rc;
 use super::*;
 
 struct Page {
+    number: usize,
     steps: Range<usize>,
     summary: bool,
 }
@@ -15,7 +16,7 @@ struct Page {
 impl Page {
     fn new(count: usize, page: usize, summary: bool) -> Self {
         let end = count.saturating_sub(page.saturating_mul(SHOWN));
-        Self { steps: end.saturating_sub(SHOWN)..end, summary: page == 0 && summary }
+        Self { number: page, steps: end.saturating_sub(SHOWN)..end, summary: page == 0 && summary }
     }
 
     fn choices(&self) -> impl Iterator<Item = Opened> {
@@ -33,6 +34,8 @@ pub(super) struct ResultScroll {
     buttons: RefCell<BTreeMap<u64, ElementRef<Button>>>,
     cursor: Rc<Cell<Option<Opened>>>,
     focus_on_layout: Cell<bool>,
+    closed_row: Cell<Option<Opened>>,
+    toggle: ElementRef<Button>,
 }
 
 fn bottom(view: ScrollViewMetrics) -> f64 {
@@ -80,13 +83,18 @@ impl ResultScroll {
         self.focus_on_layout.set(true);
     }
 
+    pub(super) fn focus_closed_row(&self, which: Opened) {
+        self.closed_row.set(Some(which));
+        self.focus_after_layout();
+    }
+
     fn list(
-        &self, context: &mut ViewContext<Window>, rows: Vec<KeyedView>, page: &Page, page_number: usize, live: bool, expanded: bool,
+        &self, context: &mut ViewContext<Window>, rows: Vec<KeyedView>, page: &Page, live: bool, expanded: bool, focus: Option<usize>,
     ) -> View {
         let start = page.steps.start;
         let count = rows.len();
         let (previous_start, previous_count) = self.range.replace((start, count));
-        if self.page.replace(page_number) != page_number {
+        if self.page.replace(page.number) != page.number {
             self.metrics.set(None);
         }
         let old = self.metrics.get();
@@ -107,7 +115,7 @@ impl ResultScroll {
         let following = self.following.clone();
         let reference = self.reference.clone();
         // The same OutputViews follows its live run across tab/expanded-layout changes. A newly opened saved run starts on the summary.
-        let identity = (Rc::as_ptr(&metrics) as usize, page_number, expanded);
+        let identity = (Rc::as_ptr(&metrics) as usize, page.number, expanded);
         let open_at_end = live || page.summary;
         context.use_effect_guard("results-viewport", identity, move || {
             let scroll = reference.clone();
@@ -119,11 +127,21 @@ impl ResultScroll {
                 }
                 let previous = metrics.get();
                 let target = if initial.replace(false) {
-                    Some(match old {
+                    let offset = match old {
                         Some(v) if !at_bottom(v) => first_changed.unwrap_or(v.vertical_offset).min(bottom(view)),
                         Some(_) => bottom(view),
                         None if open_at_end => bottom(view),
                         None => 0.,
+                    };
+                    Some(if let Some(i) = focus {
+                        let height = view.extent_height / count as f64;
+                        let last = bottom(view);
+                        // A full-width report can be several arrow presses from the list's old viewport.
+                        let top = (height * i as f64).min(last);
+                        let low = (height * (i + 1) as f64 - view.viewport_height).clamp(0., top);
+                        offset.clamp(low, top)
+                    } else {
+                        offset
                     })
                 } else if following.get() && previous.is_some_and(|v| at_bottom(v) && bottom(view) != bottom(v)) {
                     // Appends and viewport resizes both move the foot of the list.
@@ -155,7 +173,9 @@ impl ResultScroll {
         // Once SHOWN rows are visible, an append evicts a row at the top. Restore the first surviving row under the reader.
         let reference = self.reference.clone();
         context.use_effect("results-range", (identity, start, count), move || {
-            if let (Some(v), Some(offset)) = (old, first_changed) {
+            if focus.is_none()
+                && let (Some(v), Some(offset)) = (old, first_changed)
+            {
                 let _ = reference.request_scroll_to(v.horizontal_offset, offset, false, |_| {});
             }
             None
@@ -172,29 +192,28 @@ impl ResultScroll {
 }
 
 impl Window {
-    pub(super) fn results(&self, row: i32, context: &mut ViewContext<Self>) -> View {
+    fn result_list(&self, page: &Page, context: &mut ViewContext<Self>) -> View {
         let p = self.style();
         let model = self.display_model();
-        let report = model.opened_report();
-        let compact = report.is_some();
+        let compact = model.opened.is_some();
         let header = table_row(&StepRow::HEADINGS.map(str::to_string), p, None, true, [false; StepRow::COLUMNS], compact, false);
         let stripe = brush(p.stripe);
-        let steps = model.rows.len();
-        let page_number = self.history.as_ref().map_or(0, |h| h.page);
-        let page = Page::new(steps, page_number, model.summary.is_some());
         let scroll = &self.output_views().results;
-        let buttons = scroll.buttons(&page);
+        let buttons = scroll.buttons(page);
         // Request focus after Reactor publishes the buttons in the new layout. Only an explicit layout switch arms this effect.
-        if scroll.focus_on_layout.take() && !buttons.is_empty() {
+        let focus = if scroll.focus_on_layout.take() && !buttons.is_empty() {
             let index_of = |row| buttons.iter().position(|(which, _)| Some(*which) == row);
-            let index = index_of(model.opened)
+            let index = index_of(scroll.closed_row.take().or(model.opened))
                 .unwrap_or_else(|| visible_cursor(buttons.len(), index_of(scroll.cursor.get()), scroll.metrics.get()));
             let target = buttons[index].1.clone();
             context.use_effect("results-keyboard-focus", self.live_results_expanded(), move || {
                 let _ = target.request_focus();
                 None
             });
-        }
+            Some(index)
+        } else {
+            None
+        };
         let mut rows = Vec::with_capacity(buttons.len());
         for (index, (which, reference)) in buttons.iter().enumerate() {
             let which = *which;
@@ -248,42 +267,115 @@ impl Window {
             p.text().text(self.tr(P::NoSteps)).foreground(brush(p.text_secondary)).margin(Thickness::xy(8.0, 6.0)).into()
         } else {
             let live = self.history.is_none() && matches!(model.status, Status::Running | Status::Stopping);
-            self.output_views().results.list(context, rows, &page, page_number, live, self.live_results_expanded())
+            scroll.list(context, rows, page, live, self.live_results_expanded(), focus)
         };
-        let list = Grid::new()
+        Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(p.appearance.item_spacing / 3.)
-            .children((Border::new().grid_row(0).content(header), Border::new().grid_row(1).content(body)));
-        let shown = if steps <= SHOWN {
+            .children((Border::new().grid_row(0).content(header), Border::new().grid_row(1).content(body)))
+            .into()
+    }
+
+    fn steps_toggle(&self, which: Opened, hidden: bool, context: &mut ViewContext<Self>) -> View {
+        let model = self.display_model();
+        let steps = model.rows.len();
+        let index = match which {
+            Opened::Step(i) => i,
+            Opened::Summary => steps,
+        };
+        let previous = index.checked_sub(1).map(Opened::Step);
+        let next = match index + 1 {
+            i if i < steps => Some(Opened::Step(i)),
+            i if i == steps && model.summary.is_some() => Some(Opened::Summary),
+            _ => None,
+        };
+        let scroll = &self.output_views().results;
+        let button = self
+            .style()
+            .button(Button::new(), self.tr(if hidden { P::ShowSteps } else { P::HideSteps }), ButtonStyle::Subtle)
+            .automation_id("tmr-result-toggle-steps")
+            .element_ref(&scroll.toggle)
+            .on_click(context.callback(|()| Message::ToggleSteps));
+        if hidden && scroll.focus_on_layout.take() {
+            let target = scroll.toggle.clone();
+            context.use_effect("results-browse-focus", self.live_results_expanded(), move || {
+                let _ = target.request_focus();
+                None
+            });
+        }
+        // Only the browse button owns these keys. The report's text, scroller and metric picker retain their native keyboard input.
+        let select = context.callback(Message::SelectResult);
+        Border::new()
+            .grid_column(1)
+            .on_preview_key_down(RoutedCallback::new(move |event: KeyEventInfo| {
+                if !hidden {
+                    return false;
+                }
+                let which = match event.key {
+                    VirtualKey::UP => previous,
+                    VirtualKey::DOWN => next,
+                    _ => return false,
+                };
+                if let Some(which) = which {
+                    select.call(which);
+                }
+                true
+            }))
+            .content(button)
+            .into()
+    }
+
+    pub(super) fn results(&self, row: i32, context: &mut ViewContext<Self>) -> View {
+        let p = self.style();
+        let model = self.display_model();
+        let report = model.opened_report();
+        let steps = model.rows.len();
+        let page_number = self.history.as_ref().map_or(0, |h| h.page);
+        let page = Page::new(steps, page_number, model.summary.is_some());
+        let hidden = report.is_some() && self.output_views().steps_hidden;
+        let shown = if hidden || steps <= SHOWN {
             String::new()
         } else if self.history.is_some() {
             format!(" · {}–{}", page.steps.start + 1, page.steps.end)
         } else {
             format!(", the newest {SHOWN} shown")
         };
-        let hint = if steps > 0 && !compact { " · a row opens its report" } else { "" };
+        let hint = if steps > 0 && report.is_none() { " · a row opens its report" } else { "" };
         let title = card_title(format!("{} · {}: {steps}{shown}{hint}", self.tr(P::Results), self.tr(P::Steps)), p);
-        let title = if let Some(history) = &self.history
+        let title: View = if let Some(history) = &self.history
             && steps > SHOWN
+            && !hidden
         {
             history.page_heading(title, p, self.language, context)
         } else {
             title.into()
         };
-        let mut children = vec![keyed(0u64, Border::new().grid_column(0).content(list))];
+        let title = if let Some(which) = model.opened {
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((title, self.steps_toggle(which, hidden, context))).into()
+        } else {
+            title
+        };
+        let mut children = Vec::new();
         let mut columns = vec![GridLength::STAR];
+        if !hidden {
+            children.push(keyed(0u64, Border::new().grid_column(0).content(self.result_list(&page, context))));
+        }
         if let Some(report) = report {
-            columns.extend([GridLength::Auto, GridLength::Star(1.8)]);
-            children.push(keyed(1u64, Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid))));
-            children.push(keyed(
-                2u64,
-                Border::new().grid_column(2).content(report_panel(
-                    report,
-                    p,
-                    self.report_mode(context),
-                    context.callback(|()| Message::Close),
-                )),
-            ));
+            let column = if hidden {
+                0
+            } else {
+                columns.extend([GridLength::Auto, GridLength::Star(1.8)]);
+                children.push(keyed(1u64, Border::new().grid_column(1).width(1.0).background(brush(p.chart_grid))));
+                2
+            };
+            let close = context.callback(|()| Message::Close);
+            let panel = if self.report_view().chart && self.has_performance() {
+                let heading = self.performance_heading(card_title(self.tr(P::PerformanceCharts).to_owned(), p), context);
+                detail_panel(heading, self.performance_body(context), p, self.language, close)
+            } else {
+                report_panel(report, p, self.report_mode(context), close)
+            };
+            children.push(keyed(2u64, Border::new().grid_column(column).content(panel)));
         }
         card(row, p, title, Grid::new().columns(columns).column_spacing(p.appearance.group_spacing).keyed_children(children))
     }

@@ -159,6 +159,9 @@ The Memory report's 4 KB column says which kind a run took.
   last step. Click a row to open its report and use **↑** and **↓** to browse neighbouring reports.
   **Expand results** gives the Run tab to the results, with status, elapsed time, errors and the run action in a
   single header. When you expand the list, you can continue from the selected step with **↑** or **↓**.
+  **Hide steps** gives the open report the full width. With the list hidden, **↑** and **↓** on the **Show steps**
+  button still browse results. Click or Tab into the report to scroll or select its text. **Show steps** returns
+  keyboard focus to the current row.
   **As chart** also opens this layout. **Dashboard** restores the gauges, and **Run setup** opens
   the setup controls. **Esc** leaves a chart or closes a selected report. **Copy**
   copies the displayed report. For an excerpt, choose
@@ -170,6 +173,8 @@ The Memory report's 4 KB column says which kind a run took.
   run, go to **Compare → Choose…** in either row. Add a second results JSON for A/B, or use **Swap**
   to reverse the baseline. **×** beside either file returns to a single run. The chart header starts at **All**.
   Scroll down through **Bandwidth**, **Latency** and **Turnaround**, or select one in the header to focus on it.
+  The Run chart opens full width. Choose **Show steps** to browse the list beside it. Returning to **Final summary**
+  restores the chart and its selected metric. This also works when inspecting a saved run.
   Each run offers the metrics it recorded. **As table** and **As text** open the underlying report. Run and Compare
   each remember their view and chart filter when you switch tabs. **Copy** includes the displayed metrics, run
   conditions and differences.

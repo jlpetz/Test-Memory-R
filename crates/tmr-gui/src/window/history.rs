@@ -63,15 +63,26 @@ impl Window {
     }
 
     pub(super) fn report_view(&self) -> &ReportView {
-        &self.output_views().reports[self.tab as usize]
+        let output = self.output_views();
+        if self.tab == Tab::Run && self.display_model().opened == Some(Opened::Summary) {
+            &output.summary
+        } else {
+            &output.reports[self.tab as usize]
+        }
+    }
+
+    pub(super) fn output_views_mut(&mut self) -> &mut OutputViews {
+        match (&mut self.history, self.tab) {
+            (Some(h), tab) if tab != Tab::Compare => &mut h.output,
+            _ => &mut self.output,
+        }
     }
 
     pub(super) fn report_view_mut(&mut self) -> &mut ReportView {
-        let output = match (&mut self.history, self.tab) {
-            (Some(h), tab) if tab != Tab::Compare => &mut h.output,
-            _ => &mut self.output,
-        };
-        &mut output.reports[self.tab as usize]
+        let tab = self.tab;
+        let summary = tab == Tab::Run && self.display_model().opened == Some(Opened::Summary);
+        let output = self.output_views_mut();
+        if summary { &mut output.summary } else { &mut output.reports[tab as usize] }
     }
 
     pub(super) fn inspect_file(&mut self, slot: Slot, context: &ComponentContext<Self>) {

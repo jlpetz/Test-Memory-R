@@ -481,6 +481,12 @@ fn desktop_results_follow() {
     drive_main_window("window::ui_fixture::desktop_results_follow", &["-ResultsFollow"]);
 }
 
+#[test]
+#[ignore = "requires a Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_result_disclosure() {
+    drive_main_window("window::ui_fixture::desktop_result_disclosure", &["-ProductionRoot", "-ResultDisclosure"]);
+}
+
 fn drive_main_window(test: &str, driver_args: &[&str]) {
     if std::env::var_os(CHILD).is_none() {
         drive_window(test, driver_args);
@@ -497,7 +503,8 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
         settings.maximized = true;
         settings.save().unwrap();
     }
-    let name = if driver_args.contains(&"-ResultsFollow") { RESULTS_FIXTURE } else { "tmr-ui-test" };
+    let name =
+        if driver_args.contains(&"-ResultsFollow") || driver_args.contains(&"-ResultDisclosure") { RESULTS_FIXTURE } else { "tmr-ui-test" };
     let args = vec![name.into(), "--no-update-check".into()];
     App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
     if check_placement {

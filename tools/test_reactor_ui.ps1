@@ -1,6 +1,7 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
-    [switch]$Placement, [switch]$CompareCharts, [switch]$ResultsFollow, [switch]$ThroughputBar, [string]$Baseline, [string]$Compared)
+    [switch]$Placement, [switch]$CompareCharts, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
+    [string]$Baseline, [string]$Compared)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -175,6 +176,14 @@ function Result-Key($key) {
     Check-ResultWindow
     [System.Windows.Forms.SendKeys]::SendWait($key)
 }
+function Scroll-Presenter($node) {
+    # ScrollView exposes its native presenter as the scrolling peer. A split report has two independent scrollers.
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    while ($node) {
+        if ($node.Current.AutomationId -eq 'PART_ScrollPresenter') { return $node }
+        $node = $walker.GetParent($node)
+    }
+}
 
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
@@ -185,14 +194,7 @@ if ($ResultsFollow) {
         }
     }
     function ResultsPresenter {
-        $row = Id 'tmr-result-step-179'
-        $node = $row
-        $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-        while ($node) {
-            if ($node.Current.AutomationId -eq 'PART_ScrollPresenter') { return $node }
-            $node = $walker.GetParent($node)
-        }
-        throw 'Result row has no native ScrollPresenter'
+        Scroll-Presenter (Id 'tmr-result-step-179')
     }
     function ResultsScroll {
         (ResultsPresenter).GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
@@ -273,6 +275,16 @@ if ($ResultsFollow) {
     Result-Key '{DOWN}'
     $null = Text-Matching 'step 227 .*Fixture step 227'
     Wait-ResultFocus 'tmr-result-step-226'
+    Click (Id 'tmr-result-toggle-steps')
+    Wait-ResultFocus 'tmr-result-toggle-steps'
+    Result-Key '{UP}'
+    $null = Text-Matching 'step 226 .*Fixture step 226'
+    Wait-ResultFocus 'tmr-result-toggle-steps'
+    Result-Key '{ENTER}'
+    Wait-ResultFocus 'tmr-result-step-225'
+    Result-Key '{DOWN}'
+    $null = Text-Matching 'step 227 .*Fixture step 227'
+    Wait-ResultFocus 'tmr-result-step-226'
     Click (Id 'fixture-results-finish')
     $null = Id 'tmr-result-summary'
     $null = Text-Matching 'step 227 .*Fixture step 227'
@@ -280,7 +292,21 @@ if ($ResultsFollow) {
     Click (Id 'tmr-result-summary')
     Click (Id 'tmr-report-chart')
     $null = Id 'tmr-live-results-heading'
-    $null = Id 'tmr-performance-metric'
+    Wait-ResultFocus 'tmr-result-toggle-steps'
+    Result-Key '{UP}'
+    $null = Text-Matching 'step 228 .*Fixture step 228'
+    Wait-ResultFocus 'tmr-result-toggle-steps'
+    Result-Key '{DOWN}'
+    $metric = Id 'tmr-performance-metric'
+    $metric.SetFocus()
+    Wait-ResultFocus 'tmr-performance-metric'
+    Result-Key '{DOWN}'
+    $null = Wait-For 'focused metric selector handles Down and keeps the summary open' {
+        $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
+        if (!$combo) { return }
+        $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $selection.Count -eq 1 -and $selection[0].Current.Name -ceq 'Bandwidth'
+    }
     Click (Id 'tmr-results-dashboard')
     $null = Id 'tmr-expand-results'
     $null = Id 'tmr-performance-metric'
@@ -433,7 +459,7 @@ if ($ProductionRoot) {
             (Id 'tmr-report-mode').SetFocus()
             Result-Key '{ESC}'
             $null = Id 'tmr-result-summary'
-            $null = Wait-For 'Escape left fullscreen and retained the summary' {
+            $null = Wait-For 'Escape restored the summary table beside its steps' {
                 (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart'
             }
         } finally {
@@ -505,6 +531,94 @@ if ($ProductionRoot) {
                 }
             }
         }
+    }
+    if ($ResultDisclosure) {
+        function Assert-StepsPane($action) {
+            $null = Wait-For "'$action steps' with the corresponding list visibility" {
+                $button = Find $element::AutomationIdProperty 'tmr-result-toggle-steps' $type::Button
+                $row = Find $element::AutomationIdProperty 'tmr-result-step-179'
+                $button -and $button.Current.Name -ceq "$action steps" -and $button.Current.IsEnabled -and
+                    $button.Current.IsKeyboardFocusable -and !$button.Current.IsOffscreen -and
+                    (($action -eq 'Show' -and !$row) -or ($action -eq 'Hide' -and $row))
+            }
+        }
+        Click (Id 'fixture-results-append')
+        Click (Id 'tmr-expand-results')
+        Click (Id 'tmr-result-step-179')
+        Assert-StepsPane 'Hide'
+        $stepTitle = 'step 180 .*Fixture step 180'
+        $beside = (Text-Matching $stepTitle).Current.BoundingRectangle
+        Click (Id 'tmr-result-toggle-steps')
+        Assert-StepsPane 'Show'
+        $full = (Text-Matching $stepTitle).Current.BoundingRectangle
+        if ($full.Left -ge $beside.Left - $window.Current.BoundingRectangle.Width / 5) { throw 'Hiding steps did not widen the report' }
+        Click (Id 'tmr-report-mode')
+        if ((Text-Value (Id 'tmr-report-text')) -notmatch $stepTitle) { throw 'As text lost the selected step' }
+        Click (Id 'tmr-report-mode')
+        Assert-StepsPane 'Show'
+        Click (Id 'tmr-result-toggle-steps')
+        Assert-StepsPane 'Hide'
+        $null = Wait-For 'the selected step revealed in the restored list' {
+            $row = Find $element::AutomationIdProperty 'tmr-result-step-179'
+            $viewport = Scroll-Presenter $row
+            $viewport -and !$row.Current.IsOffscreen -and $viewport.Current.BoundingRectangle.Contains($row.Current.BoundingRectangle)
+        }
+        Click (Id 'fixture-results-finish')
+        Click (Id 'tmr-result-summary')
+        Click (Id 'tmr-report-chart')
+        Assert-StepsPane 'Show'
+        Select-ComboItem (Id 'tmr-performance-metric') 'Turnaround'
+        $label = 'Read latency under competing writes minus under competing reads'
+        function Tick-Spacing {
+            $chart = Find $element::NameProperty $label $type::Text
+            $plot = Scroll-Presenter $chart
+            if (!$plot) { return }
+            $first = Find $element::NameProperty '25' $type::Text $plot
+            $second = Find $element::NameProperty '50' $type::Text $plot
+            if (!$first -or !$second -or $first.Current.IsOffscreen -or $second.Current.IsOffscreen) { return }
+            $a = $first.Current.BoundingRectangle
+            $b = $second.Current.BoundingRectangle
+            if ($plot.Current.BoundingRectangle.Contains($a) -and $plot.Current.BoundingRectangle.Contains($b) -and $b.Left -gt $a.Right) {
+                return $b.Left - $a.Left
+            }
+        }
+        $wideChart = (Named $label $type::Text).Current.BoundingRectangle
+        $wideSpacing = Wait-For 'Turnaround ticks for the 25% and 50% measurements' { Tick-Spacing }
+        Click (Id 'tmr-result-toggle-steps')
+        Assert-StepsPane 'Hide'
+        $null = Wait-For 'visible steps on the left and filtered chart on the right' {
+            $row = Find $element::AutomationIdProperty 'tmr-result-summary'
+            $list = Scroll-Presenter $row
+            $chart = Find $element::NameProperty $label $type::Text
+            $row -and !$row.Current.IsOffscreen -and $list -and $chart -and !$chart.Current.IsOffscreen -and
+                $list.Current.BoundingRectangle.Right -le $chart.Current.BoundingRectangle.Left -and
+                $chart.Current.BoundingRectangle.Left - $wideChart.Left -gt $window.Current.BoundingRectangle.Width / 5
+        }
+        $null = Wait-For 'Turnaround plot rescaled to the narrower report pane' {
+            $spacing = Tick-Spacing
+            $spacing -gt 0 -and $spacing -lt 0.85 * $wideSpacing
+        }
+        Click (Id 'tmr-result-step-179')
+        $null = Text-Matching $stepTitle
+        if (Find $element::AutomationIdProperty 'tmr-performance-metric') { throw 'Step selection left the summary chart in the report pane' }
+        Click (Id 'tmr-result-summary')
+        Assert-StepsPane 'Hide'
+        $null = Wait-For 'returning to the summary restores the chart and its Turnaround filter' {
+            $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
+            if (!$combo) { return }
+            $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $selection.Count -eq 1 -and $selection[0].Current.Name -ceq 'Turnaround' -and (Find $element::NameProperty $label $type::Text)
+        }
+        Click (Id 'tmr-result-toggle-steps')
+        Assert-StepsPane 'Show'
+        Click (Id 'tmr-result-close')
+        $null = Wait-For 'closing the full-width chart returns to the summary row' {
+            $row = Find $element::AutomationIdProperty 'tmr-result-summary'
+            $row -and !$row.Current.IsOffscreen -and !(Find $element::AutomationIdProperty 'tmr-performance-metric') -and
+                !(Find $element::AutomationIdProperty 'tmr-result-toggle-steps')
+        }
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     function Assert-Skin($name, $margin) {
         $null = Wait-For "skin '$name' with margin $margin" {

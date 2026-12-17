@@ -113,6 +113,7 @@ pub(crate) enum Message {
     /// A results row clicked: its report opens beside the list, or closes when it is open (TODO 109)
     Open(Opened),
     SelectResult(Opened),
+    ToggleSteps,
     EscapeReport,
     ExpandResults(bool),
     /// The report's close button
@@ -120,6 +121,7 @@ pub(crate) enum Message {
     ToggleReportText,
     TogglePerfChart,
     PerfMetric(Option<Metric>),
+    PerformanceWidth(f64),
     CopyOutput,
     ClearCopyFeedback,
     /// A tab chosen: its label
@@ -248,6 +250,8 @@ pub(crate) struct Window {
     log: Option<LogLines>,
     tab: Tab,
     output: OutputViews,
+    performance_scroll: ElementRef<ScrollView>,
+    performance_width: f64,
     history: Option<history::Inspection>,
     history_load: history::FileLoad,
     /// Brief clipboard feedback beside the same output. Replacing or dropping its timer cancels the old message.
@@ -336,6 +340,9 @@ struct ReportView {
 #[derive(Default)]
 struct OutputViews {
     reports: [ReportView; Tab::ALL.len()],
+    /// The final summary keeps its presentation and metric while the reader visits individual steps.
+    summary: ReportView,
+    steps_hidden: bool,
     log: log_view::LogScroll,
     results: results::ResultScroll,
 }
@@ -834,6 +841,8 @@ impl Component for Window {
             log: None,
             tab: Tab::Run,
             output: Default::default(),
+            performance_scroll: ElementRef::new(),
+            performance_width: 0.,
             history: None,
             history_load: Default::default(),
             copy_feedback: None,
@@ -986,7 +995,8 @@ impl Component for Window {
                 self.leave_history();
                 self.live_results_layout = LiveResultsLayout::Dashboard;
                 self.config_open = must_open || !self.config_open;
-                self.output.reports[Tab::Run as usize].chart = false;
+                self.output.summary.chart = false;
+                self.output.steps_hidden = false;
                 self.tab = Tab::Run;
                 self.refresh_cpus(context, true);
             }
@@ -1102,23 +1112,37 @@ impl Component for Window {
             Message::LargePageTarget(chosen) => self.model.choose_target(chosen),
             Message::LargePageBroad(result) => self.model.confirm_broad(result == ContentDialogResult::Secondary),
             Message::Dimm(choice) => self.model.choose_dimm(&choice),
+            Message::Open(which) if self.display_model().opened == Some(which) => self.close_result(),
             Message::Open(which) => self.display_model_mut().open(which),
             Message::SelectResult(which) => {
                 let model = self.display_model_mut();
                 if model.has_report(which) {
                     model.opened = Some(which);
+                    if let Some(history) = &mut self.history {
+                        history.page = match which {
+                            Opened::Step(i) => (history.run.model.rows.len() - 1 - i) / SHOWN,
+                            Opened::Summary => 0,
+                        };
+                    }
                 }
             }
-            Message::Close => self.display_model_mut().opened = None,
+            Message::ToggleSteps => {
+                if self.tab == Tab::Run && self.display_model().opened.is_some() {
+                    let output = self.output_views_mut();
+                    output.steps_hidden = !output.steps_hidden;
+                    output.results.focus_after_layout();
+                }
+            }
+            Message::Close => self.close_result(),
             Message::EscapeReport => {
                 if self.panel.is_none() {
                     if self.report_view().chart {
                         self.report_view_mut().chart = false;
-                        if self.tab == Tab::Run && self.history.is_none() {
-                            self.live_results_layout.chart(false);
+                        if self.tab == Tab::Run {
+                            self.set_result_chart(false);
                         }
                     } else if self.tab == Tab::Run && self.display_model().opened.is_some() {
-                        self.display_model_mut().opened = None;
+                        self.close_result();
                     } else if self.live_results_expanded() {
                         self.live_results_layout = LiveResultsLayout::Dashboard;
                     }
@@ -1127,9 +1151,7 @@ impl Component for Window {
             }
             Message::ExpandResults(expand) => {
                 if self.tab == Tab::Run && self.history.is_none() {
-                    if !(self.report_view().chart && self.has_performance()) {
-                        self.output.results.focus_after_layout();
-                    }
+                    self.output.results.focus_after_layout();
                     self.live_results_layout = if expand { LiveResultsLayout::Expanded } else { LiveResultsLayout::Dashboard };
                     self.config_open = false;
                 }
@@ -1137,22 +1159,20 @@ impl Component for Window {
             Message::ToggleReportText => {
                 let text = if self.report_view().text.is_none() { self.current_report_text().map(ReportSnapshot::new) } else { None };
                 let view = self.report_view_mut();
+                let was_chart = view.chart;
                 view.chart = false;
                 view.text = text;
-                if self.tab == Tab::Run && self.history.is_none() {
-                    self.live_results_layout.chart(false);
+                if self.tab == Tab::Run && was_chart {
+                    self.set_result_chart(false);
                 }
             }
             Message::TogglePerfChart => {
                 let view = self.report_view_mut();
                 view.text = None;
                 view.chart = !view.chart;
-                if self.tab == Tab::Run && self.history.is_none() {
+                if self.tab == Tab::Run {
                     let open = self.report_view().chart;
-                    self.live_results_layout.chart(open);
-                    if open {
-                        self.config_open = false;
-                    }
+                    self.set_result_chart(open);
                 }
                 self.copy_feedback = None;
             }
@@ -1160,6 +1180,7 @@ impl Component for Window {
                 self.report_view_mut().metric = choice;
                 self.copy_feedback = None;
             }
+            Message::PerformanceWidth(width) => self.performance_width = width,
             Message::CopyOutput => {
                 if let Some(text) = self.output_text() {
                     let result = copy_to_clipboard(&text);
@@ -1399,13 +1420,19 @@ impl Component for Window {
         }
         if previous_report != self.model.opened {
             self.output.reports[Tab::Run as usize] = ReportView::default();
-            self.live_results_layout.chart(false);
+            if self.model.opened.is_none() {
+                self.output.steps_hidden = false;
+                self.live_results_layout.chart(false);
+            }
         }
         if let Some(history) = &mut self.history
             && history.selected != history.run.model.opened
         {
             history.selected = history.run.model.opened;
             history.output.reports[Tab::Run as usize] = ReportView::default();
+            if history.selected.is_none() {
+                history.output.steps_hidden = false;
+            }
         }
         if previous_tab != self.tab {
             self.history_load.cancel();
@@ -1558,6 +1585,28 @@ impl Window {
 
     fn live_results_expanded(&self) -> bool {
         self.tab == Tab::Run && self.history.is_none() && self.live_results_layout != LiveResultsLayout::Dashboard
+    }
+
+    fn set_result_chart(&mut self, open: bool) {
+        let output = self.output_views_mut();
+        output.steps_hidden = open;
+        output.results.focus_after_layout();
+        if self.history.is_none() {
+            self.live_results_layout.chart(open);
+            if open {
+                self.config_open = false;
+            }
+        }
+    }
+
+    fn close_result(&mut self) {
+        if self.tab == Tab::Run
+            && let Some(which) = self.display_model().opened
+        {
+            self.output_views().results.focus_closed_row(which);
+            self.output_views_mut().summary.chart = false;
+            self.display_model_mut().opened = None;
+        }
     }
 
     fn dashboard(&self, context: &mut ViewContext<Self>) -> View {
@@ -2122,7 +2171,8 @@ impl Window {
     /// The tab chosen, below the tabs
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         match self.tab {
-            Tab::Run if self.report_view().chart && self.has_performance() => self.performance_card(row, context),
+            // Browsing back from the chart to a step keeps the same list and browse button mounted, including under dashboard chrome.
+            Tab::Run if self.output_views().summary.chart && self.display_model().opened.is_some() => self.results(row, context),
             Tab::Run if (self.history.is_some() || self.live_results_expanded()) && !self.display_model().errors.is_empty() => Grid::new()
                 .grid_row(row)
                 .row_spacing(self.settings.active_appearance().group_spacing)
@@ -2270,7 +2320,7 @@ impl Window {
             .children((self.report_mode(context).heading(title), selector))
     }
 
-    fn performance_body(&self) -> View {
+    fn performance_body(&self, context: &mut ViewContext<Self>) -> View {
         let p = self.style();
         let (series, baseline) = self.performance_series();
         let metric = self.active_metric(&series);
@@ -2285,19 +2335,24 @@ impl Window {
                     .foreground(brush(p.text_primary)),
             ));
         }
-        // The report card contains this scroller. Allow room for its vertical scrollbar at the minimum window width.
-        let width = (self.width - 2. * (p.appearance.outer_margin + p.appearance.group_spacing + 1.) - 16.).max(1.);
-        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, width, p)));
-        ScrollViewer::new()
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+        // The turnaround canvas needs the report pane's measured width after showing steps, resizing or changing the skin.
+        let reference = self.performance_scroll.clone();
+        let resized = context.callback(Message::PerformanceWidth);
+        let width = std::cell::Cell::new(self.performance_width);
+        context.use_effect_guard("performance-viewport", (), move || {
+            reference.observe_view(move |view| {
+                if view.viewport_width > 0. && width.replace(view.viewport_width) != view.viewport_width {
+                    resized.call(view.viewport_width);
+                }
+            })
+        });
+        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, self.performance_width, p)));
+        ScrollView::new()
+            .element_ref(&self.performance_scroll)
+            .content_orientation(ScrollingContentOrientation::Vertical)
+            .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
             .content(StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(blocks))
             .into()
-    }
-
-    fn performance_card(&self, row: i32, context: &ViewContext<Self>) -> View {
-        let p = self.style();
-        card(row, p, self.performance_heading(card_title(self.tr(P::PerformanceCharts).to_owned(), p), context), self.performance_body())
     }
 
     fn clear_output_view(&mut self) {
@@ -2655,7 +2710,7 @@ impl Window {
     /// The Compare tab (TODO 109): the baseline and the run to compare with it, each chosen in the Open dialog or the run's own results
     /// file, both at once, swapped; then their comparison, as `--compare-results` gives it: what differs between the runs, the plans'
     /// changes (TODO 72: the steps only one has, the settings that differ) and the overall changes, then the steps both have as a table
-    fn compare_card(&self, row: i32, context: &ViewContext<Self>) -> View {
+    fn compare_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         let p = self.style();
         let tab = &self.model.compare;
         let this_run = self.display_model().results_path().is_some();
@@ -2751,7 +2806,7 @@ impl Window {
         let body: View = match result {
             _ if self.history_load.error.is_some() => note(self.history_load.error.as_deref().unwrap_or_default(), p.error),
             _ if self.history_load.loading => note(self.tr(P::ReadingResults), p.text_secondary),
-            Some(Ok(_)) if chart => self.performance_body(),
+            Some(Ok(_)) if chart => self.performance_body(context),
             Some(Ok(FileReport::One { report, .. })) => mode.body(|| formatted_report(report, p, p.text_primary)).into(),
             Some(Ok(FileReport::Pair(comparison))) => mode
                 .body(|| {
@@ -2889,17 +2944,33 @@ impl ReportMode<'_> {
 
 /// A report beside the results (TODO 109): its title, display mode and close button, then its verdict, lines and tables.
 fn report_panel(report: &Report, p: Style<'_>, mode: ReportMode<'_>, close: Callback<()>) -> View {
-    let close =
-        p.button(Button::new(), "✕", ButtonStyle::Subtle).grid_column(1).automation_name(mode.language.text(P::Close)).on_click(close);
-    let head =
-        Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((mode.heading(card_title(report.title.clone(), p)), close));
     let colour = match report.outcome {
         crate::report::Verdict::Passed => p.success,
         crate::report::Verdict::Failed => p.error,
         crate::report::Verdict::Neutral => p.text_secondary,
     };
-    let body = mode.body(|| formatted_report(report, p, colour));
-    Grid::new().rows([GridLength::Auto, GridLength::STAR]).row_spacing(p.appearance.item_spacing).children((head, body.grid_row(1))).into()
+    detail_panel(
+        mode.heading(card_title(report.title.clone(), p)),
+        mode.body(|| formatted_report(report, p, colour)),
+        p,
+        mode.language,
+        close,
+    )
+}
+
+fn detail_panel(heading: Grid, body: impl Into<View>, p: Style<'_>, language: Language, close: Callback<()>) -> View {
+    let close = p
+        .button(Button::new(), "✕", ButtonStyle::Subtle)
+        .grid_column(1)
+        .automation_id("tmr-result-close")
+        .automation_name(language.text(P::Close))
+        .on_click(close);
+    let head = Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((heading, close));
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::STAR])
+        .row_spacing(p.appearance.item_spacing)
+        .children((head, Border::new().grid_row(1).content(body)))
+        .into()
 }
 
 fn formatted_report(report: &Report, p: Style<'_>, verdict_colour: Color) -> View {

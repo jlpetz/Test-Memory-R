@@ -75,6 +75,8 @@ phrases! {
     ViewSavedRun,
     BackToLive,
     ExpandResults,
+    ShowSteps,
+    HideSteps,
     Dashboard,
     StopLiveRun,
     NewerSteps,

@@ -41,6 +41,11 @@ time and errors, with the source file in the tooltip. Opening a live chart also 
 **Dashboard** restores the gauges. The results list uses compact chronological rows and keeps the final summary
 after the last step. It follows new steps while at the bottom and lets the reader pause by scrolling back.
 
+The dashboard progress bar holds the recent throughput and the toggle for its 60-second history at the left. The
+percentage stays centred over the full track. The ticker gives the current step average. Run reports and final-summary
+charts share a step-list toggle. The chart opens full width, and its metric selection survives a visit to a step.
+The toggle handles step navigation while the list is hidden, and showing the list returns focus to the selected row.
+
 Turnaround uses one line per run, a signed ns axis, a zero reference and whiskers from the recorded matched pairs.
 One percentage sweep uses its own lower peak. A/B uses the resolved offered MiB/s. An unknown target or unmatched
 measurement breaks the trace. The 8600G result above verified −0.93, −4.33 and −16.55 ns at 25%, 50% and 75%.
