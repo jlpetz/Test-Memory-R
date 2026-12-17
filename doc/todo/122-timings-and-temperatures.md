@@ -344,10 +344,17 @@ export exactly. The three differences were measured frequency and the two nanose
 Each total includes a final row without a poll. TMR's median row spacing was 2.008 s in both runs. TMR polling,
 ZenTimings auto-refresh and live export were all set to 2 s. Every observed timestamp change in performance was 4 s.
 After TMR exited, five consecutive file versions also had timestamps 4 s apart when checked directly every 250 ms.
-In stability, two gaps of about 18 s between successful observations were consistent with TMR's 15 s retry delay.
-The recording shows neither the initial reason for either gap nor how many provider refreshes occurred in it.
-TMR's row sequence stayed continuous and all ten sensors resumed in their original columns. The paired files,
-manual reference, sample-age plot and report are under `../baselines/2026-12-18-flight-recorder/`.
+In stability, two gaps of about 18 s each began with an unsuccessful request. TMR's 15 s retry delay suppressed the
+next seven polls each time. TMR's row sequence stayed continuous and all ten sensors resumed in their original columns.
+The target file's NTFS rename and close records show that it was replaced about every 4 s through both gaps.
+For each first miss, the TMR row time fell between rename-old and close, within replacement windows lasting 6 and 10 ms.
+A transient read failure during replacement is the leading explanation. The recording omits the operation and OS error.
+Capture the failure stage, Windows error or missed deadline, elapsed time and next retry. For a previously available
+file, test retrying transient access errors at the next normal tick before applying a longer delay.
+
+Sample age is TMR's UTC time after reading and parsing minus ZenTimings' whole-second `readings.sampled_at`.
+The largest apparent age, 4.733 s, was a successful repeat read about 15 ms before the next file reached the live name.
+The paired files, target-file journal extract, manual reference, plot and report are under `../baselines/2026-12-18-flight-recorder/`.
 
 The remaining hardware checks cover LHM, DDR4 and a controlled timing change.
 
@@ -372,6 +379,18 @@ WinRM can start a recorded CLI plan with `record=full live=on live-keep=paired`.
 ZenTimings file path and polling interval come from the launch account's saved integration settings. A portable
 ZenTimings export outside the discovery paths needs an explicit `integrations.zen_file` there. In the December 18
 hardware check, a private `TMR_HOME` kept the run settings separate from the interactive user's preferences.
+
+For a fully unattended run, start the CLI under the automation account. An on-demand, noninteractive scheduled task
+can own the process when it must outlive the remote connection. The capture above used a ZenTimings instance that
+was already exporting in a signed-in session. Starting the companion and its hardware access with no desktop login
+needs a separate check.
+
+For a run the signed-in user wants to watch, an on-demand task can launch `tmr.exe --gui --start <run arguments>`
+using that user's interactive token. Task Scheduler can target a specific console or RDP session. The existing GUI
+starts the test once and exposes its normal Stop and Close controls. For a strictly read-only observer, keep the
+CLI under the automation account and let a separate desktop viewer follow the paired JSONL by run ID with read
+access to that recording. Closing such a viewer would leave the run active. TMR has no live GUI attach command today.
+[GUI startup](../../dist/docs/guide.md#running-a-test) · [Interactive task logon](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype) · [Selecting the session](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
 
 For a suite, allocation and any in-run calibration precede sensor discovery. The two providers share a single
 500 ms discovery deadline before the first cycle. TMR builds the JSONL header from the fixed sensor catalogue and
