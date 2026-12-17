@@ -533,19 +533,47 @@ if ($ProductionRoot) {
         }
     }
     if ($ResultDisclosure) {
+        function Assert-StepPosition($state) {
+            $null = Wait-For "column heading and step row to keep their vertical positions with the report $state" {
+                $column = Find $element::NameProperty 'C#' $type::Text
+                $row = Find $element::AutomationIdProperty 'tmr-result-step-179'
+                if (!$column -or !$row -or $row.Current.IsOffscreen) { return }
+                $bounds = $row.Current.BoundingRectangle
+                [Math]::Abs($column.Current.BoundingRectangle.Top - $columnTop) -le 1 -and
+                    [Math]::Abs($bounds.Top - $rowBefore.Top) -le 1 -and [Math]::Abs($bounds.Height - $rowBefore.Height) -le 1
+            }
+        }
         function Assert-StepsPane($action) {
             $null = Wait-For "'$action steps' with the corresponding list visibility" {
                 $button = Find $element::AutomationIdProperty 'tmr-result-toggle-steps' $type::Button
                 $row = Find $element::AutomationIdProperty 'tmr-result-step-179'
-                $button -and $button.Current.Name -ceq "$action steps" -and $button.Current.IsEnabled -and
+                if (!$button) { return }
+                $bounds = $button.Current.BoundingRectangle
+                $bounds.Width -gt 0 -and $bounds.Height -gt 0 -and $window.Current.BoundingRectangle.Contains($bounds) -and
+                    $bounds.Top -ge $titleBefore.Top - 1 -and $bounds.Bottom -le $titleBefore.Bottom + 1 -and
+                    $button.Current.Name -ceq "$action steps" -and $button.Current.IsEnabled -and
                     $button.Current.IsKeyboardFocusable -and !$button.Current.IsOffscreen -and
                     (($action -eq 'Show' -and !$row) -or ($action -eq 'Hide' -and $row))
             }
         }
         Click (Id 'fixture-results-append')
         Click (Id 'tmr-expand-results')
+        $null = Id 'tmr-live-results-heading'
+        $viewport = Scroll-Presenter (Id 'tmr-result-step-179')
+        $viewport.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, 100)
+        $rowBefore = Wait-For 'last step fully in view before opening a report' {
+            $row = Find $element::AutomationIdProperty 'tmr-result-step-179'
+            $view = Scroll-Presenter $row
+            if ($view -and !$row.Current.IsOffscreen -and $row.Current.BoundingRectangle.Top -ge $view.Current.BoundingRectangle.Top - 1 -and
+                $row.Current.BoundingRectangle.Bottom -le $view.Current.BoundingRectangle.Bottom + 1) {
+                return $row.Current.BoundingRectangle
+            }
+        }
+        $titleBefore = (Text-Matching '^Results .+ Steps:').Current.BoundingRectangle
+        $columnTop = (Named 'C#' $type::Text).Current.BoundingRectangle.Top
         Click (Id 'tmr-result-step-179')
         Assert-StepsPane 'Hide'
+        Assert-StepPosition 'open'
         $stepTitle = 'step 180 .*Fixture step 180'
         $beside = (Text-Matching $stepTitle).Current.BoundingRectangle
         Click (Id 'tmr-result-toggle-steps')
@@ -563,6 +591,10 @@ if ($ProductionRoot) {
             $viewport = Scroll-Presenter $row
             $viewport -and !$row.Current.IsOffscreen -and $viewport.Current.BoundingRectangle.Contains($row.Current.BoundingRectangle)
         }
+        Click (Id 'tmr-result-close')
+        $null = Wait-For 'step report to close' { !(Find $element::AutomationIdProperty 'tmr-result-toggle-steps') }
+        Assert-StepPosition 'closed'
+        Click (Id 'tmr-result-step-179')
         Click (Id 'fixture-results-finish')
         Click (Id 'tmr-result-summary')
         Click (Id 'tmr-report-chart')

@@ -44,7 +44,8 @@ after the last step. It follows new steps while at the bottom and lets the reade
 The dashboard progress bar holds the recent throughput and the toggle for its 60-second history at the left. The
 percentage stays centred over the full track. The ticker gives the current step average. Run reports and final-summary
 charts share a step-list toggle. The chart opens full width, and its metric selection survives a visit to a step.
-The toggle handles step navigation while the list is hidden, and showing the list returns focus to the selected row.
+The toggle fits in the title’s text line so opening or closing a step keeps the column headings and rows in place.
+It handles step navigation while the list is hidden, and showing the list returns focus to the selected row.
 
 Turnaround uses one line per run, a signed ns axis, a zero reference and whiskers from the recorded matched pairs.
 One percentage sweep uses its own lower peak. A/B uses the resolved offered MiB/s. An unknown target or unmatched

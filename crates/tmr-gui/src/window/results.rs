@@ -290,9 +290,13 @@ impl Window {
             _ => None,
         };
         let scroll = &self.output_views().results;
+        // Keep the button's native padding and border from adding height to the Results title's line.
         let button = self
             .style()
             .button(Button::new(), self.tr(if hidden { P::ShowSteps } else { P::HideSteps }), ButtonStyle::Subtle)
+            .min_height(0.)
+            .padding(Thickness::xy(6., 0.))
+            .resource_overrides(ResourceOverrides::new().set("ButtonBorderThemeThickness", Thickness::xy(1., 0.)))
             .automation_id("tmr-result-toggle-steps")
             .element_ref(&scroll.toggle)
             .on_click(context.callback(|()| Message::ToggleSteps));
