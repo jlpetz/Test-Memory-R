@@ -186,16 +186,21 @@ colour across operations and tiers. The legend identifies what the colours mean 
 **Single-run preference, pending implementation.** Use full-width tracks with the operation inside the left edge and
 the raw GiB/s value right-aligned inside the track. Each measurement occupies one row.
 
-**Comparison layout under review.** Both candidates use one row per run for each operation. Print the operation only
-on the first row and put the short run label (A, B, etc.) on every track. Align signed percentage and GiB/s changes in
-two columns near the start of the track, separated by space. For like-for-like runs, use local start times in the
-legend (e.g. `A · 13:17`). Keep the full date, time zone and elapsed duration in the details.
+**Comparison layout under review.** Full width is the current preference. Both candidates use one row per run for
+each operation. Print the operation only on the first row and put the short run label (A, B, etc.) on every track.
+Align signed percentage and GiB/s changes in two columns near the start of the track, separated by space.
+Label each run with its local start date and time
+(e.g. `A · 2026-12-15 13:17`). If the systems differ, append the first distinguishing hardware detail, such as the CPU model.
 
 - **Compact.** Put the operation just left of the first track and right-align raw GiB/s in a column outside the tracks.
 - **Full width.** Put the operation inside the first track before the run label. Right-align raw GiB/s inside each track.
-- **Measurement details.** Try revealing footprint per worker, worker count and SIMD width on hover or keyboard focus.
-  Flag differing conditions with a glyph beside the change. If the measurements are incompatible, put the glyph in the
-  delta's place and explain the specific difference in the details. Keep partial and missing results visible on the row.
+- **Tier bandwidth differences.** For two completed measurements of the same operation, method and unit, show the
+  observed GiB/s difference from A and the percentage change when A exceeds zero. Keep both figures visible when the
+  CPU, worker count or footprint differs. Add a separate glyph beside the figures to flag those conditions. Keep
+  partial and missing states visible and omit deltas where the measurement is incomplete or the methods or units differ.
+- **Measurement details.** Every bar's hover or keyboard-focus details start with the CPU model and local start date
+  and time. Give the run and measurement details in the same order on every row. Include worker count, footprint per
+  worker and SIMD width together, then identify any comparison differences.
 
 ## What a write or copy latency number means
 
