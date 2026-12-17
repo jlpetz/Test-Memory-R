@@ -416,6 +416,19 @@ CLI under the automation account and let a separate desktop viewer follow the pa
 access to that recording. Closing such a viewer would leave the run active. TMR has no live GUI attach command today.
 [GUI startup](../../dist/docs/guide.md#running-a-test) · [Interactive task logon](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype) · [Selecting the session](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
 
+Tested on the 8600G with `b483b7c` on 2026-12-18. WinRM started a task registered for the signed-in desktop user
+with an interactive token, limited run level and no time trigger. The same registration launched the demo and then
+a real `--gui --start` run. UI Automation in the desktop session observed the TMR window change from Running to
+Passed. Mem-MovingInv completed one 30 s step on a single worker using 256 MiB of 2 MiB pages. The paired recording
+ended cleanly. For repeated scripted runs, use one named on-demand task for the TMR executable and select the run
+configuration per launch. The trial tasks were removed after verification.
+
+The real GUI run also checked the new read-error diagnostic. An exclusive read handle briefly locked a private copy
+of the export. The ordinary INFO log reported `open snapshot failed (Win32 32) after 0.60 ms` and a one-tick retry.
+Recovery was logged 2.018 s later. The next row had all ten numeric readings again. The six earlier post-fix load
+and export comparisons had no read failure during the workload. The OS error in the original two replacement-time
+misses remains unknown. The log, paired files and desktop observations are in the campaign’s `desktop-launch/` folder.
+
 Microsoft Sysinternals PsExec can launch directly into a chosen interactive session with `-i`. This is a lab option
 for an authorised administrator and uses a remote service. The selected desktop and the account running TMR are
 separate choices. Ordinary RunAs or alternate PowerShell credentials alone select an identity. For a built-in
