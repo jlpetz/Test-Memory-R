@@ -60,6 +60,7 @@ pub(crate) enum Edit {
     Font(FontGroup, Option<usize>),
     Number(AppearanceNumber, f64),
     BarLabelsOutside(bool),
+    BarEdgeHighlight(bool),
     Section(usize, bool),
     Scheme(Option<usize>),
     Role(Option<usize>),
@@ -214,6 +215,12 @@ impl Window {
                     return;
                 }
                 self.settings.edit_custom().bar_labels_outside = outside;
+            }
+            Edit::BarEdgeHighlight(on) => {
+                if on == appearance.bar_edge_highlight {
+                    return;
+                }
+                self.settings.edit_custom().bar_edge_highlight = on;
             }
             Edit::Section(section, expanded) => {
                 if let Some(state) = self.appearance_page.expanded.get_mut(section) {
@@ -476,7 +483,15 @@ impl Window {
                 .is_on(style.appearance.bar_labels_outside)
                 .on_toggled(context.callback(|outside| Message::Appearance(Edit::BarLabelsOutside(outside)))),
         );
-        StackPanel::new().spacing(style.appearance.item_spacing).children((placement, preview)).into()
+        let highlight = switch_row(
+            self.style(),
+            self.tr(P::BarEdgeHighlight),
+            ToggleSwitch::new()
+                .automation_id("tmr-appearance-bar-edge-highlight")
+                .is_on(style.appearance.bar_edge_highlight)
+                .on_toggled(context.callback(|on| Message::Appearance(Edit::BarEdgeHighlight(on)))),
+        );
+        StackPanel::new().spacing(style.appearance.item_spacing).children((placement, highlight, preview)).into()
     }
 
     /// An explicitly themed sample also previews the palette being edited when the application is using the other theme.

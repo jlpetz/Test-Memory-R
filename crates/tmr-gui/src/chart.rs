@@ -16,6 +16,11 @@ use crate::model::{SAMPLES, Sample, Series, axis_label};
 use crate::palette::brush;
 use crate::window::Style;
 
+/// Keep long measurement details within WinUI's tooltip presenter, including its horizontal padding.
+pub(crate) fn chart_tooltip(text: &str) -> Tooltip {
+    Tooltip::rich(TextBlock::new().text(text).max_width(270.).text_wrapping(TextWrapping::Wrap))
+}
+
 pub const HEIGHT: f64 = 200.0;
 /// Seconds ago, with the label shown under that point.
 const X_TICKS: [(f64, &str); 5] = [(60.0, "60 s ago"), (45.0, "45 s"), (30.0, "30 s"), (15.0, "15 s"), (0.0, "now")];

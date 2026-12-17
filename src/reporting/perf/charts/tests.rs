@@ -2,6 +2,30 @@ use super::*;
 use crate::test_support::{PerfStep, loaded_summary, perf_run_of};
 
 #[test]
+fn latency_kernel_and_measurer_setup_are_compared_separately() {
+    let kernel = "Lat-DRAM-Read-Clean";
+    let step = PerfStep::clean(kernel, 146.4375, 1, 7 << 30, None);
+    let mut a = perf_run_of(&[step], &[]);
+    a.run_config.tests[0].function = kernel.into();
+    let mut b = a.clone();
+    let plan = b.run_config.tests[0].measure.as_mut().unwrap();
+    plan.block_bytes = Some(6 << 30);
+    plan.placement[0].block_bytes = plan.block_bytes;
+
+    let a = ChartRun::saved(&a).points.remove(0);
+    let changed_size = ChartRun::saved(&b).points.remove(0);
+    assert_eq!(a.method.as_deref(), Some(kernel));
+    assert_eq!(a.method, changed_size.method);
+    assert!(a.same_measurer_placement(&changed_size));
+    assert!(!a.same_working_sets(&changed_size));
+
+    b.run_config.tests[0].measure.as_mut().unwrap().placement[0].cpu = Some(4);
+    let moved = ChartRun::saved(&b).points.remove(0);
+    assert!(!changed_size.same_measurer_placement(&moved));
+    assert!(changed_size.same_working_sets(&moved));
+}
+
+#[test]
 fn chart_start_uses_the_recorded_local_minute_and_identifies_utc_fallback() {
     let mut metadata = crate::results::TestRunMetadata {
         start_time_local: "2026-12-17 00:06:14 +11:00".into(),

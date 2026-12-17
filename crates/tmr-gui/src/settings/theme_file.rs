@@ -48,7 +48,7 @@ fn parse(bytes: &[u8]) -> Result<Appearance, String> {
     // Filter only unknown entries so malformed known sections and fields still pass through the shared validation.
     if let Some(appearance) = document.get_mut("appearance").and_then(Value::as_object_mut) {
         appearance.retain(|key, _| {
-            matches!(key.as_str(), "ui_font" | "mono_font" | "bar_labels_outside")
+            matches!(key.as_str(), "ui_font" | "mono_font" | "bar_labels_outside" | "bar_edge_highlight")
                 || AppearanceNumber::ALL.iter().any(|field| field.key() == key)
         });
     }
@@ -83,13 +83,18 @@ mod tests {
         let loaded = parse(
             br##"{
             "theme_version":1,"app_version":"99.0","start_on_open":true,"integrations":"ignored",
-            "appearance":{"outer_margin":4,"ui_font":"Missing Test Font","bar_labels_outside":true,"future_size":{"v":2}},
+            "appearance":{"outer_margin":4,"ui_font":"Missing Test Font","bar_labels_outside":true,"bar_edge_highlight":true,"future_size":{"v":2}},
             "colours":{"dark":{"accent":"#8022BBDD","future":"ignore"},"future":false}
         }"##,
         )
         .unwrap();
-        let mut expected =
-            Appearance { ui_font: "Missing Test Font".into(), outer_margin: 4., bar_labels_outside: true, ..Appearance::default() };
+        let mut expected = Appearance {
+            ui_font: "Missing Test Font".into(),
+            outer_margin: 4.,
+            bar_labels_outside: true,
+            bar_edge_highlight: true,
+            ..Appearance::default()
+        };
         expected.palettes.set_colour(true, "accent", Some(Color::argb(0x80, 0x22, 0xBB, 0xDD)));
         assert_eq!(loaded, expected);
         assert_eq!(loaded.ui_family(), "Missing Test Font, Segoe UI Variable, Segoe UI");
@@ -137,6 +142,7 @@ mod tests {
             (r#"{"colours":{"dark":12}}"#, "colours.dark is not an object"),
             (r#"{"appearance":{"ui_size":9000}}"#, "appearance.ui_size"),
             (r#"{"appearance":{"bar_labels_outside":"yes"}}"#, "appearance.bar_labels_outside"),
+            (r#"{"appearance":{"bar_edge_highlight":1}}"#, "appearance.bar_edge_highlight"),
             (r#"{"appearance":{"mono_font":"file:///share/font.ttf#Family"}}"#, "appearance.mono_font"),
             (r#"{"appearance":{"outer_margin":2},"colours":{"light":{"error":"red"}}}"#, "colours.light.error"),
             (r#"{"start_on_open":true}"#, "no TMR appearance settings"),

@@ -89,6 +89,7 @@ ColourSeal = Пропускная способность при опечатыв
 ColourGrid = Сетка и разделители
 ChartPreview = Пример диаграммы
 BarLabelsOutside = Показывать подписи и значения вне полос
+BarEdgeHighlight = Подсвечивать нижний край полос
 ColourChartCurrent = Диаграмма · Текущий запуск
 ColourChartBaseline = Диаграмма · Базовый запуск
 ChartReference1 = Образец 1

@@ -589,6 +589,7 @@ mod tests {
              \"skin: selected preset. The appearance and colours below belong to Custom even when a built-in is selected.\",\n    \
              \"appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.\",\n    \
              \"bar_labels_outside: place chart labels and values outside the bars (default false).\",\n    \
+             \"bar_edge_highlight: highlight the bottom edge of bars (default false).\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush.\"\n  ],\n  \
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
@@ -598,7 +599,8 @@ mod tests {
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
              \"ui_size\": 14,\n    \"mono_size\": 12,\n    \"timer_size\": 20,\n    \
-             \"outer_margin\": 8,\n    \"group_spacing\": 8,\n    \"item_spacing\": 6,\n    \"bar_labels_outside\": false\n  }},\n  \"colours\": {colours}\n}}\n"
+             \"outer_margin\": 8,\n    \"group_spacing\": 8,\n    \"item_spacing\": 6,\n    \
+             \"bar_labels_outside\": false,\n    \"bar_edge_highlight\": false\n  }},\n  \"colours\": {colours}\n}}\n"
         )
     }
 
@@ -679,6 +681,7 @@ mod tests {
         first.appearance.palettes.set_colour(true, "accent", Some(accent));
         first.save_to(&file).unwrap();
         second.appearance.outer_margin = 4.;
+        second.appearance.bar_edge_highlight = true;
         second.appearance.palettes.set_colour(false, "error", Some(accent));
         second.save_to(&file).unwrap();
         first.chart = false;
@@ -686,6 +689,7 @@ mod tests {
         let (loaded, _) = Settings::load_from(&file);
         assert_eq!(loaded.appearance.outer_margin, 4.);
         assert!(loaded.appearance.bar_labels_outside);
+        assert!(loaded.appearance.bar_edge_highlight);
         assert_eq!(loaded.appearance.mono_family(), "Other Mono, Cascadia Mono, Consolas");
         assert!(loaded.appearance.palettes.dark.is_overridden("accent"), "an explicit default can override a Windows brush");
         assert_eq!(loaded.appearance.palettes.light.error, accent);

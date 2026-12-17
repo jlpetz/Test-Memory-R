@@ -248,7 +248,7 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
                     .canvas_left(px - size / 2.)
                     .canvas_top(py - size / 2.)
                     .automation_name(&tip)
-                    .tooltip(tip)
+                    .tooltip_with(super::chart_tooltip(&tip))
                     .into(),
             );
         }

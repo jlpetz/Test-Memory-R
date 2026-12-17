@@ -30,8 +30,10 @@ pub struct ChartPoint {
     /// The smallest participating worker's working set when workers differ.
     pub extent_bytes: Option<u64>,
     pub workers: Option<usize>,
-    /// A clean/filtered measurement's individual placements and exact working sets.
+    /// The latency kernel recorded in the step, or the paired-load setup for turnaround.
     pub method: Option<String>,
+    /// Configured latency measurers, including placements and individual working sets.
+    pub measurers: Option<crate::measure::Record>,
     pub width_bits: Option<u32>,
     pub p5_ns: Option<f64>,
     pub p95_ns: Option<f64>,
@@ -45,13 +47,41 @@ pub struct ChartPoint {
     pub value: ChartValue,
 }
 
+impl ChartPoint {
+    /// Compare topology and the measuring policy separately from per-worker working sets.
+    pub fn same_measurer_placement(&self, other: &Self) -> bool {
+        match (&self.measurers, &other.measurers) {
+            (Some(a), Some(b)) => {
+                a.threads == b.threads
+                    && a.cores == b.cores
+                    && a.per_l3 == b.per_l3
+                    && a.per_core == b.per_core
+                    && a.placement.iter().map(|m| (m.thread, m.cpu)).eq(b.placement.iter().map(|m| (m.thread, m.cpu)))
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// A minimum extent can be identical even when another measurer's block changed.
+    pub fn same_working_sets(&self, other: &Self) -> bool {
+        self.extent_bytes == other.extent_bytes
+            && match (&self.measurers, &other.measurers) {
+                (Some(a), Some(b)) if a.placement.len() == b.placement.len() => {
+                    a.placement.iter().map(|m| m.block_bytes).eq(b.placement.iter().map(|m| m.block_bytes))
+                }
+                _ => true,
+            }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChartRun {
     pub context: String,
     pub cpu: String,
     pub system: String,
     pub platform: String,
-    pub pages: String,
+    pub pages: crate::run_context::PageSizeMix,
     pub state: &'static str,
     /// The originating machine's local minute. A UTC fallback stays explicitly labelled.
     pub started: String,
@@ -130,7 +160,7 @@ impl ChartRun {
 
     pub(crate) fn from_result(result: &TestRunResult, summary: Option<&PerfSummary>) -> Self {
         let threads = result.run_config.threads.thread_count;
-        let pages = result.run_config.memory.page_mix.describe();
+        let pages = &result.run_config.memory.page_mix;
         let state = if result.overall_stats.in_progress {
             "saved in progress"
         } else if result.cycles.last().is_some_and(|c| c.partial) {
@@ -144,7 +174,7 @@ impl ChartRun {
         } else {
             "Bare metal".to_owned()
         };
-        let mut context = format!("{cpu} · {platform} · {threads} workers · {pages}");
+        let mut context = format!("{cpu} · {platform} · {threads} workers · {}", pages.describe());
         if !state.is_empty() {
             context.push_str(" · ");
             context.push_str(state);
@@ -154,7 +184,7 @@ impl ChartRun {
             cpu: cpu.clone(),
             system: result.identity.machine.system_product.clone(),
             platform,
-            pages,
+            pages: pages.clone(),
             state,
             started: start_minute(&result.metadata),
             elapsed_secs: result.overall_stats.total_runtime_secs,
@@ -187,7 +217,10 @@ fn point(panel: ChartPanel, label: String, steps: &[&super::Step<'_>], threads: 
         label,
         extent_bytes,
         workers: plan.map(|p| p.measurers).or(Some(threads)).filter(|&n| n > 0),
-        method: plan.map(|p| p.describe(true)),
+        method: config
+            .filter(|c| matches!(panel, ChartPanel::DramLatency | ChartPanel::CacheLatency) && !c.function.is_empty())
+            .map(|c| c.function.clone()),
+        measurers: plan.cloned(),
         width_bits: step.and_then(width),
         p5_ns: step.and_then(|s| s.average.latency_p5_ns),
         p95_ns: step.and_then(|s| s.average.latency_p95_ns),
@@ -225,6 +258,7 @@ fn turnaround(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, steps: &Step
                 s.measurer.cpu, s.measurer.node, s.loaders, s.window_ms
             )
         }),
+        measurers: None,
         width_bits: summaries.first().map(|s| s.width).filter(|&n| n > 0),
         p5_ns: None,
         p95_ns: None,

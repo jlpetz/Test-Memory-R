@@ -134,6 +134,7 @@ phrases! {
     ColourGrid,
     ChartPreview,
     BarLabelsOutside,
+    BarEdgeHighlight,
     ColourChartCurrent,
     ColourChartBaseline,
     ChartReference1,

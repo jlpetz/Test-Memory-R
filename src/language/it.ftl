@@ -89,6 +89,7 @@ ColourSeal = Velocità del sigillo
 ColourGrid = Griglia e divisori
 ChartPreview = Grafico di esempio
 BarLabelsOutside = Mostra etichette e valori fuori dalle barre
+BarEdgeHighlight = Evidenzia il bordo inferiore delle barre
 ColourChartCurrent = Grafico · Esecuzione corrente
 ColourChartBaseline = Grafico · Baseline
 ChartReference1 = Riferimento 1

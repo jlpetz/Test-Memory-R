@@ -190,16 +190,26 @@ the operation. A/B rows carry their run letter and have separate columns for the
 change from A. The scale supplies the measurement unit for both the raw value and the absolute change. Percentage
 changes keep their percent signs. Clipboard text and hover details include units.
 
+The fill and track have rounded corners. **Highlight the bottom edge of bars** defaults off. Unsigned bars have
+a coloured tick for a measured zero and an empty track for a missing value. Wide latency panels show recorded
+P5, P95 and P99 in the spare space beside P50, on the same row. Narrow panels keep them available on hover.
+
 The native 720 × 680 desktop fixture checks label and value placement against the axis in both layouts. With the
 December 15 Xeon and November 13 Ryzen results, it also verifies the percentage, absolute difference and warning
 occupy separate positions on the same row, including with Ember in the light and dark schemes.
+
 - **Tier bandwidth differences.** For two completed measurements of the same operation, method and unit, show the
   observed GiB/s difference from A and the percentage change when A exceeds zero. Keep both figures visible when the
   CPU, worker count or footprint differs. Add a separate glyph beside the figures to flag those conditions. Keep
   partial and missing states visible and omit deltas where the measurement is incomplete or the methods or units differ.
-- **Measurement details.** Every bar's hover or keyboard-focus details start with the CPU model and local start date
-  and time. Give the run and measurement details in the same order on every row. Include worker count, footprint per
-  worker and SIMD width together, then identify any comparison differences.
+- **Tier latency differences.** Compare finished P50 measurements of the same recorded kernel and metric. Distinguish
+  a changed measurer placement or working set from a change of method. The two December 17 Xeon runs at 10:31 and
+  10:44 used only 2 MiB pages across 28 and 24 GiB total. Their clean DRAM read over 7 and 6 GiB per measurer
+  changed by −0.625 ns, their fenced write by +0.125 ns and their full DRAM read by −0.750 ns. L1 and L2 read
+  P50 were identical. A change in total allocation alone leaves the page-size comparison equal.
+- **Measurement details.** The wrapped hover gives the measurement, conditions, any recorded latency percentiles
+  and the reason for a comparison warning. Click or press Enter for the full record, including machine, run time
+  and measuring setup. The legend carries the CPU model and local start time.
 
 ## What a write or copy latency number means
 

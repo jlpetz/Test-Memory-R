@@ -18,7 +18,10 @@ pub(crate) struct Bar {
     pub percent: String,
     pub difference: String,
     pub warning: bool,
-    /// Full measurement details with units for pointer, keyboard and assistive technology.
+    /// Optional secondary figures for the space between the comparison columns and the raw value.
+    pub annotation: String,
+    /// Short measurement details for hover. Clicking the row opens the full detail.
+    pub hover: String,
     pub detail: String,
 }
 
@@ -52,35 +55,40 @@ fn axis(unit: &str, end: f64, signed: bool, p: Style<'_>) -> Grid {
 }
 
 /// Star widths keep the chart proportional to its *actual* viewport, even inside the narrow summary pane or Appearance dialog.
-fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Grid {
+fn track(row: &Bar, end: f64, signed: bool, p: Style<'_>) -> Border {
+    const RADIUS: f64 = 4.;
     let middle = if signed { 0.5 } else { 0. };
     let value = row.value.filter(|v| v.is_finite());
     let fraction = value.unwrap_or_default() / end;
     let x = if signed { (1. + fraction.clamp(-1., 1.)) / 2. } else { fraction.clamp(0., 1.) };
-    let grid = Grid::new().background(brush(p.control_background)).columns([
-        GridLength::Star(x.min(middle)),
-        GridLength::Star((x - middle).abs()),
-        GridLength::Star(1. - x.max(middle)),
-    ]);
+    let grid =
+        Grid::new().columns([GridLength::Star(x.min(middle)), GridLength::Star((x - middle).abs()), GridLength::Star(1. - x.max(middle))]);
     let colours = p.chart_series();
     let fill = colours[row.series % colours.len()];
     let mut layers: Vec<View> = Vec::new();
-    if value.is_some_and(|v| v != 0.) {
-        // Tint the reading surface so the same text stays legible across both halves. Keep the palette colour at the edge.
-        layers.push(Border::new().grid_column(1).background(brush(fill)).opacity(0.36).into());
-        layers.push(Border::new().grid_column(1).height(2.).vertical_alignment(VerticalAlignment::Bottom).background(brush(fill)).into());
+    if x != middle {
+        // Tint the surface beneath the text. A bottom border follows the same rounded outline when its highlight is enabled.
+        let tint = Color { a: (f64::from(fill.a) * 0.36).round() as u8, ..fill };
+        let mut bar = Border::new().grid_column(1).corner_radius(RADIUS).background(brush(tint));
+        if p.appearance.bar_edge_highlight {
+            bar = bar.border_brush(brush(fill)).border_thickness(Thickness::new(0., 0., 0., 2.));
+        }
+        layers.push(bar.into());
     }
-    // A measured zero gets its own coloured tick. The neutral origin stays visible even on rows with missing measurements.
+    // Signed charts need a reference between directions. A true zero has a coloured tick, including on unsigned charts.
     let measured_zero = value == Some(0.);
-    layers.push(
-        Border::new()
-            .width(if measured_zero { 3. } else { 1. })
-            .background(brush(if measured_zero { fill } else { p.text_secondary }))
-            .grid_column_span(3)
-            .horizontal_alignment(if signed { HorizontalAlignment::Center } else { HorizontalAlignment::Left })
-            .into(),
-    );
-    grid.children(layers)
+    if signed || measured_zero {
+        layers.push(
+            Border::new()
+                .width(if measured_zero { 3. } else { 1. })
+                .corner_radius(1.5)
+                .background(brush(if measured_zero { fill } else { p.text_secondary }))
+                .grid_column_span(3)
+                .horizontal_alignment(if signed { HorizontalAlignment::Center } else { HorizontalAlignment::Left })
+                .into(),
+        );
+    }
+    Border::new().corner_radius(RADIUS).background(brush(p.control_background)).content(grid.children(layers))
 }
 
 /// Rows share one native grid, so each column follows the widest actual caption in the selected font.
@@ -116,7 +124,8 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Styl
         if !row.difference.is_empty() {
             name.push_str(&format!(" · {} {unit}", row.difference));
         }
-        let tip = if row.detail.is_empty() { &name } else { &row.detail };
+        let detail = if row.detail.is_empty() { &name } else { &row.detail };
+        let hover = if row.hover.is_empty() { detail } else { &row.hover };
         let cell = |text: &str, col, align| {
             p.text_at(13.)
                 .text(text)
@@ -140,6 +149,14 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Styl
         if row.warning {
             cells.push(cell("⚠", 4, TextAlignment::Center).into());
         }
+        if !row.annotation.is_empty() {
+            cells.push(
+                cell(&row.annotation, 5, TextAlignment::Right)
+                    .foreground(brush(p.text_secondary))
+                    .automation_id(format!("tmr-bar-annotation-{index}"))
+                    .into(),
+            );
+        }
         cells.push(cell(&row.printed, VALUE, TextAlignment::Right).automation_id(format!("tmr-bar-value-{index}")).into());
         // A button supplies the row's UI Automation peer and focus cue. Keyboard, touch and mouse can open the same details.
         cells.push(
@@ -160,9 +177,11 @@ pub(crate) fn panel(title: &str, unit: &str, signed: bool, rows: &[Bar], p: Styl
                 )
                 .automation_id(format!("tmr-bar-row-{index}"))
                 .automation_name(&name)
-                .automation_help_text(tip)
-                .tooltip(tip)
-                .flyout(tip),
+                .automation_help_text(detail)
+                .tooltip_with(super::chart_tooltip(hover))
+                .flyout_with(Flyout::rich(
+                    TextBlock::new().automation_id("tmr-bar-detail").text(detail).max_width(440.).text_wrapping(TextWrapping::Wrap),
+                )),
         );
     }
     let grid = Grid::new()

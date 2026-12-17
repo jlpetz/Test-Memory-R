@@ -12,6 +12,7 @@
     "skin: selected preset. The appearance and colours below belong to Custom even when a built-in is selected.",
     "appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.",
     "bar_labels_outside: place chart labels and values outside the bars (default false).",
+    "bar_edge_highlight: highlight the bottom edge of bars (default false).",
     "colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush."
   ],
   "language": "system",
@@ -43,7 +44,8 @@
     "outer_margin": 8,
     "group_spacing": 8,
     "item_spacing": 6,
-    "bar_labels_outside": false
+    "bar_labels_outside": false,
+    "bar_edge_highlight": false
   },
   "colours": {
     "_note": "egui's grey text instead of WinUI's white: dark.text_primary #8C8C8C, light.text_primary #505050.",

@@ -353,6 +353,16 @@ pub struct PageSizeMix {
 }
 
 impl PageSizeMix {
+    /// Compare the fraction of memory backed by each page size, independent of total allocation.
+    pub fn same_proportions(&self, other: &Self) -> bool {
+        let shares = |mix: &Self| {
+            let gib = [mix.huge_1gib_gib, mix.large_2mib_gib, mix.regular_4kib_gib];
+            let total: f64 = gib.iter().sum();
+            (total > 0.0).then(|| gib.map(|size| size / total))
+        };
+        shares(self) == shares(other)
+    }
+
     /// The whole run's bytes on each page size, from the allocator's spans: a whole-run property, because it is driven by physical
     /// contiguity, not by thread.
     pub(crate) fn from_spans(spans: &[crate::memory::stitched::ThreadSpan]) -> Self {

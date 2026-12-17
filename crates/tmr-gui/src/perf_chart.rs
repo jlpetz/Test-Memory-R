@@ -103,6 +103,14 @@ fn measured(point: &ChartPoint) -> Option<f64> {
     }
 }
 
+fn percentiles(point: &ChartPoint, unit: &str) -> String {
+    [("P5", point.p5_ns), ("P95", point.p95_ns), ("P99", point.p99_ns)]
+        .into_iter()
+        .filter_map(|(label, ns)| ns.filter(|n| n.is_finite()).map(|ns| format!("{label} {ns:.2}{unit}")))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn metadata(point: &ChartPoint) -> Vec<String> {
     let mut details = Vec::new();
     if let Some(workers) = point.workers {
@@ -114,13 +122,6 @@ fn metadata(point: &ChartPoint) -> Vec<String> {
     }
     if let Some(width) = point.width_bits {
         details.push(format!("{width}-bit"));
-    }
-    let percentiles: Vec<_> = [("P5", point.p5_ns), ("P95", point.p95_ns), ("P99", point.p99_ns)]
-        .into_iter()
-        .filter_map(|(label, ns)| ns.map(|ns| format!("{label} {ns:.2} ns")))
-        .collect();
-    if !percentiles.is_empty() {
-        details.push(percentiles.join(" / "));
     }
     if point.panel == ChartPanel::Turnaround {
         if let Some((low, high)) = point.paired_range_ns {
@@ -142,7 +143,7 @@ fn metadata(point: &ChartPoint) -> Vec<String> {
     details
 }
 
-/// A configuration warning can accompany a valid difference between two completed tier bandwidth measurements.
+/// Completed tier measurements can be compared under different test conditions when they use the same method.
 #[derive(Default)]
 struct Change {
     amount: Option<f64>,
@@ -200,35 +201,52 @@ fn delta(point: &ChartPoint, base: &ChartPoint, run: &ChartRun, reference_run: &
         return Some(Change::reason("Test conditions unavailable"));
     }
     if point.method != base.method {
-        return Some(Change::reason(format!(
-            "Measurement setup changed · {} → {}",
-            base.method.as_deref().unwrap_or("all workers"),
-            point.method.as_deref().unwrap_or("all workers")
-        )));
+        return Some(Change::reason(if point.method.is_some() && base.method.is_some() {
+            "Measurement method changed"
+        } else {
+            "Measurement method unavailable"
+        }));
+    }
+    if metric == Metric::Latency && point.method.is_none() {
+        return Some(Change::reason("Measurement method unavailable"));
     }
     if metric == Metric::Turnaround && !point.target_mib_s.zip(base.target_mib_s).is_some_and(|(a, b)| same_rate(a, b)) {
         return None;
     }
-    let mut differing: Vec<&str> = [
-        (point.workers != base.workers, "workers"),
-        (point.extent_bytes != base.extent_bytes, "working set"),
-        (point.width_bits != base.width_bits, "SIMD width"),
-    ]
-    .into_iter()
-    .filter_map(|(different, name)| different.then_some(name))
-    .collect();
-    if metric != Metric::Bandwidth && !differing.is_empty() {
+    let mut differing = Vec::new();
+    if point.workers != base.workers {
+        differing.push("workers".to_string());
+    }
+    if !point.same_working_sets(base) {
+        let sizes = match (base.extent_bytes, point.extent_bytes) {
+            (Some(a), Some(b)) if a != b => {
+                let (old, new) = (crate::sysinfo::size(a as usize), crate::sysinfo::size(b as usize));
+                if old == new { format!("working set {a} → {b} B/thread") } else { format!("working set {old} → {new}/thread") }
+            }
+            _ => "individual working sets".to_string(),
+        };
+        differing.push(sizes);
+    }
+    if !point.same_measurer_placement(base) {
+        differing.push("measurer placement".to_string());
+    }
+    if point.width_bits != base.width_bits {
+        differing.push("SIMD width".to_string());
+    }
+    if metric == Metric::Turnaround && !differing.is_empty() {
         return Some(Change::reason(format!("Test conditions differ · {}", differing.join(", "))));
     }
     for (current, base, name) in [
         (&run.cpu, &reference_run.cpu, "CPU"),
         (&run.system, &reference_run.system, "system"),
         (&run.platform, &reference_run.platform, "VM status"),
-        (&run.pages, &reference_run.pages, "page allocation"),
     ] {
         if current != base {
-            differing.push(name);
+            differing.push(name.to_string());
         }
+    }
+    if !run.pages.same_proportions(&reference_run.pages) {
+        differing.push("page-size mix".to_string());
     }
     let difference = value - reference;
     let percent = (metric != Metric::Turnaround && reference > 0.).then(|| difference / reference * 100.).filter(|n| n.is_finite());
@@ -255,10 +273,10 @@ fn machine_label(run: &ChartRun) -> &str {
 }
 
 fn system_details(run: &ChartRun) -> String {
-    [run.system.as_str(), &run.platform, &run.pages].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    [run.system.as_str(), &run.platform, &run.pages.describe()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel) -> Vec<Bar> {
+fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: ChartPanel, inline_percentiles: bool) -> Vec<Bar> {
     let baseline = baseline.and_then(|id| series.iter().position(|s| s.id == id));
     let mut rows = Vec::new();
     for group in grouped(series, panel) {
@@ -273,14 +291,24 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
                 None => "Not recorded".into(),
             };
             let printed = point.map_or_else(|| figure.clone(), |p| printed(p, metric, false));
+            let reading = format!("{measurement}  {figure}");
+            let mut hover = vec![reading.clone()];
             let mut detail = vec![
                 format!("{} · {}", machine_label(run.run), run.run.started),
-                format!("{measurement}  {figure} · run elapsed {}", crate::model::hms(Duration::from_secs(run.run.elapsed_secs))),
+                format!("{reading} · run elapsed {}", crate::model::hms(Duration::from_secs(run.run.elapsed_secs))),
             ];
             if let Some(p) = point {
-                let meta = metadata(p);
-                if !meta.is_empty() {
-                    detail.push(meta.join(" · "));
+                for line in [metadata(p).join(" · "), percentiles(p, " ns")] {
+                    if !line.is_empty() {
+                        hover.push(line.clone());
+                        detail.push(line);
+                    }
+                }
+                if let Some(method) = &p.method {
+                    detail.push(format!("Method · {method}"));
+                }
+                if let Some(measurers) = &p.measurers {
+                    detail.push(measurers.describe(false));
                 }
             }
             let system = system_details(run.run);
@@ -295,6 +323,9 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
                     Some(change)
                 })
                 .unwrap_or_default();
+            if !change.note.is_empty() {
+                hover.push(change.note.clone());
+            }
             let colour = if series.len() == 1 && metric == Metric::Bandwidth { operation(group_label).unwrap_or(run.id) } else { run.id };
             rows.push(Bar {
                 series: colour,
@@ -302,6 +333,12 @@ fn rows(series: &[Series<'_>], baseline: Option<usize>, metric: Metric, panel: C
                 label: if i == 0 { group_label.to_string() } else { String::new() },
                 value,
                 printed,
+                annotation: if inline_percentiles && metric == Metric::Latency {
+                    point.map_or_else(String::new, |p| percentiles(p, ""))
+                } else {
+                    String::new()
+                },
+                hover: hover.join("\n"),
                 detail: detail.join("\n"),
                 percent: change.percent(),
                 difference: change.amount(metric),
@@ -375,9 +412,8 @@ fn turnaround_lines(series: &[Series<'_>], baseline: Option<usize>) -> (&'static
             let x = if percent_axis { percent(point) } else { point.target_mib_s.filter(|v| v.is_finite() && *v > 0.) };
             let value = measured(point);
             let printed = printed(point, Metric::Turnaround, true);
-            let mut details =
-                vec![format!("{} · {}", machine_label(run.run), run.run.started), format!("{} · {} · {printed}", run.label, point.label)];
-            details.extend([metadata(point).join(" · "), system_details(run.run)].into_iter().filter(|s| !s.is_empty()));
+            let mut details = vec![format!("{} · {} · {printed}", run.label, point.label)];
+            details.extend(metadata(point));
             if let Some(base) = reference.filter(|s| s.id != run.id)
                 && let Some(other) = base.run.points.iter().find(|p| p.panel == ChartPanel::Turnaround && same_measurement(p, point))
                 && let Some(change) = delta(point, other, run.run, base.run, Metric::Turnaround)
@@ -441,9 +477,15 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
                         .into(),
                 );
             }
-            parts.push(Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(8.).children(header).tooltip(context(run)));
+            parts.push(
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.)
+                    .children(header)
+                    .tooltip_with(crate::chart::chart_tooltip(&context(run))),
+            );
         } else {
-            parts.push(key(&caption, run.id, p).tooltip(context(run)).into());
+            parts.push(key(&caption, run.id, p).tooltip_with(crate::chart::chart_tooltip(&context(run))));
         }
     }
     let first_panel = parts.len();
@@ -456,7 +498,9 @@ pub(crate) fn view(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
             }
             parts.extend(notes.into_iter().map(note));
         } else {
-            parts.push(bars::panel(title, metric.unit(), false, &rows(series, baseline, metric, panel), p));
+            // Reserve room for the operation, comparison columns and P50 at either end of the track.
+            let inline_percentiles = width >= 900. * p.appearance.ui_size / 14.;
+            parts.push(bars::panel(title, metric.unit(), false, &rows(series, baseline, metric, panel, inline_percentiles), p));
         }
     }
     if parts.len() == first_panel {
@@ -471,7 +515,7 @@ pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
     for (metric, panel, title) in panels(series, filter) {
         lines.push(String::new());
         lines.push(title.into());
-        for row in rows(series, baseline, metric, panel) {
+        for row in rows(series, baseline, metric, panel, false) {
             // Run identities are already in the clipboard header. Every row keeps its full operation, units, conditions and delta.
             lines.push(row.detail.lines().skip(1).collect::<Vec<_>>().join("  "));
         }
@@ -495,7 +539,8 @@ mod tests {
             width_bits: Some(256),
             target_mib_s: None,
             target_range_mib_s: None,
-            method: None,
+            method: matches!(panel, ChartPanel::DramLatency | ChartPanel::CacheLatency).then(|| label.to_string()),
+            measurers: None,
             actual_read_mib_s: None,
             actual_write_mib_s: None,
             paired_range_ns: None,
@@ -594,6 +639,34 @@ mod tests {
     }
 
     #[test]
+    fn completed_latency_keeps_observed_deltas_when_the_footprint_changes() {
+        let mut a = run(vec![]);
+        a.pages.large_2mib_gib = 28.;
+        let mut b = a.clone();
+        b.pages.large_2mib_gib = 24.;
+        let base = ChartPoint { extent_bytes: Some(7 << 30), ..sample(ChartPanel::DramLatency, "Clean read P50", 146.4375) };
+        let same = delta(&base, &base, &b, &a, Metric::Latency).unwrap();
+        assert_eq!((same.amount, same.percent, same.note.as_str()), (Some(0.), Some(0.), ""));
+
+        let changed =
+            ChartPoint { extent_bytes: Some(6 << 30), value: ChartValue::Measured { value: 145.8125, partial: false }, ..base.clone() };
+        let change = delta(&changed, &base, &b, &a, Metric::Latency).unwrap();
+        assert_eq!(change.amount, Some(-0.625));
+        assert_eq!(change.percent(), "-0.4%");
+        assert_eq!(change.note, "Test conditions differ · working set 7 GiB → 6 GiB/thread");
+
+        a.pages.huge_1gib_gib = 14.;
+        b.pages.huge_1gib_gib = 12.;
+        assert!(delta(&base, &base, &b, &a, Metric::Latency).unwrap().note.is_empty());
+        b.pages.huge_1gib_gib = 6.;
+        assert!(delta(&base, &base, &b, &a, Metric::Latency).unwrap().note.contains("page-size mix"));
+        for method in [None, Some("different kernel".into())] {
+            let incompatible = ChartPoint { method, ..base.clone() };
+            assert!(delta(&incompatible, &base, &b, &a, Metric::Latency).unwrap().amount.is_none());
+        }
+    }
+
+    #[test]
     fn charts_report_condition_mismatch_partial_and_missing_series() {
         let a = run(vec![
             sample(ChartPanel::DramBandwidth, "Small · Read", 50.),
@@ -627,7 +700,7 @@ mod tests {
         let mut b = a.clone();
         b.cpu = "Other CPU".into();
         b.platform = "HyperV VM".into();
-        b.pages = "4.00 GiB 2 MiB pages".into();
+        b.pages.large_2mib_gib = 4.0;
         b.started = "2026-12-18 14:06".into();
         b.points[0].value = ChartValue::Measured { value: 45., partial: false };
         b.points[0].workers = Some(2);
@@ -638,10 +711,10 @@ mod tests {
         assert_eq!(legend_label(&runs[..1], 0), "Test CPU · 2026-12-17 00:00");
         assert_eq!(legend_label(&runs, 0), "A · Test CPU · 2026-12-17 00:00");
         assert_eq!(legend_label(&runs, 1), "B · Other CPU · 2026-12-18 14:06");
-        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth);
+        let single = rows(&runs[..1], None, Metric::Bandwidth, ChartPanel::DramBandwidth, false);
         assert_eq!(single.iter().map(|b| b.series).collect::<Vec<_>>(), [0, 1, 2, 0]);
         assert!(single.iter().all(|b| b.run.is_empty() && !b.label.is_empty()));
-        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth);
+        let grouped = rows(&runs, Some(1), Metric::Bandwidth, ChartPanel::DramBandwidth, false);
         assert_eq!(grouped.iter().map(|b| b.series).collect::<Vec<_>>(), [1, 0, 1, 0, 1, 0, 1, 0]);
         assert!(grouped.iter().step_by(2).all(|b| b.run == "A" && !b.label.is_empty()));
         assert!(grouped.iter().skip(1).step_by(2).all(|b| b.run == "B" && b.label.is_empty()));
@@ -662,12 +735,21 @@ mod tests {
 
     #[test]
     fn charts_keep_recorded_percentiles_and_the_same_view_between_ticks() {
-        let sample = ChartPoint { p95_ns: Some(71.5), ..sample(ChartPanel::DramLatency, "Read P50", 68.) };
-        let measured = run(vec![sample]);
+        let sample = ChartPoint { p5_ns: Some(65.), p95_ns: Some(71.5), ..sample(ChartPanel::DramLatency, "Read P50", 68.) };
+        let mut measured = run(vec![sample]);
+        measured.system = "Saved machine model".into();
         let series = [Series { id: 0, label: "Current", run: &measured }];
         let output = text(&series, None, Some(Metric::Latency));
         assert!(output.contains("P95 71.50 ns"));
         assert!(!output.contains("P99"));
+        for wide in [true, false] {
+            let row = rows(&series, None, Metric::Latency, ChartPanel::DramLatency, wide).pop().unwrap();
+            assert_eq!(row.annotation, if wide { "P5 65.00 · P95 71.50" } else { "" });
+            assert!(row.hover.contains("P95 71.50 ns") && row.hover.contains("4 threads"));
+            for context in ["Test CPU", "2026-12-17", "Saved machine model", "run elapsed"] {
+                assert!(!row.hover.contains(context) && row.detail.contains(context), "{context}");
+            }
+        }
         let appearance = crate::settings::Appearance::default();
         let p = Style::new(&appearance, false);
         let chart = view(&series, None, Some(Metric::Latency), 640., p);

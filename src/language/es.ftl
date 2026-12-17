@@ -89,6 +89,7 @@ ColourSeal = Rendimiento del sellado
 ColourGrid = Cuadrícula y separadores
 ChartPreview = Gráfico de ejemplo
 BarLabelsOutside = Colocar las etiquetas y los valores fuera de las barras
+BarEdgeHighlight = Resaltar el borde inferior de las barras
 ColourChartCurrent = Gráfico · Ejecución actual
 ColourChartBaseline = Gráfico · Referencia base
 ChartReference1 = Referencia 1

@@ -18,6 +18,7 @@ pub struct Appearance {
     pub group_spacing: f64,
     pub item_spacing: f64,
     pub bar_labels_outside: bool,
+    pub bar_edge_highlight: bool,
     pub palettes: Palettes,
 }
 
@@ -33,6 +34,7 @@ impl Default for Appearance {
             group_spacing: 8.,
             item_spacing: 6.,
             bar_labels_outside: false,
+            bar_edge_highlight: false,
             palettes: Palettes::DEFAULT,
         }
     }
@@ -126,9 +128,14 @@ impl Appearance {
             if key.starts_with('_') {
                 continue;
             }
-            if key == "bar_labels_outside" {
-                if let Some(outside) = value.as_bool() {
-                    appearance.bar_labels_outside = outside;
+            let flag = match key.as_str() {
+                "bar_labels_outside" => Some(&mut appearance.bar_labels_outside),
+                "bar_edge_highlight" => Some(&mut appearance.bar_edge_highlight),
+                _ => None,
+            };
+            if let Some(flag) = flag {
+                if let Some(enabled) = value.as_bool() {
+                    *flag = enabled;
                 } else {
                     problems.push(format!("appearance.{key} = {value} must be true or false"));
                 }
@@ -166,8 +173,13 @@ impl Appearance {
     /// both themes, including hand-edited invalid values, while retaining other preferences and unknown JSON entries.
     pub(super) fn merge_into(&self, latest: &mut Map<String, Value>, before: &Self, reset: bool) {
         let defaults = Self::default();
-        if reset || self.bar_labels_outside != before.bar_labels_outside {
-            write_key(latest, &["appearance", "bar_labels_outside"], self.bar_labels_outside.then_some(Value::Bool(true)));
+        for (key, value, old) in [
+            ("bar_labels_outside", self.bar_labels_outside, before.bar_labels_outside),
+            ("bar_edge_highlight", self.bar_edge_highlight, before.bar_edge_highlight),
+        ] {
+            if reset || value != old {
+                write_key(latest, &["appearance", key], value.then_some(Value::Bool(true)));
+            }
         }
         for (key, value, old) in [("ui_font", &self.ui_font, &before.ui_font), ("mono_font", &self.mono_font, &before.mono_font)] {
             if reset || value != old {

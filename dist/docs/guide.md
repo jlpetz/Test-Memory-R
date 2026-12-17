@@ -182,8 +182,11 @@ The Memory report's 4 KB column says which kind a run took.
   In a single bandwidth chart, colour identifies Read, Write or Copy. With two runs, colour and the letters A
   and B identify each run. The legend gives the CPU model followed by the local start date and time.
   Read B's percentage and absolute change from A in the two columns inside the track. The axis gives
-  the unit. Hover over a row, click it or focus it and press Enter for the full measurement and test conditions.
-  The warning glyph flags differences such as worker count or working-set size that can affect the comparison.
+  the unit. A completed latency test using the same measurement method shows its observed change even when the
+  working set changed. The warning glyph flags conditions such as worker count, working-set size or the mix of page
+  sizes. Hover for the measurement, conditions and reason for the warning. Click the row or press Enter for the
+  full details. Wide latency charts show recorded P5, P95 and P99 beside the P50 value on the same row. Narrow
+  charts keep those percentiles in the tooltip and details.
 
   Select **Open in Run** beside either file to inspect that saved run across the tabs. The compact header shows
   the saved run’s verdict, elapsed time and error count. Hover over the time and errors to see the file path.
@@ -252,7 +255,8 @@ The Memory report's 4 KB column says which kind a run took.
   reserve colours for additional comparisons. A shared theme can override `chart_series_1` through `chart_series_4`
   in either palette. Older themes inherit TMR's defaults for missing colours.
   **Place labels and values outside bars** moves the operation and its measured value to either side of the track.
-  The default places them inside for a wider plot. The example chart previews the choice for both Run and Compare.
+  The default places them inside for a wider plot. **Highlight the bottom edge of bars** adds a bright series-colour
+  line to each measured fill. It starts off. The example chart previews both settings for Run and Compare.
   **Control background** colours buttons and inputs. When sharing a custom skin, keep the
   light palette's control surfaces light and the dark palette's surfaces dark so WinUI's tab names, dropdown
   items, radio and switch labels stay readable. Cards, table stripes, status indicators and the progress bar

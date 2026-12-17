@@ -956,6 +956,10 @@ public static class TmrFixtureLayout {
             $null = Named 'Example chart' $type::Text
             $null = Named 'Reference 1' $type::Text
             $null = Named 'Reference 2' $type::Text
+            $edge = (Id 'tmr-appearance-bar-edge-highlight').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($edge.Current.ToggleState -ne 'Off') { throw 'Bar edge highlight must start off' }
+            $edge.Toggle()
+            Assert-Toggle 'Highlight the bottom edge of bars' $true $true
             (Id 'tmr-appearance-bar-labels-outside').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
             Close-MainDialog
             foreach ($scheme in 'Light', 'Dark') {
@@ -967,6 +971,32 @@ public static class TmrFixtureLayout {
                 Assert-BarLayout $true $true
             }
             if ($CompareBars) {
+                Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
+                $null = Text-Matching '^DRAM . Read P50$'
+                $row = Id 'tmr-bar-row-0'
+                $details = $row.Current.HelpText
+                if (Find $element::AutomationIdProperty 'tmr-bar-annotation-0') { throw 'Percentiles crowded the minimum-width chart' }
+                if ($details -match 'P(5|95|99) [\d.]+ ns') {
+                    [TmrFixtureLayout]::ResizeClient($hwnd, [Math]::Round(1200 * $scale), $height)
+                    $null = Wait-For 'recorded percentiles on the same row beside P50 in the wide latency chart' {
+                        $extra = Find $element::AutomationIdProperty 'tmr-bar-annotation-0'
+                        $p50 = Find $element::AutomationIdProperty 'tmr-bar-value-0'
+                        if (!$extra -or !$p50 -or $extra.Current.IsOffscreen) { return }
+                        $a = $extra.Current.BoundingRectangle
+                        $b = $p50.Current.BoundingRectangle
+                        $extra.Current.Name -match 'P(5|95|99) [\d.]+' -and $a.Width -gt 0 -and
+                            $a.Right -le $b.Left + 1 -and $a.Top -lt $b.Bottom -and $b.Top -lt $a.Bottom
+                    }
+                    [TmrFixtureLayout]::ResizeClient($hwnd, $width, $height)
+                    $null = Wait-For 'percentiles return to details only when the pane narrows' {
+                        !(Find $element::AutomationIdProperty 'tmr-bar-annotation-0')
+                    }
+                }
+                Click (Id 'tmr-bar-row-0')
+                $detailText = Id 'tmr-bar-detail'
+                if ($detailText.Current.Name -ne $details -or $detailText.Current.BoundingRectangle.Width -gt 441 * $scale) {
+                    throw 'Expanded measurement details lost text or exceeded their wrapping width'
+                }
                 $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
                 return
             }
