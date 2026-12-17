@@ -177,13 +177,22 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    run time on the 5700X and 8600G. Decide with the owner whether random *tier* tests earn a place in default Performance.
    The dense sweep remains opt-in.
 
-## Bar chart choices awaiting a decision
+## Bandwidth bar colours and layout
 
-- **Colour.** A bar currently takes its run's colour even when viewing a single run. Consider colouring single-run
-  bandwidth by operation across all tiers, or by tier, and retaining a stable colour per run in comparisons.
-- **Density.** Compare a one-line label, bar and value with the current stacked layout. Consider showing shared
-  working-set, worker and SIMD settings once per group. Keep differing conditions, partial results and A/B changes
-  discoverable at minimum window width.
+**Agreed colour rule, pending implementation.** With one run open in Run or Compare, give Read, Write and Copy
+distinct skin colours and keep each operation's colour across tiers. With two or more runs, give each run a stable
+colour across operations and tiers. The legend identifies what the colours mean in the current view.
+
+**Layout under review.** The owner prefers one row per measurement. Compare these arrangements at minimum window width.
+
+- **Compact.** Place the operation and run label beside the track. Right-align raw GiB/s in a dedicated column outside
+  the track. Overlay the signed percentage and absolute change from baseline near the start of the track, aligned
+  across rows.
+- **Full width.** Put the label at the left edge of the track and the raw value at the right edge. Also try one heading
+  per operation above a group of bars, with the legend and row details identifying each run.
+- **Measurement details.** Try revealing footprint per worker, worker count and SIMD width on hover or keyboard focus.
+  Flag differing conditions with a glyph beside the change. If the measurements are incompatible, put the glyph in the
+  delta's place and explain the specific difference in the details. Keep partial and missing results visible on the row.
 
 ## What a write or copy latency number means
 
