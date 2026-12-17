@@ -1296,7 +1296,8 @@ public static class TmrFixtureLayout {
         Select-MainTab 'Appearance'
         Assert-PanelBounds 'at the launch size'
         Assert-SkinRow
-        foreach ($skin in "PC $([char]0xB7) ASUS ROG", 'Dracula', 'Black', 'Custom') {
+        Assert-Skin 'TMR default (spaced)' 8
+        foreach ($skin in 'TMR default (narrow)', "PC $([char]0xB7) ASUS ROG", 'Dracula', 'Black', 'Custom') {
             Select-ComboItem (Id 'tmr-appearance-skin') $skin
             Assert-Skin $skin 8
         }

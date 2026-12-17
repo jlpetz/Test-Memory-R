@@ -87,7 +87,7 @@ fn independent_chart_overrides_merge_and_an_explicit_appearance_reset_clears_lat
     stale.save_appearance_to(&file).unwrap();
     let saved = read(&file).unwrap().unwrap();
     assert!(!saved.contains_key("bar_labels_outside") && !saved.contains_key("bar_edge_highlight"));
-    assert_eq!(saved["skin"], "custom");
+    assert_eq!(saved["skin"], Skin::Default.id());
     assert_eq!(saved["start_on_open"], true);
     assert_eq!(saved["theme"], "dark");
     assert_eq!(saved["_note"], "keep");
@@ -96,6 +96,6 @@ fn independent_chart_overrides_merge_and_an_explicit_appearance_reset_clears_lat
     second.save_to(&file).unwrap();
     let reopened = Settings::load_from(&file).0;
     assert_eq!((reopened.bar_labels_outside, reopened.bar_edge_highlight), (None, None));
-    assert_eq!(reopened.skin, Skin::Custom);
+    assert_eq!(reopened.skin, Skin::Default);
     assert!(!reopened.chart);
 }

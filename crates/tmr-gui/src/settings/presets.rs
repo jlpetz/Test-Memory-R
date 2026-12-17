@@ -13,19 +13,21 @@ macro_rules! skins {
     ($( $variant:ident, $id:literal, $name:literal, $colours:path; )+) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub(crate) enum Skin {
-            #[default]
             Custom,
+            #[default]
             Default,
+            DefaultNarrow,
             $( $variant, )+
         }
 
         impl Skin {
-            pub(crate) const ALL: &'static [Self] = &[Self::Custom, Self::Default, $(Self::$variant,)+];
+            pub(crate) const ALL: &'static [Self] = &[Self::Custom, Self::Default, Self::DefaultNarrow, $(Self::$variant,)+];
 
             pub(crate) fn id(self) -> &'static str {
                 match self {
                     Self::Custom => "custom",
                     Self::Default => "default",
+                    Self::DefaultNarrow => "default-narrow",
                     $(Self::$variant => $id,)+
                 }
             }
@@ -33,7 +35,8 @@ macro_rules! skins {
             pub(crate) fn name(self) -> &'static str {
                 match self {
                     Self::Custom => "Custom",
-                    Self::Default => "TMR Default",
+                    Self::Default => "TMR default (spaced)",
+                    Self::DefaultNarrow => "TMR default (narrow)",
                     $(Self::$variant => $name,)+
                 }
             }
@@ -44,6 +47,10 @@ macro_rules! skins {
                     Self::Default => {
                         static DEFAULT: LazyLock<Appearance> = LazyLock::new(Appearance::default);
                         Some(&DEFAULT)
+                    }
+                    Self::DefaultNarrow => {
+                        static NARROW: LazyLock<Appearance> = LazyLock::new(narrow);
+                        Some(&NARROW)
                     }
                     $(Self::$variant => {
                         static APPEARANCE: LazyLock<Appearance> = LazyLock::new(|| themed($colours));
@@ -346,8 +353,12 @@ const SIGNAL_STUDIO_COLOURS: &[ColourPair] = &[
     ("progress_text",      0x17202D, 0xF4F7FA),
 ];
 
+fn narrow() -> Appearance {
+    Appearance { group_spacing: 6., item_spacing: 4., ..Appearance::default() }
+}
+
 fn themed(colours: &[ColourPair]) -> Appearance {
-    let mut appearance = Appearance { group_spacing: 6., item_spacing: 4., ..Appearance::default() };
+    let mut appearance = narrow();
     for &(role, light, dark) in STATUS.iter().chain(colours) {
         for (is_dark, value) in [(false, light), (true, dark)] {
             let [_, red, green, blue] = value.to_be_bytes();
@@ -373,12 +384,16 @@ mod tests {
     #[test]
     fn skin_ids_cover_the_picker_and_each_coloured_preset_keeps_text_readable() {
         assert!(Skin::Custom.appearance().is_none());
-        assert_eq!(Skin::Default.appearance(), Some(&Appearance::default()));
+        let spaced = Skin::from_id("default").unwrap().appearance().unwrap();
+        assert_eq!(spaced, &Appearance::default());
+        assert_eq!((spaced.outer_margin, spaced.group_spacing, spaced.item_spacing), (8., 8., 6.));
+        let expected_narrow = Appearance { group_spacing: 6., item_spacing: 4., ..spaced.clone() };
+        assert_eq!(Skin::from_id("default-narrow").unwrap().appearance(), Some(&expected_narrow));
         assert_eq!(Skin::from_id("asus-rog"), Some(Skin::AsusRog));
         for &skin in Skin::ALL {
             assert_eq!(Skin::from_id(skin.id()), Some(skin));
         }
-        for &skin in Skin::ALL.iter().filter(|skin| !matches!(skin, Skin::Custom | Skin::Default)) {
+        for &skin in Skin::ALL.iter().filter(|skin| !matches!(skin, Skin::Custom | Skin::Default | Skin::DefaultNarrow)) {
             for dark in [false, true] {
                 let palette = skin.appearance().unwrap().palettes.get(dark);
                 assert!(KEYS.iter().all(|(role, _)| palette.is_overridden(role)));

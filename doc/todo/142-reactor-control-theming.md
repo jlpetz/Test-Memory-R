@@ -46,7 +46,7 @@ white. Removing the selected-state resource alone left Run lavender while its no
 ## At the next Reactor release
 
 1. Check the release's public API and upstream issue. If the release covers only some controls or states, migrate those and record the remaining gaps here.
-2. Exercise the supported Reactor API on the actual window. Switch Ember → Dracula → TMR default with controls already on screen.
+2. Exercise the supported Reactor API on the actual window. Switch Ember → Dracula → TMR default (spaced) with controls already on screen.
    Check the tab labels and underlines in both tab bars, generated radio and switch labels, slider range and thumb, and the dropdown's
    selected value and open list. Check restoration of the Windows accent, keyboard focus, disabled states and Windows high contrast.
 3. Remove each direct brush override that Reactor replaces. Once the last one is gone, delete the WinUI brush projection,

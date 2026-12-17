@@ -2,11 +2,13 @@
 
 Implemented for 0.1.4 in **Menu → Settings → Appearance**. The old window left 20 DIPs at each side, 14 at the top and 16 at the bottom. The new default leaves 8 DIPs on all four sides. These are Windows device-independent pixels and scale with display DPI.
 
-| Layout setting | Default | Range | Applies to |
-| --- | ---: | ---: | --- |
-| Window margin | 8 | 0–32 | Space between the client edge and the entire app, including the title and bottom of the tab content |
-| Section spacing | 8 | 0–24 | Gaps between panels and groups, including their main padding |
-| Control spacing | 6 | 0–16 | Gaps between related controls, labels and rows |
+| Layout setting (DIPs) | TMR default (spaced) | TMR default (narrow) | Range | Applies to |
+| --- | ---: | ---: | ---: | --- |
+| Window margin | 8 | 8 | 0–32 | Space between the client edge and the entire app, including the title and bottom of the tab content |
+| Section spacing | 8 | 6 | 0–24 | Gaps between panels and groups, including their main padding |
+| Control spacing | 6 | 4 | 0–16 | Gaps between related controls, labels and rows |
+
+Fresh installs select **TMR default (spaced)**. This retains the original roomier layout as the reference for developing the GUI. **TMR default (narrow)** uses the spacing of the other built-ins with the same fonts and native colours as Spaced. Existing selections of the `default` skin resolve to Spaced. Saved Custom layouts keep their own spacing.
 
 All four Settings tabs share a panel that follows the main window as it resizes. Its heading, tabs and Close button stay visible as the selected page scrolls. The native layout fixture opens Appearance at the default 860 × 960 DIPs, resizes to the 720 × 680 minimum with Settings open and reaches the last control with Fonts and Colours expanded.
 
@@ -14,7 +16,7 @@ General text and formatted tables share an installed font family and base size (
 
 Each theme has 26 colour roles. The display mode beside the skin picker in Appearance applies to the window, colour editor and preview together. As Windows follows changes to the system app colour mode. Choose Light or Dark to edit that palette with the colour picker, opacity and hex input.
 
-The native title bar takes the window background and primary text colours. Both tab bars use the surrounding surface. The accent colours the selected tab underline, slider thumb and range, selected radio, active toggle and dropdown selection. Control backgrounds also apply to buttons and inputs. Choosing TMR default restores the WinUI brushes and the Windows caption. Windows supplies the caption buttons, keyboard focus cues and disabled states. WinUI still chooses the text colour for native tab names, radio and toggle labels, and dropdown list items.
+The native title bar takes the window background and primary text colours. Both tab bars use the surrounding surface. The accent colours the selected tab underline, slider thumb and range, selected radio, active toggle and dropdown selection. Control backgrounds also apply to buttons and inputs. Choosing either TMR default skin restores the WinUI brushes and the Windows caption. Windows supplies the caption buttons, keyboard focus cues and disabled states. WinUI still chooses the text colour for native tab names, radio and toggle labels, and dropdown list items.
 
 TODO 142 tracks replacing the direct WinUI brush calls when Reactor exposes those controls. [Upstream request and migration checks](142-reactor-control-theming.md)
 

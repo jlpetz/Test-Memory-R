@@ -362,6 +362,7 @@ impl Window {
         let skin_name = |skin: Skin| match skin {
             Skin::Custom => self.tr(P::CustomSkin),
             Skin::Default => self.tr(P::TmrDefaultSkin),
+            Skin::DefaultNarrow => self.tr(P::TmrDefaultNarrowSkin),
             _ => skin.name(),
         };
         let skin = ComboBox::new()

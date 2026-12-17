@@ -19,7 +19,7 @@
 //! | `maximized`     | it closed maximized and opens so, restoring to `size` and `position`           | `false`   |
 //! | `colours`       | the palette over its defaults, a `"dark"` and a `"light"` object (`palette.rs`) | none      |
 //! | `appearance`    | fonts, sizes, spacing and chart label placement from Settings → Appearance     | built-in  |
-//! | `skin`          | selected appearance preset; `appearance` and `colours` hold the saved Custom   | `custom`  |
+//! | `skin`          | selected appearance preset; `appearance` and `colours` hold the saved Custom   | `default` |
 //!
 //! `position` and `maximized` are put back only onto the screens there now: mostly off them, the window opens where Windows puts it
 //! (`placement.rs`). The window writes `chart` as it changes, `parameters` at Start, `size`, `position` and `maximized` as it closes (and
@@ -161,7 +161,7 @@ impl Default for Settings {
             vibrance: 0,
             bar_labels_outside: None,
             bar_edge_highlight: None,
-            skin: Skin::Custom,
+            skin: Skin::Default,
             appearance: Appearance::default(),
             start_on_open: false,
             allow_admin: false,
@@ -261,7 +261,8 @@ impl Settings {
 
     /// `file`'s settings and colours over the defaults; what it gets wrong into `problems`, each keeping its default
     fn over_defaults(mut file: Map<String, Value>, problems: &mut Vec<String>) -> Self {
-        let mut settings = Self { appearance: Appearance::read(&file, problems), ..Self::default() };
+        let mut settings =
+            Self { skin: Self::saved_skin(&file, problems), appearance: Appearance::read(&file, problems), ..Self::default() };
         // The setting before `keep_serials`, which every window.json has had (`true`, its default, as the window wrote it): not read, so a
         // file written then doesn't keep the serials, and gone from the next save
         file.remove(RETIRED_SERIALS);
@@ -326,10 +327,6 @@ impl Settings {
                         settings.bar_edge_highlight = value.as_bool();
                     }
                 }
-                "skin" => match value.as_str().and_then(Skin::from_id) {
-                    Some(skin) => settings.skin = skin,
-                    None => problems.push(wrong("a recognised skin")),
-                },
                 "parameters" => match value {
                     Value::Null => settings.parameters = None,
                     Value::String(text) => settings.parameters = Some(text.clone()),
@@ -352,7 +349,7 @@ impl Settings {
                     Some(maximized) => settings.maximized = maximized,
                     None => problems.push(wrong("true or false")),
                 },
-                "appearance" | "colours" => {}
+                "skin" | "appearance" | "colours" => {}
                 key => problems.push(format!("{key} is not a setting")),
             }
         }
@@ -443,7 +440,9 @@ impl Settings {
     }
 
     pub fn reset_appearance(&mut self) {
-        self.replace_custom(Appearance::default());
+        self.appearance = Appearance::default();
+        self.skin = Skin::Default;
+        self.replace_appearance = true;
         self.vibrance = 0;
         self.bar_labels_outside = None;
         self.bar_edge_highlight = None;
@@ -499,14 +498,27 @@ impl Settings {
         Ok(present.unwrap_or_else(|| self.file.clone()))
     }
 
-    fn saved_skin(file: &Map<String, Value>) -> Skin {
-        file.get("skin").and_then(Value::as_str).and_then(Skin::from_id).unwrap_or(Skin::Custom)
+    /// Before the picker existed, appearance and colour overrides always applied directly to the displayed window.
+    fn saved_skin(file: &Map<String, Value>, problems: &mut Vec<String>) -> Skin {
+        if let Some(value) = file.get("skin") {
+            if let Some(skin) = value.as_str().and_then(Skin::from_id) {
+                return skin;
+            }
+            problems.push(format!("skin = {value} is not a recognised skin"));
+        }
+        if file.contains_key("appearance") || file.contains_key("colours") { Skin::Custom } else { Skin::Default }
     }
 
     fn merge_appearance(&self, merged: &mut Map<String, Value>, before: &Self) {
         self.appearance.merge_into(merged, &before.appearance, self.replace_appearance);
         if self.replace_appearance || self.skin != before.skin {
             merged.insert("skin".into(), Value::from(self.skin.id()));
+        } else if before.skin == Skin::Custom
+            && self.appearance != before.appearance
+            && !["skin", "appearance", "colours"].iter().any(|key| merged.contains_key(*key))
+        {
+            // An edit can remove a legacy file's last override. Keep its selected Custom slot across the next restart.
+            merged.insert("skin".into(), Value::from(Skin::Custom.id()));
         }
         if self.theme != before.theme {
             merged.insert("theme".into(), Value::from(self.theme.name()));
@@ -550,7 +562,7 @@ impl Settings {
     /// Adopt the merged skin after a successful write. Other pending local preferences keep their existing baseline.
     fn saved_appearance(&mut self, mut merged: Map<String, Value>) {
         self.appearance = Appearance::read(&merged, &mut Vec::new());
-        self.skin = Self::saved_skin(&merged);
+        self.skin = Self::saved_skin(&merged, &mut Vec::new());
         self.theme = merged.get("theme").and_then(Theme::parse).unwrap_or(Theme::System);
         self.vibrance = merged.get("vibrance").and_then(vibrance_percent).unwrap_or_default();
         self.bar_labels_outside = merged.get("bar_labels_outside").and_then(Value::as_bool);
@@ -665,7 +677,7 @@ mod tests {
              \"size: [width, height], as it last closed.\",\n    \
              \"position: [x, y], its top-left in screen pixels, as it last closed; off the screens now, Windows places it.\",\n    \
              \"maximized: it closed maximized, and opens so; size and position are what it restores to.\",\n    \
-             \"skin: selected preset. The appearance and colours below belong to Custom even when a built-in is selected.\",\n    \
+             \"skin: default and default-narrow select the spaced and narrow presets. Select custom to use the appearance and colours below.\",\n    \
              \"appearance: font families (empty uses the default), font sizes and spacing in DIPs. Edit these in Settings > Appearance.\",\n    \
              \"bar_labels_outside and bar_edge_highlight: null or omitted follows the skin, true or false overrides every skin.\",\n    \
              \"Inside appearance, the same keys are the Custom skin's own settings for label placement and the bottom edge.\",\n    \
@@ -674,7 +686,7 @@ mod tests {
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
-             \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"custom\",\n  \
+             \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
@@ -703,7 +715,7 @@ mod tests {
         let mut problems = Vec::new();
         let settings = Settings::parse(&text, &mut problems).expect("an object");
         assert_eq!((settings.chart, settings.theme, settings.start_on_open, settings.parameters), (true, Theme::System, false, None));
-        assert_eq!(settings.skin, Skin::Custom);
+        assert_eq!(settings.skin, Skin::Default);
         assert_eq!(settings.vibrance, 0);
         assert_eq!((settings.position, settings.maximized), (None, false));
         for dark in [false, true] {
@@ -847,16 +859,24 @@ mod tests {
     #[test]
     fn skin_selection_survives_restart_and_keeps_the_latest_custom_edits() {
         let file = tmr::test_support::test_home().join("skin-selection").join("window.json");
+        let (mut fresh, problems) = Settings::load_from(&file);
+        assert!(problems.is_empty());
+        assert_eq!(fresh.skin, Skin::Default);
+        fresh.vibrance = 20;
+        fresh.save_appearance_to(&file).unwrap();
+        assert_eq!(fresh.skin, Skin::Default);
+        assert_eq!(Settings::load_from(&file).0.skin, Skin::Default);
+
         let original = serde_json::json!({"appearance":{"ui_size":17}, "live_history":false, "theme":"dark"});
         tmr::settings_file::save(&file, original.to_string().as_bytes()).unwrap();
         let (mut window, problems) = Settings::load_from(&file);
         assert!(problems.is_empty());
         assert_eq!(window.skin, Skin::Custom);
         let mut second = window.clone();
-        window.select_skin(Skin::Mint);
+        window.select_skin(Skin::DefaultNarrow);
         window.save_appearance_to(&file).unwrap();
         let mut expected = original;
-        expected["skin"] = Value::from(Skin::Mint.id());
+        expected["skin"] = Value::from(Skin::DefaultNarrow.id());
         assert_eq!(Value::Object(read(&file).unwrap().unwrap()), expected);
 
         // The other window's pending Custom edit merges without reselecting Custom.
@@ -864,8 +884,8 @@ mod tests {
         second.save_to(&file).unwrap();
         let (mut reopened, problems) = Settings::load_from(&file);
         assert!(problems.is_empty());
-        assert_eq!(reopened.skin, Skin::Mint);
-        assert_eq!(reopened.active_appearance(), Skin::Mint.appearance().unwrap());
+        assert_eq!(reopened.skin, Skin::DefaultNarrow);
+        assert_eq!(reopened.active_appearance(), Skin::DefaultNarrow.appearance().unwrap());
         reopened.select_skin(Skin::Custom);
         assert_eq!(reopened.active_appearance().ui_size, 17.);
         assert_eq!(reopened.active_appearance().mono_size, 15.);
@@ -874,6 +894,13 @@ mod tests {
         assert_eq!(reopened.skin, Skin::Custom);
         assert!(!reopened.live_history);
         assert_eq!(reopened.theme, Theme::Dark);
+
+        // Clearing the only override in a pre-picker file keeps Custom selected.
+        tmr::settings_file::save(&file, br#"{"appearance":{"outer_margin":3}}"#).unwrap();
+        let (mut legacy, _) = Settings::load_from(&file);
+        legacy.edit_custom().outer_margin = Appearance::default().outer_margin;
+        legacy.save_appearance_to(&file).unwrap();
+        assert_eq!(read(&file).unwrap().unwrap(), object(r#"{"skin":"custom"}"#).unwrap());
     }
 
     #[test]
@@ -899,7 +926,7 @@ mod tests {
         loaded.reset_appearance();
         loaded.save_appearance_to(&file).unwrap();
         let restored = Settings::load_from(&file).0;
-        assert_eq!((restored.theme, restored.vibrance, restored.skin), (Theme::Light, 0, Skin::Custom));
+        assert_eq!((restored.theme, restored.vibrance, restored.skin), (Theme::Light, 0, Skin::Default));
 
         loaded.vibrance = 80;
         loaded.save_appearance_to(&file).unwrap();
@@ -945,7 +972,7 @@ mod tests {
         stale.reset_appearance();
         stale.save_appearance_to(&file).unwrap();
         let (saved, _) = Settings::load_from(&file);
-        assert_eq!(saved.skin, Skin::Custom);
+        assert_eq!(saved.skin, Skin::Default);
         assert_eq!(saved.active_appearance(), &Appearance::default());
         assert_eq!(saved.file["appearance"]["future"], 42);
     }
@@ -1012,6 +1039,7 @@ mod tests {
         let text = r##"{"_note": "mine", "chart": false, "theme": "dark", "start_on_open": "yes", "size": [1600, 1000.4],
                         "parameters": "memory=50%", "colours": {"dark": {"accent": "#FF0000"}}, "zoom": 2}"##;
         let mut settings = Settings::parse(text, &mut problems).expect("an object");
+        assert_eq!(settings.skin, Skin::Custom, "colour-only files predate the skin picker");
         assert_eq!((settings.chart, settings.theme, settings.start_on_open), (false, Theme::Dark, false));
         assert_eq!((settings.size, settings.parameters.as_deref()), (Some((1600.0, 1000.4)), Some("memory=50%")));
         assert_eq!(settings.appearance.palettes.dark.accent, windows_reactor::Color::rgb(0xFF, 0, 0));

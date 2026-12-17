@@ -232,7 +232,8 @@ The Memory report's 4 KB column says which kind a run took.
   **Menu → Settings** uses the main window's available space. You can resize the window while editing.
   The tabs and **Close** button stay visible as you scroll. **Esc** also closes Settings.
 
-  **Appearance → Skin** includes **TMR default**, **Mint**, **Ember**, **Retro**, **Dracula** and **Black**.
+  **Appearance → Skin** starts with **TMR default (spaced)** on a fresh install. Choose **TMR default (narrow)**
+  for tighter spacing with the same colours and fonts. Other skins include **Mint**, **Ember**, **Retro**, **Dracula** and **Black**.
   For brighter controls and charts, try **Neon Terminal** (cyan on near-black), **Afterglow** (pink on violet)
   or **Signal Studio** (orange controls and a cyan baseline). Each has a light palette too.
   Look for **PC ·** for hardware and utilities, **F1 ·** for the 2026 Formula 1 liveries, **Moto ·** for
@@ -264,9 +265,9 @@ The Memory report's 4 KB column says which kind a run took.
   readers skip unfamiliar fields. An unsupported format version or an invalid value for a recognised field
   leaves your current appearance in place and shows the reason beside **Load theme…**.
 
-  Expand **Layout** to adjust the space around the window content, between sections or between neighbouring
-  controls. The TMR defaults are 8, 8 and 6
-  device-independent pixels respectively. The window margin applies on all four sides and can go down to zero.
+  Expand **Layout** to adjust spacing in Windows device-independent pixels. Both TMR default skins leave 8 pixels
+  around the window content. Spaced leaves 8 between sections and 6 between controls. Narrow uses 6 and 4.
+  Section spacing also sets the padding inside cards. The window margin can go down to zero.
 
   Under **Fonts**, one installed family controls general text and formatted tables. The Log, plain-text reports
   and timer share a monospaced family, with separate sizes for the timer and report text. The default is

@@ -108,6 +108,7 @@ phrases! {
     SkinHint,
     CustomSkin,
     TmrDefaultSkin,
+    TmrDefaultNarrowSkin,
     LoadTheme,
     SaveTheme,
     ThemeFiles,
