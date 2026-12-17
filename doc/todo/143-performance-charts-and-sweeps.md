@@ -33,8 +33,10 @@ table and opens the Ember chart preview. A second pass used the archived 8600G f
 light and dark mode at minimum size. Both the report reader and Compare now accept the original saved decimal turnaround figures.
 
 Run and Compare open their chart at **All** with one scroll through the recorded bandwidth, latency and turnaround.
-The header holds the optional metric filter. Compare keeps **Choose files (max 8)…** and **Swap** beside its title at the
-height of one text line, leaving the two file rows above the report. Each tab remembers its report mode and filter. Run setup exits the
+The header holds the optional metric filter. Compare offers **Choose files…** directly to replace the selection.
+**Files (N/8)** shows the selected count and limit and starts collapsed. Expanding it reveals **Choose…**, **This run**,
+**Open in Run** and **×** for individual slots, plus **Swap** for A/B and **Make baseline** for C through H.
+Each tab remembers its report mode and filter. Run setup exits the
 chart and opens the controls. **Expand results** gives live results the same space as a reopened run. Its compact
 header retains the status, elapsed time, errors and run action. Expanding the list transfers keyboard focus to the
 result rows so the arrow keys continue browsing. A saved run uses the same header for its own verdict, elapsed

@@ -137,6 +137,7 @@ pub(crate) enum Message {
     /// The Compare tab's Choose…: the Open dialog, for one of its files
     Choose(Slot),
     Chosen(Slot, Result<Vec<PathBuf>, String>),
+    ToggleCompareFiles,
     /// Choose a group of saved results in the same Open dialog.
     ChooseFiles,
     ChosenFiles(Result<Vec<PathBuf>, String>),
@@ -245,6 +246,7 @@ pub(crate) struct Window {
     previous: Option<recovery::Observation>,
     start_after_recovery_check: bool,
     config_open: bool,
+    compare_files_open: bool,
     live_results_layout: LiveResultsLayout,
     cpu_setup: cpus::Setup,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
@@ -839,6 +841,7 @@ impl Component for Window {
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             config_open: false,
+            compare_files_open: false,
             live_results_layout: LiveResultsLayout::Dashboard,
             cpu_setup: Default::default(),
             log: None,
@@ -1226,6 +1229,7 @@ impl Component for Window {
                     self.compare(context);
                 }
             }
+            Message::ToggleCompareFiles => self.compare_files_open = !self.compare_files_open,
             Message::ChooseFiles => {
                 let ask =
                     Open { title: self.tr(P::CompareFilesTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
@@ -2743,8 +2747,8 @@ impl Window {
             .content(self.style().surface(selectable_dialog_text(self.style(), &text)))
     }
 
-    /// Compare selected runs against the first occupied slot. Keep two file rows available, and show the others when filled.
-    fn compare_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
+    /// Only build the editable rows while Selected files is open. A and B can be set individually even in an empty comparison.
+    fn compare_files_panel(&self, context: &ViewContext<Self>) -> View {
         let p = self.style();
         let tab = &self.model.compare;
         let this_run = self.display_model().results_path().is_some();
@@ -2823,7 +2827,21 @@ impl Window {
                         .tooltip(self.tr(P::ClearFile)),
                 ),
             ]);
-            if extra {
+            if slot == Slot::Compared {
+                cells.push(keyed(
+                    key(6),
+                    title_button(p.button_when(
+                        Button::new(),
+                        self.tr(P::Swap),
+                        ButtonStyle::Default,
+                        tab.path(Slot::Baseline).is_some() && path.is_some(),
+                    ))
+                    .grid_row(r)
+                    .grid_column(5)
+                    .automation_id("tmr-compare-swap")
+                    .on_click(context.callback(|()| Message::MakeBaseline(Slot::Compared))),
+                ));
+            } else if extra {
                 cells.push(keyed(
                     key(6),
                     p.button(Button::new(), self.tr(P::MakeBaseline), ButtonStyle::Default)
@@ -2850,7 +2868,7 @@ impl Window {
             ])
             .rows(std::iter::repeat_n(GridLength::Auto, rows as usize))
             .keyed_children(cells);
-        let files: View = if rows > 4 {
+        if rows > 4 {
             // Let the file list scroll independently while leaving the chart visible at the minimum window height.
             ScrollViewer::new()
                 .automation_id("tmr-compare-files")
@@ -2861,28 +2879,36 @@ impl Window {
                 .into()
         } else {
             files.into()
-        };
+        }
+    }
+
+    fn compare_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {
+        let p = self.style();
+        let tab = &self.model.compare;
         let note = |text: &str, colour: Color| View::from(p.text().text(text).foreground(brush(colour)).text_wrapping(TextWrapping::Wrap));
         let mode = self.report_mode(context);
         let result = tab.result();
         let choose = title_button(p.button(Button::new(), self.tr(P::ChooseFiles), ButtonStyle::Default))
             .automation_id("tmr-compare-select-files")
             .grid_column(1)
-            .on_click(context.callback(|()| Message::ChooseFiles));
-        let swap = title_button(p.button_when(
-            Button::new(),
-            self.tr(P::Swap),
-            ButtonStyle::Default,
-            tab.path(Slot::Baseline).is_some() && tab.path(Slot::Compared).is_some(),
-        ))
-        .automation_id("tmr-compare-swap")
-        .grid_column(2)
-        .on_click(context.callback(|()| Message::MakeBaseline(Slot::Compared)));
+            .on_click(context.callback(|()| Message::ChooseFiles))
+            .tooltip(self.tr(P::CompareFilesTitle));
+        let count = Slot::ALL.iter().filter(|&&slot| tab.path(slot).is_some()).count();
+        let arrow = if self.compare_files_open { "▾" } else { "▸" };
+        let capacity = format!("({count}/{})", Slot::ALL.len());
+        let files = format!("{arrow} {} {capacity}", self.tr(P::Files));
+        let selected = format!("{} {capacity}", self.tr(P::SelectedFiles));
+        let toggle = title_button(p.button(Button::new(), files, ButtonStyle::Default))
+            .automation_id("tmr-compare-files-toggle")
+            .automation_name(&selected)
+            .grid_column(2)
+            .on_click(context.callback(|()| Message::ToggleCompareFiles))
+            .tooltip(selected);
         let title = Grid::new()
             .horizontal_alignment(HorizontalAlignment::Left)
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(p.appearance.item_spacing)
-            .children((mode.title(self.tr(P::TabCompare)).automation_id("tmr-compare-title"), choose, swap));
+            .children((mode.title(self.tr(P::TabCompare)).automation_id("tmr-compare-title"), choose, toggle));
         let chart = self.report_view().chart && self.has_performance();
         let title: View = if chart {
             self.with_metric_picker(mode.heading(title), context).into()
@@ -2919,31 +2945,26 @@ impl Window {
             None if tab.is_comparing() => note(self.tr(P::ReadingResults), p.text_secondary),
             None => note(self.tr(P::CompareChartHint), p.text_secondary),
         };
-        let mut content: Vec<View> = Vec::new();
+        let mut content = Vec::new();
+        let below = Thickness::new(0., 0., 0., p.appearance.group_spacing);
         if tab.skipped > 0 {
             let count = Slot::ALL.len();
             let message = self.language.compare_capped(count, count + tab.skipped);
-            content.push(
+            content.push(keyed(
+                0u64,
                 p.text_at(12.)
                     .text(message)
                     .text_wrapping(TextWrapping::Wrap)
                     .foreground(brush(p.text_secondary))
                     .automation_id("tmr-compare-limit-note")
-                    .into(),
-            );
+                    .margin(below),
+            ));
         }
-        let file_row = content.len();
-        content.push(Border::new().grid_row(file_row as i32).content(files).into());
-        content.push(Border::new().grid_row(file_row as i32 + 1).content(body).into());
-        card(
-            row,
-            p,
-            title,
-            Grid::new()
-                .rows(std::iter::repeat_n(GridLength::Auto, file_row + 1).chain(std::iter::once(GridLength::STAR)))
-                .row_spacing(p.appearance.group_spacing)
-                .children(content),
-        )
+        if self.compare_files_open {
+            content.push(keyed(1u64, Border::new().grid_row(1).margin(below).content(self.compare_files_panel(context))));
+        }
+        content.push(keyed(2u64, Border::new().grid_row(2).content(body)));
+        card(row, p, title, Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]).keyed_children(content))
     }
 }
 

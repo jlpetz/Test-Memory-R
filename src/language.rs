@@ -53,6 +53,8 @@ phrases! {
     Choose,
     ThisRun,
     ChooseFiles,
+    Files,
+    SelectedFiles,
     Swap,
     MakeBaseline,
     ChartOrder,

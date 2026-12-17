@@ -821,18 +821,32 @@ public static class TmrFixtureLayout {
             $r = [TmrFixtureLayout]::ClientBounds($hwnd)
             [Windows.Rect]::new($r.Left, $r.Top, $r.Right - $r.Left, $r.Bottom - $r.Top)
         }
+        function Assert-FilesCollapsed {
+            $null = Wait-For 'Selected files collapsed with the bulk picker available' {
+                (Find $element::AutomationIdProperty 'tmr-compare-files-toggle') -and
+                    (Find $element::AutomationIdProperty 'tmr-compare-select-files').Current.IsEnabled -and
+                    !(Find $element::AutomationIdProperty 'tmr-compare-path-a') -and
+                    !(Find $element::AutomationIdProperty 'tmr-compare-promote-h') -and
+                    !(Find $element::AutomationIdProperty 'tmr-compare-swap')
+            }
+        }
+        function Open-FileControls {
+            if (!(Find $element::AutomationIdProperty 'tmr-compare-path-a')) { Click (Id 'tmr-compare-files-toggle') }
+            $null = Id 'tmr-compare-path-a'
+        }
         if ($CompareFolder) {
             $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
             [TmrFixtureLayout]::ResizeClient($hwnd, [Math]::Round(720 * $scale), [Math]::Round(680 * $scale))
             Select-MainTab 'Compare'
+            Assert-FilesCollapsed
             $files = 1..9 | ForEach-Object { Join-Path $CompareFolder "run-$_.json" }
             # The file-name field supplies an explicit ordered list. Its first eight are the expected A-H assignments.
             $names = ($files | ForEach-Object { '"' + $_ + '"' }) -join ' '
             Open-FixtureFile $names -trigger (Id 'tmr-compare-select-files')
             $letters = 'ABCDEFGH'
             $arrow = [char]0x2192
-            function Assert-SelectedFiles($order) {
-                $null = Wait-For "file assignments for A-H: $order" {
+            function Assert-EditableFiles($order) {
+                $null = Wait-For "expanded file paths in A-H order: $order" {
                     for ($i = 0; $i -lt $order.Count; $i++) {
                         $letter = $letters.ToLowerInvariant()[$i]
                         $node = Find $element::AutomationIdProperty "tmr-compare-path-$letter"
@@ -844,7 +858,7 @@ public static class TmrFixtureLayout {
             function Assert-ChartOrder($expected) {
                 $null = Wait-For "DRAM bars ordered $expected, with the chart accessible at minimum size" {
                     $first = Find $element::AutomationIdProperty 'tmr-bar-row-0'
-                    # Eight legends and recorded timings can occupy the first viewport. Scroll the chart independently of the file list.
+                    # Eight legends and recorded timings can occupy the first viewport. Scroll the chart to the first data group.
                     if ($first -and ($first.Current.IsOffscreen -or !(Client-Frame).Contains($first.Current.BoundingRectangle))) {
                         $bring = $null
                         if ($first.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$bring)) {
@@ -879,25 +893,40 @@ public static class TmrFixtureLayout {
                     $copy.Contains("Fixture CPU $($order[0])") -and $copy.Contains('ZenTimings DCT 0 CL')
                 }
             }
-            Assert-SelectedFiles (1..8)
             $cap = Id 'tmr-compare-limit-note'
             if ($cap.Current.Name -notmatch '8.*9') { throw "Unexpected eight-file limit notice: $($cap.Current.Name)" }
+            Assert-FilesCollapsed
+            if ((Id 'tmr-compare-files-toggle').Current.Name -cne 'Selected files (8/8)') { throw 'The collapsed disclosure did not count eight runs' }
             Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
             Assert-ChartOrder $letters
             Assert-CopiedComparisons (1..8)
             Select-ComboItem (Id 'tmr-compare-sort') 'Descending'
             Assert-ChartOrder 'HGFEDCBA'
+            Open-FileControls
+            Assert-EditableFiles (1..8)
+            Click (Id 'tmr-compare-files-toggle')
+            Assert-FilesCollapsed
+            Select-MainTab 'System'
+            Select-MainTab 'Compare'
+            Assert-FilesCollapsed
+            Assert-ChartOrder 'HGFEDCBA'
             Select-ComboItem (Id 'tmr-compare-sort') 'Ascending'
             Assert-ChartOrder $letters
             Select-ComboItem (Id 'tmr-compare-sort') 'Legend'
-            $filesScroll = Id 'tmr-compare-files'
-            $scroll = $filesScroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-            if (!$scroll.Current.VerticallyScrollable) { throw 'Eight file rows need their own scrolling area at minimum size' }
-            $scroll.SetScrollPercent(-1, 100)
-            $promote = Id 'tmr-compare-promote-h'
-            $null = Wait-For 'the final file row reached in its own scrolling area' { !$promote.Current.IsOffscreen }
-            Click $promote
-            Assert-SelectedFiles @(8, 2, 3, 4, 5, 6, 7, 1)
+            Open-FileControls
+            $fileScroller = Find $element::AutomationIdProperty 'tmr-compare-files'
+            if ($fileScroller) {
+                $pattern = $fileScroller.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+                if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1, 100) }
+            }
+            $null = Wait-For 'the last selected file can be edited' {
+                $promote = Find $element::AutomationIdProperty 'tmr-compare-promote-h'
+                $promote -and $promote.Current.IsEnabled -and !$promote.Current.IsOffscreen
+            }
+            Click (Id 'tmr-compare-promote-h')
+            Open-FileControls
+            Assert-EditableFiles @(8, 2, 3, 4, 5, 6, 7, 1)
+            Click (Id 'tmr-compare-files-toggle')
             Assert-ChartOrder $letters
             Assert-CopiedComparisons @(8, 2, 3, 4, 5, 6, 7, 1)
             Click (Id 'tmr-report-mode')
@@ -905,8 +934,10 @@ public static class TmrFixtureLayout {
             foreach ($letter in $letters.Substring(1).ToCharArray()) {
                 if (!$content.Contains("A $arrow $letter")) { throw "Missing A $arrow $letter in the text report" }
             }
-            Click (Id 'tmr-compare-clear-c')
-            Assert-ChartOrder 'ABDEFGH'
+            Open-FileControls
+            Click (Id 'tmr-compare-clear-b')
+            if (Find $element::AutomationIdProperty 'tmr-compare-path-a') { Click (Id 'tmr-compare-files-toggle') }
+            Assert-ChartOrder 'ACDEFGH'
             $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
             return
         }
@@ -1002,25 +1033,25 @@ public static class TmrFixtureLayout {
                 }
             }
             function Open-CompareResult($path, $slot) {
-                $choose = Wait-For 'the visible Choose buttons in Compare' {
-                    $nodes = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Button)) |
-                        Where-Object { $_.Current.Name -ceq "Choose$([char]0x2026)" } | Sort-Object { $_.Current.BoundingRectangle.Top }
-                    if ($nodes.Count -gt $slot) { return $nodes[$slot] }
-                }
-                Open-FixtureFile $path -trigger $choose
+                Open-FileControls
+                Open-FixtureFile $path -trigger (Id "tmr-compare-choose-$('ab'[$slot])")
+                if (Find $element::AutomationIdProperty 'tmr-compare-path-a') { Click (Id 'tmr-compare-files-toggle') }
+                Assert-FilesCollapsed
             }
-            function Assert-CompareHeading([bool]$canSwap) {
-                $null = Wait-For "Choose files and Swap beside the Compare title, Swap enabled=$canSwap" {
+            function Assert-CompareHeading($count) {
+                $null = Wait-For "Choose files and Files ($count/8) beside the Compare title" {
                     $title = Find $element::AutomationIdProperty 'tmr-compare-title' $type::Text
                     $choose = Find $element::AutomationIdProperty 'tmr-compare-select-files' $type::Button
-                    if ($choose.Current.Name -cne "Choose files (max 8)$([char]0x2026)") { return }
-                    $swap = Find $element::NameProperty 'Swap' $type::Button
-                    if (!$title -or !$choose -or !$swap -or !$choose.Current.IsEnabled -or $swap.Current.IsEnabled -ne $canSwap) { return }
+                    if ($choose.Current.Name -cne "Choose files$([char]0x2026)") { return }
+                    $toggle = Find $element::AutomationIdProperty 'tmr-compare-files-toggle' $type::Button
+                    if (!$title -or !$choose.Current.IsEnabled -or !$toggle -or !$toggle.Current.IsEnabled -or $toggle.Current.Name -cne "Selected files ($count/8)") { return }
+                    $caption = Find $element::NameProperty "$([char]0x25b8) Files ($count/8)" $type::Text $toggle
+                    if (!$caption -or $caption.Current.IsOffscreen) { return }
                     $frame = Client-Frame
                     $line = $title.Current.BoundingRectangle
                     if ($title.Current.IsOffscreen -or $line.Width -le 0 -or $line.Height -le 0 -or !$frame.Contains($line)) { return }
                     $right = $line.Right
-                    foreach ($button in $choose, $swap) {
+                    foreach ($button in $choose, $toggle) {
                         $box = $button.Current.BoundingRectangle
                         if ($button.Current.IsOffscreen -or $box.Width -le 0 -or !$frame.Contains($box) -or
                             [Math]::Abs($box.Top - $line.Top) -gt 1 -or [Math]::Abs($box.Bottom - $line.Bottom) -gt 1 -or
@@ -1031,10 +1062,11 @@ public static class TmrFixtureLayout {
                     !$copy -or $right -le $copy.Current.BoundingRectangle.Left + 1
                 }
             }
-            Assert-CompareHeading $false
+            Assert-FilesCollapsed
+            Assert-CompareHeading 0
             Open-CompareResult $Baseline 0
             $null = Id 'tmr-performance-metric'
-            Assert-CompareHeading $false
+            Assert-CompareHeading 1
             $null = Wait-For 'All metrics initially selected in the chart heading beside Copy' {
                 $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
                 $copy = Find $element::AutomationIdProperty 'tmr-report-copy'
@@ -1071,7 +1103,7 @@ public static class TmrFixtureLayout {
             Open-CompareResult $Compared 1
             Select-ComboItem (Id 'tmr-performance-metric') 'Bandwidth'
             Assert-BarLayout $false $true
-            Assert-CompareHeading $true
+            Assert-CompareHeading 2
             Click (Id 'tmr-report-copy')
             $null = Named 'Copied to clipboard' $type::Text
             $null = Wait-For 'both saved runs and DRAM rates in the chart copy' {
@@ -1084,7 +1116,7 @@ public static class TmrFixtureLayout {
                 (Find $element::AutomationIdProperty 'tmr-report-chart').Current.Name -ceq 'As chart' -and
                     !(Find $element::AutomationIdProperty 'tmr-performance-metric')
             }
-            Assert-CompareHeading $true
+            Assert-CompareHeading 2
             Choose-MainMenu 'Settings'
             Select-MainTab 'Appearance'
             Select-ComboItem (Id 'tmr-appearance-skin') 'Ember'
@@ -1131,6 +1163,7 @@ public static class TmrFixtureLayout {
             $duration = [TimeSpan]::FromSeconds($stats.total_runtime_secs)
             $clock = '{0:00}:{1:00}:{2:00}' -f [Math]::Floor($duration.TotalHours), $duration.Minutes, $duration.Seconds
             $errors = [long]$stats.total_errors + [long]$stats.whea_total
+            Open-FileControls
             Click (Id 'tmr-baseline-inspect')
             $null = Wait-For 'recorded verdict, elapsed time and error count in the saved Run header' {
                 $heading = Find $element::AutomationIdProperty 'tmr-history-heading'
@@ -1440,7 +1473,7 @@ public static class TmrFixtureCaption {
     $report = (Id 'tmr-report-text').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
     if ((Selected-Text $report) -cne $excerpt) { throw 'Opening Settings lost the selected report text' }
     Select-MainTab 'Compare'
-    $null = Named 'Swap' $type::Button
+    $null = Id 'tmr-compare-files-toggle'
     Select-MainTab 'Run'
     $null = Text-Matching '^Results .+ Steps:'
     Choose-MainMenu 'Demo'

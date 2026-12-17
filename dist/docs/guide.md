@@ -169,11 +169,13 @@ The Memory report's 4 KB column says which kind a run took.
   where you can also select a single value. Plan, System, Threads and Memory show the run's setup
   information.
 
-  **Performance charts.** In a finished Performance run, open **Final summary → As chart**. To open a saved
-  run, go to **Compare → Choose…**. **Choose files (max 8)…** takes the first eight paths the Windows picker
-  returns and assigns them to A through H in that order. A is the initial baseline. The returned order can differ
-  from your Ctrl/Shift click order. **Swap** exchanges A and B. **Make baseline** moves a reference into A. Use **×**
-  to remove an individual file. The chart header starts at **All**.
+  **Performance charts.** In a finished Performance run, open **Final summary → As chart**. In **Compare**, use
+  **Choose files…** to replace the selection with one or more saved runs. TMR takes the first eight paths
+  Windows returns and assigns them to A through H in that order, with A as the initial baseline. Windows can return
+  files in a different order from your Ctrl/Shift clicks.
+  **Files (2/8)** means two of eight slots are filled. The list starts collapsed. Expand it to **Choose…** a file for one slot,
+  use **This run**, or remove a file with **×**. **Swap** exchanges A and B. **Make baseline** exchanges A with
+  the selected file in C through H. The chart header starts at **All**.
   Scroll down through **Bandwidth**, **Latency** and **Turnaround**, or select one in the header to focus on it.
   The Run chart opens full width. Choose **Show steps** to browse the list beside it. Returning to **Final summary**
   restores the chart and its selected metric. This also works when inspecting a saved run.
@@ -194,7 +196,7 @@ The Memory report's 4 KB column says which kind a run took.
   full details. Latency charts show recorded P5, P95 and P99 in right-aligned columns beside P50, even at minimum
   window width. The bar length represents P50. A dash marks a percentile the run did not record.
 
-  Select **Open in Run** beside any file to inspect that saved run across the tabs. The compact header shows
+  Expand **Files** and select **Open in Run** beside a file to inspect that saved run across the tabs. The compact header shows
   the saved run’s verdict, elapsed time and error count. Hover over the time and errors to see the file path.
   **Run** shows the summary and every recorded step, with **Older steps** and **Newer steps** on runs longer
   than 200 steps. **Plan**, **System**,
