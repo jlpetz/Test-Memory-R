@@ -480,6 +480,15 @@ run ID, recording path, effective interval and registered sources in one machine
 failure ends a required capture before the cycle. Recording allocation and calibration would also require distinct
 setup samples.
 
+**Readiness acceptance cases for review**
+
+| Case | Proposed result |
+|---|---|
+| LHM opens its port immediately, then supplies the requested CPU and both DIMM values 13 s later | Keep waiting before allocation. Accept zero as a numeric value. Identify each pending sensor by its configured provider ID. |
+| ZT-S repeatedly returns one recent numeric export | Keep waiting for a second, newer provider timestamp. The one-shot ZT-T requirement can complete on its first valid snapshot. |
+| A requested sensor stays missing, the user cancels, or the timeout expires | End before allocation and identify what was still missing. A slow optional feed does not hold up a run. |
+| Long setup separates discovery from the first workload step | Recheck the required live inputs, reuse the accepted timing snapshot, and wait for the writer to acknowledge the header and first sample. A write failure ends the required run before the workload. |
+
 For the LHM timeout investigation, measure each TMR poll's scheduled time, reader start, HTTP completion and
 parse completion, including successful polls and the stage of each failure. Compare fixed I/O budgets under matched
 load with the same 2 s recorder interval and enough room inside the collector's separate 500 ms deadline.
@@ -497,7 +506,8 @@ own driver and Windows prompts. Elevated TMR leaves downloading and launching to
 
 Make **Start with TMR** opt-in per companion and available from the GUI and CLI. Reuse an already running instance. Start
 selected apps before discovery and give them a bounded wait to produce a usable feed. If the app is running with its export
-off, show the relevant setup step. When the wait expires, start testing with the available feeds and identify the missing ones.
+off, show the relevant setup step. When the wait expires for optional feeds, start testing with the available feeds and
+identify the missing ones. A caller that requires a feed follows the proposed readiness rules above.
 
 Expose LHM's **hardware update interval** as a per-run TMR GUI and CLI choice once upstream supports requesting it.
 For example, ask LHM to refresh hardware every 1 s while TMR records every 2 s. For an already-running server,
