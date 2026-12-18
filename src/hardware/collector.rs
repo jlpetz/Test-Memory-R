@@ -82,8 +82,8 @@ struct Request {
 }
 
 impl Request {
-    fn lhm_http_deadline(&self) -> Instant {
-        self.capture_start + if self.startup { libre::DISCOVERY_HTTP_BUDGET } else { libre::RUN_HTTP_BUDGET }
+    fn lhm_http_deadline(&self, reader_start: Instant) -> Instant {
+        if self.startup { reader_start + libre::DISCOVERY_HTTP_BUDGET } else { self.capture_start + libre::RUN_HTTP_BUDGET }
     }
 }
 
@@ -269,7 +269,7 @@ impl Monitor {
         }
         if Companion::Libre.enabled(&settings) {
             feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |req, diagnostics| {
-                libre::poll(req.lhm_http_deadline(), diagnostics)
+                libre::poll(req.lhm_http_deadline(Instant::now()), diagnostics)
             }));
         }
         Self::register(feeds, progress, priority, settings)
@@ -511,6 +511,25 @@ mod tests {
     }
 
     #[test]
+    fn a_late_lhm_reader_keeps_its_discovery_transfer_budget_within_the_collectors_acceptance_window() {
+        let capture_start = Instant::now();
+        let reader_start = capture_start + Duration::from_millis(150);
+        let mut req = Request {
+            startup: true,
+            capture_start,
+            dispatched: capture_start,
+            deadline: capture_start + READER_BUDGET,
+            reply: mpsc::channel().0,
+        };
+        assert_eq!(req.lhm_http_deadline(reader_start) - reader_start, Duration::from_millis(400));
+        assert_eq!(req.deadline - reader_start, Duration::from_millis(350));
+        req.startup = false;
+        req.deadline = capture_start + LHM_RUN_READER_BUDGET;
+        assert_eq!(req.lhm_http_deadline(reader_start) - reader_start, Duration::from_millis(650));
+        assert_eq!(req.deadline - reader_start, Duration::from_millis(750));
+    }
+
+    #[test]
     fn registered_lhm_can_finish_after_500_ms_without_extending_a_blocked_zen_read() {
         use std::io::{Read, Write};
         use std::net::{Ipv4Addr, TcpListener};
@@ -545,10 +564,8 @@ mod tests {
             Ok(data(None, &[("zen", Some(40.0))]))
         });
         let lhm = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |req, diagnostics| {
-            let expected = if req.startup { (400, 500) } else { (800, 900) };
-            assert_eq!((req.lhm_http_deadline() - req.capture_start).as_millis(), expected.0);
-            assert_eq!((req.deadline - req.capture_start).as_millis(), expected.1);
-            libre::poll_at(address, req.lhm_http_deadline(), diagnostics)
+            assert_eq!((req.deadline - req.capture_start).as_millis(), if req.startup { 500 } else { 900 });
+            libre::poll_at(address, req.lhm_http_deadline(Instant::now()), diagnostics)
         });
         let mut monitor = Monitor::register(vec![zen, lhm], &progress, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.sample_due(&progress, Instant::now()).values, [Some(40.0), Some(42.0)]);
