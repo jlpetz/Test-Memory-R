@@ -88,7 +88,7 @@ jobs:
     - name: 🧪 Run tests
       run: cargo +nightly nextest run --workspace --all-targets --no-fail-fast
 
-    # The two desktop tests drive real WinUI windows serially in the interactive runner session.
+    # The desktop tests drive real WinUI windows serially in the interactive runner session.
     # Install the x64 runtime only when needed. The installer and SHA-256 are from Microsoft's 2.7.0 winget manifest.
     - name: Test the WinUI window with Windows UI Automation
       shell: powershell
@@ -106,7 +106,7 @@ jobs:
             $installation = Start-Process -FilePath $installer -ArgumentList '--quiet' -Wait -PassThru -WindowStyle Hidden
             if ($installation.ExitCode -ne 0) { throw "Windows App Runtime installer exited $($installation.ExitCode)" }
         }
-        cargo +nightly nextest run --workspace --all-targets --run-ignored only --test-threads 1 -E 'package(test-memory-r-gui) & test(window::ui_fixture::desktop_)'
+        cargo +nightly nextest run --workspace --all-targets --run-ignored only --test-threads 1 --no-fail-fast -E 'package(test-memory-r-gui) & test(window::ui_fixture::desktop_)'
         exit $LASTEXITCODE
 
     # Cargo.lock against the RustSec advisories: a vulnerability fails the job, a warning (an

@@ -725,25 +725,59 @@ public static class TmrFixtureDialog {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string windowClass, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int controlId);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    public static System.Collections.Generic.IEnumerable<IntPtr> Dialogs(int processId) {
+        IntPtr dialog = IntPtr.Zero;
+        while ((dialog = FindWindowEx(IntPtr.Zero, dialog, "#32770", null)) != IntPtr.Zero) {
+            if (IsFixtureWindow(dialog, processId) && IsWindowVisible(dialog)) yield return dialog;
+        }
+    }
+
+    public static bool IsFixtureWindow(IntPtr hwnd, int processId) {
+        uint pid;
+        return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == processId;
+    }
+
+    public static bool IsOwnedBy(IntPtr dialog, IntPtr owner) {
+        for (IntPtr parent = GetWindow(dialog, 4); parent != IntPtr.Zero; parent = GetWindow(parent, 4)) {
+            if (parent == owner) return true;
+        }
+        return false;
+    }
 }
 '@
         }
         if (!$trigger) { $trigger = Id 'tmr-appearance-load' }
+        # UIA can expose an island or a nested dialog. Resolve the native frame, then recheck candidates until the Shell opens its modal picker.
+        $owner = [TmrFixtureDialog]::GetAncestor([IntPtr]$window.Current.NativeWindowHandle, 2)  # GA_ROOT
+        if (![TmrFixtureDialog]::IsFixtureWindow($owner, $FixturePid) -or ![TmrFixtureDialog]::IsWindowEnabled($owner)) {
+            throw 'Expected an enabled fixture frame before opening the picker'
+        }
         Click $trigger
-        $dialog = Wait-For 'the fixture file picker' {
-            foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
-                if ($top.Current.ClassName -eq '#32770') { return $top }
-                $child = Find $element::ClassNameProperty '#32770' $type::Window $top
-                if ($child) { return $child }
+        try {
+            $picker = Wait-For 'an owned file picker with its fixture disabled' {
+                if ([TmrFixtureDialog]::IsWindowEnabled($owner)) { return }
+                foreach ($candidate in [TmrFixtureDialog]::Dialogs($FixturePid)) {
+                    if (![TmrFixtureDialog]::IsOwnedBy($candidate, $owner) -or ![TmrFixtureDialog]::IsWindowEnabled($candidate)) { continue }
+                    $peer = $element::FromHandle($candidate)
+                    if ((Find $element::AutomationIdProperty 'FileNameControlHost' $null $peer) -or
+                        (Find $element::AutomationIdProperty '1148' $null $peer)) { return $candidate }
+                }
             }
+        } catch {
+            Write-Host "Fixture PID $FixturePid frame $owner enabled=$([TmrFixtureDialog]::IsWindowEnabled($owner))"
+            foreach ($candidate in [TmrFixtureDialog]::Dialogs($FixturePid)) {
+                Write-Host "Dialog $candidate owner=$([TmrFixtureDialog]::GetWindow($candidate, 4)) enabled=$([TmrFixtureDialog]::IsWindowEnabled($candidate))"
+            }
+            throw
         }
-        $owner = [IntPtr]$window.Current.NativeWindowHandle
-        $picker = [IntPtr]$dialog.Current.NativeWindowHandle
-        $null = Wait-For 'the picker to be modal to the fixture window' {
-            [TmrFixtureDialog]::GetWindow($picker, 4) -eq $owner -and ![TmrFixtureDialog]::IsWindowEnabled($owner)
-        }
+        $dialog = $element::FromHandle($picker)
         if ($ExpectedTypes) {
             $combo = Wait-For 'the native file-type combo' {
                 $control = Find $element::AutomationIdProperty '1136' $null $dialog  # cmb1 in the common dialog
@@ -819,16 +853,14 @@ public static class TmrFixtureDialog {
         }
         if ($ConfirmOverwrite) {
             $yes = Wait-For 'overwrite confirmation owned by the isolated Save picker' {
-                foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
-                    $dialogs = @($top) + @($top.FindAll($scope, (Condition $element::ControlTypeProperty $type::Window)))
-                    foreach ($prompt in $dialogs) {
-                        $hwnd = [IntPtr]$prompt.Current.NativeWindowHandle
-                        if ($hwnd -eq [IntPtr]::Zero -or [TmrFixtureDialog]::GetWindow($hwnd, 4) -ne $picker) { continue }
-                        # This Shell exposes the TaskDialog Yes/No as nested native controls.
-                        $accept = Find $element::AutomationIdProperty 'CommandButton_6' $null $prompt
-                        $decline = Find $element::AutomationIdProperty 'CommandButton_7' $null $prompt
-                        if ($accept -and $decline -and $accept.Current.NativeWindowHandle) { return [IntPtr]$accept.Current.NativeWindowHandle }
-                    }
+                if ([TmrFixtureDialog]::IsWindowEnabled($picker)) { return }
+                foreach ($hwnd in [TmrFixtureDialog]::Dialogs($FixturePid)) {
+                    if (![TmrFixtureDialog]::IsOwnedBy($hwnd, $picker) -or ![TmrFixtureDialog]::IsWindowEnabled($hwnd)) { continue }
+                    $prompt = $element::FromHandle($hwnd)
+                    # This Shell exposes the TaskDialog Yes/No as nested native controls.
+                    $accept = Find $element::AutomationIdProperty 'CommandButton_6' $null $prompt
+                    $decline = Find $element::AutomationIdProperty 'CommandButton_7' $null $prompt
+                    if ($accept -and $decline -and $accept.Current.NativeWindowHandle) { return [IntPtr]$accept.Current.NativeWindowHandle }
                 }
             }
             if (![TmrFixtureDialog]::PostMessage($yes, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
