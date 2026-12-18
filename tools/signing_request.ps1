@@ -26,6 +26,7 @@ if ($Mode -eq 'Dispatch') {
     $request = @{
         ref = 'main'
         inputs = @{
+            source_repository = $env:GITHUB_REPOSITORY
             source_run = $env:GITHUB_RUN_ID
             source_attempt = $env:GITHUB_RUN_ATTEMPT
             artifact_id = "$ArtifactId"
@@ -55,12 +56,15 @@ if ($Mode -eq 'Cancel') {
 
 $minutes = $env:SIGNING_WAIT_MINUTES ? [int]$env:SIGNING_WAIT_MINUTES : 45
 if ($minutes -lt 5 -or $minutes -gt 50) { throw 'SIGNING_WAIT_MINUTES must be between 5 and 50.' }
+$runDescription = "$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT $Batch"
+$titles = @("$env:GITHUB_REPOSITORY $runDescription")
+# Older private coordinator revisions use a short title for this specific source.
+if ($env:GITHUB_REPOSITORY -ceq 'jlpetz/Test-Memory-R') { $titles += "TMR $runDescription" }
 $expectedIdentity = [ordered]@{
     id = [string]$SigningRun
     event = 'workflow_dispatch'
     head_branch = 'main'
     path = '.github/workflows/sign.yml'
-    display_title = "TMR $env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT $Batch"
     run_attempt = '1'
 }
 $identityConfirmed = $false
@@ -70,6 +74,7 @@ do {
     $mismatch = @(foreach ($field in $expectedIdentity.Keys) {
         if ([string]$run.$field -cne $expectedIdentity[$field]) { $field }
     })
+    if ([string]$run.display_title -cnotin $titles) { $mismatch += 'display_title' }
     if ($mismatch.Count) {
         # The dispatch response can precede the complete run metadata. Poll only the ID it returned.
         # Once its identity matches, any subsequent change immediately invalidates this signing request.
@@ -84,7 +89,10 @@ do {
         Start-Sleep -Seconds 5
         continue
     }
-    $identityConfirmed = $true
+    if (!$identityConfirmed) {
+        $identityConfirmed = $true
+        $titles = @($run.display_title)
+    }
     $deadline = ([DateTimeOffset]$run.created_at).AddMinutes($minutes)
     if ($run.status -eq 'completed' -and $run.updated_at -and ([DateTimeOffset]$run.updated_at) -le $deadline) { break }
     if ([DateTimeOffset]::UtcNow -ge $deadline) {

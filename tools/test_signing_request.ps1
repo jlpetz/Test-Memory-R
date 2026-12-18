@@ -18,7 +18,13 @@ function New-RunObservation([hashtable]$Changes) {
     return $observation
 }
 
-function Invoke-RestMethod([string]$Uri, $Headers, [string]$Method = 'GET') {
+function Invoke-RestMethod([string]$Uri, $Headers, [string]$Method = 'GET', [string]$ContentType, [string]$Body) {
+    if ($Method -ieq 'POST' -and $Uri -ceq "$fixtureApi/actions/workflows/sign.yml/dispatches") {
+        $payload = $Body | ConvertFrom-Json
+        if ($payload.inputs.source_repository -cne $env:GITHUB_REPOSITORY -or $payload.inputs.format -cne 'digest-v1' -or
+            $payload.inputs.artifact_id -cne '92') { throw 'The dispatch did not identify the exact source and signing inputs.' }
+        return @{workflow_run_id=702}
+    }
     if ($Method -ne 'GET') { throw "Fixture received an unexpected HTTP method: $Method" }
     switch -CaseSensitive -Exact ($Uri) {
         "$fixtureApi/actions/runs/702" {
@@ -67,6 +73,7 @@ function Test-BridgeCase([string]$Name, [array]$Observations, [int[]]$Sleeps, [s
 
 $outputFile = [IO.Path]::GetTempFileName()
 $fixtureEnvironment = @{
+    GITHUB_REPOSITORY = 'jlpetz/Test-Memory-R'; GITHUB_STEP_SUMMARY = $outputFile
     GITHUB_RUN_ID = '600'; GITHUB_RUN_ATTEMPT = '3'; SIGNING_WAIT_MINUTES = '5'; GITHUB_OUTPUT = $outputFile; SIGNING_TOKEN = 'fixture'
 }
 $saved = @{}
@@ -75,6 +82,11 @@ try {
         $saved[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $fixtureEnvironment[$key])
     }
+    & $bridge -Mode Dispatch -Batch app -ArtifactId 92
+    $canonical = New-RunObservation @{ display_title = 'jlpetz/Test-Memory-R 600/3 app' }
+    Test-BridgeCase 'canonical source repository title' @($canonical) @()
+    $inFlightLegacy = New-RunObservation @{status='in_progress';conclusion=$null}
+    Test-BridgeCase 'the title cannot switch after identity confirmation' @($inFlightLegacy,$canonical) @(10) 'display_title'
     $queued = New-RunObservation @{ display_title = '.github/workflows/sign.yml'; status = 'queued'; conclusion = $null }
     $missing = $queued.Clone()
     $missing.Remove('display_title')
