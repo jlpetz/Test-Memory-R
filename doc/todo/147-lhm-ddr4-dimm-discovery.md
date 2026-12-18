@@ -41,4 +41,5 @@ addresses and exposed zero DIMM temperatures through update 61. On the same boot
 with the fix exposed all four temperatures at 13.816 s on its normal loopback feed and on the next two refreshes.
 The private hardware baseline holds the chronological traces, receipts and regression replay under `dimm-page-recovery/`.
 
-[TMR hardware capture history](122-timings-and-temperatures.md#hardware-captures-before-the-preview)
+Upstream review and the first published build containing the fix are tracked in [TODO 146](146-lhm-upstream-integration.md).
+[LHM PR #2697](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2697) · [TMR hardware capture history](122-timings-and-temperatures.md#hardware-captures-before-the-preview)
