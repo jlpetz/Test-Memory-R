@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub(crate) use appearance_style::Style;
-use tmr::frontend::{ColumnAlignment, Event, ProgressSnapshot, ProgressTracker, Run, TableData, ThreadPriority};
+use tmr::frontend::{ColumnAlignment, Event, Priorities, ProgressSnapshot, ProgressTracker, Run, TableData, ThreadPriority};
 use tmr::language::{LANGUAGES, Language, LanguagePreference, Phrase as P, system_language};
 use windows_reactor::*;
 
@@ -177,6 +177,7 @@ pub(crate) enum Message {
     PreviousFile(bool),
     DismissPrevious,
     SettingsPage(Option<String>),
+    Priority(PriorityEdit),
     Appearance(appearance::Edit),
     ResetSettings(reset::Action),
     Integration(integrations::Edit),
@@ -627,9 +628,8 @@ impl Window {
         }
     }
 
-    /// This thread, the UI's, at the priority the model says (`Model::window_priority`), when that changed: the workers run at High, by
-    /// default, on every CPU a run takes, and with every CPU taken a window at Normal gets time only from Windows' starvation boost. Once a
-    /// change, whether it took: a failure goes to the errors list, and is not tried again until the priority changes.
+    /// During a run, the window follows the workers (Above normal by default) or takes its separately configured priority.
+    /// The model restores Normal when the session ends. Report each change once, including any failure.
     fn follow_priority(&mut self) {
         let wanted = self.model.window_priority();
         if wanted == self.priority {
@@ -638,10 +638,7 @@ impl Window {
         // While a run is on, its outcome is a line of the run's output, the Log tab's and the log file's, beside the Workers line (TODO 7);
         // back to Normal as the session ends, only the debug log says so
         let line = match wanted.apply() {
-            Ok(()) => format!(
-                "🪟  Window: {wanted} priority ({}), with its feed's thread (window-priority=, the workers' by default)",
-                wanted.win32_name()
-            ),
+            Ok(()) => format!("🪟  Window: {wanted} priority ({}), with its feed's thread", wanted.win32_name()),
             Err(e) => {
                 self.model.errors.push(format!("The window's thread at {wanted} priority: {e}"));
                 format!("⚠️  Window: {wanted} priority ({}) not set (window-priority=): {e}", wanted.win32_name())
@@ -1334,6 +1331,22 @@ impl Component for Window {
                 }
             }
             Message::SettingsPage(_) => {}
+            Message::Priority(edit) => {
+                if self.panel == Some(Panel::Settings)
+                    && self.settings_page == P::GeneralSettings
+                    && self.settings_writable()
+                    && self.settings.can_save()
+                {
+                    let saved = self.settings.priorities;
+                    edit.apply(&mut self.settings.priorities);
+                    if saved != self.settings.priorities
+                        && let Err(error) = self.settings.save()
+                    {
+                        self.settings.priorities = saved;
+                        self.model.errors.push(format!("window.json: {error}"));
+                    }
+                }
+            }
             Message::Appearance(edit) => self.edit_appearance(edit, context),
             Message::ResetSettings(action) => self.edit_reset(action, context),
             Message::Integration(edit) => self.edit_integration(edit, context),
@@ -2704,6 +2717,7 @@ impl Window {
             context.callback(Message::KeepSerials),
             (tmr::home::elevated(), context.callback(Message::AllowAdmin)),
             context.callback(Message::Meters),
+            (self.settings_writable() && self.settings.can_save(), context.callback(Message::Priority)),
         );
         let content = StackPanel::new().spacing(self.settings.active_appearance().item_spacing).children((
             general,
@@ -3372,10 +3386,64 @@ fn switch_row(p: Style<'_>, words: &str, switch: ToggleSwitch) -> View {
         .into()
 }
 
+pub(crate) enum PriorityEdit {
+    Worker(ThreadPriority),
+    Window(Option<ThreadPriority>),
+}
+
+impl PriorityEdit {
+    fn apply(self, priorities: &mut Priorities) {
+        match self {
+            Self::Worker(priority) => priorities.worker = priority,
+            Self::Window(priority) => priorities.window = priority,
+        }
+    }
+}
+
+fn priority_controls(p: Style<'_>, lang: Language, priorities: Priorities, editable: bool, edit: Callback<PriorityEdit>) -> View {
+    const OPTIONS: [(ThreadPriority, P); 4] = [
+        (ThreadPriority::Normal, P::PriorityNormal),
+        (ThreadPriority::AboveNormal, P::PriorityAboveNormal),
+        (ThreadPriority::High, P::PriorityHigh),
+        (ThreadPriority::Realtime, P::PriorityTimeCritical),
+    ];
+    let labels = || OPTIONS.map(|(_, label)| lang.text(label));
+    let index = |priority| OPTIONS.iter().position(|(value, _)| *value == priority).expect("listed thread priority");
+    let row = |id: &'static str, label, combo: ComboBox| {
+        let words = lang.text(label);
+        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.group_spacing).children((
+            p.text().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+            p.native_surface(combo.is_enabled(editable).automation_name(words).automation_id(id)).grid_column(1),
+        ))
+    };
+    let worker_edit = edit.clone();
+    let worker =
+        ComboBox::new().items_source(labels()).selected_index(index(priorities.worker)).on_selection_changed(move |i: Option<usize>| {
+            if let Some((value, _)) = i.and_then(|i| OPTIONS.get(i)) {
+                worker_edit.call(PriorityEdit::Worker(*value));
+            }
+        });
+    let window = ComboBox::new()
+        .items_source(std::iter::once(lang.text(P::FollowWorkerPriority)).chain(labels()))
+        .selected_index(priorities.window.map_or(0, |priority| index(priority) + 1))
+        .on_selection_changed(move |i: Option<usize>| match i {
+            Some(0) => edit.call(PriorityEdit::Window(None)),
+            Some(i) if i <= OPTIONS.len() => edit.call(PriorityEdit::Window(Some(OPTIONS[i - 1].0))),
+            _ => {}
+        });
+    StackPanel::new()
+        .spacing(p.appearance.item_spacing)
+        .children((
+            row("tmr-worker-priority", P::WorkerThreadPriority, worker),
+            row("tmr-window-priority", P::WindowThreadPriority, window),
+        ))
+        .into()
+}
+
 fn settings_content(
     p: Style<'_>, (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
     on_serials: impl IntoPayloadCallback<bool>, (elevated, on_admin): (bool, impl IntoPayloadCallback<bool>),
-    on_meters: impl IntoPayloadCallback<Option<usize>>,
+    on_meters: impl IntoPayloadCallback<Option<usize>>, (editable, on_priority): (bool, Callback<PriorityEdit>),
 ) -> View {
     let start = switch_row(p, lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
     let serials = switch_row(p, lang.text(P::Serials), ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials));
@@ -3390,12 +3458,13 @@ fn settings_content(
         ),
     ));
     let kept = p.text().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
+    let priorities = priority_controls(p, lang, settings.priorities, editable, on_priority);
     let panel = StackPanel::new().spacing(p.appearance.group_spacing);
     if elevated {
         let admin = switch_row(p, lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
-        panel.children((start, serials, admin, meters, kept)).into()
+        panel.children((priorities, start, serials, admin, meters, kept)).into()
     } else {
-        panel.children((start, serials, meters, kept)).into()
+        panel.children((priorities, start, serials, meters, kept)).into()
     }
 }
 

@@ -332,6 +332,10 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         .on_selection_changed(move |i| expected_edit.call(Edit::ZenExpected(i)));
     let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
         s.text().text(tr(P::IntegrationHelp)).text_wrapping(TextWrapping::Wrap),
+        s.text()
+            .automation_id("tmr-integrations-priority-hint")
+            .text(tr(P::IntegrationWorkerPriorityHint))
+            .text_wrapping(TextWrapping::Wrap),
         toggle(P::AutoDetect, settings.auto_detect, editable, Edit::Detect),
         toggle(P::ZenTimingsStart, settings.zen_timings, enabled, Edit::Timings),
         toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen),

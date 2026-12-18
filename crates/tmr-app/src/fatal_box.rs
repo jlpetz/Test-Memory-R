@@ -105,9 +105,8 @@ static BOX_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 
 /// Starts the crash box's thread, in the window's mode only. It hooks its own windows' activation, then installs the filter and waits for a
-/// fault. At `THREAD_PRIORITY_TIME_CRITICAL`, above the workers' High, so a box can show while they run on every CPU; it is idle until
-/// then. When the hook can't be set, a box couldn't say it had shown, so there is no filter and a fault ends the process at once, as it
-/// does in the CLI.
+/// fault. The thread waits at `THREAD_PRIORITY_TIME_CRITICAL` so it can show the box when workers occupy every CPU at the default priority.
+/// When the hook can't be set, a box couldn't say it had shown, so there is no filter and a fault ends the process as it does in the CLI.
 pub fn arm() {
     let caption: Vec<u16> = CAPTION.encode_utf16().chain(std::iter::once(0)).collect();
     let _ = std::thread::Builder::new().name("tmr-crash-box".to_string()).spawn(move || {

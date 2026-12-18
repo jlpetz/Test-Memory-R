@@ -45,6 +45,7 @@ pub use crate::memory::allocator::PageSizeLevel;
 pub use crate::memory::lsa::Sid;
 pub use crate::memory::privileges::{BROAD_CAUTION, BROAD_MARK, BROAD_RISK, Candidate, LargePageQuestion, Reach, broad_legend};
 pub use crate::notification_actions::{play_notification_chime, preview_notification_sound};
+pub use crate::priorities::Priorities;
 pub use crate::progress::{ErrorCounts, LiveFigures, ProgressSnapshot, ProgressTracker, RunOutcome, TestSnapshot, TestSummary, WaitLeft};
 pub use crate::reporting::models::{
     AllocationReport, AllocationThread, CacheInfo, ColumnAlignment, ConsolidatedMemoryReport, CpuInfo, CpuPerformance, CpuTopologyEntry,
@@ -236,8 +237,8 @@ pub struct Selection {
     pub duration_secs: Option<u32>,
     /// The SIMD extensions the CPU has (`simd::detect_simd_capabilities`)
     pub simd: String,
-    /// The window's thread's priority from here until the session ends: `window-priority=`, else the workers' (`priority=`, the config's
-    /// `thread_priority`, else high). The window sets it on its UI thread; the console takes none.
+    /// The window's thread priority during the session, from `window-priority=` or the saved preference. By default it follows the
+    /// effective worker priority. The window applies it on its UI thread.
     pub window_priority: ThreadPriority,
 }
 

@@ -446,14 +446,14 @@ impl ParamRegistry {
             can_override_config: true,
             parser: |v| v.parse::<crate::runner::ThreadPriority>().map(|p| ParamValue::String(p.to_string())),
         });
-        // The window's thread during a run (the owner, 2026-11-02): the workers' values, its default theirs (`session::priorities`)
+        // The window's thread during a run takes the same values as the workers.
         params.insert("window-priority", ParamDef {
             key: "window-priority",
             can_override_config: true,
             parser: |v| {
-                v.parse::<crate::runner::ThreadPriority>().map(|p| ParamValue::String(p.to_string())).map_err(|_| {
-                    format!("Invalid window-priority '{v}': normal, above-normal, high or realtime (default: the workers', priority=)")
-                })
+                v.parse::<crate::runner::ThreadPriority>()
+                    .map(|p| ParamValue::String(p.to_string()))
+                    .map_err(|_| format!("Invalid window-priority '{v}': normal, above-normal, high or realtime"))
             },
         });
 

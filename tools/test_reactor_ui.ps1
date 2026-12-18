@@ -1,5 +1,5 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
-param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
+param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
     [string]$Baseline, [string]$Compared, [string]$CompareFolder)
 $ErrorActionPreference = 'Stop'
@@ -555,6 +555,25 @@ if ($ProductionRoot) {
             $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
             $selection.Count -eq 1 -and $selection[0].Current.Name -ceq $name
         }
+    }
+    if ($RunPriorities) {
+        Choose-MainMenu 'Settings'
+        Select-MainTab 'General'
+        Assert-ComboSelection 'tmr-worker-priority' 'Above normal'
+        Assert-ComboSelection 'tmr-window-priority' 'Follow workers (default)'
+        Select-ComboItem (Id 'tmr-worker-priority') 'High'
+        Assert-ComboSelection 'tmr-window-priority' 'Follow workers (default)'
+        Select-ComboItem (Id 'tmr-window-priority') 'Normal'
+        Select-MainTab 'Integrations'
+        $null = Id 'tmr-integrations-priority-hint'
+        Close-MainDialog
+        Choose-MainMenu 'Settings'
+        Select-MainTab 'General'
+        Assert-ComboSelection 'tmr-worker-priority' 'High'
+        Assert-ComboSelection 'tmr-window-priority' 'Normal'
+        Close-MainDialog
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     if ($ResultDisclosure) {
         function Assert-StepPosition($state) {

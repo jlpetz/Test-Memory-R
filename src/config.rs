@@ -121,7 +121,7 @@ pub struct SystemConfig {
     /// `crate::simd::Width`): `"auto"` (the default, the widest the CPU has), `"128"`, `"256"`, `"512"`; `width=` overrides it.
     #[serde(default)]
     pub width: Option<String>,
-    /// The workers' scheduling priority (TODO 77): `"normal"`, `"above-normal"`, `"high"` (the default) or `"realtime"`; `priority=` overrides it.
+    /// Worker priority override for this plan. Without an override, runs use the saved worker priority (above normal by default).
     #[serde(default)]
     pub thread_priority: Option<String>,
 }
@@ -1122,10 +1122,12 @@ impl ModernConfig {
             ("record", "record", sys.record.as_deref().unwrap_or("full")),
             ("seal-width", "seal_width", sys.seal_width.as_deref().unwrap_or("auto")),
             ("width", "width", sys.width.as_deref().unwrap_or("auto")),
-            ("priority", "thread_priority", sys.thread_priority.as_deref().unwrap_or("high")),
         ];
         for (cli_key, json_key, value) in checks {
             registry.parse_arg(&format!("{cli_key}={value}")).map_err(|e| format!("system.{json_key}: {e}"))?;
+        }
+        if let Some(priority) = &sys.thread_priority {
+            registry.parse_arg(&format!("priority={priority}")).map_err(|e| format!("system.thread_priority: {e}"))?;
         }
         if sys.cpu_config.count == Some(0) {
             return Err("system.cpu_config.count: must be at least 1; omit it to use usage_percent".to_string());

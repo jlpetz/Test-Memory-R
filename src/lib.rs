@@ -98,6 +98,7 @@ mod pattern; // native patterns (spec v2): families, programs, keys
 mod pattern_gen; // v2 pattern generation (LCG, Mode 0/1/2)
 mod pattern_switch24; // the native switch's 24-bit lines as SIMD byte shuffles
 mod plans; // built-in test plans: which of the suite's tests a run takes (TODO 25)
+mod priorities;
 mod progress;
 mod reporting;
 mod results; // New results module
@@ -180,7 +181,7 @@ pub(crate) struct RuntimeConfig {
     /// Pin each worker to its `cpu_list` entry. When false the OS schedules the workers, and `cpu_list` is only the ids they are numbered
     /// by.
     pub pin_threads: bool,
-    /// The workers' scheduling priority (`priority=`, `system.thread_priority`; TODO 77).
+    /// Worker priority resolved from `priority=`, `system.thread_priority`, or the saved worker preference.
     pub thread_priority: crate::runner::ThreadPriority,
     pub enhanced_memory_strategy: crate::memory::allocation_strategy::EnhancedMemoryStrategy,
     pub memory_allocation: MemoryAllocationConfig,

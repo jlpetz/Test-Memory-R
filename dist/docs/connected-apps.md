@@ -139,6 +139,11 @@ that small.
 
 ### Keeping temperatures current under CPU load
 
+Leave **Settings → General → Worker thread priority** at its default of **Above normal** when using live sensor
+feeds, especially when workers occupy every logical CPU. You can leave LibreHardwareMonitor at its ordinary Windows
+priority. For a run without live feeds, choose **High** to give the test more scheduling priority. To do this for
+just one run, enter `priority=high` in the **Run setup** command-line box or pass it on the CLI.
+
 On the same Ryzen 5 8600G, both feeds answered all 286 medium-load polls at the default two-second interval. To test
 the shortest supported interval, we polled every second with 12 High-priority workers on all 12 logical CPUs and a
 12 GiB target. Each setting ran the same three stability steps twice. A complete sample held the CPU temperature and
@@ -154,11 +159,9 @@ TMR now gives a registered LHM feed 800 ms for HTTP and 900 ms for the reader to
 95% of successful requests finished within 43 ms. The longest interval between poll starts across all eight runs was
 1.044 s. Discovery allows 400 ms for HTTP and 500 ms overall. The default recording interval is two seconds.
 
-If you use every logical CPU and want to keep LHM at its ordinary priority, enter **`priority=above-normal`** in
-TMR’s **Run setup** command-line box or pass it on the CLI. On this 8600G, two runs with these settings recorded
-**182/182** complete temperature samples and averaged **55.90 GiB/s**. Keeping TMR workers at the default **High**
-and setting the **LibreHardwareMonitor process** to **Above normal** in Task Manager also captured every sample
-(180/180, 55.92 GiB/s). In that pairing, 95% of successful HTTP reads finished within 47 ms, compared with 253 ms
-when lowering the TMR workers. Each sensor follows its own hardware update cadence. Where LHM supplies a refresh
-timestamp, the recording includes it so you can check the age.
+In a follow-up on the same 8600G, **Above normal** TMR workers with LHM at **Normal** captured **182/182** complete
+temperature samples and averaged **55.90 GiB/s**. **High** workers with the **LibreHardwareMonitor process** set to
+**Above normal** in Task Manager captured **180/180** and averaged **55.92 GiB/s**. In the first pairing, 95% of
+successful HTTP reads finished within 253 ms. In the second they finished within 47 ms. Each sensor follows its own
+hardware update cadence. Where LHM supplies a refresh timestamp, the recording includes it so you can check the age.
 [Reading poll diagnostics](guide.md#memory-timings-temperatures-and-voltages)

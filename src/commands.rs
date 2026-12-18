@@ -241,11 +241,12 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     entry(out, "cpu-stride=2", "Take the cores by number instead of the core order, every Nth")?;
     entry(out, "cpu-stride=even", "  ...or the count spread evenly over them (1: packed); core types too")?;
     entry(out, "--disable-pinning", "Disable CPU thread pinning")?;
-    entry(out, "priority=high", "Worker priority: normal, above-normal, high (default), realtime")?;
+    entry(out, "priority=above-normal", "Worker priority: normal, above-normal (default), high, realtime")?;
+    more(out, "  Overrides the plan priority, which overrides the saved worker priority.")?;
     more(out, "  realtime is THREAD_PRIORITY_TIME_CRITICAL, the top of the")?;
     more(out, "  normal range (not the realtime class); leave a core free with it")?;
     entry(out, "window-priority=high", "Window thread priority: normal, above-normal, high, realtime")?;
-    more(out, "  Defaults to the worker priority during a run. GUI only.")?;
+    more(out, "  GUI only. Overrides the saved window priority (default: follow workers).")?;
     entry(out, "hugechunk=1GiB", "First 1GB-page request size, halved on refusal (power of two, >= 1GiB)")?;
     entry(out, "largechunk=128MiB", "First 2MB-page request size, halved on refusal (default 128MiB)")?;
     entry(out, "largefloor=16MiB", "Smallest 2MB-page request (16MiB-1GiB)")?;

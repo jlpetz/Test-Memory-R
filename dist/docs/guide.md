@@ -320,9 +320,17 @@ The Memory report's 4 KB column says which kind a run took.
   The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
-  To run workers one scheduling level below the default High, enter `priority=above-normal` in the same box
-  or pass it on the CLI. A native plan can set `"thread_priority": "above-normal"` inside `system`. The run log
-  shows the Windows thread priority used. [Companion readings under full CPU load](connected-apps.md#keeping-temperatures-current-under-cpu-load)
+- **Set thread priorities in Settings → General.** **Worker thread priority** defaults to **Above normal** for both
+  GUI and CLI runs. Keep it there for live sensor readings, or choose **High** to give a test without sensors more
+  scheduling priority. In TMR’s ordinary Normal process class, Above normal workers have Windows base priority 9
+  and High workers have base 10. **Realtime (time-critical)** reaches base 15 in the same process class.
+  The run monitor and companion readers follow the workers. **Window thread priority during a run** defaults to
+  **Follow workers**. The idle window runs at Normal.
+  Both choices are saved in `settings\window.json` (a per-account `window-<SID>.json` when elevated).
+  You can override either for one run. For example, enter `priority=high` or `window-priority=normal` in the
+  **Run setup** command-line box or on the CLI. An explicit worker argument overrides the native plan’s
+  `system.thread_priority`, which overrides the saved choice. **Follow workers** uses the effective priority for that run.
+  The run log reports the worker setting. [Companion readings under full CPU load](connected-apps.md#keeping-temperatures-current-under-cpu-load)
 - **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The header shows
   an example CPU temperature and DIMM A2 temperature. Hover over **Rec** for recording status, `ZT-T` for the example
   timings, or `ZT-S` and `LHM` for the simulated feeds. The three steps replay quietly in 30 seconds by default.

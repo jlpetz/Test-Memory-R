@@ -10,6 +10,7 @@
 //! | `vibrance`      | strength of the display adjustment for all skins, from 0 to 100                 | 0         |
 //! | `bar_labels_outside`, `bar_edge_highlight` | optional display overrides for each skin's chart layout | follow skin |
 //! | `start_on_open` | the run starts as the window opens, as `--start` does                          | `false`   |
+//! | `priorities`    | worker and window thread defaults for a run | Above normal, window follows workers |
 //! | `keep_serials`  | the DIMMs' serials, the system's UUID and fingerprints in the run's output, log | `false`   |
 //! |                 | and results, as `--serials` keeps them                                         |           |
 //! | `parameters`    | the parameters box's text when tmr.exe is given none: the last run's           | none      |
@@ -42,7 +43,7 @@ pub(crate) mod theme_file;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use tmr::frontend::Integrations;
+use tmr::frontend::{Integrations, Priorities};
 use tmr::language::{Language, LanguagePreference};
 
 pub use self::appearance::{Appearance, AppearanceNumber};
@@ -145,6 +146,7 @@ pub struct Settings {
     pub live_history: bool,
     pub live_keep: tmr::live_history::Retention,
     pub integrations: Integrations,
+    pub priorities: Priorities,
     pub language_windows: Option<Language>,
     pub auto_update: bool,
     pub dismissed_run: Option<String>,
@@ -186,6 +188,7 @@ impl Default for Settings {
             live_history: true,
             live_keep: tmr::live_history::Retention::Latest,
             integrations: Integrations::default(),
+            priorities: Priorities::default(),
             language_windows: None,
             auto_update: true,
             dismissed_run: None,
@@ -244,6 +247,10 @@ fn pixel(value: &Value) -> Option<i32> {
 }
 
 impl Settings {
+    pub fn can_save(&self) -> bool {
+        !self.unreadable
+    }
+
     /// `window.json`'s settings and colours, over the defaults, and what it gets wrong, for the window's errors list: it opens before
     /// Start sets up its logger, and maybe with no console
     pub fn load() -> (Self, Vec<String>) {
@@ -310,6 +317,7 @@ impl Settings {
                 },
                 "language_windows" => settings.language_windows = value.as_str().and_then(Language::parse),
                 "integrations" => settings.integrations = Integrations::parse(value, problems),
+                "priorities" => settings.priorities = Priorities::parse(value, problems),
                 "live_keep" => match value.as_str().and_then(tmr::live_history::Retention::parse) {
                     Some(keep) => settings.live_keep = keep,
                     None => problems.push(wrong("latest or paired")),
@@ -398,6 +406,9 @@ impl Settings {
         let mut integrations = file.remove("integrations").and_then(|v| v.as_object().cloned()).unwrap_or_default();
         integrations.extend(serde_json::json!(self.integrations).as_object().expect("integrations object").clone());
         file.insert("integrations".into(), Value::Object(integrations));
+        let mut priorities = file.remove("priorities").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        priorities.extend(serde_json::json!(self.priorities).as_object().expect("priorities object").clone());
+        file.insert("priorities".into(), Value::Object(priorities));
         if let Some(seen) = self.language_windows {
             file.insert("language_windows".into(), Value::from(seen.code()));
         } else {
@@ -639,6 +650,12 @@ impl Settings {
         let before = Self::over_defaults(self.file.clone(), &mut Vec::new());
         let previous = before.values();
         let local = self.values();
+        // A save from another window can change the other thread priority independently.
+        for key in ["worker", "window"] {
+            if local["priorities"][key] != previous["priorities"][key] {
+                merged.get_mut("priorities").expect("priorities object")[key] = local["priorities"][key].clone();
+            }
+        }
         // A window's position, size, and restored state describe one observation. Mixing them across windows can select the wrong monitor.
         let placement = ["size", "position", "frame_size", "maximized"];
         if placement.iter().any(|key| local.get(*key) != previous.get(*key)) {
@@ -656,7 +673,9 @@ impl Settings {
         // A settings or placement save should not revert changes made in another window. The recorder and integration switches use
         // their dedicated writers; their latest saved value wins even when the local window still displays the preceding state.
         for (key, value) in &local {
-            if !(key == "integrations" || key == "live_history" && has_recorder_switch) && previous.get(key) != Some(value) {
+            if !(matches!(key.as_str(), "priorities" | "integrations") || key == "live_history" && has_recorder_switch)
+                && previous.get(key) != Some(value)
+            {
                 merged.insert(key.clone(), value.clone());
             }
         }
@@ -666,6 +685,8 @@ impl Settings {
         self.merge_appearance(&mut merged, &before);
         tmr::settings_file::save(path, Self::file_text(&merged).as_bytes())?;
         self.file = local;
+        self.priorities = Priorities::parse(&merged["priorities"], &mut Vec::new());
+        self.file.insert("priorities".into(), merged["priorities"].clone());
         self.saved_appearance(merged);
         Ok(())
     }
@@ -678,7 +699,7 @@ mod tests {
     use super::*;
     use crate::palette::{KEYS, Palettes, format_colour};
 
-    /// These two cross-frontend fixtures exercise the real settings path. `cargo test` shares one temporary home among its threads.
+    /// These cross-frontend fixtures exercise the real settings path. `cargo test` shares one temporary home among its threads.
     fn shared_window_file() -> (MutexGuard<'static, ()>, PathBuf) {
         static FILE: Mutex<()> = Mutex::new(());
         let guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
@@ -733,6 +754,7 @@ mod tests {
              \"Inside appearance, the same keys are the Custom skin's own settings for label placement and the bottom edge.\",\n    \
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush.\"\n  ],\n  \
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
+             \"priorities\": {{\n    \"worker\": \"above-normal\",\n    \"window\": null\n  }},\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
@@ -1101,6 +1123,34 @@ mod tests {
         settings.save().unwrap();
         assert_eq!(LanguagePreference::saved(), LanguagePreference::System);
         assert_eq!(Settings::load().0.language_windows, None);
+    }
+
+    #[test]
+    fn independent_priority_edits_round_trip_through_current_and_backup_account_settings() {
+        use tmr::frontend::ThreadPriority::{AboveNormal, High, Normal};
+        let (_guard, file) = shared_window_file();
+        tmr::settings_file::save(&file, br#"{"integrations":{"auto_detect":false}}"#).unwrap();
+        assert_eq!(Priorities::saved(), Priorities::default(), "an older settings file has no priority choices");
+        tmr::settings_file::save(&file, br#"{"_note":"keep","priorities":{"future":42}}"#).unwrap();
+        let (mut first, problems) = Settings::load();
+        assert!(problems.is_empty());
+        assert_eq!(first.priorities, Priorities { worker: AboveNormal, window: None });
+        let mut second = first.clone();
+        first.priorities.worker = High;
+        first.save().unwrap();
+        second.priorities.window = Some(Normal);
+        second.save().unwrap();
+        assert_eq!(second.priorities, Priorities { worker: High, window: Some(Normal) });
+        assert_eq!(Priorities::saved(), second.priorities);
+        let stored = read(&file).unwrap().unwrap();
+        assert_eq!(stored["_note"], "keep");
+        assert_eq!(stored["priorities"]["future"], 42);
+        tmr::atomic_file::write(&file, b"{broken").unwrap();
+        assert_eq!(Priorities::saved(), second.priorities, "the run also reads the last good settings");
+        second.priorities.window = None;
+        second.save().unwrap();
+        assert_eq!(Priorities::saved(), Priorities { worker: High, window: None });
+        assert!(read(&file).unwrap().unwrap()["priorities"]["window"].is_null());
     }
 
     #[test]

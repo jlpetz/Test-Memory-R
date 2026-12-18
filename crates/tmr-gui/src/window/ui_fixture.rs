@@ -38,6 +38,7 @@ enum Msg {
     Notify(bool),
     Demo,
     Edit(integrations::Edit),
+    Priority(super::PriorityEdit),
     Copy(String),
     Grant(Option<usize>),
     Quit,
@@ -86,6 +87,7 @@ impl Fixture {
                     |_: bool| {},
                     (true, |_: bool| {}),
                     |_: Option<usize>| {},
+                    (true, ctx.callback(Msg::Priority)),
                 );
                 let history = super::history_controls(s, lang, &self.settings, true, |_: bool| {}, |_: bool| {});
                 super::preference_panel(
@@ -252,6 +254,7 @@ impl Component for Fixture {
             },
             Msg::Grant(i) => self.chosen = i,
             Msg::Copy(text) => self.copied = Some(text),
+            Msg::Priority(edit) => edit.apply(&mut self.settings.priorities),
             Msg::Quit => {
                 assert!(ctx.close_window(), "the fixture window is still open");
             }
@@ -385,6 +388,12 @@ fn desktop_throughput_bar() {
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_settings_layout() {
     drive_main_window("window::ui_fixture::desktop_settings_layout", &["-ProductionRoot", "-SettingsLayout"]);
+}
+
+#[test]
+#[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_run_priorities() {
+    drive_main_window("window::ui_fixture::desktop_run_priorities", &["-ProductionRoot", "-RunPriorities"]);
 }
 
 #[test]
@@ -545,6 +554,12 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
     };
     let args = vec![name.into(), "--no-update-check".into()];
     App::run_component::<super::Window>((args, Some(LanguagePreference::Fixed(Language::English)), Default::default())).unwrap();
+    if driver_args.contains(&"-RunPriorities") {
+        let (saved, problems) = crate::settings::Settings::load();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(saved.priorities.worker, tmr::frontend::ThreadPriority::High);
+        assert_eq!(saved.priorities.window, Some(tmr::frontend::ThreadPriority::Normal));
+    }
     if check_placement {
         let (saved, problems) = crate::settings::Settings::load();
         assert!(problems.is_empty(), "{problems:?}");

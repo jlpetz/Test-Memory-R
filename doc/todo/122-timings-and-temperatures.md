@@ -711,13 +711,18 @@ With the same 800/900 ms release, 12 GiB and one-second polling, Above normal wo
 182/182 complete samples (HTTP p95 253 ms, longest gap 1.533 s, mean 55.90 GiB/s). High workers plus Above normal
 LHM delivered 180/180 (p95 46 ms, longest gap 1.327 s, mean 55.92 GiB/s). Lowering TMR is a practical choice
 for users who start LHM themselves. Raising LHM gives the provider more time before the deadline when TMR uses
-all logical CPUs at High. Retain High as the general worker default. These three short stability steps on one host
+all logical CPUs at High. These three short stability steps on one host
 do not measure the scheduling sensitivity of other performance or latency tests. The first High/Normal control
 returned 90/91 complete samples. Windows recorded an unexpected reboot at 23:45:35 AEDT during the second High/Normal
 control (Kernel-Power 41, bugcheck code zero). The recovered JSONL contains 61 consecutive samples. The last, at
 23:45:19 during Mem-MovingInv, had zero test, seal and WHEA errors. The in-progress result has no final statistics.
 Windows recorded no planned shutdown or crash dump for this incident. The trigger remains unknown. The campaign
 statistics above exclude this partial run.
+
+On 19 December 2026 we made Above normal the default worker priority for GUI and CLI runs. Both worker priority
+and window priority during a run are saved in **Settings → General**. The window follows the effective worker setting
+by default. CLI arguments and native plans can still override a saved worker choice. The Integrations page recommends
+Above normal with live feeds and High as an option for runs without sensors.
 [Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) ·
 [Worker and companion priority comparison](../../../baselines/2026-12-18-flight-recorder/petz007/tmr-worker-priority/priority-crossover/REPORT.md)
 

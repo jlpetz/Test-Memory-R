@@ -20,6 +20,10 @@
   "language": "system",
   "live_history": true,
   "live_keep": "latest",
+  "priorities": {
+    "worker": "above-normal",
+    "window": null
+  },
   "integrations": {
     "auto_detect": true,
     "zen_timings": true,

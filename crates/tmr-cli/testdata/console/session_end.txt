@@ -123,11 +123,12 @@ COMMAND LINE PARAMETERS:
   cpu-stride=2                        # Take the cores by number instead of the core order, every Nth
   cpu-stride=even                     #   ...or the count spread evenly over them (1: packed); core types too
   --disable-pinning                   # Disable CPU thread pinning
-  priority=high                       # Worker priority: normal, above-normal, high (default), realtime
+  priority=above-normal               # Worker priority: normal, above-normal (default), high, realtime
+                                      #   Overrides the plan priority, which overrides the saved worker priority.
                                       #   realtime is THREAD_PRIORITY_TIME_CRITICAL, the top of the
                                       #   normal range (not the realtime class); leave a core free with it
   window-priority=high                # Window thread priority: normal, above-normal, high, realtime
-                                      #   Defaults to the worker priority during a run. GUI only.
+                                      #   GUI only. Overrides the saved window priority (default: follow workers).
   hugechunk=1GiB                      # First 1GB-page request size, halved on refusal (power of two, >= 1GiB)
   largechunk=128MiB                   # First 2MB-page request size, halved on refusal (default 128MiB)
   largefloor=16MiB                    # Smallest 2MB-page request (16MiB-1GiB)
