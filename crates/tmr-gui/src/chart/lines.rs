@@ -169,20 +169,20 @@ fn label(text: &str, p: Style<'_>) -> TextBlock {
 
 /// Width includes the card's padding. Both coordinates and tick density follow the caller's available width.
 pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>) -> View {
-    render(title, x_axis, y_axis, series, width, p, XScale::Numeric, &[])
+    render(title, (x_axis, y_axis), series, width, p, XScale::Numeric, &[])
 }
 
 /// Working-set charts accept byte coordinates. Equally spaced doublings make cache and DRAM points readable on one axis.
 pub(crate) fn sizes_panel(title: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>) -> View {
-    render(title, "Payload working set per worker (log₂)", y_axis, series, width, p, XScale::WorkingSet, &[])
+    render(title, ("Payload working set per worker (log₂)", y_axis), series, width, p, XScale::WorkingSet, &[])
 }
 
 pub(crate) fn guided_sizes_panel(title: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>, guides: &[(&str, usize)]) -> View {
-    render(title, "Working set per worker (log2)", y_axis, series, width, p, XScale::WorkingSet, guides)
+    render(title, ("Working set per worker (log2)", y_axis), series, width, p, XScale::WorkingSet, guides)
 }
 
 fn render(
-    title: &str, x_axis: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>, mode: XScale, guides: &[(&str, usize)],
+    title: &str, (x_axis, y_axis): (&str, &str), series: &[Series], width: f64, p: Style<'_>, mode: XScale, guides: &[(&str, usize)],
 ) -> View {
     let scale = p.appearance.ui_size / 14.;
     let width = (width - 2. * (p.appearance.item_spacing + 1.)).max(1.);
@@ -321,8 +321,7 @@ fn render(
                     .canvas_left(px - size / 2.)
                     .canvas_top(py - size / 2.)
                     .automation_name(&tip)
-                    .tooltip_with(super::chart_tooltip(&tip))
-                    .into(),
+                    .tooltip_with(super::chart_tooltip(&tip)),
             );
         }
         body.push(

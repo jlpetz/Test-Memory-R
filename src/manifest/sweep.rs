@@ -49,8 +49,7 @@ impl Default for Sweep {
 }
 
 impl Sweep {
-    /// All requests use the same whole-page sizes on every host. Keep both endpoints, including a non-power-of-two maximum.
-    pub(super) fn sizes(&self) -> Result<Vec<usize>, String> {
+    pub(super) fn range(&self) -> Result<(usize, usize), String> {
         let min = parse_size_string(&self.min_per_worker)?.div_ceil(GRANULE).checked_mul(GRANULE).ok_or("minimum size is too large")?;
         let max = parse_size_string(&self.max_per_worker)? / GRANULE * GRANULE;
         if min < GRANULE || max < min {
@@ -59,6 +58,12 @@ impl Sweep {
         if !(1..=64).contains(&self.points_per_doubling) {
             return Err("points_per_doubling must be 1–64".into());
         }
+        Ok((min, max))
+    }
+
+    /// All requests use the same whole-page sizes on every host. Keep both endpoints, including a non-power-of-two maximum.
+    pub(super) fn sizes(&self) -> Result<Vec<usize>, String> {
+        let (min, max) = self.range()?;
         let mut sizes = vec![min];
         for i in 1.. {
             let bytes = min as f64 * 2.0_f64.powf(f64::from(i) / f64::from(self.points_per_doubling));
@@ -120,7 +125,8 @@ impl Sweep {
                 let (size, extent) = &points[if repeat % 2 == 1 { position } else { points.len() - 1 - position }];
                 for n in 0..self.metrics.len() {
                     let metric = &self.metrics[if repeat % 2 == 1 { n } else { self.metrics.len() - 1 - n }];
-                    let (_, method) = METRICS.iter().find(|(k, _)| k == metric).unwrap();
+                    let (_, method) =
+                        METRICS.iter().find(|(k, _)| k == metric).ok_or_else(|| format!("unknown sweep metric {metric:?}"))?;
                     cfg.test_sequence.push(TestConfig {
                         id: Some(format!("{metric}.{size}.{repeat}")),
                         enabled: true,
@@ -146,11 +152,6 @@ impl Sweep {
         let metric = fields.next()?;
         METRICS.iter().find(|(k, f)| *k == metric && *f == entry.function)?;
         Some(SweepSample { series: format!("{series}/{metric}"), label: format!("{label} · {metric}"), requested_bytes, repeat, tier })
-    }
-
-    pub(super) fn range(&self) -> Result<(usize, usize), String> {
-        let sizes = self.sizes()?;
-        Ok((sizes[0], *sizes.last().unwrap()))
     }
 }
 

@@ -315,7 +315,7 @@ fn delta(point: &ChartPoint, base: &ChartPoint, run: &ChartRun, reference_run: &
         differing.push("page-size mix".to_string());
     }
     let difference = value - reference;
-    let percent = (metric != Metric::Turnaround && reference > 0.).then(|| difference / reference * 100.).filter(|n| n.is_finite());
+    let percent = (metric != Metric::Turnaround && reference > 0.).then_some(difference / reference * 100.).filter(|n| n.is_finite());
     let note = if differing.is_empty() { String::new() } else { format!("Test conditions differ · {}", differing.join(", ")) };
     difference.is_finite().then_some(Change { amount: Some(difference), percent, note })
 }
@@ -532,7 +532,7 @@ fn turnaround_lines(
             }
             // Sort each known stretch separately. An unrecorded target still breaks the line in acquisition order.
             for stretch in points.split_mut(|p| p.x.is_none()) {
-                stretch.sort_by(|a, b| a.x.unwrap().total_cmp(&b.x.unwrap()));
+                stretch.sort_by(|a, b| a.x.zip(b.x).map_or(std::cmp::Ordering::Equal, |(a, b)| a.total_cmp(&b)));
             }
             let label =
                 if series.len() > 1 && run.letter != run.label { format!("{} · {}", run.letter, run.label) } else { run.label.to_owned() };
@@ -570,34 +570,36 @@ fn working_sets(
         }
     }
     for run in series {
-        let mut by_series = BTreeMap::<_, Vec<&ChartPoint>>::new();
+        let mut by_series = BTreeMap::<_, Vec<_>>::new();
         for point in run.run.points.iter().filter(|p| matches_panel(p, panel, blocks)) {
             if let Some(s) = &point.sweep {
-                by_series.entry((&s.series, point.method.as_deref(), point.workers, point.width_bits)).or_default().push(point);
+                by_series.entry((&s.series, point.method.as_deref(), point.workers, point.width_bits)).or_default().push((point, s));
             }
         }
         for ((identity, method, _, _), observations) in by_series {
-            let first = observations[0].sweep.as_ref().unwrap();
+            let (_, first) = observations[0];
             let name = if series.len() > 1 { format!("{} · {}", run.letter, first.label) } else { first.label.clone() };
-            let fixed = observations.iter().filter_map(|p| p.sweep.as_ref().filter(|s| s.tier.is_none()).map(|s| s.requested_bytes));
+            let fixed = observations.iter().filter(|(_, s)| s.tier.is_none()).map(|(_, s)| s.requested_bytes);
             let bounds = fixed.clone().min().zip(fixed.max());
-            let mut sizes = BTreeMap::<_, Vec<&ChartPoint>>::new();
-            for point in observations {
-                let s = point.sweep.as_ref().unwrap();
+            let mut sizes = BTreeMap::<_, Vec<_>>::new();
+            for (point, s) in observations {
                 if s.tier.is_some()
                     && let (Some(x), Some((lo, hi))) = (point.extent_bytes, bounds)
                     && (x < lo || x > hi)
                 {
                     continue;
                 }
-                sizes.entry((s.tier.as_deref(), s.requested_bytes, point.extent_bytes, point.chunk_bytes)).or_default().push(point);
+                sizes
+                    .entry((s.tier.as_deref(), s.requested_bytes, point.extent_bytes, point.chunk_bytes))
+                    .or_default()
+                    .push((point, s.repeat));
             }
             let mut anchors = Vec::new();
             let mut points = Vec::new();
             for ((tier, requested, actual, _), obs) in sizes {
                 let complete: Vec<_> = obs
                     .iter()
-                    .copied()
+                    .map(|&(point, _)| point)
                     .filter(|p| matches!(p.value,ChartValue::Measured{value,partial:false} if value.is_finite()))
                     .collect();
                 let mut values: Vec<_> = complete.iter().filter_map(|p| measured(p)).collect();
@@ -631,8 +633,8 @@ fn working_sets(
                 } else {
                     details.push("No complete measurement".into());
                 }
-                for p in obs.iter().filter(|p| !matches!(p.value, ChartValue::Measured { partial: false, .. })) {
-                    details.push(format!("Repeat {} · {}", p.sweep.as_ref().unwrap().repeat, printed(p, metric, true)));
+                for &(point, repeat) in obs.iter().filter(|(p, _)| !matches!(p.value, ChartValue::Measured { partial: false, .. })) {
+                    details.push(format!("Repeat {repeat} · {}", printed(point, metric, true)));
                 }
                 if let (Some(y), Some(base)) = (y, reference.filter(|s| s.id != run.id))
                     && let Some(other) = reference_groups.get(&(identity.as_str(), method, tier, requested, actual))
@@ -644,11 +646,11 @@ fn working_sets(
                         && change.amount.is_some()
                     {
                         change.amount = Some(y - b);
-                        change.percent = (b > 0.).then(|| (y - b) / b * 100.);
+                        change.percent = (b > 0.).then_some((y - b) / b * 100.);
                         details.push(change.describe(base.label, metric));
                     }
                 }
-                details.extend(metadata(obs[0], run.run));
+                details.extend(metadata(obs[0].0, run.run));
                 let point = lines::Point {
                     x: if y.is_none() && tier.is_none() { Some(requested as f64) } else { actual.map(|v| v as f64) },
                     y,

@@ -1478,7 +1478,7 @@ pub enum FileReport {
     One {
         slot: Slot,
         report: Report,
-        chart: ChartRun,
+        chart: Box<ChartRun>,
     },
     /// Charts follow occupied slot order. Comparison i describes slots[i + 1] relative to slots[0].
     Many {
@@ -1583,7 +1583,7 @@ pub fn compare(selection: &FileSelection) -> Result<FileReport, String> {
         [(slot, path)] => {
             let saved = tmr::commands::saved_run(&path.to_string_lossy())?;
             let report = Report::of_saved(&saved);
-            Ok(FileReport::One { slot: *slot, report, chart: saved.summary.chart })
+            Ok(FileReport::One { slot: *slot, report, chart: Box::new(saved.summary.chart) })
         }
         [(_, base), rest @ ..] => {
             let files: Vec<_> = rest.iter().map(|(_, path)| path.to_string_lossy()).collect();

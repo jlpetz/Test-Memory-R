@@ -177,7 +177,7 @@ pub(crate) enum Message {
     AutoUpdate(bool),
     CheckVersion,
     Version(update::Status),
-    Previous(Option<recovery::Observation>),
+    Previous(Option<Box<recovery::Observation>>),
     PreviousFile(bool),
     DismissPrevious,
     SettingsPage(Option<String>),
@@ -247,7 +247,7 @@ pub(crate) struct Window {
     launch_language: Option<LanguagePreference>,
     windows_language: Option<Language>,
     version: update::Status,
-    previous: Option<recovery::Observation>,
+    previous: Option<Box<recovery::Observation>>,
     start_after_recovery_check: bool,
     config_open: bool,
     /// Selecting or saving the next plan can replace the recipe without changing its config= argument.
@@ -909,7 +909,7 @@ impl Component for Window {
         if check {
             window.check_version(context);
         }
-        context.spawn_background(|_| Message::Previous(recovery::previous(&tmr::home::logs(), &tmr::home::results())));
+        context.spawn_background(|_| Message::Previous(recovery::previous(&tmr::home::logs(), &tmr::home::results()).map(Box::new)));
         if demo {
             window.start_demo(context);
         } else if start {
@@ -2168,7 +2168,6 @@ impl Window {
             .vertical_alignment(VerticalAlignment::Center)
             .automation_name(self.tr(P::MenuButton))
             .menu(Menu::new(menu, context.callback(|key: Key| Message::Menu(key.as_str().unwrap_or_default().to_owned()))))
-            .into()
     }
 
     /// Show the run's configuration caption across tabs. The setup button returns to the Run tab to edit the next run.
@@ -3023,7 +3022,7 @@ impl Window {
                                 .foreground(brush(p.text_primary))
                                 .into(),
                         );
-                        sections.push(report_table(&comparison.per_test, p).into());
+                        sections.push(report_table(&comparison.per_test, p));
                     }
                     StackPanel::new().spacing(p.appearance.item_spacing).children(sections).into()
                 })

@@ -190,7 +190,7 @@ impl Builder {
                 let block = self.draft.blocks[i].clone();
                 let existing = self.draft.plans[&block.plan].clone();
                 let id = self.draft.add_plan(format!("{} (copy)", block.label), existing);
-                let mut new = self.draft.blocks.pop().unwrap();
+                let mut new = self.draft.blocks.pop().expect("add_plan appends a block");
                 new.passes = block.passes;
                 self.draft.blocks.insert(i + 1, new);
                 self.selection = Some(id);
@@ -298,152 +298,6 @@ fn settings(text: &str) -> Result<std::collections::BTreeMap<String, String>, St
 }
 fn settings_text(settings: &std::collections::BTreeMap<String, String>) -> String {
     settings.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn editing_the_selected_experiment_preserves_unrelated_unsaved_changes() {
-        let source = Path::new("desktop.tmrplan.json");
-        let other = Path::new("other.tmrplan.json");
-        let mut recipe = Manifest::new("Desktop trials".into());
-        let block = recipe.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
-        let mut b = Builder::default();
-        b.open_for_run(Some((Some(source), &recipe)));
-        assert_eq!(b.source.as_deref(), Some(source));
-        assert_eq!(b.selection.as_ref(), Some(&block));
-        b.apply(Edit::Text(Field::Name, "Unsaved".into())).unwrap();
-        assert_eq!(b.use_for_run().unwrap(), None);
-        let applied = b.applied_draft().unwrap();
-        b.open_for_run(Some((None, &applied)));
-        assert_eq!(b.source.as_deref(), Some(source));
-        assert_eq!(b.draft.name, "Unsaved");
-        assert!(b.dirty && b.replacing.is_none());
-        b.open_for_run(Some((Some(other), &recipe)));
-        assert!(matches!(&b.replacing, Some(Replacement::RunPlan(Some(path))) if path == other));
-        assert_eq!(b.draft.name, "Unsaved");
-        b.open_for_run(None);
-        assert!(b.replacing.is_none());
-
-        b.load(Some(other), recipe.clone());
-        b.apply(Edit::Text(Field::Name, "Unrelated edit".into())).unwrap();
-        b.open_for_run(Some((None, &applied)));
-        assert!(matches!(b.replacing, Some(Replacement::RunPlan(None))));
-        assert_eq!(b.draft.name, "Unrelated edit");
-        b.load(None, (*applied).clone());
-        assert_eq!(b.draft.name, "Unsaved");
-        assert!(b.source.is_none());
-        recipe.name = "Changed on disk".into();
-        b.open_for_run(Some((Some(other), &recipe)));
-        assert_eq!(b.source.as_deref(), Some(other));
-        assert_eq!(b.draft.name, "Changed on disk");
-    }
-
-    #[test]
-    fn save_as_forks_the_named_experiment_without_retargeting_run_setup() {
-        let a = Path::new("selected.json");
-        let b = Path::new("edited.tmrplan.json");
-        let mut selected = Manifest::new("Selected".into());
-        selected.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
-        let mut editor = Builder::default();
-        editor.open_for_run(Some((Some(a), &selected)));
-        editor.apply(Edit::Text(Field::Name, "Fork".into())).unwrap();
-        editor.saved_as(editor.revision, b.to_owned());
-        assert_eq!(editor.source.as_deref(), Some(b));
-        editor.open_for_run(Some((Some(a), &selected)));
-        assert_eq!(editor.source.as_deref(), Some(a));
-        assert_eq!(editor.draft.name, "Selected");
-
-        editor.saved_as(editor.revision, b.to_owned());
-        editor.apply(Edit::Text(Field::Name, "Unsaved fork".into())).unwrap();
-        editor.open_for_run(Some((Some(a), &selected)));
-        assert!(matches!(&editor.replacing, Some(Replacement::RunPlan(Some(path))) if path == a));
-        assert_eq!(editor.source.as_deref(), Some(b));
-        assert_eq!(editor.draft.name, "Unsaved fork");
-    }
-
-    #[test]
-    fn named_sources_and_window_local_drafts_keep_their_applied_cycles() {
-        let home = tmr::test_support::test_home();
-        let named = home.join("original.tmrplan.json");
-        let mut recipe = Manifest::new("Desktop trials".into());
-        recipe.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
-        recipe.save(&named).unwrap();
-        let mut a = Builder::default();
-        a.load(Some(&named), recipe);
-        assert_eq!(a.use_for_run().unwrap().as_deref(), Some(named.as_path()));
-        a.apply(Edit::Text(Field::Cycles, "5".into())).unwrap();
-        assert_eq!(a.use_for_run().unwrap(), None);
-
-        let mut b = Builder::default();
-        b.apply(Edit::Sweep).unwrap();
-        b.apply(Edit::Text(Field::Cycles, "9".into())).unwrap();
-        assert_eq!(b.use_for_run().unwrap(), None);
-        assert_eq!(a.applied_draft().unwrap().run.cycles, 5);
-        assert_eq!(b.applied_draft().unwrap().run.cycles, 9);
-        assert_eq!(Manifest::open(&named).unwrap().run.cycles, 1);
-        for folder in [tmr::home::configs(), home.join(tmr::settings_file::FOLDER)] {
-            if folder.exists() {
-                let temporary_plan = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().ends_with(".tmrplan.json");
-                assert!(!folder.read_dir().unwrap().map(Result::unwrap).any(temporary_plan));
-            }
-        }
-
-        a.apply(Edit::Text(Field::Cycles, "7".into())).unwrap();
-        a.draft.save(&named).unwrap();
-        a.saved_as(a.revision, named.clone());
-        assert_eq!(a.applied_draft().unwrap().run.cycles, 5);
-        assert_eq!(Manifest::open(&named).unwrap().run.cycles, 7);
-        assert_eq!(a.use_for_run().unwrap().as_deref(), Some(named.as_path()));
-        assert!(a.applied_draft().is_none());
-        b.forget_run_draft();
-        assert!(b.applied_draft().is_none());
-    }
-
-    #[test]
-    fn imported_duplicate_panels_can_be_edited_separately_and_empty_selection_persists() {
-        let mut b = Builder::default();
-        b.apply(Edit::Sweep).unwrap();
-        let cold = b.selection.clone().unwrap();
-        b.apply(Edit::Duplicate).unwrap();
-        let warm = b.selection.clone().unwrap();
-        b.draft.report = Some(PlanReport {
-            charts: vec![Chart { view: "latency-by-size".into(), blocks: vec![cold.clone()] }, Chart {
-                view: "latency-by-size".into(),
-                blocks: vec![warm.clone()],
-            }],
-        });
-        b.apply(Edit::Chart("latency-by-size", Some(1))).unwrap();
-        assert_eq!(b.draft.report.as_ref().unwrap().charts[0].blocks, [cold.clone()]);
-        b.apply(Edit::Select(cold)).unwrap();
-        b.apply(Edit::Chart("latency-by-size", Some(0))).unwrap();
-        assert!(b.draft.report.as_ref().unwrap().charts.is_empty());
-        b.apply(Edit::AutomaticCharts).unwrap();
-        assert!(b.draft.report.is_none());
-    }
-    #[test]
-    fn plan_builder_edits_keep_stable_chart_sources_and_invalid_text() {
-        let mut builder = Builder::default();
-        builder.apply(Edit::Sweep).unwrap();
-        let first = builder.selection.clone().unwrap();
-        builder.apply(Edit::Chart("latency-by-size", None)).unwrap();
-        builder.apply(Edit::Duplicate).unwrap();
-        let second = builder.selection.clone().unwrap();
-        builder.apply(Edit::Text(Field::Label, "After soak".into())).unwrap();
-        builder.apply(Edit::Move(-1)).unwrap();
-        assert_eq!(builder.draft.blocks[0].id, second);
-        assert_eq!(builder.draft.report.as_ref().unwrap().charts[0].blocks, [first.clone()]);
-        assert!(builder.apply(Edit::Text(Field::Repeats, "".into())).is_err());
-        assert!(builder.validate().is_err());
-        builder.apply(Edit::Select(first)).unwrap();
-        builder.apply(Edit::Remove).unwrap();
-        assert!(builder.draft.report.as_ref().unwrap().charts.is_empty());
-        assert_eq!(builder.selection, Some(second));
-        builder.apply(Edit::Text(Field::Repeats, "2".into())).unwrap();
-        assert!(builder.validate().is_ok());
-    }
 }
 
 impl Window {
@@ -556,8 +410,7 @@ impl Window {
                     builder.notice = format!("Extracted {}", p.display());
                 }
             }),
-            Edit::Save if builder.source.is_some() => builder.validate().and_then(|()| {
-                let path = builder.source.as_ref().unwrap();
+            Edit::Save if let Some(path) = builder.source.as_ref() => builder.validate().and_then(|()| {
                 builder.draft.save(path)?;
                 builder.dirty = false;
                 builder.notice = format!("Saved {}", path.display());
@@ -607,7 +460,7 @@ impl Window {
         let scale = p.appearance.ui_size / 14.;
         let spacing = p.appearance.item_spacing;
         let opening = action(p, context, "Open…", ButtonStyle::Default, || Edit::Pick(true)).tooltip("Open a saved experiment plan.");
-        let mut files = vec![card_title("Plan builder".into(), p).vertical_alignment(VerticalAlignment::Center).into(), opening.into()];
+        let mut files = vec![card_title("Plan builder".into(), p).vertical_alignment(VerticalAlignment::Center).into(), opening];
         let save = if b.source.is_some() { "Save" } else { "Save…" };
         files.push(action(p, context, save, ButtonStyle::Default, || Edit::Save).into());
         if b.source.is_some() {
@@ -895,7 +748,7 @@ impl Builder {
                 "Show every chart the plan measures."
             })
             .tooltip("Use all measured charts from all blocks. This clears individual chart selections.");
-        let mut choices = vec![all.into()];
+        let mut choices = vec![all];
         let hint = if let Some(i) = self.selected() {
             let block = &self.draft.blocks[i];
             for (view, name) in VIEWS {
@@ -956,4 +809,150 @@ fn wrapping_choices(p: Style<'_>, choices: Vec<View>, width: f64) -> VariableSiz
         .orientation(Orientation::Horizontal)
         .item_width(width * p.appearance.ui_size / 14. + spacing)
         .children(choices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_the_selected_experiment_preserves_unrelated_unsaved_changes() {
+        let source = Path::new("desktop.tmrplan.json");
+        let other = Path::new("other.tmrplan.json");
+        let mut recipe = Manifest::new("Desktop trials".into());
+        let block = recipe.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
+        let mut b = Builder::default();
+        b.open_for_run(Some((Some(source), &recipe)));
+        assert_eq!(b.source.as_deref(), Some(source));
+        assert_eq!(b.selection.as_ref(), Some(&block));
+        b.apply(Edit::Text(Field::Name, "Unsaved".into())).unwrap();
+        assert_eq!(b.use_for_run().unwrap(), None);
+        let applied = b.applied_draft().unwrap();
+        b.open_for_run(Some((None, &applied)));
+        assert_eq!(b.source.as_deref(), Some(source));
+        assert_eq!(b.draft.name, "Unsaved");
+        assert!(b.dirty && b.replacing.is_none());
+        b.open_for_run(Some((Some(other), &recipe)));
+        assert!(matches!(&b.replacing, Some(Replacement::RunPlan(Some(path))) if path == other));
+        assert_eq!(b.draft.name, "Unsaved");
+        b.open_for_run(None);
+        assert!(b.replacing.is_none());
+
+        b.load(Some(other), recipe.clone());
+        b.apply(Edit::Text(Field::Name, "Unrelated edit".into())).unwrap();
+        b.open_for_run(Some((None, &applied)));
+        assert!(matches!(b.replacing, Some(Replacement::RunPlan(None))));
+        assert_eq!(b.draft.name, "Unrelated edit");
+        b.load(None, (*applied).clone());
+        assert_eq!(b.draft.name, "Unsaved");
+        assert!(b.source.is_none());
+        recipe.name = "Changed on disk".into();
+        b.open_for_run(Some((Some(other), &recipe)));
+        assert_eq!(b.source.as_deref(), Some(other));
+        assert_eq!(b.draft.name, "Changed on disk");
+    }
+
+    #[test]
+    fn save_as_forks_the_named_experiment_without_retargeting_run_setup() {
+        let a = Path::new("selected.json");
+        let b = Path::new("edited.tmrplan.json");
+        let mut selected = Manifest::new("Selected".into());
+        selected.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
+        let mut editor = Builder::default();
+        editor.open_for_run(Some((Some(a), &selected)));
+        editor.apply(Edit::Text(Field::Name, "Fork".into())).unwrap();
+        editor.saved_as(editor.revision, b.to_owned());
+        assert_eq!(editor.source.as_deref(), Some(b));
+        editor.open_for_run(Some((Some(a), &selected)));
+        assert_eq!(editor.source.as_deref(), Some(a));
+        assert_eq!(editor.draft.name, "Selected");
+
+        editor.saved_as(editor.revision, b.to_owned());
+        editor.apply(Edit::Text(Field::Name, "Unsaved fork".into())).unwrap();
+        editor.open_for_run(Some((Some(a), &selected)));
+        assert!(matches!(&editor.replacing, Some(Replacement::RunPlan(Some(path))) if path == a));
+        assert_eq!(editor.source.as_deref(), Some(b));
+        assert_eq!(editor.draft.name, "Unsaved fork");
+    }
+
+    #[test]
+    fn named_sources_and_window_local_drafts_keep_their_applied_cycles() {
+        let home = tmr::test_support::test_home();
+        let named = home.join("original.tmrplan.json");
+        let mut recipe = Manifest::new("Desktop trials".into());
+        recipe.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
+        recipe.save(&named).unwrap();
+        let mut a = Builder::default();
+        a.load(Some(&named), recipe);
+        assert_eq!(a.use_for_run().unwrap().as_deref(), Some(named.as_path()));
+        a.apply(Edit::Text(Field::Cycles, "5".into())).unwrap();
+        assert_eq!(a.use_for_run().unwrap(), None);
+
+        let mut b = Builder::default();
+        b.apply(Edit::Sweep).unwrap();
+        b.apply(Edit::Text(Field::Cycles, "9".into())).unwrap();
+        assert_eq!(b.use_for_run().unwrap(), None);
+        assert_eq!(a.applied_draft().unwrap().run.cycles, 5);
+        assert_eq!(b.applied_draft().unwrap().run.cycles, 9);
+        assert_eq!(Manifest::open(&named).unwrap().run.cycles, 1);
+        for folder in [tmr::home::configs(), home.join(tmr::settings_file::FOLDER)] {
+            if folder.exists() {
+                let temporary_plan = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().ends_with(".tmrplan.json");
+                assert!(!folder.read_dir().unwrap().map(Result::unwrap).any(temporary_plan));
+            }
+        }
+
+        a.apply(Edit::Text(Field::Cycles, "7".into())).unwrap();
+        a.draft.save(&named).unwrap();
+        a.saved_as(a.revision, named.clone());
+        assert_eq!(a.applied_draft().unwrap().run.cycles, 5);
+        assert_eq!(Manifest::open(&named).unwrap().run.cycles, 7);
+        assert_eq!(a.use_for_run().unwrap().as_deref(), Some(named.as_path()));
+        assert!(a.applied_draft().is_none());
+        b.forget_run_draft();
+        assert!(b.applied_draft().is_none());
+    }
+
+    #[test]
+    fn imported_duplicate_panels_can_be_edited_separately_and_empty_selection_persists() {
+        let mut b = Builder::default();
+        b.apply(Edit::Sweep).unwrap();
+        let cold = b.selection.clone().unwrap();
+        b.apply(Edit::Duplicate).unwrap();
+        let warm = b.selection.clone().unwrap();
+        b.draft.report = Some(PlanReport {
+            charts: vec![Chart { view: "latency-by-size".into(), blocks: vec![cold.clone()] }, Chart {
+                view: "latency-by-size".into(),
+                blocks: vec![warm.clone()],
+            }],
+        });
+        b.apply(Edit::Chart("latency-by-size", Some(1))).unwrap();
+        assert_eq!(b.draft.report.as_ref().unwrap().charts[0].blocks.as_slice(), std::slice::from_ref(&cold));
+        b.apply(Edit::Select(cold)).unwrap();
+        b.apply(Edit::Chart("latency-by-size", Some(0))).unwrap();
+        assert!(b.draft.report.as_ref().unwrap().charts.is_empty());
+        b.apply(Edit::AutomaticCharts).unwrap();
+        assert!(b.draft.report.is_none());
+    }
+    #[test]
+    fn plan_builder_edits_keep_stable_chart_sources_and_invalid_text() {
+        let mut builder = Builder::default();
+        builder.apply(Edit::Sweep).unwrap();
+        let first = builder.selection.clone().unwrap();
+        builder.apply(Edit::Chart("latency-by-size", None)).unwrap();
+        builder.apply(Edit::Duplicate).unwrap();
+        let second = builder.selection.clone().unwrap();
+        builder.apply(Edit::Text(Field::Label, "After soak".into())).unwrap();
+        builder.apply(Edit::Move(-1)).unwrap();
+        assert_eq!(builder.draft.blocks[0].id, second);
+        assert_eq!(builder.draft.report.as_ref().unwrap().charts[0].blocks.as_slice(), std::slice::from_ref(&first));
+        assert!(builder.apply(Edit::Text(Field::Repeats, "".into())).is_err());
+        assert!(builder.validate().is_err());
+        builder.apply(Edit::Select(first)).unwrap();
+        builder.apply(Edit::Remove).unwrap();
+        assert!(builder.draft.report.as_ref().unwrap().charts.is_empty());
+        assert_eq!(builder.selection, Some(second));
+        builder.apply(Edit::Text(Field::Repeats, "2".into())).unwrap();
+        assert!(builder.validate().is_ok());
+    }
 }

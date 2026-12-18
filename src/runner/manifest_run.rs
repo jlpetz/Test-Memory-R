@@ -95,7 +95,7 @@ impl PoolSettings<'_> {
         }
 
         let crate::memory::stitched::StitchedAllocation { blocks: mut allocated_blocks, spans, elapsed, numa_nodes, regular } =
-            match allocate_all_blocks_new(&thread_blocks, &runtime_config) {
+            match allocate_all_blocks_new(&thread_blocks, runtime_config) {
                 Ok(allocation) => allocation,
                 Err(e) => {
                     fe.event(Run::NotRun(NotRun::Allocation(e.clone())).into());
@@ -239,7 +239,7 @@ impl PoolSettings<'_> {
             tm5: tm5_run,
             left_out,
             cache_info,
-            seal: seal,
+            seal,
         });
         if let Some(m) = manifest {
             m.annotate(&mut snapshot.tests, channels_override);
@@ -276,15 +276,25 @@ impl PreparedPool {
     }
 }
 
+pub(super) struct ManifestExecution<'a> {
+    pub definitions: &'a mut [TestDefinition],
+    pub ranges: &'a [Option<std::ops::Range<usize>>],
+    pub initial: &'a RuntimeConfig,
+    pub result: &'a Arc<Mutex<TestRunResult>>,
+    pub totals: &'a Arc<Mutex<ThreadTotals>>,
+    pub start: Instant,
+}
+
 pub(super) fn execute_manifest(
-    manifest: &crate::manifest::Resolved, settings: &PoolSettings, pool: &mut Option<PreparedPool>, definitions: &mut [TestDefinition],
-    ranges: &[Option<std::ops::Range<usize>>], initial: &RuntimeConfig, result: &Arc<Mutex<TestRunResult>>,
-    totals: &Arc<Mutex<ThreadTotals>>, start: Instant, cycles_done: &mut u32, saves: &mut SaveSchedule,
+    manifest: &crate::manifest::Resolved, settings: &PoolSettings, pool: &mut Option<PreparedPool>, execution: ManifestExecution<'_>,
 ) -> RunOutcome {
+    let ManifestExecution { definitions, ranges, initial, result, totals, start } = execution;
+    let mut cycles_done = 0u32;
+    let mut saves = SaveSchedule::new(start);
     let progress = settings.progress;
     let timing = settings.suite_timing;
     let timeout = timing.global_duration_secs.map(|s| Duration::from_secs(s.into()));
-    save_if_due(result, SavePoint::Setup, saves, start, progress);
+    save_if_due(result, SavePoint::Setup, &mut saves, start, progress);
     let per_plan = manifest.recipe.run.allocation == crate::manifest::Allocation::PerPlan;
     let displayed_cycles = manifest.cycle_limit(ranges, timing.global_cycles);
     let mut first = true;
@@ -303,7 +313,7 @@ pub(super) fn execute_manifest(
                 }
                 if !first && per_plan {
                     progress.between_allocations();
-                    let previous_pool = pool.take().unwrap();
+                    let previous_pool = pool.take().expect("a completed pass owns its worker pool");
                     let pinned = previous_pool.snapshot.threads.pinned;
                     let previous = previous_pool.release();
                     {
@@ -349,7 +359,7 @@ pub(super) fn execute_manifest(
                         });
                     }
                     *pool = Some(new);
-                    save_if_due(result, SavePoint::Setup, saves, start, progress);
+                    save_if_due(result, SavePoint::Setup, &mut saves, start, progress);
                 }
                 first = false;
                 let local_start = Instant::now();
@@ -370,17 +380,18 @@ pub(super) fn execute_manifest(
                     };
                     let visit =
                         crate::manifest::Visit { outer_cycle: outer, block: block.id.clone(), pass, local_cycle: local, allocation_id };
-                    let mut sub = pool.as_ref().unwrap().cycle(settings, steps, range.start, Some(&visit), result, totals);
+                    let active = pool.as_ref().expect("allocation succeeded before this pass");
+                    let mut sub = active.cycle(settings, steps, range.start, Some(&visit), result, totals);
                     sub.tm5 = block.config.legacy_metadata.is_some();
                     progress.start_cycle_at(cycle, Some((range.start, range.len())));
                     settings.fe.event(Run::CycleStarted { cycle, limit: displayed_cycles }.into());
                     log::info!(target:crate::logfile::SHOWN_TARGET,"Plan {} · {} · pass {} · local cycle {}",outer,block.label,pass,local);
                     let end = execute_test_cycle(&sub, cycle.into());
-                    after_cycle(&end, cycle, result, progress, start, saves, settings.fe);
+                    after_cycle(&end, cycle, result, progress, start, &mut saves, settings.fe);
                     if let Some(stop) = end.stop {
                         return stop;
                     }
-                    *cycles_done = cycle;
+                    cycles_done = cycle;
                 }
             }
         }

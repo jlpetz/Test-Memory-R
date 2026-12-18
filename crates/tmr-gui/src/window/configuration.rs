@@ -79,15 +79,13 @@ impl MemoryMode {
     }
 
     fn choice(self, old: Option<(Self, f64)>) -> String {
-        let n = old.filter(|(mode, _)| mode.unit() == self.unit()).map_or_else(
-            || match self {
-                Self::TargetGiB => 8.,
-                Self::TargetPercent => 50.,
-                Self::AvailableGiB | Self::TotalGiB => 2.,
-                Self::AvailablePercent | Self::TotalPercent => 10.,
-            },
-            |(_, n)| n,
-        );
+        let default = match self {
+            Self::TargetGiB => 8.,
+            Self::TargetPercent => 50.,
+            Self::AvailableGiB | Self::TotalGiB => 2.,
+            Self::AvailablePercent | Self::TotalPercent => 10.,
+        };
+        let n = old.filter(|(mode, _)| mode.unit() == self.unit()).map_or(default, |(_, n)| n);
         self.spec(n)
     }
 }

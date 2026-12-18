@@ -1291,8 +1291,8 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     let per_plan = manifest.is_some_and(|m| m.recipe.run.allocation == crate::manifest::Allocation::PerPlan);
     let first_block = ranges.iter().position(Option::is_some).unwrap_or(0);
     let first_range = if per_plan { ranges[first_block].clone().unwrap_or(0..0) } else { 0..test_definitions.len() };
-    let alternate = if per_plan && manifest.is_some_and(|m| first_block != m.first_block()) {
-        match manifest.unwrap().allocation(first_block, &runtime_config) {
+    let alternate = if let Some(m) = manifest.filter(|m| per_plan && first_block != m.first_block()) {
+        match m.allocation(first_block, &runtime_config) {
             Ok(next) => Some(next),
             Err(e) => {
                 fe.event(Run::NotRun(NotRun::Allocation(e)).into());
@@ -1388,7 +1388,6 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         }
         monitor(progress_clone, fe_clone, halt_after, first_error);
     });
-    let mut active_pool = Some(first_pool);
 
     // The native patterns' seed and transfer width, once: with the seed (and the same layout) a run writes the same bytes again
     let (seed, beat, beat_source) = (crate::pattern::run_seed(), crate::pattern::transfer_beat(), crate::pattern::transfer_source());
@@ -1410,16 +1409,23 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         .into(),
     );
 
-    let mut cycles_done = 0u32;
-    // When the results are saved before the run's end (TODO 72)
-    let mut saves = SaveSchedule::new(suite_start);
-    let outcome = if let Some(m) = manifest {
-        execute_manifest(
-            m, &prepare, &mut active_pool, &mut test_definitions, &ranges, &runtime_config, &test_run_result, &thread_totals, suite_start,
-            &mut cycles_done, &mut saves,
-        )
+    let (outcome, active_pool) = if let Some(m) = manifest {
+        let mut pool = Some(first_pool);
+        let execution = ManifestExecution {
+            definitions: &mut test_definitions,
+            ranges: &ranges,
+            initial: &runtime_config,
+            result: &test_run_result,
+            totals: &thread_totals,
+            start: suite_start,
+        };
+        let outcome = execute_manifest(m, &prepare, &mut pool, execution);
+        (outcome, pool)
     } else {
-        loop {
+        let mut cycles_done = 0u32;
+        let mut saves = SaveSchedule::new(suite_start);
+        let ctx = first_pool.cycle(&prepare, &test_definitions, 0, None, &test_run_result, &thread_totals);
+        let outcome = loop {
             if cycle_limit.is_some_and(|limit| cycles_done >= limit) {
                 break RunOutcome::Completed;
             }
@@ -1440,14 +1446,14 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
             fe.event(Run::CycleStarted { cycle, limit: cycle_limit }.into());
 
             // Execute all tests in sequence for this cycle
-            let ctx = active_pool.as_ref().unwrap().cycle(&prepare, &test_definitions, 0, None, &test_run_result, &thread_totals);
             let end = execute_test_cycle(&ctx, cycle.into());
             after_cycle(&end, cycle, &test_run_result, &progress, suite_start, &mut saves, fe.as_ref());
             if let Some(stop) = end.stop {
                 break stop;
             }
             cycles_done = cycle;
-        }
+        };
+        (outcome, Some(first_pool))
     };
 
     let suite_duration = suite_start.elapsed();
@@ -1460,7 +1466,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         log::warn!("Progress reporter thread panicked: {:?}", e);
     }
 
-    let cpu_assignments = active_pool.take().map_or_else(Vec::new, PreparedPool::release);
+    let cpu_assignments = active_pool.map_or_else(Vec::new, PreparedPool::release);
     // Final WHEA tally for the run. Taken from the monitor's own cumulative counter, so unlike the per-test deltas this is exact — no event
     // can fall between two snapshots.
     //
@@ -1550,7 +1556,7 @@ struct CycleEnd {
 
 /// Run every test once, and say how the cycle ended. The tests that ran are added to the results as this cycle, a partial cycle too.
 mod manifest_run;
-use manifest_run::{PoolSettings, PreparedPool, execute_manifest, group_blocks};
+use manifest_run::{ManifestExecution, PoolSettings, PreparedPool, execute_manifest, group_blocks};
 
 fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
     let &CycleContext {
@@ -5103,7 +5109,7 @@ fn convert_to_latency_level_summary(
             spread_ratio: {
                 let p5 = percentile(5.0);
                 let p95 = percentile(95.0);
-                (p5 > 0.0).then(|| p95 / p5)
+                (p5 > 0.0).then_some(p95 / p5)
             },
         }
     } else {

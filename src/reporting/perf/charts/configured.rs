@@ -193,8 +193,9 @@ impl StepInfo<'_> {
     fn turnaround(&self, out: &mut Vec<ChartPoint>, summaries: &[&crate::loaded::LoadedSummary]) {
         let table = super::super::measured_load(summaries, self.threads);
         let record = super::PerfRecord::from(&super::PerfSummary { grid: None, under_load: Some(table) });
+        let Some(load) = record.under_load else { return };
         let from = out.len();
-        super::turnaround_points(out, record.under_load.as_ref().unwrap(), summaries);
+        super::turnaround_points(out, &load, summaries);
         for point in &mut out[from..] {
             point.step_key = Some(self.key.clone());
             point.step_label = Some(self.label.clone());

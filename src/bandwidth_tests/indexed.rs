@@ -61,6 +61,7 @@ type Kernel = unsafe fn(*mut u8, &[u32], usize);
 unsafe fn indexed_read(base: *mut u8, indices: &[u32], _: usize) {
     let mut sums = [_mm256_setzero_si256(); 4];
     // Whole and half chunks are page multiples: all permutations have an even number of lines.
+    #[expect(clippy::chunks_exact_to_as_chunks, reason = "Keep the measured TODO 143 instruction loop for this method revision")]
     for pair in indices.chunks_exact(2) {
         let first = base.add(pair[0] as usize * LINE).cast::<__m256i>();
         let next = base.add(pair[1] as usize * LINE).cast::<__m256i>();
