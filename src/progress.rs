@@ -31,7 +31,7 @@ struct SuitePlan {
     /// The run is sealed (TODO 74): its error counts have the seal's part
     sealed: bool,
     /// The workers' live-progress slots (thread_pool.rs), which carry the running test's figures.
-    workers: Arc<[TestProgress]>,
+    workers: Mutex<Arc<[TestProgress]>>,
 }
 
 /// Where the suite is now, and the errors of the tests already finished. One lock, so a render never sees a half-made step: in particular a
@@ -40,6 +40,9 @@ struct Position {
     cycle: u32, // 1-based, 0 = not started
     cycle_start: Instant,
     tests_done: u64, // tests finished in this cycle
+    total_tests_done: u64,
+    /// Step ordinals in results stay global. A manifest cycle displays its position within its own block.
+    local_steps: Option<(usize, usize)>,
     test: Option<RunningTest>,
     errors: u64, // from finished tests, whole run
     /// The seal's part of `errors` (TODO 109): its checks before the steps' chunks, before the steps, and at the cycles' ends
@@ -288,7 +291,7 @@ pub struct TestSnapshot {
     pub elapsed: Duration,
     /// Its own time limit, when it has one
     pub time_limit: Option<Duration>,
-    /// Its results are in (`complete_test`): its errors are then in `finished_errors`
+    /// Its results are in (`finish_step`): its errors are then in `finished_errors`
     pub finished: bool,
     /// Whether it publishes live figures (`RunningTest::publishes`)
     pub publishes: bool,
@@ -314,7 +317,16 @@ impl ProgressTracker {
             hardware: Mutex::default(),
             timeline,
             suite: OnceLock::new(),
-            position: Mutex::new(Position { cycle: 0, cycle_start: Instant::now(), tests_done: 0, test: None, errors: 0, seal_errors: 0 }),
+            position: Mutex::new(Position {
+                cycle: 0,
+                cycle_start: Instant::now(),
+                tests_done: 0,
+                total_tests_done: 0,
+                local_steps: None,
+                test: None,
+                errors: 0,
+                seal_errors: 0,
+            }),
             final_feeds: OnceLock::new(),
             // Inert until `whea.start()` is called by the runner — constructing a tracker must not have the side effect of opening an
             // event-log subscription.
@@ -361,14 +373,32 @@ impl ProgressTracker {
         workers: Arc<[TestProgress]>,
     ) {
         self.timeline.begin(start);
-        let _ = self.suite.set(SuitePlan { start, cycle_limit, time_limit, tests_per_cycle, sealed, workers });
+        let _ = self.suite.set(SuitePlan { start, cycle_limit, time_limit, tests_per_cycle, sealed, workers: Mutex::new(workers) });
+    }
+
+    pub(crate) fn between_allocations(&self) {
+        let mut p = self.position();
+        p.test = None;
+        self.timeline.enter(crate::timeline::Place { cycle: p.cycle, ..Default::default() });
+    }
+
+    pub(crate) fn replace_workers(&self, new: Arc<[TestProgress]>) {
+        if let Some(plan) = self.suite.get() {
+            *plan.workers.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = new;
+        }
     }
 
     pub(crate) fn start_new_cycle(&self, cycle_number: u32) {
+        self.start_cycle_at(cycle_number, None);
+    }
+
+    pub(crate) fn start_cycle_at(&self, cycle_number: u32, local_steps: Option<(usize, usize)>) {
         let mut position = self.position();
         position.cycle = cycle_number;
         position.cycle_start = Instant::now();
         position.tests_done = 0;
+        position.test = None;
+        position.local_steps = local_steps;
         self.timeline.enter(crate::timeline::Place { cycle: cycle_number, ..Default::default() });
     }
 
@@ -383,12 +413,12 @@ impl ProgressTracker {
             name: name.chars().take(96).collect(),
         });
         if let Some(plan) = self.suite.get() {
-            for slot in plan.workers.iter() {
+            for slot in plan.workers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
                 slot.reset();
             }
         }
         position.test = Some(RunningTest {
-            number: number as u64,
+            number: number.saturating_sub(position.local_steps.map_or(0, |(offset, _)| offset)) as u64,
             name: name.to_string(),
             start,
             time_limit,
@@ -404,7 +434,7 @@ impl ProgressTracker {
     pub(crate) fn set_sealing(&self, sealing: bool) {
         let mut position = self.position();
         if !sealing && let Some(plan) = self.suite.get() {
-            for slot in plan.workers.iter() {
+            for slot in plan.workers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
                 slot.reset();
             }
         }
@@ -415,10 +445,13 @@ impl ProgressTracker {
 
     /// Record a finished step's errors, its test's and the seal's (the checks before its chunks and before it), reported by its workers'
     /// results.
-    pub(crate) fn complete_test(&self, errors: u64, seal_errors: u64) {
+    pub(crate) fn finish_step(&self, errors: u64, seal_errors: u64, measured: bool) {
         let mut position = self.position();
         self.timeline.enter(crate::timeline::Place { cycle: position.cycle, ..Default::default() });
-        position.tests_done += 1;
+        if measured {
+            position.tests_done += 1;
+            position.total_tests_done += 1;
+        }
         position.errors += errors + seal_errors;
         position.seal_errors += seal_errors;
         if let Some(test) = position.test.as_mut() {
@@ -434,9 +467,9 @@ impl ProgressTracker {
         position.seal_errors += errors;
     }
 
-    /// Tests finished in the current cycle (reset at each cycle's start).
-    pub(crate) fn tests_done(&self) -> u64 {
-        self.position().tests_done
+    /// Finished tests in the complete run, excluding skipped sweep points.
+    pub(crate) fn total_tests_done(&self) -> u64 {
+        self.position().total_tests_done
     }
 
     /// The errors of every finished step, the tests' and the seal's, and the run's WHEA events (TODO 109)
@@ -476,7 +509,7 @@ impl ProgressTracker {
             finished: test.finished,
             publishes: test.publishes,
             sealing: test.sealing,
-            live: live_figures(&plan.workers),
+            live: live_figures(&plan.workers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
         });
         let live = test.as_ref().filter(|test| !test.finished);
         let (live_errors, live_seal_errors) = live.map_or((0, 0), |test| (test.live.errors, test.live.seal_errors));
@@ -487,7 +520,7 @@ impl ProgressTracker {
             cycle_limit: plan.cycle_limit,
             cycle_elapsed: position.cycle_start.elapsed(),
             tests_done: position.tests_done,
-            tests_per_cycle: plan.tests_per_cycle,
+            tests_per_cycle: position.local_steps.map_or(plan.tests_per_cycle, |(_, n)| n as u64),
             finished_errors: position.errors,
             live_errors,
             finished_seal_errors: position.seal_errors,
@@ -684,7 +717,7 @@ mod tests {
         );
         assert_eq!(test.live.bytes_per_sec, 2.0 * (1 << 20) as f64, "1 MiB in half a second");
 
-        progress.complete_test(2, 1);
+        progress.finish_step(2, 1, true);
         let finished = progress.snapshot().expect("the suite has begun");
         assert_eq!((finished.tests_done, finished.finished_errors, finished.live_errors, finished.finished_seal_errors), (1, 3, 0, 1));
         progress.add_seal_errors(4);

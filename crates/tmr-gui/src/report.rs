@@ -77,6 +77,7 @@ impl Report {
         } else {
             match s.stopped_by {
                 Some("stopped") => (Verdict::Neutral, "Stopped"),
+                Some("index_unavailable") => (Verdict::Failed, "Could not prepare access index"),
                 Some("time" | "cycles") => (Verdict::Passed, "✅ Passed"),
                 _ if s.duration_ms == 0 && s.bytes_processed == 0 => (Verdict::Neutral, "Not reached"),
                 _ => (Verdict::Neutral, "No errors recorded · completion not recorded"),

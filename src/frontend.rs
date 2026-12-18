@@ -29,11 +29,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 pub use crate::ErrorMode;
-// `Selection`'s skip, and the words for its cores, which both frontends' skip lines use
-pub use crate::calibration::{CalibrationResults, Recheck, RecheckProbe};
+pub use crate::calibration::{CacheTier, CalibrationResults, Recheck, RecheckProbe, curve as calibration_curve};
 pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
 pub use crate::hardware::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations};
+// `Selection`'s skip, and the words for its cores, which both frontends' skip lines use
+pub use crate::run_context::CalibrationSnapshot;
 pub mod demo;
 pub mod preflight;
 pub fn plan_names() -> impl Iterator<Item = &'static str> {

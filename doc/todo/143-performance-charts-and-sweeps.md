@@ -1,7 +1,7 @@
 # TODO 143. Performance and Compare charts, working-set sweeps and random bandwidth
 
 **Target release** TMR 0.1.4. **Priority** Immediate. **Status** Saved Performance charts, local file comparisons and the memory estimate implemented.
-Calibration curve persistence is next. The copy-method probe is ready for desktop trials.
+Stages 4–6 are on the `codex/performance-plans` branch for review. See the desktop measurements below.
 
 Give an overclocker two ways to read a Performance run. “How fast was each tier?” calls for
 bars at the working sets actually tested. “At what size did performance change?” calls for a
@@ -14,7 +14,7 @@ Stages 1–3 below are implemented. Open **Final summary → As chart** at run e
 Shared Reactor controls draw horizontal bars for cache and DRAM, and XY lines for turnaround. The eight-colour Appearance
 preview uses the same bar control and series palette. Performance owns grouping, measurement compatibility and clipboard text.
 The chart adapter takes a list of series and an explicit baseline. A future community reference can use another series.
-Working-set curves still require measured sweep data. [Shared bars](../../crates/tmr-gui/src/chart/bars.rs) ·
+Size sweeps supply measured points for working-set curves. [Shared bars](../../crates/tmr-gui/src/chart/bars.rs) ·
 [Shared XY plot](../../crates/tmr-gui/src/chart/lines.rs) ·
 [Performance charts](../../crates/tmr-gui/src/perf_chart.rs) · [Saved measurement extraction](../../src/reporting/perf/charts.rs)
 
@@ -183,7 +183,7 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    run time on the 5700X and 8600G. Decide with the owner whether random *tier* tests earn a place in default Performance.
    The dense sweep remains opt-in.
 
-## Proposed calibration display and saved mixed plans (stages 4–5)
+## Calibration display and saved mixed plan design (stages 4–5)
 
 On the broad curve, label the working sets calibration actually selected for L1, L2, L3, DRAM and FullDRAM.
 Place a cache marker at its measured refinement coordinates even when it falls between broad probes. Give nominal
@@ -211,10 +211,10 @@ Each execution writes its own results JSON with the resolved plan, block and met
 completed measurements. Reopening or comparing the result must work without the original recipe. Preserve the run's
 error policy and verdict across blocks. On a stop or halt, distinguish partial blocks from blocks never started.
 
-Today's native JSON already orders and repeats individual test IDs with `test_sequence` and `cycle_order`.
-The performance summary and charts skip named `config=` runs because a custom entry can reuse a built-in test name.
-Have the new resolver identify chartable methods and record their measured extents. Retain existing behaviour for
-older configs without that information. Check GUI save → CLI load, two instances of the same sweep with different
+Native JSON orders and repeats individual test IDs with `test_sequence` and `cycle_order`.
+Before this branch, the performance summary and charts skipped named `config=` runs because a custom entry can reuse
+a built-in test name. The resolver now identifies chartable methods and records their measured extents. Check GUI
+save → CLI load, two instances of the same sweep with different
 IDs, a stop during the first sweep, and reopening the result with the recipe moved.
 [Current config](../../src/config.rs) · [Performance summary](../../src/reporting/perf.rs) · [Chart extraction](../../src/reporting/perf/charts.rs)
 
@@ -371,7 +371,58 @@ When the lab is online, run the same hashed release binary at least twice at unc
 Keep desktop results separate from virtual machines, fix the core on hybrid CPUs, and record any controlled timing change
 alongside its baseline. Compare medians and repeat ranges within a run and between independent launches. A change within
 run-to-run variation is inconclusive. Port a named metric only if it answers a useful question and repeats on the target
-desktops. The charts for measurements TMR already records can proceed independently. No trial measurements have been collected.
+desktops.
+
+## Feature branch and desktop evidence
+
+The [plan guide](../../dist/docs/plan-manifests.md) and [portable example](../../dist/configs/cold-warm.tmrplan.json)
+cover the single-file v1 manifest, the GUI editor, chart selection, and shared versus per-plan worker allocations.
+Calibration saves its measured probes even with the recorder disabled. A later run records the ID of the calibration
+it actually used. A controlled stop retains the probes completed before the stop.
+
+On the Ryzen 7 5700X, two calibration captures each retained 324 probes across single-worker, sibling and loaded
+phases. Reopening the standalone capture from the CLI recovered its selected L3 refinement at 30,754,720 bytes
+and 10.62 ns. Both full sweeps referred to the earlier automatic calibration. The short subsequent runs referred
+to the replacement calibration. In shared mode three block visits reused one two-worker allocation. In per-plan
+mode three visits used one, two and two workers, with a single recorder header across all three. The actual
+allocations were 1, 2 and 2 GiB after the machine's per-worker rounding.
+
+Two independent launches measured the following GiB/s at 64 MiB on one 5700X worker. Both used seed 143,
+one physical core, 64-byte payload lines and cached 256-bit indexed methods. Copy counts both source and destination.
+The direct-stream runs used the existing registered tests at the same sizes.
+
+| Operation | Direct sequential | Indexed sequential | Indexed shuffled |
+| --- | ---: | ---: | ---: |
+| Read | 57.82–57.83 | 53.14–53.26 | 22.60–22.63 |
+| Write | 34.90–34.94 | 30.62–30.65 | 19.49–19.53 |
+| Copy | 46.95–46.96 | 45.47–45.50 | 24.88–24.94 |
+
+Each sweep plus its direct-stream controls took about 107 seconds of benchmark time. An alternating old/new
+binary comparison of the existing direct controls at 32 KiB, 1 MiB and 64 MiB gave raw throughput ratios of
+0.996–1.006 on this host. The post-LTO check found 256-bit transfers and zero stack accesses in all five generated
+indexed inner loops. The scalar guard test checks the shuffled coverage and the written regions.
+
+Across the 168 indexed step records the byte counts equalled 64 times the recorded operation counts. Index sizes
+agreed with the actual chunk size for all six methods. Dependent-read P50 at 32 KiB, 1 MiB and 64 MiB measured
+0.93–0.94, 6.49 and 40.05–40.17 ns. The two 64 MiB sweeps agreed closely. Write results near L1 had much
+greater repeat spread: five alternating-order 32 KiB measurements gave 62.05–123.53 GiB/s for shuffled writes
+(median 119.92) and 91.07–128.71 GiB/s for sequential writes. Compare the spread before interpreting a tuning change.
+
+The first integration trial accidentally dispatched indexed names to the old direct-stream kernels. Those results
+were discarded. The config resolver now checks the six exact registrations, and a regression verifies each
+resolved function pointer before the hardware figures above are accepted.
+
+The independent fixed-size-copy trial ran twice on both desktops. These are the two launch medians in ns for a
+256-byte Windows CRT copy. The rotating case uses separate 32 MiB source and destination buffers.
+
+| Desktop | Hot pair, drain per batch | Hot pair, fence per copy | Rotating, drain per batch | Rotating, fence per copy |
+| --- | ---: | ---: | ---: | ---: |
+| Ryzen 7 5700X | 4.14 / 3.49 | 16.98 / 17.04 | 11.28 / 11.29 | 86.08 / 91.35 |
+| Ryzen 5 8600G | 3.57 / 4.16 | 15.05 / 15.65 | 9.79 / 9.51 | 98.97 / 95.21 |
+
+The timed batches verify copied payloads afterwards. Fence placement and buffer reuse change the measured cost
+substantially on both hosts. Keep this an experimental copy-time metric until a controlled change in memory
+timings produces a repeatable difference above the run-to-run variation.
 
 ## Design references and release checks
 

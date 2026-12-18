@@ -264,7 +264,13 @@ impl ThreadPool {
         // storm's, its lines; the loaded latency tests', their roles, phase word and pace and the loaders' counts (TODO 117)
         let shared;
         let nodes = || self.cpu_assignments.iter().map(|&(_, _, node)| node).collect();
-        let test_config = if crate::exchange::is_exchange(test_name) {
+        let test_config = if test_name.starts_with("Spd-Indexed-") {
+            shared = TestMemoryConfig {
+                indexed_start: Some(Arc::new(crate::bandwidth_tests::indexed::Start::new(thread_count))),
+                ..test_config.clone()
+            };
+            &shared
+        } else if crate::exchange::is_exchange(test_name) {
             shared = TestMemoryConfig { exchange: Some(Arc::new(crate::exchange::Step::new(nodes()))), ..test_config.clone() };
             &shared
         } else if test_name == crate::storm::TEST_NAME {

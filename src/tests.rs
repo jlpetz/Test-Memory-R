@@ -794,6 +794,9 @@ impl TestTiming {
 // Three-stage memory configuration with corrected extent logic
 #[derive(Debug, Clone)]
 pub struct TestMemoryConfig {
+    /// A sweep request that cannot fit in its actual allocation is left unmeasured. Symbolic tiers use the sweep's full interval.
+    pub(crate) sweep_range: Option<(usize, usize)>,
+    pub(crate) indexed_start: Option<std::sync::Arc<crate::bandwidth_tests::indexed::Start>>,
     pub extent_mode: ExtentMode,
     pub chunk_mode: ChunkMode,
     pub timing: TestTiming,
@@ -876,6 +879,8 @@ pub struct TestMemoryConfig {
 impl TestMemoryConfig {
     pub fn new(extent_mode: ExtentMode, chunk_mode: ChunkMode) -> Self {
         Self {
+            sweep_range: None,
+            indexed_start: None,
             extent_mode,
             chunk_mode,
             timing: TestTiming::default(),
@@ -9194,6 +9199,10 @@ pub fn get_test_function_by_name(name: &str) -> Option<crate::runner::TestFuncti
             Some(TestFunction::MultiBlock(crate::bandwidth_tests::spd_copy_nt_auto_multi))
         }
 
+        s if s.starts_with("Spd-Indexed-") => crate::bandwidth_tests::indexed::TESTS
+            .iter()
+            .find(|(registered, _)| *registered == s)
+            .map(|(_, kernel)| TestFunction::MultiBlock(*kernel)),
         // The same at one width (TODO 94), as the -Auto names resolve: Spd-{tier}-{op}-{128,256,512}
         s if s.starts_with("Spd-") && (s.ends_with("-128") || s.ends_with("-256") || s.ends_with("-512")) => {
             use crate::bandwidth_tests::*;

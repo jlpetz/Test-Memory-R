@@ -21,6 +21,8 @@ pub(crate) enum SliderKind {
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Input {
     file: Option<String>,
+    filter: Option<String>,
+    width: Option<String>,
     method: Option<String>,
     priority: Option<String>,
 }
@@ -30,14 +32,16 @@ impl Input {
         let arg = |key| setting(args, key).map(str::to_owned);
         Self {
             file: arg("config"),
+            filter: tmr::session::test_filter(args).map(str::to_owned),
+            width: arg("width"),
             method: arg("topology").filter(|s| s != "auto"),
             priority: arg("core-priority").filter(|s| s != "equal"),
         }
     }
 
-    fn read(self) -> Result<Source, String> {
+    fn read(self, args: &[String]) -> Result<Source, String> {
         let settings = match self.file {
-            Some(path) => SetupSettings::from_file(&path).map_err(|e| format!("Run settings from {path}: {e}"))?,
+            Some(path) => SetupSettings::from_file_with_args(&path, args).map_err(|e| format!("Run settings from {path}: {e}"))?,
             None => SetupSettings::default(),
         };
         let topology = if self.method.is_some() || self.priority.is_some() {
@@ -70,6 +74,10 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    pub(super) fn manifest_preview(&self) -> Option<&[String]> {
+        self.source.as_ref()?.as_ref().ok().map(|s| s.settings.manifest_preview.as_slice()).filter(|lines| !lines.is_empty())
+    }
+
     pub(super) fn memory_estimate(&self, load: tmr::system_load::SystemLoad) -> Option<Result<MemoryEstimate, &str>> {
         match self.memory.as_ref()? {
             Ok(request) => request.estimate(self.selected.as_ref()?.workers, self.installed_bytes?, load).map(Ok),
@@ -111,7 +119,7 @@ impl Setup {
 
 impl Window {
     pub(super) fn refresh_cpus(&mut self, context: &ComponentContext<Self>, reopen: bool) {
-        if !self.config_open || self.demo.is_some() {
+        if (!self.config_open && self.tab != Tab::Plan) || self.demo.is_some() {
             return;
         }
         let args = args_of(&self.model.args);
@@ -136,9 +144,10 @@ impl Window {
     }
 
     pub(super) fn read_cpu_source(&self, id: u64, context: &ComponentContext<Self>) {
-        if self.cpu_setup.generation == id && self.config_open && self.can_edit() {
+        if self.cpu_setup.generation == id && (self.config_open || self.tab == Tab::Plan) && self.can_edit() {
             let input = self.cpu_setup.input.clone();
-            context.spawn_background(move |_| Message::CpuSource(id, Box::new(input.read())));
+            let args = args_of(&self.model.args);
+            context.spawn_background(move |_| Message::CpuSource(id, Box::new(input.read(&args))));
         }
     }
 }

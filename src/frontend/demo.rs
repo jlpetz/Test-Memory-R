@@ -293,6 +293,9 @@ impl Replay {
             })));
             if self.steps.len() == STEPS.len() {
                 let mut result = TestRunResult {
+                    manifest: None,
+                    allocations: Vec::new(),
+                    manifest_setup_failure: None,
                     metadata: Default::default(),
                     identity: Default::default(),
                     run_config: Default::default(),

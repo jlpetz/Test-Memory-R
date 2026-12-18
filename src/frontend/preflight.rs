@@ -91,6 +91,7 @@ impl Host {
 
 #[derive(Default)]
 pub struct SetupSettings {
+    pub manifest_preview: Vec<String>,
     pub cpu: CpuSettings,
     pub(crate) memory: EnhancedMemoryStrategy,
     pub(crate) blocks: MemoryAllocationConfig,
@@ -98,6 +99,13 @@ pub struct SetupSettings {
 
 impl SetupSettings {
     pub fn from_file(path: &str) -> Result<Self, String> {
+        Self::from_file_with_args(path, &[])
+    }
+
+    pub fn from_file_with_args(path: &str, args: &[String]) -> Result<Self, String> {
+        if let Some(manifest) = crate::manifest::Resolved::open(path, args)? {
+            return Ok(manifest.setup_preview());
+        }
         crate::config::read_setup_settings(path)
     }
 

@@ -21,17 +21,22 @@ pub(crate) const COMPACT_THREAD_NOTE: &str =
     "Compact recording retains per-thread rows only for workers with errors or alarms. Worker totals cover only those rows.";
 
 pub(super) struct ArchivedSteps {
-    config: Vec<TestConfigSnapshot>,
-    steps: Vec<(TestResult, OnceLock<Report>)>,
+    /// Each allocation's first global step number and the snapshots for the steps it served.
+    configs: BTreeMap<Option<u32>, (usize, Vec<TestConfigSnapshot>)>,
+    steps: Vec<(TestResult, Option<u32>, OnceLock<Report>)>,
     compact: bool,
     logged_latency: BTreeMap<(u64, usize), TableData>,
 }
 
 impl ArchivedSteps {
     pub(super) fn report(&self, index: usize, row: &StepRow) -> Option<&Report> {
-        let (step, report) = self.steps.get(index)?;
+        let (step, allocation, report) = self.steps.get(index)?;
         Some(report.get_or_init(|| {
-            let config = step.step.checked_sub(1).and_then(|i| self.config.get(i)).filter(|c| c.name == step.name);
+            let config = self
+                .configs
+                .get(allocation)
+                .and_then(|(first, tests)| tests.get(step.step.checked_sub(*first)?))
+                .filter(|c| c.name == step.name && c.id.as_ref().zip(step.id.as_ref()).is_none_or(|(a, b)| a == b));
             let logged = self.logged_latency.get(&(row.cycle, row.step));
             Report::of_saved_step(row.cycle, step, config, row.seal_errors.is_some(), self.compact, logged)
         }))
@@ -44,6 +49,7 @@ impl HistoricalRun {
         // No live feeds, topology detection or setup events run against this model.
         let mut model = Model::new(&[]);
         model.sections = sections(&history);
+        model.calibration_profile = history.config.calibration.clone();
         model.status = match history.saved.status {
             Some(verdict) => Status::of(verdict),
             None if history.saved.in_progress => Status::SavedMidRun,
@@ -58,8 +64,12 @@ impl HistoricalRun {
         model.facts.results = Some(path.display().to_string());
         let step_count: usize = history.cycles.iter().map(|cycle| cycle.tests.len()).sum();
         let mut steps = Vec::with_capacity(step_count);
+        let mut configs: BTreeMap<_, _> = history.allocations.into_iter().map(|a| (Some(a.id), (a.first_step, a.config.tests))).collect();
+        let legacy_plan = configs.is_empty();
+        configs.insert(None, (1, history.config.tests));
         for cycle in history.cycles {
-            let sealed = cycle.seal.is_some() || history.config.execution.seal.is_some();
+            let allocation = cycle.visit.as_ref().map(|v| v.allocation_id).filter(|id| !(legacy_plan && *id == 1));
+            let sealed = cycle.seal.is_some() || (cycle.visit.is_none() && history.config.execution.seal.is_some());
             for step in cycle.tests {
                 let row = StepRow {
                     cycle: cycle.cycle_number.into(),
@@ -77,7 +87,7 @@ impl HistoricalRun {
                         row.cycle, row.step, row.label, row.errors, step.seal_errors, row.whea
                     ));
                 }
-                steps.push((step, OnceLock::new()));
+                steps.push((step, allocation, OnceLock::new()));
                 model.rows.push(row);
             }
             if let Some(seal) = &cycle.seal
@@ -86,12 +96,7 @@ impl HistoricalRun {
                 model.errors.push(format!("Cycle {} · final seal check · {} errors", cycle.cycle_number, seal.final_check_errors));
             }
         }
-        model.archive = Some(ArchivedSteps {
-            config: history.config.tests,
-            steps,
-            compact: history.saved.compact,
-            logged_latency: history.logged_latency,
-        });
+        model.archive = Some(ArchivedSteps { configs, steps, compact: history.saved.compact, logged_latency: history.logged_latency });
         let mut report = Report::of_saved(&history.saved);
         if !history.failed_checks.is_empty() {
             report.blocks.push(table(
@@ -244,6 +249,39 @@ mod tests {
     use crate::report::Verdict;
 
     #[test]
+    fn reopened_step_uses_the_allocation_for_its_visit() {
+        let (file, _) = tmr::test_support::results_file_with_step_report();
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file.path).unwrap()).unwrap();
+        let mut first = json["run_config"].clone();
+        first["tests"][0]["extent_mode"] = "64 KiB".into();
+        let mut second = first.clone();
+        second["tests"][0]["extent_mode"] = "128 KiB".into();
+        json["allocations"] = serde_json::json!([
+            {"id": 4, "first_step": 3, "setup_ms": 0, "config": first},
+            {"id": 5, "first_step": 3, "setup_ms": 0, "config": second}
+        ]);
+        let cycles: Vec<_> = [4, 5, 9]
+            .into_iter()
+            .enumerate()
+            .map(|(i, allocation)| {
+                let mut cycle = json["cycles"][0].clone();
+                cycle["cycle_number"] = (i + 1).into();
+                cycle["tests"][0]["step"] = 3.into();
+                cycle["visit"] =
+                    serde_json::json!({"outer_cycle": 1, "block": "same", "pass": i + 1, "local_cycle": 1, "allocation_id": allocation});
+                cycle
+            })
+            .collect();
+        json["cycles"] = cycles.into();
+        std::fs::write(&file.path, json.to_string()).unwrap();
+        let mut model = HistoricalRun::load(file.path.into()).unwrap().model;
+        for (i, expected) in ["extent=64 KiB", "extent=128 KiB", "Config: not recorded"].into_iter().enumerate() {
+            model.open(Opened::Step(i));
+            assert!(model.opened_report().unwrap().text().contains(expected));
+        }
+    }
+
+    #[test]
     fn reopened_latency_step_has_the_same_report_and_copy_text_as_its_live_event() {
         let (file, step) = tmr::test_support::results_file_with_step_report();
         let mut live = Model::new(&[]);
@@ -359,5 +397,24 @@ mod tests {
             assert_eq!(model.runtime_line(), "25:01:01");
             assert!(model.error_count.alarm && model.error_count.text.contains("2 errors"), "{}", model.error_count.text);
         }
+    }
+
+    #[test]
+    fn saved_manifest_setup_failure_explains_zero_error_failure() {
+        let file = tmr::test_support::results_file_performance();
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file.path).unwrap()).unwrap();
+        json["overall_stats"]["outcome"] = "halted".into();
+        json["overall_stats"]["status"] = "failed".into();
+        json["overall_stats"]["in_progress"] = false.into();
+        let why = "block sweep (Memory) · outer cycle 1, pass 2: allocation or step setup failed";
+        json["manifest_setup_failure"] = why.into();
+        std::fs::write(&file.path, json.to_string()).unwrap();
+        let model = HistoricalRun::load((&file.path).into()).unwrap().model;
+        assert_eq!(model.status, Status::Failed);
+        assert!(model.position.contains(why));
+        let report = model.opened_report().unwrap();
+        assert_eq!(report.outcome, Verdict::Failed);
+        assert!(report.text().contains(why));
+        assert!(!report.text().contains("halted on errors"));
     }
 }

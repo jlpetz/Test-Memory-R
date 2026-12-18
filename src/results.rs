@@ -40,6 +40,12 @@ fn is_false(b: &bool) -> bool {
 /// 43123, and a test run twice a cycle at 100.6 and 101.6 MiB/s averaged 101.5 from the file, not the 101.1 the console showed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestRunResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<crate::manifest::Manifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allocations: Vec<crate::manifest::AllocationRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_setup_failure: Option<String>,
     pub metadata: TestRunMetadata,
     /// Which machine produced this result (TODO #67). Filled in by `new()` rather than a setter — the field this replaced was an
     /// all-placeholder `SystemInfoSnapshot` whose setter nothing ever called, so every result claimed `CPU: Unknown, 0.00 GiB`.
@@ -140,6 +146,8 @@ impl BuildRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CycleResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit: Option<crate::manifest::Visit>,
     pub cycle_number: u32,
     pub duration_secs: u32,
     /// The cycle stopped early, on Ctrl+C or errors=halt, before its final seal check (TODO 72): a step was cut short or didn't run, or
@@ -623,6 +631,9 @@ impl TestRunResult {
             },
             // Detected here rather than via a setter, for the same reason as `run_config`.
             identity: crate::run_context::RunIdentity::detect(),
+            manifest: None,
+            allocations: Vec::new(),
+            manifest_setup_failure: None,
             run_config,
             zen_timings: None,
             sensors: Default::default(),
@@ -706,6 +717,7 @@ impl TestRunResult {
             .collect();
 
         let cycle_result = CycleResult {
+            visit: None,
             cycle_number,
             duration_secs,
             partial,

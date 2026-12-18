@@ -51,6 +51,11 @@ pub fn run_id() -> String {
     format!("{:032x}", run_stamp().id)
 }
 
+/// Each automatic calibration has its own identity, even if a session measures another one in a later plan block.
+pub(crate) fn new_calibration_id() -> String {
+    format!("{:032x}", RunStamp::new().id)
+}
+
 /// A run's start and ID, made together at the first use of either
 #[derive(Clone, Copy)]
 struct RunStamp {
@@ -470,8 +475,10 @@ pub struct ExecutionSnapshot {
 
 /// The calibration that was live during the run. Cache-relative windows are sized from these measured tier boundaries, so a result is only
 /// comparable with another sized off the same ones.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CalibrationSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_id: Option<String>,
     /// When the calibration was measured (ISO 8601 UTC).
     pub timestamp: String,
     /// Page size the calibration allocation used — a calibration run on 4 KB pages describes different tier boundaries than one on 2 MB.
@@ -480,7 +487,24 @@ pub struct CalibrationSnapshot {
     pub tiers: Vec<CalibratedTier>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+impl CalibrationSnapshot {
+    pub fn from_measurement(cal: &crate::calibration::CalibrationResults) -> Self {
+        let mut tiers: Vec<CalibratedTier> = cal
+            .tiers
+            .iter()
+            .map(|(tier, result)| CalibratedTier {
+                tier: format!("{:?}", tier),
+                optimal_size: result.optimal_size.into(),
+                median_latency_ns: result.median_latency_ns,
+            })
+            .collect();
+        // HashMap iteration order is arbitrary; sort so results diff cleanly.
+        tiers.sort_by(|a, b| a.tier.cmp(&b.tier));
+        Self { calibration_id: cal.calibration_id.clone(), timestamp: cal.timestamp.to_rfc3339(), page_size: cal.page_size.clone(), tiers }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CalibratedTier {
     pub tier: String,
     pub optimal_size: ByteSize,
@@ -502,6 +526,16 @@ pub struct TestConfigSnapshot {
     pub name: String,
     /// The step's name in reports, as its results have it (`Mem-SimpleV2-512_A (Test 12)`, `TestDefinition::step_label`)
     pub label: String,
+    /// Identifies the benchmark kernel and its accounting revision independently of a display name or plan ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<crate::reporting::perf::charts::MeasurementMethod>,
+    /// Stable ID of the manifest block providing the step, when configured in a manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_block: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_channels: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<crate::reporting::perf::charts::SweepSample>,
     /// Underlying test function's own name. Several registrations share one function (the flush and `_A` variants), so this is not unique —
     /// it says which code path ran.
     pub function: String,
@@ -523,6 +557,9 @@ pub struct TestConfigSnapshot {
     pub extent_bytes: u64,
     #[serde(default)]
     pub chunk_bytes: u64,
+    /// Auxiliary u32 index table in bytes on the smallest worker. Indexed bandwidth excludes this traffic from payload GiB/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_table_bytes: Option<u64>,
     #[serde(default)]
     pub chunks: usize,
     #[serde(default)]
@@ -688,20 +725,7 @@ impl RunConfigSnapshot {
 
         let execution = ExecutionSnapshot::capture(suite_timing, error_mode, test_filter, plan, channels, seal);
 
-        let calibration = crate::tests::get_calibration_data().map(|cal| {
-            let mut tiers: Vec<CalibratedTier> = cal
-                .tiers
-                .iter()
-                .map(|(tier, result)| CalibratedTier {
-                    tier: format!("{:?}", tier),
-                    optimal_size: result.optimal_size.into(),
-                    median_latency_ns: result.median_latency_ns,
-                })
-                .collect();
-            // HashMap iteration order is arbitrary; sort so results diff cleanly.
-            tiers.sort_by(|a, b| a.tier.cmp(&b.tier));
-            CalibrationSnapshot { timestamp: cal.timestamp.to_rfc3339(), page_size: cal.page_size.clone(), tiers }
-        });
+        let calibration = crate::tests::get_calibration_data().map(|cal| CalibrationSnapshot::from_measurement(&cal));
 
         let tests = tests.iter().map(|def| TestConfigSnapshot::capture(def, tm5, cache_info, thread_count, thread_memory_least)).collect();
 
@@ -766,6 +790,10 @@ impl TestConfigSnapshot {
             id: def.id.clone(),
             name: def.display_name.clone(),
             label: def.step_label(tm5),
+            measurement: crate::reporting::perf::charts::MeasurementMethod::registered(def.actual_name),
+            manifest_block: None,
+            manifest_channels: None,
+            sweep: None,
             function: def.actual_name.to_string(),
             parameter: Some(crate::reporting::converters::format_parameter_context(&def.config.parameter_context)),
             access: def.config.parameter_context.as_ref().and_then(|c| c.access),
@@ -786,6 +814,10 @@ impl TestConfigSnapshot {
             skip_init: def.config.skip_init,
             extent_bytes: extent as u64,
             chunk_bytes: spread.as_ref().map_or(0, |s| s.chunk() as u64),
+            index_table_bytes: def.actual_name.starts_with("Spd-Indexed-").then(|| {
+                let bytes = spread.as_ref().map_or(0, |s| s.chunk());
+                (bytes / if def.actual_name.contains("-Copy-") { 128 } else { 64 } * size_of::<u32>()) as u64
+            }),
             // The page exchange's tiles sit apart, the last one shorter (TODO 28)
             chunks: spread
                 .as_ref()

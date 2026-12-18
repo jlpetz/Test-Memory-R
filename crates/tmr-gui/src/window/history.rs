@@ -103,6 +103,7 @@ impl Window {
         self.history_load.loading = false;
         match result {
             Ok(run) => {
+                self.calibration_curve.reset();
                 self.history = Some(Inspection { selected: run.model.opened, run, output: OutputViews::default(), page: 0 });
                 self.tab = Tab::Run;
                 self.copy_feedback = None;
@@ -112,6 +113,7 @@ impl Window {
     }
 
     pub(super) fn leave_history(&mut self) {
+        self.calibration_curve.reset();
         self.history_load.cancel();
         self.history = None;
         self.copy_feedback = None;

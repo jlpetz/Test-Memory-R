@@ -1,7 +1,7 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
-    [string]$Baseline, [string]$Compared, [string]$CompareFolder)
+    [string]$Baseline, [string]$Compared, [string]$CompareFolder, [switch]$PlanBuilder)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -333,6 +333,23 @@ if ($ProductionRoot) {
         foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
             if (Find $element::NameProperty 'Menu' $type::Button $candidate) { return $candidate }
         }
+    }
+    if ($PlanBuilder) {
+        if (!(Find $element::AutomationIdProperty 'tmr-plan-builder')) { Click (Id 'tmr-run-setup') }
+        Click (Id 'tmr-plan-builder')
+        Click (Named 'Add size sweep' $type::Button)
+        Click (Named 'bandwidth-by-size' $type::Button)
+        Click (Named 'Duplicate' $type::Button)
+        Click (Named 'Remove' $type::Button)
+        Click (Named 'Use in Run' $type::Button)
+        $null = Wait-For 'a portable plan selected for Start' {
+            $params = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Edit))
+            foreach ($box in $params) {
+                if ($box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -like '*experiment-*.tmrplan.json*') { return $true }
+            }
+        }
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     function Choose-MainMenu($label) {
         Click (Named 'Menu' $type::Button)

@@ -189,6 +189,7 @@ impl Window {
         let arrow = if self.config_open && self.tab == Tab::Run { "▾" } else { "▸" };
         self.style()
             .button(Button::new(), format!("{arrow} {}", self.tr(P::RunSetup)), ButtonStyle::Default)
+            .automation_id("tmr-run-setup")
             .on_click(context.callback(|()| Message::ToggleConfig))
             .into()
     }
@@ -235,6 +236,9 @@ impl Window {
             ),
             s.button_when(Button::new(), self.tr(P::LoadConfig), ButtonStyle::Default, takes)
                 .on_click(context.callback(|()| Message::LoadConfig)),
+            s.button_when(Button::new(), "Plan builder…", ButtonStyle::Default, takes)
+                .automation_id("tmr-plan-builder")
+                .on_click(context.callback(|()| Message::PlanBuilder(plan_builder::Edit::Open))),
             self.preset_menu(context, "cycles", preset("cycles", self.tr(P::Cycles)), &["1", "3", "5", "10"]),
             self.preset_menu(context, "errors", preset("errors", self.tr(P::Errors)), &["log", "halt", "halt:10", "halt:100"]),
         ));

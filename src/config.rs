@@ -639,6 +639,9 @@ pub struct TestConfig {
     pub id: Option<String>,
     pub enabled: bool,
     pub function: String,
+    /// A Bench-Init writes its own image. A dependent Bench-Verify needs the matching producer in this local cycle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_init: bool,
     /// `false` runs this correctness test without the seal around its chunks (TODO 74). Bandwidth, latency, Bench and Mem-Random tests
     /// never take it.
     #[serde(default)]
@@ -1281,6 +1284,9 @@ impl ModernConfig {
 
     /// One test's runtime config from its entry `i` in `test_sequence`.
     fn build_test(&self, i: usize, test: &TestConfig) -> Result<TestMemoryConfig, String> {
+        if test.skip_init && !test.function.starts_with("Bench-Init-") && !test.function.starts_with("Bench-Verify-") {
+            return Err(Self::test_error(i, test, "skip_init applies to Bench-Init and Bench-Verify steps".into()));
+        }
         let channels = self.channels();
         let extent_mode = self.parse_test_extent_mode(test).map_err(|e| Self::test_error(i, test, e))?;
         let chunk_mode = self.parse_test_chunk_mode(test).map_err(|e| Self::test_error(i, test, e))?;
@@ -1459,6 +1465,7 @@ impl ModernConfig {
         };
 
         let mut config = TestMemoryConfig::new(extent_mode, chunk_mode)
+            .with_skip_init(test.skip_init)
             .with_timing(timing)
             .with_pattern_config(pattern_mode, test.pattern_param0, test.pattern_param1)
             // #59: CLFLUSHOPT-verify, opt-in per test from the config
@@ -2873,6 +2880,7 @@ pub(crate) fn read_setup_settings(path: &str) -> Result<crate::frontend::preflig
             Ok(config) => {
                 config.validate_system()?;
                 return Ok(SetupSettings {
+                    manifest_preview: Vec::new(),
                     cpu: config.system.cpu_settings(),
                     memory: config.to_memory_strategy(),
                     blocks: config.system.memory_allocation,
@@ -2886,6 +2894,7 @@ pub(crate) fn read_setup_settings(path: &str) -> Result<crate::frontend::preflig
     let legacy = parsed?;
     let (cpu, pinning) = legacy.cpu_settings();
     Ok(SetupSettings {
+        manifest_preview: Vec::new(),
         cpu: crate::cpu_selection::CpuSettings { cpus: cpu.cpus(), cpu_type: cpu.cpu_type, pinning },
         memory: EnhancedMemoryStrategy {
             allocation_mode: AllocationMode::ReserveFromAvailable {

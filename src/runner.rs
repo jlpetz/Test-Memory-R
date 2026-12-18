@@ -54,6 +54,8 @@ type ThreadTotals = HashMap<usize, (u64, std::time::Duration, u64)>;
 /// Stable per-suite execution context shared across every test cycle. Only the cycle number changes between cycles, so it's passed
 /// separately; everything else is bundled here to keep `execute_test_cycle`'s signature manageable.
 struct CycleContext<'a> {
+    step_offset: usize,
+    visit: Option<&'a crate::manifest::Visit>,
     test_definitions: &'a [TestDefinition],
     thread_pool: &'a ThreadPool,
     result_receiver: &'a Receiver<WorkResult>,
@@ -72,7 +74,7 @@ struct CycleContext<'a> {
 }
 
 /// Keeps the tests whose display, actual or original name matches one of the filter's comma-separated globs, e.g. `"Lat-*,Mem-*-Read"`.
-pub(crate) fn retain_matching(test_definitions: &mut Vec<TestDefinition>, filter: &str) {
+pub(crate) fn test_name_matcher(filter: &str) -> impl Fn(&str, &str, Option<&str>) -> bool {
     let matchers: Vec<GlobMatcher> = filter
         .split(',')
         .map(|s| s.trim())
@@ -85,13 +87,16 @@ pub(crate) fn retain_matching(test_definitions: &mut Vec<TestDefinition>, filter
         })
         .collect();
 
-    test_definitions.retain(|def| {
+    move |display_name, actual_name, original_name| {
         matchers.iter().any(|matcher| {
-            matcher.is_match(&def.display_name)
-                || matcher.is_match(def.actual_name)
-                || def.original_name.map(|n| matcher.is_match(n)).unwrap_or(false)
+            matcher.is_match(display_name) || matcher.is_match(actual_name) || original_name.is_some_and(|n| matcher.is_match(n))
         })
-    });
+    }
+}
+
+pub(crate) fn retain_matching(test_definitions: &mut Vec<TestDefinition>, filter: &str) {
+    let matches = test_name_matcher(filter);
+    test_definitions.retain(|def| matches(&def.display_name, def.actual_name, def.original_name));
 }
 
 /// CLI-derived overrides controlling which tests run and how their parameters are tweaked. Bundled so the run entry point keeps a
@@ -99,6 +104,7 @@ pub(crate) fn retain_matching(test_definitions: &mut Vec<TestDefinition>, filter
 /// All fields are optional — `None` means "use the value from the config/defaults".
 #[derive(Default, Clone, Copy)]
 pub struct TestRunOverrides<'a> {
+    pub manifest: Option<&'a crate::manifest::Resolved>,
     /// Run only the test(s) matching this name/glob filter.
     pub single_test_filter: Option<&'a str>,
     /// The built-in plan that picks the tests, when no config does (TODO 25); a filter narrows it.
@@ -698,10 +704,9 @@ impl TestDefinition {
         self.simd_width().or_else(|| crate::simd::Width::of_name(self.actual_name))
     }
 
-    /// What the test needs of the CPU beyond the startup gate: the width it runs at (`width`), and AMX-INT8 for Mem-TileTransform (TODO 102).
+    /// What the test needs of the CPU beyond the startup gate.
     fn needs(&self) -> impl Iterator<Item = crate::simd::Need> {
-        let amx = (self.actual_name == crate::xform::TEST_NAME).then_some(crate::simd::Need::AmxInt8);
-        self.width().map(crate::simd::Need::Width).into_iter().chain(amx)
+        test_needs(self.actual_name, self.width())
     }
 
     /// Why a CPU can't run the test, if it can't: `check` (the CPU's, `Need::check`) refuses something it needs, the width it runs at (TODO
@@ -709,6 +714,12 @@ impl TestDefinition {
     fn cpu_lacks(&self, check: impl Fn(crate::simd::Need) -> Result<crate::simd::Need, String>) -> Option<String> {
         self.needs().find_map(|n| check(n).err())
     }
+}
+
+/// Instruction set requirements shared by the run and manifest resource preflight.
+pub(crate) fn test_needs(name: &str, width: Option<crate::simd::Width>) -> impl Iterator<Item = crate::simd::Need> {
+    let amx = (name == crate::xform::TEST_NAME).then_some(crate::simd::Need::AmxInt8);
+    width.map(crate::simd::Need::Width).into_iter().chain(amx)
 }
 
 /// Leaves out of the run each test the CPU can't run (`TestDefinition::cpu_lacks`, `check` the CPU's): a test named for 512 on a CPU
@@ -828,11 +839,14 @@ impl TestSuiteTiming {
 /// the tests will resolve; `tm5` a TM5 import's `.cfg` window and lock granularity.
 fn test_plan(
     test_definitions: &[TestDefinition], suite_timing: &TestSuiteTiming, cache_info: &CacheInfo, thread_memory: &[usize],
-    tm5: Option<(u32, u32)>, sequence: &crate::reporting::converters::PlanSequence,
+    tm5: Option<(u32, u32)>, sequence: &crate::reporting::converters::PlanSequence, manifest: Option<&crate::manifest::Resolved>,
 ) -> Run {
-    let report = crate::reporting::converters::create_test_configuration_report_v2(
+    let mut report = crate::reporting::converters::create_test_configuration_report_v2(
         test_definitions, suite_timing, cache_info, thread_memory, tm5, sequence,
     );
+    if let Some(manifest) = manifest {
+        report.notes.extend(manifest.preview_lines());
+    }
     crate::reporting::tm5_patterns::log_details(test_definitions);
     Run::TestPlan(Box::new(report))
 }
@@ -880,6 +894,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 ) -> RunStatus {
     let RunSetup { calibrate_first, layout, error_mode, suite_timing, runtime_config, config, overrides, cache_info } = setup;
     let TestRunOverrides {
+        manifest,
         single_test_filter,
         plan,
         // `run_seal` reads them from `overrides`
@@ -922,7 +937,15 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     // Calculate progress tracking information and resolve auto-dispatch tests
     // Use config-driven tests if config is provided, otherwise use hard-coded defaults
     let mut cycle_order = None;
-    let mut test_definitions = if let Some(cfg) = config {
+    let mut test_definitions = if let Some(manifest) = manifest {
+        match manifest.definitions(cache_info) {
+            Ok(tests) => tests,
+            Err(e) => {
+                fe.event(Run::NotRun(NotRun::Config(e)).into());
+                return RunStatus::NotRun;
+            }
+        }
+    } else if let Some(cfg) = config {
         match create_test_definitions_from_config(cfg, cache_info) {
             Ok((tests, order)) => {
                 log::info!("Using config-driven test sequence with {} steps", tests.len());
@@ -1071,10 +1094,18 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     // After both: a numbered pattern-mode= changes the walk too
     if channels_override.is_some() || pattern_mode_override.is_some() {
-        repick_interleave_0_walks(
-            &mut test_definitions,
-            channels_override.or(config.map(crate::config::ModernConfig::channels)).unwrap_or(2),
-        );
+        if let Some(m) = manifest {
+            for (block, range) in m.blocks.iter().zip(m.ranges(&test_definitions)) {
+                if let Some(range) = range {
+                    repick_interleave_0_walks(&mut test_definitions[range], channels_override.unwrap_or_else(|| block.config.channels()));
+                }
+            }
+        } else {
+            repick_interleave_0_walks(
+                &mut test_definitions,
+                channels_override.or(config.map(crate::config::ModernConfig::channels)).unwrap_or(2),
+            );
+        }
     }
 
     pair_native_rounds(&mut test_definitions);
@@ -1153,18 +1184,15 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     for (i, def) in test_definitions.iter().enumerate() {
         log::debug!("Test plan [{}] '{}': effect={}, skip_init={}", i + 1, def.display_name, def.memory_effect, def.config.skip_init);
     }
-    let plan_errors = validate_test_plan(&test_definitions);
+    let ranges = manifest.map(|m| m.ranges(&test_definitions)).unwrap_or_default();
+    let plan_errors =
+        if manifest.is_some() { manifest_run::validate_blocks(&test_definitions, &ranges) } else { validate_test_plan(&test_definitions) };
     if !plan_errors.is_empty() {
         for (idx, msg) in &plan_errors {
             fe.event(Run::NotRun(NotRun::Config(format!("step {}: {}", idx + 1, msg))).into());
             log::error!(target: crate::logfile::FILE_ONLY_TARGET, "Config error: step {}: {}", idx + 1, msg);
         }
         return RunStatus::NotRun;
-    }
-
-    let mut thread_blocks: HashMap<usize, Vec<BlockInfo>> = HashMap::new();
-    for block in layout.blocks {
-        thread_blocks.entry(block.thread_id).or_default().push(block);
     }
 
     let effective_channels = channels_override.or_else(|| config.map(|c| c.system.channels)).unwrap_or(2);
@@ -1184,9 +1212,9 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     // --startup-debug: show the plan, then stop before WHEA, allocation or any test.
     if plan_only {
-        let planned: Vec<usize> = thread_blocks.values().map(|blocks| blocks.iter().map(|b| b.size_bytes).sum()).collect();
+        let planned: Vec<usize> = group_blocks(&layout).values().map(|blocks| blocks.iter().map(|b| b.size_bytes).sum()).collect();
         fe.event(Run::Channels { channels: effective_channels, cache_line: cache_info.cache_line_size }.into());
-        fe.event(test_plan(&test_definitions, &suite_timing, cache_info, &planned, tm5, &plan_sequence).into());
+        fe.event(test_plan(&test_definitions, &suite_timing, cache_info, &planned, tm5, &plan_sequence, manifest).into());
         return RunStatus::Passed;
     }
 
@@ -1203,98 +1231,78 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     let thread_totals: Arc<Mutex<ThreadTotals>> = Arc::new(Mutex::new(HashMap::new()));
 
-    // Stage 1: Pre-allocate all memory blocks, between the page sizes allowed, which are shown first: parsed the way the allocator parses
-    // them, so "2mb" or "Large" show as what they mean
-    {
-        use crate::memory::allocator::PageSizeLevel;
-        let min = PageSizeLevel::from_config_str(&runtime_config.memory_allocation.min_page_size);
-        let max = PageSizeLevel::from_config_str(&runtime_config.memory_allocation.max_page_size);
-        fe.event(Run::AllocationStarting { min, max }.into());
-    }
-
-    let crate::memory::stitched::StitchedAllocation { blocks: mut allocated_blocks, spans, elapsed, numa_nodes, regular } =
-        match allocate_all_blocks_new(&thread_blocks, &runtime_config) {
-            Ok(allocation) => allocation,
+    let tests_per_cycle = test_definitions.len() as u64;
+    let prepare = PoolSettings {
+        record,
+        command_line,
+        single_test_filter,
+        plan,
+        effective_channels,
+        channels_override,
+        tm5,
+        tm5_run,
+        plan_sequence: &plan_sequence,
+        calibrate_first,
+        cache_info,
+        progress: &progress,
+        fe: fe.as_ref(),
+        error_mode,
+        suite_timing: &suite_timing,
+        seal: seal_settings.on.then_some((seal_kernel, seal_width_source)),
+        left_out: &left_out,
+        manifest,
+        config,
+    };
+    let per_plan = manifest.is_some_and(|m| m.recipe.run.allocation == crate::manifest::Allocation::PerPlan);
+    let first_block = ranges.iter().position(Option::is_some).unwrap_or(0);
+    let first_range = if per_plan { ranges[first_block].clone().unwrap_or(0..0) } else { 0..test_definitions.len() };
+    let alternate = if per_plan && manifest.is_some_and(|m| first_block != m.first_block()) {
+        match manifest.unwrap().allocation(first_block, &runtime_config) {
+            Ok(next) => Some(next),
             Err(e) => {
                 fe.event(Run::NotRun(NotRun::Allocation(e)).into());
                 return finish_before_suite(&progress, fe.as_ref(), notifications, setup_started);
             }
-        };
-
-    // The results file's page mix and request counts, from the spans, before the report takes them. Outcomes, not requests: 1 GiB pages
-    // come only when physical memory is contiguous enough.
-    let page_mix = crate::run_context::PageSizeMix::from_spans(&spans);
-    let requests: usize = spans.iter().map(|s| s.commits.len()).sum();
-    let refused = spans.iter().flat_map(|s| &s.commits).filter(|c| c.refused).count();
-
-    // The calibration's NUMA node, and the memory on it a calibration or recheck measures on (`calibration_span`, TODO 22): its CPUs are
-    // that node's (`calibration::CalibrationCpus`), as a run's thread uses its own node's memory. The largest span alone picked any
-    // thread's, all of them the same size: on the m8i.metal-48xl (SNC3, 2026-11-05) one on another node read the L3 at 57 ns, not 37, and
-    // its sweep lost the L3's edge and took 475 MB.
-    let calibration_on = calibrate_first.map(|first| {
-        let node = crate::calibration::CalibrationCpus::detect().node;
-        (first, node, calibration_span(&spans, node))
-    });
-
-    // The allocation report (TODO 81). The request record goes with it.
-    let mut report = crate::reporting::converters::create_allocation_report(spans, elapsed, numa_nodes);
-    report.regular = regular;
-    fe.event(Run::Allocated(Box::new(report)).into());
-
-    // The cache calibration on the run's own memory, before anything sizes from it (TODO 22): the plan's extents, the steps'
-    // A recheck first, when that is all it asks (TODO 116): a calibration that holds is the run's as it is
-    let measure_on = match calibration_on {
-        // None of the run's memory on the calibration's node (`cpus=` or `skip-cores=` left its CPUs out, or it has no memory of its own):
-        // measured on another's, a remote node's latencies would be saved, or held up against the stored ones
-        Some((_, node, None)) => {
-            fe.event(Run::NoMemoryOnCalibrationNode { node, stored: crate::tests::get_calibration_data().is_some() }.into());
-            None
         }
-        Some((CalibrateFirst::Recheck, _, Some(on))) => {
-            let rechecked = recheck_on_allocation(&mut allocated_blocks, on, cache_info);
-            let held = matches!(&rechecked, Ok(recheck) if recheck.held);
-            // Its probes read otherwise: the stored calibration no longer fits this machine (`drifted`, below)
-            let drifted = matches!(&rechecked, Ok(recheck) if !recheck.held && !recheck.probes.is_empty());
-            fe.event(Run::Rechecked(rechecked.map(Box::new)).into());
-            (!held).then_some((on, drifted))
-        }
-        Some((CalibrateFirst::Measure, _, on)) => on.map(|on| (on, false)),
-        None => None,
+    } else {
+        None
     };
-    if let Some((on, drifted)) = measure_on {
-        let calibrated = calibrate_on_allocation(&mut allocated_blocks, on, cache_info);
-        match &calibrated {
-            Ok(now) => crate::tests::set_calibration_data(Some(now.results.clone())),
-            // One the recheck just found drifted is wrong for this machine now: CPUID's sizes, not it. Any other stored one (`always`, a
-            // one-thread one, a recheck that couldn't probe) is still this machine's and nearer than CPUID's (on an SNC Xeon CPUID's L3
-            // is the package's, three nodes')
-            Err(_) if drifted => crate::tests::set_calibration_data(None),
-            Err(_) => {}
-        }
-        let calibrated = calibrated.map(Box::new).map_err(|why| crate::frontend::CalibrationFailed {
-            why,
-            sizes_from: crate::tests::get_calibration_data().map(|stored| stored.timestamp),
-        });
-        fe.event(Run::Calibrated(calibrated).into());
-    }
-
-    // Which threads measure each latency step that asks for fewer than all, built once from the run's threads and the calibration just
-    // taken (TODO 119): a setting no thread fits stops the run here, before any worker starts
-    if let Err(e) = plan_latency_steps(&mut test_definitions, &allocated_blocks, runtime_config.cpu_list.as_deref(), cache_info) {
-        fe.event(Run::NotRun(NotRun::Config(e.clone())).into());
-        log::error!(target: crate::logfile::FILE_ONLY_TARGET, "Config error: {}", e);
+    let (first_layout, first_runtime) = alternate.as_ref().map_or((&layout, &runtime_config), |(l, r)| (l, r));
+    let Ok(first_pool) =
+        prepare.open(first_layout, first_runtime, &mut test_definitions[first_range.clone()], per_plan.then_some(first_block))
+    else {
         return finish_before_suite(&progress, fe.as_ref(), notifications, setup_started);
+    };
+    let mut main_snapshot = first_pool.snapshot.clone();
+    if per_plan {
+        main_snapshot.tests = test_definitions
+            .iter()
+            .map(|d| crate::run_context::TestConfigSnapshot {
+                id: d.id.clone(),
+                name: d.display_name.clone(),
+                test: d.original_name.unwrap_or(d.actual_name).into(),
+                label: d.step_label(false),
+                ..Default::default()
+            })
+            .collect();
+        if let Some(m) = manifest {
+            m.annotate(&mut main_snapshot.tests, channels_override);
+        }
+        main_snapshot.tests[first_range.clone()].clone_from_slice(&first_pool.snapshot.tests);
     }
-
-    let tests_per_cycle = test_definitions.len() as u64;
-
-    // cache_info is passed from main.rs (detected once at startup via get_system_info())
-    // Used for calculating extent sizes in CacheLevel mode during display and test execution
-
-    let allocated: Vec<usize> = allocated_blocks.values().map(|blocks| blocks.iter().map(|b| b.buffer.size()).sum()).collect();
-    fe.event(Run::Channels { channels: effective_channels, cache_line: cache_info.cache_line_size }.into());
-    fe.event(test_plan(&test_definitions, &suite_timing, cache_info, &allocated, tm5, &plan_sequence).into());
-
+    let mut result = TestRunResult::new(main_snapshot);
+    if let Some(m) = manifest {
+        result.manifest = Some(m.recipe.clone());
+        result.allocations.push(crate::manifest::AllocationRecord {
+            id: 1,
+            first_step: first_range.start + 1,
+            setup_ms: setup_started.elapsed().as_millis(),
+            config: first_pool.snapshot.clone(),
+        });
+    }
+    result.metadata.record = record;
+    let test_run_result = Arc::new(Mutex::new(result));
+    let mut active_pool = Some(first_pool);
     // Start the monitor thread: the WHEA poll, and the frontend's ticks
     let (progress_clone, fe_clone) = (Arc::clone(&progress), Arc::clone(fe));
     // At the workers' priority (TODO 7): with a worker on every logical CPU, a Normal thread gets time only from Windows' starvation boost,
@@ -1310,106 +1318,21 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         monitor(progress_clone, fe_clone, halt_after, first_error);
     });
 
-    // Create thread pool with pre-allocated blocks
-    let thread_count = allocated_blocks.len();
-
-    // Set thread_count, cache_line_bytes and the TSC rate on all test configs (a config's latency tests need the TSC rate as the built-in
-    // ones do, TODO 94)
-    let cache_info = crate::tests::get_cache_info();
-    for test_def in &mut test_definitions {
-        test_def.config.thread_count = thread_count;
-        test_def.config.cache_line_bytes = cache_info.cache_line_size;
-        if test_def.config.tsc_frequency_ghz == 0.0 {
-            test_def.config.tsc_frequency_ghz = cache_info.tsc_frequency_ghz;
-        }
-    }
-
-    let thread_priority = runtime_config.thread_priority;
-
-    // The real allocated total while we still own the blocks (`ThreadPool::new` takes them by value below). An outcome: a partially
-    // satisfied request still runs, so it can't come from `layout.allocation_result`.
-    let allocated_bytes: u64 = allocated_blocks.values().flat_map(|blocks| blocks.iter()).map(|block| block.buffer.size() as u64).sum();
-
-    log::debug!(
-        "Creating thread pool: {} persistent workers at {} priority ({})",
-        thread_count,
-        thread_priority,
-        thread_priority.win32_name()
-    );
-    let (thread_pool, result_receiver) = ThreadPool::new(
-        allocated_blocks,
-        runtime_config.pin_threads,
-        thread_priority,
-        thread_count,
-        runtime_config.cpu_list.as_deref(), // Pass the CPU list
-        &progress.timeline,
-    );
-    fe.event(
-        Run::Workers(Box::new(crate::frontend::WorkersReport {
-            priority: thread_priority,
-            pinning: runtime_config.pin_threads,
-            starts: thread_pool.starts().to_vec(),
-        }))
-        .into(),
-    );
-
-    // Open the result file with the run's resolved configuration, now that both allocation and thread placement are observable facts (TODO
-    // #67). Without this, `--compare-results` has no way to know two runs used different working-set sizes and reports the difference as a
-    // code change.
-    let test_run_result = {
-        let snapshot = crate::run_context::RunConfigSnapshot::capture(crate::run_context::RunConfigInputs {
-            command_line,
-            system_memory_info: &layout.system_memory_info,
-            allocation_result: &layout.allocation_result,
-            strategy: &layout.strategy,
-            runtime_config: &runtime_config,
-            page_mix,
-            requests,
-            refused,
-            thread_memory_least: allocated.iter().copied().min().unwrap_or(0),
-            allocated_bytes,
-            thread_count,
-            cpu_assignments: thread_pool.get_cpu_assignments(),
-            pinned: runtime_config.pin_threads,
-            thread_priority,
-            suite_timing: &suite_timing,
-            error_mode,
-            test_filter: single_test_filter.map(|s| s.to_string()),
-            plan: config.is_none().then(|| plan.map_or("all", |p| p.name).to_string()),
-            channels: effective_channels,
-            config_name: config.map(|c| c.metadata.name.clone()),
-            tests: &test_definitions,
-            tm5: tm5_run,
-            left_out: &left_out,
-            cache_info,
-            seal: seal_settings.on.then_some((seal_kernel, seal_width_source)),
-        });
-        let mut result = TestRunResult::new(snapshot);
-        result.metadata.record = record;
-        Arc::new(Mutex::new(result))
-    };
-
-    let cycle_ctx = CycleContext {
-        test_definitions: &test_definitions,
-        thread_pool: &thread_pool,
-        result_receiver: &result_receiver,
-        thread_count,
-        error_mode,
-        progress: &progress,
-        test_run_result: &test_run_result,
-        thread_totals: &thread_totals,
-        cache_info,
-        seal: seal_settings.on.then_some(seal_kernel),
-        tm5: tm5_run,
-        fe: fe.as_ref(),
-    };
     // Run cycles until a suite limit is reached. Both limits are checked *between* cycles, so a cycle is never cut short by the clock; with
     // neither limit set the suite runs until Ctrl+C or an error halt, as the "Unlimited" in the banner says.
     let cycle_limit = suite_timing.global_cycles;
     let time_limit = suite_timing.global_duration_secs.map(|secs| Duration::from_secs(secs.into()));
     let sensors = crate::hardware::Monitor::discover(&progress, monitor_priority);
     let suite_start = Instant::now();
-    progress.begin_suite(suite_start, cycle_limit, time_limit, tests_per_cycle, seal_settings.on, thread_pool.live_progress());
+    let displayed_cycles = manifest.map_or(cycle_limit, |m| m.cycle_limit(&ranges, cycle_limit));
+    progress.begin_suite(
+        suite_start,
+        displayed_cycles,
+        time_limit,
+        tests_per_cycle,
+        seal_settings.on,
+        active_pool.as_ref().unwrap().pool.live_progress(),
+    );
     let history = crate::live_history::Recorder::start(
         record,
         live_override.or(config.and_then(|c| c.system.live)),
@@ -1442,33 +1365,41 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     let mut cycles_done = 0u32;
     // When the results are saved before the run's end (TODO 72)
     let mut saves = SaveSchedule::new(suite_start);
-    let outcome = loop {
-        if cycle_limit.is_some_and(|limit| cycles_done >= limit) {
-            break RunOutcome::Completed;
-        }
-        if time_limit.is_some_and(|limit| suite_start.elapsed() >= limit) {
-            break RunOutcome::TimeLimit;
-        }
-        if let Some(stop) = stop_requested() {
-            break stop;
-        }
+    let outcome = if let Some(m) = manifest {
+        execute_manifest(
+            m, &prepare, &mut active_pool, &mut test_definitions, &ranges, &runtime_config, &test_run_result, &thread_totals, suite_start,
+            &mut cycles_done, &mut saves,
+        )
+    } else {
+        loop {
+            if cycle_limit.is_some_and(|limit| cycles_done >= limit) {
+                break RunOutcome::Completed;
+            }
+            if time_limit.is_some_and(|limit| suite_start.elapsed() >= limit) {
+                break RunOutcome::TimeLimit;
+            }
+            if let Some(stop) = stop_requested() {
+                break stop;
+            }
 
-        let cycle = cycles_done + 1;
-        // Setup is over and the first cycle runs next: a file now, in progress with no cycle, so a run that crashes in its first cycle
-        // (10 to 25 minutes with a TM5 config) leaves one too
-        if cycle == 1 {
-            save_if_due(&test_run_result, SavePoint::Setup, &mut saves, suite_start, &progress);
-        }
-        progress.start_new_cycle(cycle);
-        fe.event(Run::CycleStarted { cycle, limit: cycle_limit }.into());
+            let cycle = cycles_done + 1;
+            // Setup is over and the first cycle runs next: a file now, in progress with no cycle, so a run that crashes in its first cycle
+            // (10 to 25 minutes with a TM5 config) leaves one too
+            if cycle == 1 {
+                save_if_due(&test_run_result, SavePoint::Setup, &mut saves, suite_start, &progress);
+            }
+            progress.start_new_cycle(cycle);
+            fe.event(Run::CycleStarted { cycle, limit: cycle_limit }.into());
 
-        // Execute all tests in sequence for this cycle
-        let end = execute_test_cycle(&cycle_ctx, cycle as u64);
-        after_cycle(&end, cycle, &test_run_result, &progress, suite_start, &mut saves, fe.as_ref());
-        if let Some(stop) = end.stop {
-            break stop;
+            // Execute all tests in sequence for this cycle
+            let ctx = active_pool.as_ref().unwrap().cycle(&prepare, &test_definitions, 0, None, &test_run_result, &thread_totals);
+            let end = execute_test_cycle(&ctx, cycle.into());
+            after_cycle(&end, cycle, &test_run_result, &progress, suite_start, &mut saves, fe.as_ref());
+            if let Some(stop) = end.stop {
+                break stop;
+            }
+            cycles_done = cycle;
         }
-        cycles_done = cycle;
     };
 
     let suite_duration = suite_start.elapsed();
@@ -1481,20 +1412,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         log::warn!("Progress reporter thread panicked: {:?}", e);
     }
 
-    // Shutdown thread pool and capture allocations for explicit cleanup
-    let (thread_blocks, cpu_assignments) = thread_pool.shutdown();
-
-    // Calculate total memory to be freed for logging
-    let total_bytes: usize = thread_blocks.values().flat_map(|blocks| blocks.iter()).map(|block| block.buffer.size()).sum();
-
-    log::info!("Freeing {:.2} GiB across {} threads", total_bytes as f64 / (1024.0 * 1024.0 * 1024.0), thread_blocks.len());
-
-    // Explicitly drop allocations - this triggers MemoryBuffer::drop()
-    // which calls backend.free() for each allocation
-    drop(thread_blocks);
-
-    log::info!("Memory cleanup complete");
-
+    let cpu_assignments = active_pool.take().map_or_else(Vec::new, PreparedPool::release);
     // Final WHEA tally for the run. Taken from the monitor's own cumulative counter, so unlike the per-test deltas this is exact — no event
     // can fall between two snapshots.
     //
@@ -1522,21 +1440,19 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     // Create final performance summary with detailed per-CPU stats
     let totals = thread_totals.lock().unwrap_or_else(PoisonError::into_inner);
-    if !totals.is_empty() {
+    if !totals.is_empty() && !cpu_assignments.is_empty() {
         let summary = cpu_performance_summary(&totals, &cpu_assignments, whea_totals, runtime_config.pin_threads);
         fe.event(Run::CpuPerformance(Box::new(summary)).into());
     }
 
-    // `progress.errors()` is the accurate aggregate (summed from every thread's result in `complete_test`, and the seal's), so the verdict
-    // is derived from it directly. A halt fails the run even at zero counts: the one halt trigger that carries no count is a lost worker
-    // result.
+    // `progress.errors()` is the accurate aggregate (summed from every thread's result in `finish_step`, and the seal's), so the verdict
+    // is derived from it directly. A lost worker or a failed measurement setup can halt a run with zero memory errors.
     let errors = progress.errors();
     if let Some(run) = notifications.as_deref_mut() {
         run.tally(Some(outcome), errors, suite_duration);
     }
     let failed = outcome == RunOutcome::Halted || errors.total() > 0;
-    // `tests_done` counts the current cycle only; a finished cycle means tests ran.
-    let any_test_ran = cycles_done > 0 || progress.tests_done() > 0;
+    let any_test_ran = progress.total_tests_done() > 0;
     let status = if failed {
         RunStatus::Failed
     } else if !any_test_ran {
@@ -1585,8 +1501,13 @@ struct CycleEnd {
 }
 
 /// Run every test once, and say how the cycle ended. The tests that ran are added to the results as this cycle, a partial cycle too.
+mod manifest_run;
+use manifest_run::{PoolSettings, PreparedPool, execute_manifest, group_blocks};
+
 fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
     let &CycleContext {
+        step_offset,
+        visit,
         test_definitions,
         thread_pool,
         result_receiver,
@@ -1620,7 +1541,8 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         seal_stages.seal_ms = duration.as_millis();
         seal_stages.seal_bytes = bytes;
     }
-    for (test_idx, test_def) in test_definitions.iter().enumerate() {
+    for (ordinal, test_def) in test_definitions.iter().enumerate() {
+        let test_idx = step_offset + ordinal;
         let test_name = test_def.actual_name; // Use actual_name for thread pool (requires 'static)
         let test_display_name = &test_def.display_name; // Use display_name for results to preserve _A suffix
         let test_func = &test_def.function;
@@ -1634,6 +1556,17 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         if let Some(stop) = stop_requested() {
             stopped = Some(stop);
             break;
+        }
+
+        if let Some((min, max)) = test_config.sweep_range {
+            let (config, allocated) = test_config.report_layout();
+            let span = allocated.unwrap_or_else(|| thread_pool.span_bytes().iter().copied().min().unwrap_or(0));
+            let extent = crate::test_memory::resolve_layout(&config, test_name, span).map_or(0, |(bytes, _)| bytes);
+            if !(min..=max).contains(&extent) {
+                log::info!(target:crate::logfile::SHOWN_TARGET,"Skipping {}: resolved working set {} B outside requested {}–{} B",
+                    test_def.step_label(tm5),extent,min,max);
+                continue;
+            }
         }
 
         let test_start = Instant::now();
@@ -1769,11 +1702,13 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         let mut stopped_by_time_limit = false;
         // Each thread's part, for the results file (TODO 72)
         let mut thread_records = Vec::with_capacity(thread_count);
+        let mut missing_indexed_worker = false;
 
         for _ in 0..thread_count {
             match result_receiver.recv() {
                 Ok(result) => {
                     // Look up CPU assignment for this thread
+                    missing_indexed_worker |= test_name.starts_with("Spd-Indexed-") && result.timed.is_none();
                     let assignment = thread_pool.get_cpu_assignments().iter().find(|(tid, _, _)| *tid == result.thread_id).copied();
                     // Recorded with or without one, before its latencies move below
                     thread_records.push(thread_step_record(&result, assignment));
@@ -1884,7 +1819,11 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         let mut step_ops = between_ops;
         step_ops.add_all(&test_ops);
         // What ended the step, for the results file (the report line's Cycles and Time Limit)
-        let stopped_by = if stopped_by_time_limit {
+        let stopped_by = if missing_indexed_worker && !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
+            "index_unavailable"
+        } else if missing_indexed_worker {
+            "stopped"
+        } else if stopped_by_time_limit {
             "time"
         } else if cycle_limit.is_some_and(|limit| cycles_completed >= limit) {
             "cycles"
@@ -1942,7 +1881,7 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         };
 
         // Update progress tracker with test completion
-        progress.complete_test(total_errors_for_test, seal_errors_for_test);
+        progress.finish_step(total_errors_for_test, seal_errors_for_test, !missing_indexed_worker);
 
         // The step's report (TODO 29): its thread timing deviations, a latency step's latencies, and where the suite stood as it ended, its
         // results in. A loaded latency test's latencies are its rows (`summary.loaded`), and its timing table its loaders' alone: how
@@ -1983,6 +1922,12 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
 
         cycle_test_summaries.push(summary);
 
+        if stopped_by == "index_unavailable" {
+            log::error!(target: crate::logfile::SHOWN_TARGET, "{step_label}: a worker could not prepare its access index; halting the run");
+            stopped = Some(RunOutcome::Halted);
+            break;
+        }
+
         // Early exit on errors if required. This is reported as a halt, not routed through SHUTDOWN_REQUESTED — that flag means Ctrl+C, and
         // the verdict would report it as one.
         if !success.load(Ordering::Relaxed) && matches!(error_mode, ErrorMode::Halt) {
@@ -2020,6 +1965,9 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         let cycle_duration_secs = cycle_start.elapsed().as_secs() as u32;
         if let Ok(mut result) = test_run_result.lock() {
             result.add_cycle(cycle as u32, cycle_duration_secs, cycle_test_summaries, seal.map(|_| seal_stages), partial);
+            if let Some(last) = result.cycles.last_mut() {
+                last.visit = visit.cloned();
+            }
         } else {
             log::error!("Failed to lock test_run_result to add cycle {}", cycle);
         }
@@ -4718,6 +4666,11 @@ pub(crate) fn registered_tests(cache_info: &CacheInfo) -> Vec<(&'static str, Tes
         })
         .collect::<Vec<_>>();
     test_definitions.splice(bench_at..bench_at, native_benches);
+    test_definitions.extend(crate::bandwidth_tests::indexed::TESTS.map(|(name, function)| {
+        let config = TestMemoryConfig::new(ExtentMode::FullAllocation, ChunkMode::Absolute { size_bytes: 64 * MB })
+            .with_timing(TestTiming::duration_only(3));
+        (name, TestFunction::MultiBlock(function), config)
+    }));
     test_definitions.push((
         crate::tests::SLEEP_TEST,
         TestFunction::MultiBlock(crate::tests::sleep_multi),
@@ -4785,11 +4738,12 @@ pub(crate) fn create_test_definitions_from_config(
     let mut tests = Vec::new();
     for (test_index, mut test) in plan.tests.into_iter().enumerate() {
         let test_name = test.function;
+        let registered = built_in.iter().find(|d| d.original_name == Some(test_name) || d.actual_name == test_name);
         // A loaded latency test's extent, chunk and length are its registration's, whatever the config's defaults say (TODO 117): its
         // chain is 32 L3s, 1 GiB at least, and its schedule sets its length, so its figures don't move with memory= or the threads (an
         // entry's own `ModernConfig::build_test` refuses)
         if crate::loaded::is_loaded(test_name)
-            && let Some(registered) = built_in.iter().find(|d| d.actual_name == test_name)
+            && let Some(registered) = registered
         {
             test.config.extent_mode = registered.config.extent_mode.clone();
             test.config.chunk_mode = registered.config.chunk_mode.clone();
@@ -4798,7 +4752,7 @@ pub(crate) fn create_test_definitions_from_config(
         // A latency test's measuring settings are its registration's (every thread; clean for the `-Clean` tests and the write
         // latency), the entry's own over them, and the command line's over both (`apply_latency_overrides`, TODO 119). Its extent,
         // chunk and length stay the entry's or the config's defaults, as every latency test's in a config: the name fixes who measures.
-        if let Some(registered) = built_in.iter().find(|d| d.actual_name == test_name || d.original_name == Some(test_name))
+        if let Some(registered) = registered
             && let Some(settings) = registered.config.latency
         {
             test.config.latency = Some(test.latency.apply(settings));
@@ -4806,17 +4760,20 @@ pub(crate) fn create_test_definitions_from_config(
         }
         // Look up function by name: the aliases first, then the built-in suite
         let test_function = crate::tests::get_test_function_by_name(test_name)
-            .or_else(|| {
-                built_in.iter().find(|d| d.actual_name == test_name || d.original_name == Some(test_name)).map(|d| d.function.clone())
-            })
+            .or_else(|| registered.map(|d| d.function.clone()))
             .ok_or_else(|| format!("Unknown test function '{}' in config", test_name))?;
+        // Workers need a static name. Most configs and sweeps refer to registration constants, including Auto's original name.
+        let static_name = || {
+            registered
+                .map(|d| d.original_name.filter(|n| *n == test_name).unwrap_or(d.actual_name))
+                .unwrap_or_else(|| Box::leak(test_name.to_owned().into_boxed_str()))
+        };
         let id = test.id.map(str::to_string);
 
         // Check for auto-dispatch
         let def = if let Some((resolved_name, resolved_function)) = resolve_auto_dispatch_test(test_name) {
             log::debug!("Auto-dispatch: {} → {} ({})", test_name, resolved_name, width_reason());
-            // Convert to 'static str by leaking (safe for test names, small and finite set)
-            let static_original_name: &'static str = Box::leak(test_name.to_string().into_boxed_str());
+            let static_original_name = static_name();
             let effect = derive_memory_effect(resolved_name, &test.config);
             let display_name = format!("{}_A", resolved_name);
             TestDefinition {
@@ -4834,8 +4791,7 @@ pub(crate) fn create_test_definitions_from_config(
                 tm5_pattern: test.tm5_pattern.clone(),
             }
         } else {
-            // Convert to 'static str by leaking (safe for test names, small and finite set)
-            let static_name: &'static str = Box::leak(test_name.to_string().into_boxed_str());
+            let static_name = static_name();
             let effect = derive_memory_effect(test_name, &test.config);
             TestDefinition {
                 actual_name: static_name,
@@ -5120,11 +5076,12 @@ fn recheck_on_allocation(
 /// written there yet, on the CPUs the calibration takes (`calibration::CalibrationCpus`), labelled with the pages most of that memory is
 /// on; saved to tmr-cfg.json as `--calibrate-cache` saves it, stamped with this machine.
 fn calibrate_on_allocation(
-    blocks: &mut HashMap<usize, Vec<AllocationBlock>>, on: CalibrationOn, cache_info: &CacheInfo,
+    blocks: &mut HashMap<usize, Vec<AllocationBlock>>, on: CalibrationOn, cache_info: &CacheInfo, record: crate::results::Record,
 ) -> Result<crate::frontend::CalibratedNow, String> {
     let (base, bytes) = calibration_memory(blocks, on)?;
     let page = on.2;
-    let test = crate::calibration::CalibrationTest::with_config(cache_info.clone(), crate::calibration::CalibrationConfig::default());
+    let test = crate::calibration::CalibrationTest::with_config(cache_info.clone(), crate::calibration::CalibrationConfig::default())
+        .record_probes(record != crate::results::Record::Off);
     // SAFETY: the run's span, allocated, 64-byte aligned (test memory), not yet handed to a worker and not touched by anything else until
     // the pool takes it, after this; the workers, which would be pinned to the calibration's CPUs, don't exist yet
     let results = unsafe { test.run_on(base, bytes, page) }?;
@@ -5685,6 +5642,22 @@ pub mod test_support {
             cycle
         }
 
+        /// Both workers return the indexed method's missing-preparation result before timing starts.
+        #[cfg(test)]
+        pub(crate) fn unavailable_index() -> Self {
+            let mut cycle = FakeCycle::new(ErrorMode::Log, Flip::Sealed);
+            let name = "Spd-Indexed-Rand-Read-256";
+            let mut step = create_test_definitions(&cycle.cache_info).into_iter().find(|d| d.actual_name == name).unwrap();
+            // This is the same return the indexed kernel makes when its per-worker index reservation fails.
+            step.function = TestFunction::MultiBlock(|_, thread, _, _, _, _| {
+                TestStats::not_run("Spd-Indexed-Rand-Read-256", crate::tests::TestAction::Read, thread, None)
+            });
+            step.config.thread_count = 2;
+            step.config.cache_line_bytes = 64;
+            cycle.steps = vec![step];
+            cycle
+        }
+
         /// Runs the cycle, `fe` showing it: the workers' start, the cycle, and their end.
         pub fn run(self, fe: &dyn Frontend) -> CycleRun {
             let FakeCycle { error_mode, steps, kernel, cache_info, regions, blocks } = self;
@@ -5696,6 +5669,8 @@ pub mod test_support {
             progress.begin_suite(Instant::now(), Some(1), None, steps.len() as u64, true, thread_pool.live_progress());
             progress.start_new_cycle(1);
             let ctx = CycleContext {
+                step_offset: 0,
+                visit: None,
                 test_definitions: &steps,
                 thread_pool: &thread_pool,
                 result_receiver: &result_receiver,

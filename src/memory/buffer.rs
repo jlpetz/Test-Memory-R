@@ -28,7 +28,6 @@ pub struct MemoryBuffer {
 /// The other variants are kept deliberately as the vocabulary a ring-0 backend would map onto `MEMORY_CACHING_TYPE`, so one can slot back
 /// in as a `Backend` impl without a redesign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[expect(dead_code, reason = "revival seam (TODO #4/5): only `WriteBack` is constructed, see above")]
 pub enum MemoryType {
     WriteBack,
     WriteThrough,

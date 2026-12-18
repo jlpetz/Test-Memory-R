@@ -573,8 +573,12 @@ fn under_load(result: &TestRunResult, steps: &Steps<'_>) -> Option<UnderLoadPart
         .filter(|t| turnaround.iter().any(|s| s.average.step == t.step))
         .filter_map(|t| t.loaded.as_deref())
         .collect();
+    Some(measured_load(&summaries, &result.run_config.threads))
+}
+
+fn measured_load(summaries: &[&LoadedSummary], threads: &crate::run_context::ThreadSnapshot) -> UnderLoadPart {
     let Some(first) = summaries.first() else {
-        return Some(UnderLoadPart::NotReached);
+        return UnderLoadPart::NotReached;
     };
     let idle: Vec<f64> =
         summaries.iter().flat_map(|s| &s.rows).filter(|r| r.load == Load::Idle).filter_map(|r| Some(r.idle.as_ref()?.ns)).collect();
@@ -605,8 +609,7 @@ fn under_load(result: &TestRunResult, steps: &Steps<'_>) -> Option<UnderLoadPart
             }
         })
         .collect();
-    let threads = &result.run_config.threads;
-    Some(UnderLoadPart::Measured(UnderLoad {
+    UnderLoadPart::Measured(UnderLoad {
         measurer_node: first.measurer.node,
         loaders: first.loaders.len(),
         nodes: threads.numa_distribution.iter().filter(|n| n.threads > 0).count().max(1),
@@ -615,7 +618,7 @@ fn under_load(result: &TestRunResult, steps: &Steps<'_>) -> Option<UnderLoadPart
         levels,
         partial: summaries.iter().any(|s| s.partial),
         cycles: summaries.len(),
-    }))
+    })
 }
 
 fn mean(values: &[f64]) -> Option<f64> {

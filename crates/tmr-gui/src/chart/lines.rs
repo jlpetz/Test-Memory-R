@@ -71,15 +71,30 @@ impl Axis {
     }
 }
 
-fn axes(series: &[Series], x_ticks: usize) -> Option<(Axis, Axis)> {
+#[derive(Clone, Copy, PartialEq)]
+enum XScale {
+    Numeric,
+    WorkingSet,
+}
+
+impl XScale {
+    fn coordinate(self, value: f64) -> Option<f64> {
+        match self {
+            Self::Numeric => Some(value),
+            Self::WorkingSet => (value > 0.).then(|| value.log2()),
+        }
+        .filter(|x| x.is_finite())
+    }
+}
+
+fn axes(series: &[Series], x_ticks: usize, scale: XScale) -> Option<(Axis, Axis)> {
     let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut low, mut high) = (0_f64, 0_f64);
     let mut measured = false;
     for point in series.iter().flat_map(|s| &s.points) {
-        if let Some(x) = point.x.filter(|x| x.is_finite()) {
-            left = left.min(x);
-            right = right.max(x);
-        }
+        let Some(x) = point.x.and_then(|x| scale.coordinate(x)) else { continue };
+        left = left.min(x);
+        right = right.max(x);
         if let Some((_, y)) = point.position() {
             measured = true;
             let (bottom, top) = point.range().unwrap_or((y, y));
@@ -90,7 +105,17 @@ fn axes(series: &[Series], x_ticks: usize) -> Option<(Axis, Axis)> {
     if !measured {
         return None;
     }
-    Some((Axis::new(left, right, x_ticks), Axis::new(low, high, 4)))
+    let x = match scale {
+        XScale::Numeric => Axis::new(left, right, x_ticks),
+        XScale::WorkingSet => {
+            let low = left.floor();
+            let span = (right.ceil() - low).max(1.);
+            let step = (span / x_ticks as f64).ceil();
+            let intervals = (span / step).ceil() as usize;
+            Axis { low, high: low + step * intervals as f64, step, intervals }
+        }
+    };
+    Some((x, Axis::new(low, high, 4)))
 }
 
 fn tick_text(value: f64) -> String {
@@ -144,6 +169,21 @@ fn label(text: &str, p: Style<'_>) -> TextBlock {
 
 /// Width includes the card's padding. Both coordinates and tick density follow the caller's available width.
 pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>) -> View {
+    render(title, x_axis, y_axis, series, width, p, XScale::Numeric, &[])
+}
+
+/// Working-set charts accept byte coordinates. Equally spaced doublings make cache and DRAM points readable on one axis.
+pub(crate) fn sizes_panel(title: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>) -> View {
+    render(title, "Payload working set per worker (log₂)", y_axis, series, width, p, XScale::WorkingSet, &[])
+}
+
+pub(crate) fn guided_sizes_panel(title: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>, guides: &[(&str, usize)]) -> View {
+    render(title, "Working set per worker (log2)", y_axis, series, width, p, XScale::WorkingSet, guides)
+}
+
+fn render(
+    title: &str, x_axis: &str, y_axis: &str, series: &[Series], width: f64, p: Style<'_>, mode: XScale, guides: &[(&str, usize)],
+) -> View {
     let scale = p.appearance.ui_size / 14.;
     let width = (width - 2. * (p.appearance.item_spacing + 1.)).max(1.);
     let left = (56. * scale).min(width * 0.2);
@@ -152,10 +192,20 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
     let ticks = ((right - left) / (90. * scale)).clamp(2., 6.) as usize;
     let mut body: Vec<View> = vec![p.text().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap).into()];
     let colours = p.chart_series();
-    if let Some((xs, ys)) = axes(series, ticks) {
+    if let Some((xs, ys)) = axes(series, ticks, mode) {
         let x = |v| left + (right - left) * xs.fraction(v);
         let y = |v| bottom - (bottom - top) * ys.fraction(v);
         let mut shapes = Vec::new();
+        for &(name, bytes) in guides {
+            let Some(at) = mode.coordinate(bytes as f64).filter(|at| (xs.low..=xs.high).contains(at)) else { continue };
+            let px = x(at);
+            let mut from = top;
+            while from < bottom {
+                shapes.push(line((px, from), (px, (from + 3.).min(bottom)), p.text_secondary, 1.));
+                from += 7.;
+            }
+            shapes.push(label(name, p).canvas_left((px + 2.).min((width - 55.).max(0.))).canvas_top(0.).into());
+        }
         body.push(label(y_axis, p).into());
         for i in 0..=ys.intervals {
             let value = ys.tick(i);
@@ -170,10 +220,28 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
                     .into(),
             );
         }
-        for value in x_labels(series, xs, right - left, scale) {
+        let ticks = match mode {
+            XScale::Numeric => x_labels(series, xs, right - left, scale),
+            XScale::WorkingSet => (0..=xs.intervals).map(|i| xs.tick(i)).collect(),
+        };
+        for value in ticks {
             let at = x(value);
             shapes.push(line((at, top), (at, bottom), p.chart_grid, 1.));
-            let tick = tick_text(value);
+            let tick = if mode == XScale::WorkingSet {
+                let bytes = 2_f64.powf(value);
+                let (factor, unit) = if bytes >= 1073741824. {
+                    (1073741824., "GiB")
+                } else if bytes >= 1048576. {
+                    (1048576., "MiB")
+                } else if bytes >= 1024. {
+                    (1024., "KiB")
+                } else {
+                    (1., "B")
+                };
+                format!("{} {unit}", tick_text(bytes / factor))
+            } else {
+                tick_text(value)
+            };
             let label_width = ((tick.len() as f64 + 1.) * 8. * scale).min(width);
             let (offset, alignment) = if at + label_width / 2. > width {
                 (at - label_width, TextAlignment::Right)
@@ -197,7 +265,11 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
                     previous = None;
                     continue;
                 };
-                let (px, py) = (x(x_value), y(y_value));
+                let Some(coord) = mode.coordinate(x_value) else {
+                    previous = None;
+                    continue;
+                };
+                let (px, py) = (x(coord), y(y_value));
                 if let Some(from) = previous {
                     shapes.push(line(from, (px, py), colour, 2.));
                 }
@@ -210,7 +282,7 @@ pub(crate) fn panel(title: &str, x_axis: &str, y_axis: &str, series: &[Series], 
                 }
                 let radius = (4. + (s.id % 2) as f64) * scale;
                 markers.push(marker(s.id, colour, radius).canvas_left(px - radius).canvas_top(py - radius).into());
-                if series.len() == 1 && !point.label.is_empty() {
+                if (series.len() == 1 || mode == XScale::WorkingSet) && !point.label.is_empty() {
                     let span = (point.label.chars().count() as f64 + 1.) * 7. * scale;
                     let offset = (px - span / 2.).clamp(0., (width - span).max(0.));
                     if offset >= last_label + 5. * scale && span < width {
@@ -294,7 +366,7 @@ mod tests {
             Series { id: 1, colour: 1, label: "A".into(), points: vec![sample(10., Some(-2.), Some((-4., 1.))), sample(11., None, None)] },
             Series { id: 0, colour: 0, label: "B".into(), points: vec![sample(20., Some(3.), None)] },
         ];
-        let (x, y) = axes(&runs, 5).unwrap();
+        let (x, y) = axes(&runs, 5, XScale::Numeric).unwrap();
         assert_eq!(x.fraction(11.) - x.fraction(10.), (x.fraction(20.) - x.fraction(10.)) / 10.);
         assert!(y.low <= -4. && y.high >= 3.);
         assert!((0..=y.intervals).any(|i| y.tick(i) == 0.));
@@ -302,7 +374,7 @@ mod tests {
         assert_eq!(x_labels(&runs, x, 500., 1.), [10., 20.]);
         let levels =
             [Series { id: 0, colour: 0, label: "Targets".into(), points: [25., 50., 75.].map(|x| sample(x, Some(1.), None)).into() }];
-        let (axis, _) = axes(&levels, 4).unwrap();
+        let (axis, _) = axes(&levels, 4, XScale::Numeric).unwrap();
         assert_eq!(x_labels(&levels, axis, 400., 1.), [25., 50., 75.]);
         assert_eq!(x_labels(&levels, axis, 35., 1.), (0..=axis.intervals).map(|i| axis.tick(i)).collect::<Vec<_>>());
     }
@@ -315,13 +387,13 @@ mod tests {
             label: "A".into(),
             points: vec![Point { x: Some(4.), y: Some(0.), whisker: None, label: "0 ns".into(), detail: String::new() }],
         }];
-        let (x, y) = axes(&runs, 4).unwrap();
+        let (x, y) = axes(&runs, 4, XScale::Numeric).unwrap();
         assert!(x.low < 4. && x.high > 4. && y.high > 0.);
         assert_eq!(runs[0].points[0].range(), None);
         runs[0].points[0].y = Some(-16.55);
-        let (_, y) = axes(&runs, 4).unwrap();
+        let (_, y) = axes(&runs, 4, XScale::Numeric).unwrap();
         assert_eq!((y.low, y.high), (-20., 0.));
         runs[0].points[0].y = Some(f64::NAN);
-        assert!(axes(&runs, 4).is_none());
+        assert!(axes(&runs, 4, XScale::Numeric).is_none());
     }
 }
