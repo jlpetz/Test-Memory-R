@@ -419,10 +419,30 @@ result or curve file. The release CLI exported and reloaded the Performance pres
 from a previous sweep. The native WinUI Plan builder fixture and 78 focused tests passed, including controlled
 Stop, a later allocation failure and missing indexed worker data.
 
-The 8600G direct controls at 64 MiB measured 67.97 GiB/s Read, 39.44 Write and 50.07 Copy. Its fixed-size-copy
-trials also finished. Repeating the indexed sweep is pending: the host became unreachable during a separate
-stability campaign. The direct controls and fixed-size-copy timings measure different operations and cannot
-stand in for those six indexed measurements.
+After recovery from a separate stability run, the Ryzen 5 8600G completed two independent launches of the
+same release binary. Each took 114 seconds, with one worker pinned to logical CPU 6, seed 143 and no recorded
+test or WHEA errors. Both covered all seven methods at all twelve fixed sizes from 32 KiB through 64 MiB.
+Automatic calibration was disabled for these one-worker tests. Each run recorded 104 sweep observations,
+including eligible tier measurements, plus nine direct controls. The result reopened on the controller with
+the remote recipe absent.
+
+| 8600G at 64 MiB, GiB/s (run 1 / run 2) | Direct sequential | Indexed sequential | Indexed shuffled |
+| --- | ---: | ---: | ---: |
+| Read | 67.42 / 69.56 | 61.97 / 62.27 | 16.00 / 15.90 |
+| Write | 37.83 / 37.66 | 32.83 / 32.75 | 13.74 / 13.80 |
+| Copy | 49.98 / 46.88 | 47.29 / 47.54 | 15.17 / 14.83 |
+
+The earlier 8600G direct controls measured 67.97, 39.44 and 50.07 GiB/s at the same size. Fixed-size dependent-read
+P50 reached 56.14 / 57.77 ns at 64 MiB, 2.75 / 2.75 ns at 1 MiB and 0.86 / 0.86 ns at 32 KiB.
+The additional DRAM tier resolved to 64 MiB for the indexed methods and 1 GiB for the latency method. The latter
+fell outside the sweep, while the explicitly requested 64 MiB latency point was measured in both launches.
+
+At 16 MiB, shuffled Copy differed by 28% between the two launches (49.89 and 35.90 GiB/s). A third run
+reversed size and operation order on alternate repeats. Across its five repeats, shuffled Copy measured
+80.88–89.46 GiB/s at 8 MiB, 25.99–36.75 at 16 MiB and 18.07–20.28 at 32 MiB. At 16 MiB its median was
+34.22 GiB/s and sequential Copy ranged from 63.47 to 86.85 GiB/s. The 16 MiB payload also needs a 512 KiB
+index on this 16 MiB L3 part. These timings establish the spread at that footprint. They do not isolate its
+cause or establish the effect of any BIOS timing change. Keep the indexed methods opt-in.
 
 The independent fixed-size-copy trial ran twice on both desktops. These are the two launch medians in ns for a
 256-byte Windows CRT copy. The rotating case uses separate 32 MiB source and destination buffers.
