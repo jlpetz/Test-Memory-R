@@ -634,7 +634,10 @@ capture. A second invocation normally brings the existing window forward.
 [Manual export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Windows/ExportDialog.xaml.cs#L293-L335) ·
 [Live writer](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L122-L157)
 
-### Discord draft for Ivan
+### Maintainer discussion
+
+The questions were posted together in GitHub Ideas after the four dual-provider workload runs and the matched collection-cost trials.
+The draft below records the original proposal. [Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) · [Implementation PR](https://github.com/irusanov/ZenTimings/pull/123) · [Review and TMR follow-up](148-zentimings-upstream-integration.md)
 
 > Hi Ivan, I maintain Test Memory R, an open-source Windows memory stability tester. Thanks to you and b1zya for Live Snapshot.
 > On a Ryzen 8600G we recorded both channels' timings and both DIMMs' temperatures from v143.791. We'd like to line
