@@ -320,6 +320,9 @@ The Memory report's 4 KB column says which kind a run took.
   The count updates as you edit. Hover over it for the logical CPU IDs and reserved core numbers.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
+  To run workers one scheduling level below the default High, enter `priority=above-normal` in the same box
+  or pass it on the CLI. A native plan can set `"thread_priority": "above-normal"` inside `system`. The run log
+  shows the Windows thread priority used. [Companion readings under full CPU load](connected-apps.md#keeping-temperatures-current-under-cpu-load)
 - **Try the window with sample data** from **Menu → Demo**, or launch `tmr --gui --demo`. The header shows
   an example CPU temperature and DIMM A2 temperature. Hover over **Rec** for recording status, `ZT-T` for the example
   timings, or `ZT-S` and `LHM` for the simulated feeds. The three steps replay quietly in 30 seconds by default.

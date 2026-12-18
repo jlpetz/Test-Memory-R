@@ -154,8 +154,11 @@ TMR now gives a registered LHM feed 800 ms for HTTP and 900 ms for the reader to
 95% of successful requests finished within 43 ms. The longest interval between poll starts across all eight runs was
 1.044 s. Discovery allows 400 ms for HTTP and 500 ms overall. The default recording interval is two seconds.
 
-If you run High-priority workers on every logical CPU and need continuous temperature readings, set the
-**LibreHardwareMonitor process** to **Above normal** in Task Manager. You can also choose `priority=normal` for the TMR
-workers. That delivered 44/44 complete samples in an earlier short run on this machine. Each sensor follows its own
-hardware update cadence. Where LHM provides a refresh timestamp, the recording includes it so you can check the age.
+If you use every logical CPU and want to keep LHM at its ordinary priority, enter **`priority=above-normal`** in
+TMR’s **Run setup** command-line box or pass it on the CLI. On this 8600G, two runs with these settings recorded
+**182/182** complete temperature samples and averaged **55.90 GiB/s**. Keeping TMR workers at the default **High**
+and setting the **LibreHardwareMonitor process** to **Above normal** in Task Manager also captured every sample
+(180/180, 55.92 GiB/s). In that pairing, 95% of successful HTTP reads finished within 47 ms, compared with 253 ms
+when lowering the TMR workers. Each sensor follows its own hardware update cadence. Where LHM supplies a refresh
+timestamp, the recording includes it so you can check the age.
 [Reading poll diagnostics](guide.md#memory-timings-temperatures-and-voltages)

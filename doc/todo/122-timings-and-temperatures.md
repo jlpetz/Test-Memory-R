@@ -702,14 +702,24 @@ and restore its original class after the run. Reuse user-opened companions at th
 effective process class, worker priority and any failure to apply the selection in the run log so a user can
 reproduce the run without Task Manager.
 
-For comparison, add **Above normal** to the candidate TMR *worker thread* priorities. In a Normal process,
-today's High workers use `THREAD_PRIORITY_HIGHEST` (base 10). Above normal workers would use
-`THREAD_PRIORITY_ABOVE_NORMAL` (base 9). Ordinary threads in an Above normal LHM *process* also start at base
-10. Windows can temporarily boost threads. Compare High workers plus Above normal LHM against Above normal
-workers plus Normal LHM at the same load, poll interval and HTTP budget. Check provider coverage and age as well
-as worker throughput and latency before choosing a different workload-wide default. The 8600G trials tested High
-and Normal TMR workers. They did not exercise the proposed middle setting.
-[Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) · [Matched priority trials](#diagnosing-the-longest-lhm-gaps-on-the-8600g)
+TMR now accepts **`priority=above-normal`** for its workers and the collector threads that follow them. The process
+runs in the Normal class. Across the five completed 8600G runs, Windows reported base 9 (`THREAD_PRIORITY_ABOVE_NORMAL`)
+for the 12 busiest threads in each Above normal run and base 10 (`THREAD_PRIORITY_HIGHEST`) in each High run.
+Ordinary threads in an Above normal LHM process also start at base 10. Windows can boost running threads above base.
+
+With the same 800/900 ms release, 12 GiB and one-second polling, Above normal workers plus Normal LHM delivered
+182/182 complete samples (HTTP p95 253 ms, longest gap 1.533 s, mean 55.90 GiB/s). High workers plus Above normal
+LHM delivered 180/180 (p95 46 ms, longest gap 1.327 s, mean 55.92 GiB/s). Lowering TMR is a practical choice
+for users who start LHM themselves. Raising LHM gives the provider more time before the deadline when TMR uses
+all logical CPUs at High. Retain High as the general worker default. These three short stability steps on one host
+do not measure the scheduling sensitivity of other performance or latency tests. The first High/Normal control
+returned 90/91 complete samples. Windows recorded an unexpected reboot at 23:45:35 AEDT during the second High/Normal
+control (Kernel-Power 41, bugcheck code zero). The recovered JSONL contains 61 consecutive samples. The last, at
+23:45:19 during Mem-MovingInv, had zero test, seal and WHEA errors. The in-progress result has no final statistics.
+Windows recorded no planned shutdown or crash dump for this incident. The trigger remains unknown. The campaign
+statistics above exclude this partial run.
+[Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) ·
+[Worker and companion priority comparison](../../../baselines/2026-12-18-flight-recorder/petz007/tmr-worker-priority/priority-crossover/REPORT.md)
 
 | How TMR starts | How to launch the selected companions |
 |---|---|
