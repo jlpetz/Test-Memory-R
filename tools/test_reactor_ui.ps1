@@ -194,12 +194,65 @@ function Scroll-Presenter($node) {
 
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
-if ($ResultsFollow) {
-    $window = Wait-For 'results fixture window' {
-        foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
-            if (Find $element::AutomationIdProperty 'fixture-results-append' $type::Button $candidate) { return $candidate }
+function Close-FixtureWindow {
+    # The Rust harness waits for a clean exit. Target the original frame even while a WinUI flyout owns focus.
+    if (![TmrFixtureDialog]::IsFixtureWindow($fixtureFrame, $FixturePid) -or
+        ![TmrFixtureDialog]::PostMessage($fixtureFrame, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw "Could not close the window belonging to fixture $FixturePid"
+    }
+}
+if ($ResultsFollow -or $ProductionRoot) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TmrFixtureDialog {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    public static extern IntPtr SendEditMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+    public static extern IntPtr ReadCombo(IntPtr hwnd, uint message, IntPtr index, System.Text.StringBuilder text);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string windowClass, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int controlId);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    public static System.Collections.Generic.IEnumerable<IntPtr> Dialogs(int processId) {
+        IntPtr dialog = IntPtr.Zero;
+        while ((dialog = FindWindowEx(IntPtr.Zero, dialog, "#32770", null)) != IntPtr.Zero) {
+            if (IsFixtureWindow(dialog, processId) && IsWindowVisible(dialog)) yield return dialog;
         }
     }
+
+    public static bool IsFixtureWindow(IntPtr hwnd, int processId) {
+        uint pid;
+        return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == processId;
+    }
+
+    public static bool IsOwnedBy(IntPtr dialog, IntPtr owner) {
+        for (IntPtr parent = GetWindow(dialog, 4); parent != IntPtr.Zero; parent = GetWindow(parent, 4)) {
+            if (parent == owner) return true;
+        }
+        return false;
+    }
+}
+'@
+    $identity = if ($ResultsFollow) { Condition $element::AutomationIdProperty 'fixture-results-append' }
+                else { Condition $element::NameProperty 'Menu' }
+    $button = [System.Windows.Automation.AndCondition]::new($identity, (Condition $element::ControlTypeProperty $type::Button))
+    $window = Wait-For 'the fixture main window' {
+        foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+            if ($candidate.FindFirst($scope, $button)) { return $candidate }
+        }
+    }
+    $fixtureFrame = [TmrFixtureDialog]::GetAncestor([IntPtr]$window.Current.NativeWindowHandle, 2)  # GA_ROOT
+}
+if ($ResultsFollow) {
     function ResultsPresenter {
         Scroll-Presenter (Id 'tmr-result-step-179')
     }
@@ -356,15 +409,10 @@ if ($ResultsFollow) {
         $summary = Find $element::AutomationIdProperty 'tmr-result-summary'
         $summary -and !$summary.Current.IsOffscreen -and (ResultsPresenter).Current.BoundingRectangle.Contains($summary.Current.BoundingRectangle)
     }
-    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    Close-FixtureWindow
     return
 }
 if ($ProductionRoot) {
-    $window = Wait-For 'TMR main window with its menu' {
-        foreach ($candidate in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
-            if (Find $element::NameProperty 'Menu' $type::Button $candidate) { return $candidate }
-        }
-    }
     function Choose-MainMenu($label) {
         Click (Named 'Menu' $type::Button)
         $item = Wait-For "main menu item '$label'" {
@@ -441,7 +489,7 @@ if ($ProductionRoot) {
         $null = Id 'tmr-throughput-chart'
         Click (Named 'Exit demo' $type::Button)
         $null = Named 'Start' $type::Button
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Close-FixtureWindow
         return
     }
     # Exercise actual mouse and arrow input in the Run list. Guard the active window to keep input inside the fixture.
@@ -612,7 +660,7 @@ if ($ProductionRoot) {
         Assert-ComboSelection 'tmr-worker-priority' 'High'
         Assert-ComboSelection 'tmr-window-priority' 'Normal'
         Close-MainDialog
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Close-FixtureWindow
         return
     }
     if ($ResultDisclosure) {
@@ -732,7 +780,7 @@ if ($ProductionRoot) {
             $row -and !$row.Current.IsOffscreen -and !(Find $element::AutomationIdProperty 'tmr-performance-metric') -and
                 !(Find $element::AutomationIdProperty 'tmr-result-toggle-steps')
         }
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Close-FixtureWindow
         return
     }
     function Assert-Skin($name, $margin) {
@@ -748,51 +796,9 @@ if ($ProductionRoot) {
     function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null, [switch]$SaveSuggested, [switch]$ConfirmOverwrite,
         [string[]]$ExpectedTypes) {
         if ($ConfirmOverwrite -and !$SaveSuggested) { throw 'Overwrite confirmation requires an isolated test-home Save picker.' }
-        if (-not ('TmrFixtureDialog' -as [type])) {
-            Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class TmrFixtureDialog {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
-    public static extern IntPtr SendEditMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
-    public static extern IntPtr ReadCombo(IntPtr hwnd, uint message, IntPtr index, System.Text.StringBuilder text);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
-    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
-    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string windowClass, string title);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int controlId);
-    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
-
-    public static System.Collections.Generic.IEnumerable<IntPtr> Dialogs(int processId) {
-        IntPtr dialog = IntPtr.Zero;
-        while ((dialog = FindWindowEx(IntPtr.Zero, dialog, "#32770", null)) != IntPtr.Zero) {
-            if (IsFixtureWindow(dialog, processId) && IsWindowVisible(dialog)) yield return dialog;
-        }
-    }
-
-    public static bool IsFixtureWindow(IntPtr hwnd, int processId) {
-        uint pid;
-        return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == processId;
-    }
-
-    public static bool IsOwnedBy(IntPtr dialog, IntPtr owner) {
-        for (IntPtr parent = GetWindow(dialog, 4); parent != IntPtr.Zero; parent = GetWindow(parent, 4)) {
-            if (parent == owner) return true;
-        }
-        return false;
-    }
-}
-'@
-        }
         if (!$trigger) { $trigger = Id 'tmr-appearance-load' }
-        # UIA can expose an island or a nested dialog. Resolve the native frame, then recheck candidates until the Shell opens its modal picker.
-        $owner = [TmrFixtureDialog]::GetAncestor([IntPtr]$window.Current.NativeWindowHandle, 2)  # GA_ROOT
+        # Recheck candidates until the Shell opens a modal picker owned by the original frame.
+        $owner = $fixtureFrame
         if (![TmrFixtureDialog]::IsFixtureWindow($owner, $FixturePid) -or ![TmrFixtureDialog]::IsWindowEnabled($owner)) {
             throw 'Expected an enabled fixture frame before opening the picker'
         }
@@ -1059,7 +1065,7 @@ public static class TmrFixtureDialog {
             Assert-SetupFile $file ($file -eq $saved -or $file -eq $plain)
             if ((Id 'tmr-run-config-caption').Current.Name.Contains('Unsaved plan')) { throw 'Loading a file retained the unsaved plan caption.' }
         }
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Close-FixtureWindow
         return
     }
     function Read-ChartClipboard {
@@ -1167,7 +1173,7 @@ public static class TmrFixtureLayout {
             }
             $presenter.SetWindowVisualState('Maximized')
             $null = Wait-For 'the maximized window before closing' { $presenter.Current.WindowVisualState -eq 'Maximized' }
-            $presenter.Close()
+            Close-FixtureWindow
             return
         }
         function Client-Frame {
@@ -1329,7 +1335,7 @@ public static class TmrFixtureLayout {
             $null = Text-Matching '^Results .+ Steps: 192\b'
             $null = Named 'Stop' $type::Button
             Click (Id 'fixture-results-finish')
-            $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+            Close-FixtureWindow
             return
         }
         if ($CompareCharts -or $CompareBars) {
@@ -1592,7 +1598,7 @@ public static class TmrFixtureLayout {
                 if ($detailText.Current.Name -ne $details -or $detailText.Current.BoundingRectangle.Width -gt 441 * $scale) {
                     throw 'Expanded measurement details lost text or exceeded their wrapping width'
                 }
-                $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+                Close-FixtureWindow
                 return
             }
             $stats = (Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8 | ConvertFrom-Json).overall_stats
@@ -1631,7 +1637,7 @@ public static class TmrFixtureLayout {
             Assert-MemoryTarget
             Select-MainTab 'Compare'
             Assert-BarLayout $true $true
-            $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+            Close-FixtureWindow
             return
         }
         function Assert-PanelBounds($at, $id = 'tmr-settings-layout') {
@@ -1765,7 +1771,7 @@ public static class TmrFixtureLayout {
         $null = Text-Matching '^No word bits reported'
         Close-MainDialog
         $null = Wait-For 'focus back on the Word bits strip' { (Find $element::AutomationIdProperty 'tmr-word-bits').Current.HasKeyboardFocus }
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Close-FixtureWindow
         return
     }
     $null = Named 'Start' $type::Button
@@ -2005,7 +2011,7 @@ public static class TmrFixtureCaption {
     $null = Id 'tmr-expand-results'
     Click (Named 'Exit demo' $type::Button)
     $null = Named 'Start' $type::Button
-    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    Close-FixtureWindow
     return
 }
 $window = Wait-For "fixture window in process $FixturePid" {
