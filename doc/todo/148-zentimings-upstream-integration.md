@@ -114,26 +114,34 @@ Hi Ivan, thanks to you and b1zya for Live Snapshot. We use it to correlate memor
 timings on each channel and the temperature of each DIMM. On a Ryzen 8600G, v143.791 gave us both channels and
 both DIMMs. Our Windows stability tester is [Test Memory R (TMR)](https://github.com/jlpetz/Test-Memory-R).
 
-**What would you prefer for unattended clients?** File → Export already gives us a one-off snapshot from the GUI.
-Live Snapshot writes the selected sections together each time it publishes. Selecting timings and sensors therefore
-repeats the timings in every file. We'd like to attach to a running ZenTimings, request the applied timings once,
-then optionally select live sensor groups and a refresh interval for that run. A client could release or change
-its request between runs and leave the user's saved settings intact. [One-off export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L2652-L2664) ·
-[Live Snapshot](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L200-L212)
+### 1. Give a client one timings snapshot and a temporary live sensor feed
 
-Our poll and your refresh can drift. With Auto Refresh at 2 s on the 8600G, changing only “Write at most every”
-from 2 s to 1 s moved publication from roughly every 4 s to roughly every 2 s. Returning the latest completed
-batch, its UTC completion time in milliseconds, a refresh sequence and a process instance ID would let us date
-a sample, count skipped updates and recognise a restart. Reporting the effective interval would also help when
-the GUI needs a faster cadence. Which interface would best serve your other consumers?
+At the start of a memory test, TMR needs the timings actually applied on each channel **once**. During the test,
+it only needs the latest sensor readings. File → Export handles the first operation at the desktop. Live Snapshot
+writes all selected sections together, so selecting both also writes the timings on every refresh. [One-off export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L2652-L2664) · [Live Snapshot](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L200-L212)
+
+We propose an opt-in session with the following workflow. Our launcher can start ZenTimings elevated or attach to
+an instance started with the listener enabled. The commands below are implemented in our draft PR.
+
+1. `TIMINGS` returns the cached applied timings for each available channel. A timings-only client can disconnect here.
+2. `CONFIGURE 2000 dimm,power_table` requests those live groups every two seconds. ZenTimings replies with the
+   effective interval, taking the GUI's refresh needs into account. `LATEST` then returns the most recent completed readings.
+3. `RELEASE` or disconnect drops the client's request and restores the GUI's cadence. The next run can choose a different
+   interval or set of sensors without changing the user's saved preferences.
+
+**Would you support this workflow?** Our preferred transport is the duplex pipe described next. [Draft PR #123](https://github.com/irusanov/ZenTimings/pull/123)
+
+### 2. Prefer a local duplex named pipe for Windows automation
 
 - **A local duplex named pipe** is our preference for one Windows client reading about every two seconds. Our draft
   uses a single `--snapshot-pipe` startup switch to enable it. One connection carries commands and cached JSON.
   Each message has a four-byte length. It needs no TCP port or HTTP headers. Closing the connection releases
   the client's temporary settings. Our PowerShell test uses .NET's
   `NamedPipeClientStream` with a helper to write the length and read a complete reply. The pipe's access list
-  can identify the account allowed to send commands. Would same-account access by default, with an explicit
-  grant for an automation account using WinRM while the GUI runs in a desktop session, suit your users?
+  can identify the account allowed to send commands. We propose same-account access by default, with an explicit
+  grant for an automation account using WinRM while the GUI runs in a desktop session. A client that started or
+  selected a ZenTimings instance knows its PID. The draft uses `\\.\pipe\ZenTimings.Snapshot.<PID>` so the client
+  can find that instance without scanning ports or installation folders.
   [Draft implementation and protocol](https://github.com/jlpetz/ZenTimings/blob/6c83189b3922f320a8635a1a532d97f3897ca5d4/SNAPSHOT_PIPE.md) ·
   [Windows pipe permissions](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
 - **Loopback HTTP** would let someone open a readings URL in a browser or use `curl` or PowerShell's
@@ -142,7 +150,6 @@ the GUI needs a faster cadence. Which interface would best serve your other cons
   request handlers and authorisation for configuration commands. A Windows URL reservation controls who may
   **serve** the URL. Other local users may connect to loopback, so the app must also decide which **clients**
   may change its cadence. A per-run token with release or expiry could handle abandoned sessions.
-  Would the scripting convenience suit your wider audience?
   [LHM creates its HttpListener](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L50-L58) ·
   [LHM listener](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L104-L131) ·
   [Windows HttpListener](https://learn.microsoft.com/en-us/dotnet/api/system.net.httplistener?view=netframework-4.7.2) ·
@@ -156,14 +163,48 @@ requests per transport that followed a two-second pause, median round trips were
 **0.371 ms via HTTP**. Including the two calls immediately after warmup gives 0.057 and 0.360 ms across twelve
 requests each. These measure complete local request/reply time with the client and server APIs. They exclude
 hardware reads, JSON generation and startup. Our CPU counters could not resolve a difference at this cadence.
-We prefer the pipe because its Windows permissions and connection lifetime fit our sessions.
+**Would you prefer the pipe in PR #123, or does the convenience of HTTP for browsers and scripts better fit your other users?**
 
-Would adding that refresh metadata to today's file be a useful first step? How should a portable client discover
-an existing endpoint or a user-selected file, and learn which sensors and units the machine offers? For a timings-only
-script, would a shareable export to stdout or a file followed by exit fit your plans? That export could omit serial
-numbers and raw register dumps. Our unattended launcher can start elevated and reuse a running instance.
+### 3. Stamp each completed refresh once and expose that stamp in Live Snapshot too
 
-**Could DDR4 BIOS-controller exports carry the resistance a user sees in the GUI?** Our 5700X JSON (142.714+9e482d3)
+We propose a single `refresh` object shared by the live endpoint and the existing file. It identifies **the hardware
+pass that supplied the readings**. Reading the endpoint twice or rewriting the file for the same pass should return
+the same stamp. For example, if a client sees sequence 40 twice and then 43 from the same instance, it knows that
+two updates intervened even if the temperatures happen to be identical.
+
+| Field | What ZenTimings would report |
+|---|---|
+| `completed_at_unix_ms` | UTC time in milliseconds when the hardware pass finished. A client can calculate how old that batch was when read. |
+| `sequence` | Increment once per completed pass. Repeated reads can be distinguished from skipped updates. |
+| `instance_id` | A new ID when ZenTimings starts, so clients know when to reset the sequence comparison. |
+
+Our pipe draft already returns these fields. **The additional change we propose is to publish the same object in the
+existing Live Snapshot file.** File users could benefit even if the pipe decision takes longer. On our 8600G, with
+Auto Refresh at 2 s, reducing “Write at most every” from 2 s to 1 s moved file publication from roughly every 4 s to
+roughly every 2 s. The current file supplies `generated_at` and `readings.sampled_at` to whole seconds. Would you
+accept the completed-pass stamp as an additive file-format change? [Existing timestamps](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L105-L131) · [Timestamp precision](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L237-L240)
+
+### 4. Document how clients find a custom file and identify its sensors
+
+For file-based integrations, we propose documenting the default `live_snapshot_device_config.json` beside ZenTimings
+and how to read the selected directory and filename from `settings_export.xml`. A user who chose an export folder could then let TMR find it
+automatically. Would you support that lookup as a public interface, or prefer that clients take the path from the user?
+[Export settings](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Settings/ExportSettings.cs#L12-L39)
+
+Once connected, TMR can build its list of sensors from the first completed readings. Our preference is to include a
+stable sensor ID, display label and unit alongside each available value. That lets us distinguish two DIMMs and label
+°C and volts correctly without a second discovery service. Would you accept that convention for live readings?
+
+### 5. Optional convenience for timings-only scripts
+
+`TIMINGS` in section 1 covers TMR's one-shot requirement. For a script that just wants JSON, a separate convenience
+would be a command such as `ZenTimings --export-timings <file>` that writes one shareable snapshot and exits. Passing
+`-` could select stdout. We'd use the same shareable fields as `TIMINGS`, omitting module serials and raw register dumps. This
+is an **optional CLI proposal**. Would you want it in a follow-up after the session interface?
+
+### 6. Export the decoded DDR4 termination and drive-strength values alongside the raw codes
+
+Our 5700X JSON (142.714+9e482d3)
 has `config.ddr4_bios_controller.ProcODT = 56`. This is a valid register encoding for **40.0 Ω** of processor-side
 termination. A user comparing a saved run with a BIOS setting would expect 40 Ω. The same capture has `RttNom = 7`
 for DRAM nominal termination. Its DDR4 mode-register encoding selects **RZQ/7**. With the nominal 240 Ω DDR4
@@ -181,8 +222,10 @@ a future reader from interpreting the same integer using the wrong table.
 [DDR4 reference resistance and label formatting](https://github.com/irusanov/ZenStates-Core/blob/869b7e82572337e5a673e92230edc92bddf0e44b/Common/EncodedValues.cs#L70-L106) ·
 [Controller export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L663-L690)
 
-**Could the CPU-temperature work in PR #109 also serve exports?** Its main-window **CPU temperature** option
-and **CPU (Tctl/Tdie)** in the Sensors window show the same thermal-register reading. Our v143.791 8600G export
+### 7. Include PR #109’s CPU temperature in manual and live exports
+
+The proposed main-window **CPU temperature** option and **CPU (Tctl/Tdie)** in the Sensors window show the same
+thermal-register reading. Our v143.791 8600G export
 had a Nuvoton `CPU Core` reading, VRM temperatures and both DIMM temperatures. We used LHM to obtain the
 explicitly labelled CPU Tctl/Tdie on this system and on a 5700X.
 
@@ -198,7 +241,9 @@ and b1zya are discussing?
 [Ivan's review of PR #109](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5866362359) ·
 [b1zya's proposed follow-up](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5869152546)
 
-**Would you accept a read-only contribution adapting an existing Intel timing decoder?** SolidSnake1765's
+### 8. Start Intel support with a read-only decoder for one validated platform
+
+Would you welcome a first contribution for LGA1700 DDR5? SolidSnake1765's
 MIT-licensed C# exporter reads Intel memory-controller timing registers through PawnIO. CPU ZeeZ has a separate
 open-source decoder. The C# exporter's Alder/Raptor Lake path returns the first usable channel. One possible first
 PR would adapt that code with attribution, report each populated channel separately and validate it on one LGA1700
@@ -208,8 +253,10 @@ prefer a sibling project? Which register captures and independent timing readout
 [Exporter licence](https://github.com/SolidSnake1765/rtss-overlay-preset/blob/75382e56c188d46100fe05062f23775d386c3b5a/LICENSE) ·
 [CPU ZeeZ Intel decoder](https://github.com/joaoregis/cpuzeez/blob/v1.1.0/src/chipset/intel.rs#L193-L207)
 
-**How should consumers interpret `schema_version`?** TMR compares applied timings saved in two TMR results by
-channel and field name. Can readers ignore additional fields within a compatible version, and expect a version
-change if an existing field is renamed, removed, or changes units or meaning?
+### 9. Document schema compatibility for downstream readers
+
+TMR compares applied timings saved in two results by channel and field name. We propose that clients ignore additional
+fields within a compatible version and that `schema_version` change when a field is renamed, removed, or changes units
+or meaning. Does that match the contract you want downstream readers to rely on?
 
 We credit ZenTimings as the source in TMR. Is there wording or a link you prefer?
