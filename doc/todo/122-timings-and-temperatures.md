@@ -380,9 +380,19 @@ poll transition. Across runs, file publication medians were 3.982–4.023 s. The
 its collector and provider readers. The Windows load sampler, disk writer and external ZenTimings process have
 their own scheduling. These runs support retaining the existing priorities on this setup.
 
-The remaining hardware checks cover LHM, DDR4 and a controlled timing change.
+The 8600G completed a performance cycle and a stability cycle at each of two loads with LHM alone on 2026-12-18.
+LHM Windows Forms `0.9.7-pre795` supplied CPU Tctl/Tdie, two DIMM temperatures and two CPU SVI voltage readings
+to TMR. Both voltage channels stayed at 1.55 V throughout, so their interpretation on Phoenix remains unverified.
+LHM's raw JSON also exposed VDD, VDDQ, VPP, VIN, two VOut rails and power per DIMM. TMR's LHM reader omits those IDs.
+At six cores, normal priority and 6 GiB, all 286 workload rows held five numeric readings. At twelve logical CPUs,
+high priority and 12 GiB, LHM readings were missing from two of 152 performance workload samples and five of 144 stability workload samples.
+Every miss recovered on the next tick. The failed HTTP polls took 199.93–223.64 ms against a 200 ms I/O budget.
+All 590 recorder rows retained their sequence. All four runs passed with zero test, seal or WHEA errors.
+The private flight-recorder baseline holds the recordings, raw sensor inventory and temperature plot under `lhm-only/`.
 
-1. On the same 8600G, capture **LHM alone** first. Run LibreHardwareMonitor with ZenTimings closed. In TMR enable
+The remaining hardware checks cover both providers together, DDR4 and a controlled timing change.
+
+1. To reproduce the **LHM-only** reference on the 8600G, run LibreHardwareMonitor with ZenTimings closed. In TMR enable
    **LHM**, turn off **ZT-T** and **ZT-S**, and use **Record live history** and **Keep a separate history for each run**.
    Save an inventory of the live LHM feed and compare its sensor labels, IDs and units with the columns TMR records.
 2. Repeat the same workload and TMR polling interval with both companions open and populated. Enable **ZT-T** for startup
