@@ -8,6 +8,22 @@ Add **ZenTimings** to capture the memory timings actually applied on AMD, or **L
 temperatures on AMD and Intel. You can use either app or both. Install and start each one yourself. Each companion manages the
 driver and privileges its hardware needs. TMR reads the file or local web feed as your usual account.
 
+## Starting companions with Windows elevation
+
+The ZenTimings and LHM Windows Forms executables request administrator privileges. Windows checks the token of the process
+starting them. An administrator normally launches apps from the desktop with a filtered token. [ZenTimings manifest](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/app.manifest#L19) · [LHM manifest](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Resources/app.manifest#L10) · [How UAC works](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works)
+
+- **At the desktop**, start the companion and approve the UAC prompt, then run TMR normally. With default UAC policy an
+  administrator confirms consent and a standard user supplies administrator credentials. If the companion uses another
+  account, select a ZenTimings export file that your TMR account can read or use LHM's loopback feed.
+- **For an interactive wrapper**, start the script from a normal PowerShell window. Use `Start-Process -Verb RunAs` for
+  each companion that needs elevation, wait for usable readings, then start TMR normally from the original script. A direct
+  process launch from a filtered token can fail with Windows error 740 (elevation required). [PowerShell Start-Process](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process) · [Windows error 740](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--500-999-)
+- **For an unattended run**, an already-elevated launcher can start the companions and TMR directly without another UAC
+  prompt. Wait for the requested timings or numeric readings before starting the test. TMR uses its administrator home and
+  account-specific settings in this mode. Use `--allow-admin` for an elevated CLI run with no console to confirm the run.
+  [TMR administrator settings](guide.md#where-tmr-keeps-its-files)
+
 ## Minimum versions
 
 | Reading | First compatible stable release | What TMR reads |
