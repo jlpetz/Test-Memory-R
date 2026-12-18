@@ -261,6 +261,11 @@ fn is(e: &io::Error, codes: &[WIN32_ERROR]) -> bool {
     codes.iter().any(|code| e.raw_os_error() == Some(code.0 as i32))
 }
 
+/// Windows can briefly report these errors to either side of a replacement. A persistent denial still reaches the caller.
+pub(crate) fn replacement_may_be_busy(error: &io::Error) -> bool {
+    is(error, &[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING])
+}
+
 /// `<path>.tmp`
 fn temp_of(path: &Path) -> PathBuf {
     let mut temp = path.as_os_str().to_owned();
@@ -363,9 +368,7 @@ fn replace_when_available(made: &File, path: &Path) -> io::Result<()> {
     let until = Instant::now() + WAIT;
     loop {
         match replace(made, path) {
-            Err(e) if is(&e, &[ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING]) && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(5))
-            }
+            Err(e) if replacement_may_be_busy(&e) && Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
             replaced => return replaced,
         }
     }

@@ -221,7 +221,7 @@ fn check(path: &Path, access: Access) -> Result<(), String> {
     check().map_err(|e| format!("Cannot use administrator storage at {}: {e}", path.display()))
 }
 
-fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
+pub(super) fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
     use std::io::Error;
 
     use windows::Win32::Foundation::GENERIC_READ;
@@ -232,13 +232,6 @@ fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
     }
     permissions(&file, Access::SettingsFile).map_err(Error::other)?;
     Ok(file)
-}
-
-pub(super) fn read_setting(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    open_setting(path)?.read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 fn permissions(file: &std::fs::File, access: Access) -> Result<(), String> {
@@ -387,7 +380,7 @@ mod tests {
         assert!(AppConfig::default().save(&p).is_err());
         assert!(settings_file::keep_aside(&p).is_err());
         assert!(!p.with_added_extension("unreadable").exists());
-        assert_eq!(read_setting(&p).unwrap(), b"invalid JSON");
+        assert_eq!(home::read_settings(&p).unwrap(), b"invalid JSON");
         std::fs::remove_file(p).unwrap();
     }
 
@@ -406,7 +399,7 @@ mod tests {
         assert!(consent(&switch));
         set_consent(&switch, false).unwrap();
         crate::settings_file::save(&prefs, b"{}").unwrap();
-        assert_eq!(read_setting(&prefs).unwrap(), b"{}");
+        assert_eq!(crate::home::read_settings_file(&prefs, true).unwrap(), b"{}");
         assert!(!consent(&switch));
         // A directory with precisely the administrator-home descriptor is still just a directory.
         private_directory(&switch).unwrap();

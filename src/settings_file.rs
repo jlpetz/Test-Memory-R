@@ -77,7 +77,7 @@ fn in_home(home: &Path, name: &str, elevated: bool) -> PathBuf {
 /// `old`'s bytes saved as `path` and its last good copy, whole, as they are (`save`): whether they are a settings file is its load's to
 /// say. The copy marks `settings\` as having had the file (`in_home`).
 fn take(old: &Path, path: &Path) -> Result<(), String> {
-    let bytes = fs::read(old).map_err(|e| format!("couldn't read it: {e}"))?;
+    let bytes = crate::home::read_settings(old).map_err(|e| format!("couldn't read it: {e}"))?;
     save(path, &bytes).map(drop)
 }
 
@@ -176,7 +176,7 @@ pub fn keep_aside(path: &Path) -> Result<PathBuf, String> {
         return Err(format!("{} is left in place for the administrator to inspect", path.display()));
     }
     let kept = with_suffix(path, ".unreadable");
-    match fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| atomic_file::write(&kept, &bytes)) {
+    match crate::home::read_settings(path).map_err(|e| e.to_string()).and_then(|bytes| atomic_file::write(&kept, &bytes)) {
         Ok(_) => {
             log::warn!("{} is unreadable: kept as {}", path.display(), kept.display());
             Ok(kept)
@@ -331,29 +331,38 @@ mod tests {
     /// of one, nor no file
     #[test]
     fn saves_at_once_show_a_reader_only_whole_files() {
+        use std::collections::HashSet;
         use std::sync::atomic::{AtomicBool, Ordering};
         let dir = TempDir::new("settings-at-once");
         let path = PathBuf::from(dir.file("window.json"));
-        // One length for every save, so a part of one is seen as such
-        let text = |writer: usize, n: usize| format!("{{\"writer\": {writer}, \"save\": {n:03}, \"pad\": \"{}\"}}\n", "x".repeat(16 << 10));
-        save(&path, text(9, 0).as_bytes()).unwrap();
-        let (done, path, text) = (&AtomicBool::new(false), &path, &text);
+        let text = |writer: usize, n: usize| {
+            let pad = format!("{writer}{n:03}").repeat(4 << 10);
+            format!("{{\"writer\": {writer}, \"save\": {n}, \"pad\": \"{pad}\"}}\n").into_bytes()
+        };
+        let initial = text(9, 0);
+        save(&path, &initial).unwrap();
+        let saves: [Vec<_>; 2] = std::array::from_fn(|writer| (0..100).map(|n| text(writer, n)).collect());
+        let expected: HashSet<_> = saves.iter().flatten().map(Vec::as_slice).chain([initial.as_slice()]).collect();
+        let (done, path) = (&AtomicBool::new(false), &path);
         let (writes, seen) = std::thread::scope(|scope| {
             let reader = scope.spawn(move || {
                 let mut seen = Vec::new();
-                while !done.load(Ordering::Relaxed) {
+                loop {
                     for file in [path.clone(), backup_of(path)] {
-                        match fs::read(&file) {
-                            Ok(bytes) if bytes.len() == text(0, 0).len() && bytes.ends_with(b"\"}\n") => {}
+                        match crate::home::read_settings(&file) {
+                            Ok(bytes) if expected.contains(bytes.as_slice()) => {}
                             Ok(bytes) => seen.push(format!("{}: {} bytes", file.display(), bytes.len())),
                             Err(e) => seen.push(format!("{}: {e}", file.display())),
                         }
                     }
+                    if done.load(Ordering::Relaxed) {
+                        return seen;
+                    }
                 }
-                seen
             });
-            let writers: Vec<_> = (0..2)
-                .map(|writer| scope.spawn(move || (0..100).map(|n| save(path, text(writer, n).as_bytes())).collect::<Vec<_>>()))
+            let writers: Vec<_> = saves
+                .iter()
+                .map(|versions| scope.spawn(move || versions.iter().map(|bytes| save(path, bytes)).collect::<Vec<_>>()))
                 .collect();
             let writes: Vec<_> = writers.into_iter().flat_map(|writer| writer.join().unwrap()).collect();
             done.store(true, Ordering::Relaxed);

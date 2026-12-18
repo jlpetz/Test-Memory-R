@@ -120,7 +120,7 @@ impl Home {
     }
 
     fn window_preferences(&self, path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-        let read = |p: &Path| if self.admin_sid.is_some() { admin::read_setting(p) } else { std::fs::read(p) };
+        let read = |p: &Path| read_settings_file(p, self.admin_sid.is_some());
         let bytes = match read(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             other => other,
@@ -180,7 +180,28 @@ pub(crate) fn protected_setting(path: &Path) -> bool {
 
 /// Read the same handle whose permissions were checked for protected settings, including their backup.
 pub fn read_settings(path: &Path) -> std::io::Result<Vec<u8>> {
-    if protected_setting(path) { admin::read_setting(path) } else { std::fs::read(path) }
+    read_settings_file(path, protected_setting(path))
+}
+
+fn read_settings_file(path: &Path, protected: bool) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = open_settings_with_retry(|| if protected { admin::open_setting(path) } else { std::fs::File::open(path) })?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// A primary or backup may be replaced while it is being opened. Retry the checked open before any bytes are read.
+fn open_settings_with_retry(mut open: impl FnMut() -> std::io::Result<std::fs::File>) -> std::io::Result<std::fs::File> {
+    let mut file = open();
+    for millis in [1, 5, 20] {
+        if !file.as_ref().is_err_and(crate::atomic_file::replacement_may_be_busy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+        file = open();
+    }
+    file
 }
 
 /// The environment variable that names another home
@@ -338,6 +359,38 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_windows_errors_retry_the_settings_open() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_SHARING_VIOLATION};
+        let dir = crate::results::TempDir::new("settings-open");
+        let path = dir.file("window.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let mut errors = [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_DELETE_PENDING].into_iter();
+        open_settings_with_retry(|| match errors.next() {
+            Some(code) => Err(std::io::Error::from_raw_os_error(code.0 as i32)),
+            None => std::fs::File::open(&path),
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_settings_open_returns_persistent_and_unrelated_errors() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
+        for (code, expected_calls) in [(Some(ERROR_ACCESS_DENIED), 4), (Some(ERROR_FILE_NOT_FOUND), 1), (None, 1)] {
+            let mut calls = 0;
+            let error = open_settings_with_retry(|| {
+                calls += 1;
+                Err(match code {
+                    Some(code) => std::io::Error::from_raw_os_error(code.0 as i32),
+                    None => std::io::Error::other("expected a plain settings file"),
+                })
+            })
+            .unwrap_err();
+            assert_eq!(calls, expected_calls);
+            assert_eq!(error.raw_os_error(), code.map(|code| code.0 as i32));
+        }
+    }
 
     #[test]
     fn notification_profiles_use_the_account_and_elevation() {
