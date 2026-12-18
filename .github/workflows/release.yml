@@ -107,6 +107,8 @@ jobs:
 
     - name: Prepare the Inno uninstaller for external signing
       shell: pwsh
+      env:
+        SIGNING_CERTIFICATE_REPOSITORY: ${{ vars.SIGNING_CERTIFICATE_REPOSITORY }}
       run: ./tools/release_package.ps1 -Mode Prepare -Version $env:VERSION
 
     - name: Test signing request identity and detached signature attachment
@@ -127,6 +129,7 @@ jobs:
           target/stage/
           !target/stage/tmr.exe
           target/signing-template/
+          target/signing-certificate/
           target/request-app/
           target/tmr-*-sounds.zip
         if-no-files-found: error
@@ -187,6 +190,7 @@ jobs:
           target/release/tmr.build.json
           target/input-app/
           target/signed-app/uninstaller.exe
+          target/signing-certificate/
           target/input-setup/
           target/request-setup/
           target/stage/docs/THIRD-PARTY-NOTICES.html

@@ -3,6 +3,7 @@
 param([switch]$Timestamp)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/authenticode_files.ps1"
+. "$PSScriptRoot/queue_release_certificate.ps1"
 $pin = Get-Content "$PSScriptRoot/windows_sdk.json" -Raw | ConvertFrom-Json
 $kits = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10
 $tool = (Get-Item (Join-Path $kits "bin/$($pin.directory_version)/x64/signtool.exe")).FullName
@@ -21,8 +22,33 @@ try {
     $null = $eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
     $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($eku, $false))
     $cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1))
-    $cer = Join-Path $root 'fixture.cer'
-    [IO.File]::WriteAllBytes($cer, $cert.RawData)
+    $revision = 'a' * 40
+    $publication = @{
+        schema = 1; queueId = 'c' * 32; certificateSha256 = $cert.GetCertHashString('SHA256')
+        certificateBase64 = [Convert]::ToBase64String($cert.RawData)
+    }
+    function Invoke-RestMethod([string]$Uri, $MaximumRedirection, $ConnectionTimeoutSeconds, $OperationTimeoutSeconds, $ErrorAction) {
+        switch ($Uri) {
+            'https://api.github.com/repos/example/certificates/git/ref/heads/main' {
+                return @{ref='refs/heads/main'; object=@{type='commit'; sha=$revision}}
+            }
+            "https://raw.githubusercontent.com/example/certificates/$revision/signbouncer/certificate.json" {
+                return ($publication | ConvertTo-Json)
+            }
+            default { throw "Unexpected certificate request $Uri" }
+        }
+    }
+    $certDir = Join-Path $root 'signing-certificate'
+    Save-QueueReleaseCertificate 'example/certificates' $certDir
+    $cer = Join-Path $certDir 'public.cer'
+    $source = Get-Content -LiteralPath (Join-Path $certDir 'source.json') -Raw | ConvertFrom-Json
+    if ($source.revision -cne $revision -or $source.queueId -cne $publication.queueId -or
+        $source.certificateSha256 -cne (Get-FileHash -LiteralPath $cer).Hash) { throw 'Incorrect retained signing certificate or revision.' }
+    $publication.certificateSha256 = '0' * 64
+    $invalidDir = Join-Path $root 'invalid-cert'
+    $rejected = $false
+    try { Save-QueueReleaseCertificate 'example/certificates' $invalidDir } catch { $rejected = $_.Exception.Message -like '*fingerprint*' }
+    if (!$rejected -or (Test-Path -LiteralPath $invalidDir)) { throw 'Accepted an inconsistent queue certificate.' }
     $names = 'first.exe', 'second.exe'
     $templates = Join-Path $root 'templates'
     $signatures = [IO.Directory]::CreateDirectory((Join-Path $root 'signatures')).FullName

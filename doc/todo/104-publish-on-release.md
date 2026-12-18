@@ -148,8 +148,8 @@ leaf-certificate SHA-256 fingerprint in `signing-policy.json`, and the instructi
 
 1. The build checks the crate versions and notes, builds and stages the application, and runs the pinned Inno Setup compiler
    with external uninstaller signing enabled. Its first pass produces an unsigned uninstaller template. The source workflow uses
-   SignTool `/dg` and the publisher's public [certificate](../../dist/signing-certificate.cer) to prepare both executables. It keeps the
-   originals and digests in its own build state. The signing request artifact contains only the two unsigned PKCS#7 templates (`.p7u`).
+   SignTool `/dg` and the [queue’s published certificate](https://github.com/jlpetz/release-signing-certificates) to prepare both executables. It keeps the
+   originals, digests, public certificate and source revision in its own build state. The signing request artifact contains only the two unsigned PKCS#7 templates (`.p7u`).
 2. The protected `signing` environment dispatches the private workflow and waits for that exact run. Its hosted intake verifies
    the source run, release ref, main ancestry, successful producer, immutable artifact, Authenticode PE request structure and pinned
    signer. It derives each SHA-256 signing digest independently. Daddy-petz receives only two base64 digests, signs them in one
@@ -174,9 +174,9 @@ leaf-certificate SHA-256 fingerprint in `signing-policy.json`, and the instructi
   Keep main, release tags and this environment under the release owner's control. The crates.io and winget environment is `release`.
 - In the private signing repository configure the hosted intake's `SIGNING_SOURCE_READ_TOKEN` with read access to TMR's Actions
   artifacts. Match the configured SHA-256 fingerprint to the certificate in the Windows signing account and follow the worker
-  setup guide. The PIN is entered through Windows on the machine with the key. Renewals update the private policy and the source
-  repository's public DER certificate. A newly prepared build must use the matching leaf. A new host can
-  use the same policy and runner label.
+  setup guide. Set the TMR repository variable `SIGNING_CERTIFICATE_REPOSITORY` to `jlpetz/release-signing-certificates` once.
+  Renew the certificate from the queue in SignBouncer. Each new build fetches the current public leaf once and uses it through final verification.
+  Enter the PIN through Windows on the machine with the key. A new host can use the same policy and runner label.
 
 The worker displays the certificate's age and remaining validity. The private policy defaults to a renewal reminder at
 12 calendar months after the certificate's start date or 75 days before expiry, whichever comes first. The operator acknowledges
@@ -203,7 +203,7 @@ public release run, or `gh run rerun RUN_ID --failed --repo jlpetz/Test-Memory-R
 reuses the packaged installer from the successful job. Inputs are retained for 30 days. For a cancelled run you can rerun the
 specific signing job. Cancel the public run with **Cancel workflow** or `gh run cancel RUN_ID --repo jlpetz/Test-Memory-R`.
 The bridge requests cancellation of an outstanding private run. Its link also allows direct cancellation if the hosted runner
-disconnects. If the dispatch response was lost, find the private run titled `TMR <public run ID>/<attempt> <batch>`.
+disconnects. If the dispatch response was lost, find the private run titled `jlpetz/Test-Memory-R <public run ID>/<attempt> <batch>`.
 Only successful verified outputs reach the publishing job.
 
 Rehearsal #7 attempts 1 and 3 stopped on the first read of the dispatched private run. Its recorded identity later matched.

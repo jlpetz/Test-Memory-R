@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'authenticode_files.ps1')
+. (Join-Path $PSScriptRoot 'queue_release_certificate.ps1')
 # ISCC intentionally returns 2 when it emits the external signing template. Inspect every native exit code ourselves.
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
@@ -22,7 +23,8 @@ $inputApp = Join-Path $target 'input-app'
 $signedApp = Join-Path $target 'signed-app'
 $inputSetup = Join-Path $target 'input-setup'
 $signedSetup = Join-Path $target 'signed-setup/setup.exe'
-$leafPath = Join-Path $root 'dist/signing-certificate.cer'
+$certificateDir = Join-Path $target 'signing-certificate'
+$leafPath = Join-Path $certificateDir 'public.cer'
 $appNames = @('tmr.exe', 'uninstaller.exe')
 
 function Get-Sha256([string]$File) {
@@ -203,6 +205,11 @@ $manifestPath = Join-Path $release 'tmr.build.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
 Assert-BuildArtifacts $manifest
 if ($Mode -ne 'Prepare' -and !$CertificateSha256) { throw 'Package and Verify require the approved SHA-256 certificate fingerprint.' }
+if ($Mode -eq 'Prepare') {
+    Save-QueueReleaseCertificate $env:SIGNING_CERTIFICATE_REPOSITORY $certificateDir
+} elseif ((Get-FileHash -LiteralPath $leafPath -Algorithm SHA256).Hash -ne $CertificateSha256) {
+    throw 'The public certificate retained by this build does not match the approved signer.'
+}
 $signTool = Get-SignTool
 if ($Mode -in 'Prepare', 'Package') {
     $work = [IO.Directory]::CreateTempSubdirectory('tmr-package-').FullName
