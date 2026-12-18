@@ -61,10 +61,20 @@ worker and share its result with consumers. Its actual cost under contention sti
 [Conversion and failure semantics](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2254-L2297) ·
 [Register retries](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L1046-L1066)
 
-PR #109 is open. It adds the worker read for the main readout and Sensors window. Its author tested a 9800X3D.
+PR #109 remains open and unmerged. Ivan put it on hold pending changes to ZenStates-Core's runtime options and
+power-table layouts. He suggested exposing Tctl and IOD through core sensor groups or a similar structure and
+collecting optional sensors on demand. The contributor offered to do that work. Ivan said the design was still
+undecided. The limited IOD power-table coverage is separate from the CPU thermal-register read.
+[Ivan's review](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5866362359) ·
+[Contributor's reply](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5869152546) ·
+[Ivan's follow-up](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5869320244)
+
+The proposed main-window option **CPU temperature** has a **CPU temperature (Tctl/Tdie)** tooltip. Its readout
+and the **CPU (Tctl/Tdie)** item in the Sensors window take the same worker value. The author tested a 9800X3D.
 Its older core pin checks only bit 19 for the 49 °C adjustment. A follow-up should use the current core when
 rebasing. The reading and decoder can be shared without importing LHM or duplicating the GUI work.
 [PR worker read](https://github.com/b1zya/ZenTimings/blob/1bc2b43934ee0b3b98ca67379af4b05d0c592780/WPF/MainWindow.xaml.cs#L993-L1038) ·
+[GUI tooltip](https://github.com/b1zya/ZenTimings/blob/1bc2b43934ee0b3b98ca67379af4b05d0c592780/WPF/ViewModels/MainViewModel.cs#L740-L748) ·
 [GUI cache](https://github.com/b1zya/ZenTimings/blob/1bc2b43934ee0b3b98ca67379af4b05d0c592780/WPF/MainWindow.xaml.cs#L1081-L1083) ·
 [PR core pin](https://github.com/irusanov/ZenStates-Core/blob/3cd193166fde06f064e591e0a319cf58953498ed/Cpu.cs#L1575-L1610)
 
@@ -73,7 +83,10 @@ The GUI and exporter share the worker's single measurement. On supported Zen fam
 before the first successful reading, including on a board with no other sensor group. A first request may return
 null until a refresh completes. With Auto Refresh off it returns null. It adds no synchronous hardware read to
 the exporter. The patched WPF Release compiled on the PR's original source and core pin. The built JSON writer
-round-tripped 42.125 °C and null. Hardware validation of the ZenTimings value and timing remains open.
+round-tripped 42.125 °C and null. Hardware validation of the ZenTimings value and timing remains open. This private
+prototype tested export feasibility. Ivan's suggested shared core sensor would let the existing builder enumerate
+it alongside other sensors. An exporter could request the reading and consume its completed value in both file
+modes and the proposed session. Upstream can choose the resulting schema.
 
 TMR's current ZenTimings reader extracts power-table voltages and DIMM telemetry. Once upstream agrees the CPU
 field and its meaning, add an explicit mapping and verify recordings with a ZenTimings-only feed, an older export,
@@ -82,9 +95,18 @@ and both providers enabled. Each CPU reading should retain its provider and labe
 
 ## Draft for owner review
 
-Proposed replacement text for discussion #122. The private lab archive holds the 5700X overclock snapshot from
+Proposed replacement text for the existing discussion #122. The open pipe PR #123 and the private CPU-export
+prototype have separate scopes. The private lab archive holds the 5700X overclock snapshot from
 5 November and the 8600G one-off snapshot from 18 December. The DDR4 display strings below come from the decoder
 bundled with the 5700X build.
+
+The original eight topics included viewing one saved JSON snapshot and comparing two in ZenTimings. The published
+discussion already asks about the viewer. TMR compares timings in its own saved results, so the viewer is an optional
+ZenTimings feature. Schema compatibility is the integration requirement. Discovery and reuse of an already elevated
+launcher remain relevant to unattended starts. The transport results below come from the local benchmark's raw trials.
+[Original questions](https://github.com/jlpetz/Test-Memory-R/commit/191d16c626a93cc6d20b0742c8a85d3ea766ce43) ·
+[Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) ·
+[Transport report and method](../../../baselines/2026-12-18-flight-recorder/controller-transport/REPORT.md)
 
 ---
 
@@ -108,26 +130,36 @@ the GUI needs a faster cadence. Which interface would best serve your other cons
 - **A local duplex named pipe** is our preference for one Windows client reading about every two seconds. One
   connection carries the commands and cached JSON, with a four-byte length per message and no TCP port or HTTP
   headers. Closing it releases the client's temporary settings. Our PowerShell test uses .NET's
-  `NamedPipeClientStream` with a helper to write the length and read a complete reply. Would same-account access
-  by default, with an explicit read/write grant for a second local account, suit your users?
-  [Draft implementation and protocol](https://github.com/jlpetz/ZenTimings/blob/6c83189b3922f320a8635a1a532d97f3897ca5d4/SNAPSHOT_PIPE.md)
+  `NamedPipeClientStream` with a helper to write the length and read a complete reply. The pipe's access list
+  can identify the account allowed to send commands. Would same-account access by default, with an explicit
+  grant for an automation account using WinRM while the GUI runs in a desktop session, suit your users?
+  [Draft implementation and protocol](https://github.com/jlpetz/ZenTimings/blob/6c83189b3922f320a8635a1a532d97f3897ca5d4/SNAPSHOT_PIPE.md) ·
+  [Windows pipe permissions](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
 - **Loopback HTTP** would let someone open a readings URL in a browser or use `curl` or PowerShell's
-  `Invoke-RestMethod` directly. On .NET Framework, `HttpListener` uses Windows HTTP.sys to handle the protocol.
-  ZenTimings could serve the same cached JSON over a persistent connection. HTTP adds headers and request routing.
-  The app also needs a loopback port, a policy for who may change settings, and a way to release an abandoned
-  configuration. Would that easier access for other tools justify the extra work for ZenTimings?
-  [Windows HttpListener](https://learn.microsoft.com/en-us/dotnet/api/system.net.httplistener?view=netframework-4.7.2)
+  `Invoke-RestMethod` directly. LHM's Windows Forms app uses .NET's `HttpListener`, backed by Windows HTTP.sys.
+  ZenTimings could bind to `127.0.0.1` and reuse the same cached reply over HTTP keep-alive. It would need a port,
+  request handlers and authorisation for configuration commands. A Windows URL reservation controls who may
+  **serve** the URL. Other local users may connect to loopback, so the app must also decide which **clients**
+  may change its cadence. A per-run token with release or expiry could handle abandoned sessions.
+  Would the scripting convenience suit your wider audience?
+  [LHM creates its HttpListener](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L50-L58) ·
+  [LHM listener](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L104-L131) ·
+  [Windows HttpListener](https://learn.microsoft.com/en-us/dotnet/api/system.net.httplistener?view=netframework-4.7.2) ·
+  [URL reservations](https://learn.microsoft.com/en-us/windows/win32/http/namespace-reservations-registrations-and-routing)
 - **Shared memory** lets many local readers copy the latest sample independently. It needs a versioned layout,
   a way to copy a complete update and a control channel for per-run requests. A bounded ring would add value for
   consumers who need every intervening sample. For ours, counting missed refreshes is sufficient.
 
-We tried the same cached 1,964-byte JSON reply over both transports on one Windows machine. With one persistent
-client polling every two seconds, the median of 12 round trips per transport was **0.057 ms by pipe** and
-**0.360 ms via HTTP**. The test excluded hardware reads, JSON generation and startup. For our use, the pipe's
-Windows account permissions and automatic cleanup on disconnect matter more than that timing difference.
+We tested the same cached 1,964-byte reply over persistent connections on one Windows machine. For the ten
+requests per transport that followed a two-second pause, median round trips were **0.057 ms by pipe** and
+**0.371 ms via HTTP**. Including the two calls immediately after warmup gives 0.057 and 0.360 ms across twelve
+requests each. These measure complete local request/reply time with the client and server APIs. They exclude
+hardware reads, JSON generation and startup. Our CPU counters could not resolve a difference at this cadence.
+We prefer the pipe because its Windows permissions and connection lifetime fit our sessions.
 
 Would adding that refresh metadata to today's file be a useful first step? How should a portable client discover
-an existing endpoint or a user-selected file? A one-shot stdout export would also suit timings-only scripts.
+an existing endpoint or a user-selected file? For a timings-only script, would a shareable export to stdout or a
+file followed by exit fit your plans? Our unattended launcher can start elevated and reuse a running instance.
 
 **Could DDR4 BIOS-controller exports carry the resistance a user sees in the GUI?** Our 5700X JSON (142.714+9e482d3)
 has `config.ddr4_bios_controller.ProcODT = 56`. This is a valid register encoding for **40.0 Ω** of processor-side
@@ -146,17 +178,22 @@ a future reader from interpreting the same integer using the wrong table.
 [DDR4 reference resistance and label formatting](https://github.com/irusanov/ZenStates-Core/blob/869b7e82572337e5a673e92230edc92bddf0e44b/Common/EncodedValues.cs#L70-L106) ·
 [Controller export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L663-L690)
 
-**Could both exports include the CPU die temperature where supported?** With Sensors selected, our v143.791
-8600G JSON had a Nuvoton `CPU Core` reading, SVI3 VRM temperatures and both DIMM SPD-hub temperatures. On both
-the 5700X and the 8600G, LHM separately reported `Core (Tctl/Tdie)` from the CPU's thermal register. ZenStates-Core
-already supplies this reading through `Cpu.GetCpuTemperature()`. PR #109 uses it on the refresh worker for the GUI.
-Would you welcome a small export contribution that shares that read when either a GUI or export client requests it?
-We'd like one labelled value in °C per completed refresh, available with the Sensors window closed, and a missing
-value when the read fails. On older parts that have a control-temperature offset, a label identifying the actual
-quantity (e.g. corrected Tdie) would help consumers.
+**Could the CPU-temperature work in PR #109 also serve exports?** Its main-window **CPU temperature** option
+and **CPU (Tctl/Tdie)** in the Sensors window show the same thermal-register reading. Our v143.791 8600G export
+had a Nuvoton `CPU Core` reading, VRM temperatures and both DIMM temperatures. We used LHM to obtain the
+explicitly labelled CPU Tctl/Tdie on this system and on a 5700X.
+
+Ivan, you suggested exposing the sensor from ZenStates-Core and enabling its reads at runtime. When that work
+proceeds, could selecting the sensor in an export or a client session also enable it? We'd like **File → Export**
+to include the latest completed reading once and **Live Snapshot or a client session** to expose it on subsequent
+refreshes while requested, even with the Sensors window closed. All consumers could share one acquisition. A
+missing reading can be null, with the label and °C identifying the quantity, including corrected Tdie on older
+CPUs with an offset. Would extending the existing exporter to consume that core sensor fit the direction you
+and b1zya are discussing?
 [Current sensor export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L726-L766) ·
-[Bundled CPU-temperature method](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2254-L2297) ·
-[CPU temperature proposal](https://github.com/irusanov/ZenTimings/pull/109)
+[CPU-temperature readout](https://github.com/b1zya/ZenTimings/blob/1bc2b43934ee0b3b98ca67379af4b05d0c592780/WPF/MainWindow.xaml.cs#L1035-L1083) ·
+[Ivan's review of PR #109](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5866362359) ·
+[b1zya's proposed follow-up](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5869152546)
 
 **Would you accept a read-only contribution adapting an existing Intel timing decoder?** SolidSnake1765's
 MIT-licensed C# exporter reads Intel memory-controller timing registers through PawnIO. CPU ZeeZ has a separate
