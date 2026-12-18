@@ -127,9 +127,10 @@ batch, its UTC completion time in milliseconds, a refresh sequence and a process
 a sample, count skipped updates and recognise a restart. Reporting the effective interval would also help when
 the GUI needs a faster cadence. Which interface would best serve your other consumers?
 
-- **A local duplex named pipe** is our preference for one Windows client reading about every two seconds. One
-  connection carries the commands and cached JSON, with a four-byte length per message and no TCP port or HTTP
-  headers. Closing it releases the client's temporary settings. Our PowerShell test uses .NET's
+- **A local duplex named pipe** is our preference for one Windows client reading about every two seconds. Our draft
+  uses a single `--snapshot-pipe` startup switch to enable it. One connection carries commands and cached JSON.
+  Each message has a four-byte length. It needs no TCP port or HTTP headers. Closing the connection releases
+  the client's temporary settings. Our PowerShell test uses .NET's
   `NamedPipeClientStream` with a helper to write the length and read a complete reply. The pipe's access list
   can identify the account allowed to send commands. Would same-account access by default, with an explicit
   grant for an automation account using WinRM while the GUI runs in a desktop session, suit your users?
@@ -158,8 +159,9 @@ hardware reads, JSON generation and startup. Our CPU counters could not resolve 
 We prefer the pipe because its Windows permissions and connection lifetime fit our sessions.
 
 Would adding that refresh metadata to today's file be a useful first step? How should a portable client discover
-an existing endpoint or a user-selected file? For a timings-only script, would a shareable export to stdout or a
-file followed by exit fit your plans? Our unattended launcher can start elevated and reuse a running instance.
+an existing endpoint or a user-selected file, and learn which sensors and units the machine offers? For a timings-only
+script, would a shareable export to stdout or a file followed by exit fit your plans? That export could omit serial
+numbers and raw register dumps. Our unattended launcher can start elevated and reuse a running instance.
 
 **Could DDR4 BIOS-controller exports carry the resistance a user sees in the GUI?** Our 5700X JSON (142.714+9e482d3)
 has `config.ddr4_bios_controller.ProcODT = 56`. This is a valid register encoding for **40.0 Ω** of processor-side
@@ -170,8 +172,9 @@ reference, that is about **34.3 Ω**. The GUI decoder displays `RZQ/7 (34)` usin
 In v143.791 both manual and live JSON still emit the integers when the DDR4 BIOS-controller section is selected.
 On the 8600G the separate DDR5 APOB section already gives us `raw: 60` and `text: "30.0 Ω"` for ProcOdt.
 Would you keep the existing raw fields and add the GUI label and a numeric nominal resistance in ohms wherever
-your decoder knows it? DDR4 RTT fields should retain their RZQ label. Disabled, Hi-Z or unknown encodings could
-omit the numeric resistance. Using the appropriate decoder for each memory generation and field would also keep
+your decoder knows it, including the DDR4 drive-strength fields such as `ClkDrvStren`? DDR4 RTT fields should retain
+their RZQ label. Disabled, Hi-Z or unknown encodings could omit the numeric resistance. Using the appropriate decoder
+for each memory generation and field would also keep
 a future reader from interpreting the same integer using the wrong table.
 [DDR4 GUI](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L1009-L1058) ·
 [DDR4 decoder](https://github.com/irusanov/ZenStates-Core/blob/869b7e82572337e5a673e92230edc92bddf0e44b/Dictionaries/EncodedValueDictionaries.cs#L104-L148) ·
