@@ -426,7 +426,7 @@ impl Recorder {
         let writer = Self::writer(options, progress, window_closed.is_some(), &hardware);
         if writer.is_none() {
             progress.timeline.connect(None);
-            if hardware.columns.is_empty() {
+            if !hardware.has_live_readers() {
                 return None;
             }
         }

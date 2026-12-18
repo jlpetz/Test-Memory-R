@@ -92,9 +92,10 @@ A dotted feed circle means waiting for discovery. A red feed dot means readings 
 stays hollow. At Stop or completion, **ZT-S** and **LHM** keep their final status and tooltip, including an amber **ZT-S**.
 You can toggle **Rec** for the next run and still inspect both final feed indicators.
 
-Allow the companions to populate before starting the suite. TMR fixes sensor columns at startup. A registered sensor can drop out
-and return to its original column. A newly connected app or newly discovered sensor can join the next run. **Menu → Demo** shows
-simulated readings on a machine without sensors.
+Allow the companions to populate before starting the suite. TMR checks them at the start of each run. If a source is
+absent or ZenTimings has only a stale export, TMR leaves it alone during that run. If a source registered live sensors
+and then drops out, TMR retries it. With **Rec** off, registered sources still supply the display and saved sensor
+minima and maxima. With no live sources and **Rec** off, the sensor sampler stays off. **Menu → Demo** shows simulated readings.
 
 **TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. For readings
 about every two seconds with ZenTimings v143.791, set **Auto Refresh** to **2000 ms**, Live Snapshot **Write at most every**

@@ -503,9 +503,12 @@ measured it. Intel runs can use LibreHardwareMonitor for sensors. Applied Intel 
 
 Each sensor has a source, a provider ID and a unit (`°C` or `V`). A LibreHardwareMonitor DIMM index identifies a module in that
 provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot.
-Before the first step, TMR gives the two readers a shared 500 ms discovery window. A sensor advertised with an empty value
-gets a column. A sensor or app first seen after discovery can join the next run. During the run a missing sensor keeps its slot
-and resumes there when it returns. TMR retries a previously available source on the next poll. After consecutive failures
+Before the first step, TMR gives the enabled readers a shared 500 ms discovery window. Only live sources that advertise
+supported sensors are polled during the run. An advertised sensor with an empty value still gets a column. A stale
+ZenTimings file can supply column names, but its values stay empty and TMR leaves the file alone for the rest of that run.
+A source that misses discovery is checked again on the next run. With **Rec** off and no live sources registered, the
+sensor sampler stays off. During the run a missing sensor on a registered source keeps its slot and resumes there when it
+returns. TMR retries a previously available source on the next poll. After consecutive failures
 it waits two, then at most three polling intervals between attempts. With a two-second interval, the waits are 2, 4 and 6 seconds.
 The saved run log records the first failure and the next successful read. `RUST_LOG=debug` also records unsuccessful retries.
 

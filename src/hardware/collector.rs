@@ -223,7 +223,7 @@ impl Feed {
         if fresh {
             live.receive(source, &poll.readings, sampled_at_unix_ms, time.at_unix_ms);
         } else {
-            live.missing(FeedStatus::Delayed);
+            live.missing(if startup { FeedStatus::Unavailable } else { FeedStatus::Delayed });
         }
     }
 }
@@ -269,11 +269,15 @@ impl Monitor {
         self.feeds.iter().map(|f| (f.name, f.discovery)).collect()
     }
 
+    pub(crate) fn has_live_readers(&self) -> bool {
+        self.feeds.iter().any(|feed| feed.requests.is_some())
+    }
+
     pub(crate) fn sample_due(&mut self, progress: &ProgressTracker, due: Instant) -> Frame {
         if let Some(first) = self.initial.take() {
             return first;
         }
-        if progress.is_finished() || self.columns.is_empty() {
+        if progress.is_finished() || !self.has_live_readers() {
             return self.empty_frame();
         }
         self.capture(progress, Some(due))
@@ -363,7 +367,8 @@ impl Monitor {
                 }
                 cache.view.unavailable(if feed.name == ZEN { Companion::Zen } else { Companion::Libre });
             }
-            if startup && feed.columns.is_empty() {
+            // A stale file can describe columns, but only a live source at discovery is polled during this run.
+            if startup && feed.discovery != "registered" {
                 feed.requests = None;
             }
         }
@@ -598,6 +603,31 @@ mod tests {
             }
             previous_polls = expected_polls;
         }
+    }
+
+    #[test]
+    fn stale_discovery_preserves_the_catalog_without_polling_again_or_starting_a_live_only_sampler() {
+        use crate::live_history::Recorder;
+        use crate::results::Record;
+
+        let progress = Arc::new(ProgressTracker::new());
+        let reader = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, |startup, diagnostics| {
+            assert!(startup);
+            diagnostics.outcome = Outcome::Stale;
+            Ok(FeedData { fresh: false, ..data(Some(123), &[("dimm", Some(39.0))]) })
+        });
+        let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
+        assert_eq!(monitor.discovery()[ZEN], "stale");
+        assert_eq!(progress.hardware_view().zen.status(Instant::now()), FeedStatus::Unavailable);
+        assert_eq!(monitor.columns[0].id, "dimm");
+        assert!(!monitor.has_live_readers());
+        let discovery = monitor.sample_due(&progress, Instant::now());
+        assert_eq!(discovery.zen_poll.unwrap().outcome, Outcome::Stale);
+        assert_eq!(discovery.values, [None]);
+        let next = monitor.sample_due(&progress, Instant::now());
+        assert!(next.zen_poll.is_none() && next.feeds[0].1.is_none());
+        assert_eq!(next.values, [None]);
+        assert!(Recorder::start(Record::Off, Some(false), None, &progress, None, monitor).is_none());
     }
 
     #[test]

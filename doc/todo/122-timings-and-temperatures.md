@@ -218,6 +218,7 @@ definitions, the one-time timings snapshot and failures.
 The owner chose a fixed catalog for each run. During setup two independent readers discover the enabled companions together,
 with a shared deadline of 500 ms before the suite clock starts. The collector registers each supported provider ID, including a
 reported sensor with a null value. Ambiguous duplicate IDs are omitted. A readable stale ZenTimings file can describe columns.
+Its values stay null and its reader is released for the rest of that run.
 Only a fresh, shareable snapshot supplies applied timings. A source that misses discovery has no sensor columns until the next
 run. `discovery` records the outcome for each source. TMR registers up to 2,048 sensors across sources to leave space for
 progress fields and long numeric values within its 64 KiB sample bound. A warning reports how many sensors exceeded that limit.
@@ -506,8 +507,11 @@ at the cost of waiting for another publication. TMR can collect that evidence du
 staleness. LHM serves cached readings, so a second successful HTTP response may contain exactly the same update. Once LHM
 supplies a completed update timestamp, TMR can check its age on the first response. A lab comparison that needs particular
 DIMMs can check their IDs explicitly. The feed-level check succeeds once LHM returns any supported numeric reading.
-Keep the accepted timing snapshot and discovered columns, then resume live polling after setup. The readiness timeout
-applies once to startup. Later dropouts follow the ordinary availability and retry rules.
+Carry the accepted timing snapshot and ready live sources through allocation into the recorder. If the wait times out
+and the run continues, report which inputs were left out and skip them until the next run. Apply this per input even
+when ZT-T and ZT-S share a file. A missing timings snapshot stays missing if ZT-S continues polling. A timings-only
+success needs no live reader. Do not repeat discovery during setup and accidentally start a timed-out input under load.
+A live source that was ready and later drops out follows the ordinary retry rules.
 
 **Feeds and recording.** The master switch and the three feed switches determine what TMR reads. The feed dots report what
 it received. Even with **Rec** off, the collector can display temperatures and accumulate extrema for saved results. **Rec**
@@ -553,7 +557,13 @@ companion manages its own driver.
 **Proposed launch behaviour.** Add **Start with TMR** per companion in **Settings → Integrations**, off by default and
 available to CLI runs. On a normal double-click, read the account's settings first. Check the master switch and corresponding
 feeds, reuse a running provider, and start the selected missing companions before discovery. If a running app's export is
-off, identify the setup step. Opening another recording reuses the companion. Avoid cycling its process or driver per run.
+off, identify the setup step. Opening another recording reuses the companion.
+
+Pair **Start with TMR** with **Close on TMR exit** per companion, on by default. Keep a handle to the instance this TMR
+session actually launched. On normal GUI exit or CLI session completion, request a graceful close of that instance.
+With the option off, leave it running. Reused apps, including manually opened or other users' instances, stay open.
+Stopping a recording never closes its companions. Abrupt termination of TMR cannot guarantee delivery of the close request.
+If startup used the elevated helper, arrange an authorised close operation for that same instance at launch.
 
 | How TMR starts | How to launch the selected companions |
 |---|---|
@@ -573,8 +583,8 @@ For example, ask LHM to refresh hardware every 1 s while TMR records every 2 s. 
 an opt-in local endpoint could expose the effective interval and accept a temporary override until the session ends.
 
 The owner wants startup choices to apply to one session. Ask each provider for a supported way to request a refresh interval
-and selected data in memory. Keep a TMR-started companion available across runs in the same TMR session, and release it at
-session exit. For a user-opened instance, attach to its existing feed or request a temporary session and release it afterwards.
+and selected data in memory. Release any temporary feed/configuration session at exit. For a user-opened instance,
+attach to its existing feed or request a temporary session and release it afterwards.
 Preserve the user's GUI preferences and their open instance. TMR's generic startup command supervises its process tree for at most 60 seconds.
 It does not wait for sensor discovery. [Command lifetime](../../dist/docs/guide.md#run-notifications)
 
