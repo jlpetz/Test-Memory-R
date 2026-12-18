@@ -1187,6 +1187,20 @@ public static class TmrFixtureLayout {
             if (!(Find $element::AutomationIdProperty 'tmr-compare-path-a')) { Click (Id 'tmr-compare-files-toggle') }
             $null = Id 'tmr-compare-path-a'
         }
+        function Close-ComparedFiles([int]$count) {
+            # Loading results replaces the heading after the picker closes. Use the button in the completed chart.
+            $null = Wait-For "the completed $count-file chart and its Selected files button" {
+                $toggle = Find $element::AutomationIdProperty 'tmr-compare-files-toggle' $type::Button
+                if (!$toggle -or $toggle.Current.Name -cne "Selected files ($count/8)" -or
+                    !(Find $element::AutomationIdProperty 'tmr-performance-metric' $type::ComboBox)) { return }
+                if (!(Find $element::AutomationIdProperty 'tmr-compare-path-a' $type::Text)) { return $true }
+                $invoke = $null
+                if (!$toggle.Current.IsEnabled -or !$toggle.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { return }
+                $invoke.Invoke()
+                $true
+            }
+            Assert-FilesCollapsed
+        }
         if ($CompareFolder) {
             $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
             [TmrFixtureLayout]::ResizeClient($hwnd, [Math]::Round(720 * $scale), [Math]::Round(680 * $scale))
@@ -1293,7 +1307,7 @@ public static class TmrFixtureLayout {
             Click (Id 'tmr-compare-promote-h')
             Open-FileControls
             Assert-EditableFiles @(8, 2, 3, 4, 5, 6, 7, 1)
-            Click (Id 'tmr-compare-files-toggle')
+            Close-ComparedFiles 8
             Assert-ChartOrder $letters
             Assert-CopiedComparisons @(8, 2, 3, 4, 5, 6, 7, 1)
             Click (Id 'tmr-report-mode')
@@ -1303,7 +1317,7 @@ public static class TmrFixtureLayout {
             }
             Open-FileControls
             Click (Id 'tmr-compare-clear-b')
-            if (Find $element::AutomationIdProperty 'tmr-compare-path-a') { Click (Id 'tmr-compare-files-toggle') }
+            Close-ComparedFiles 7
             Assert-ChartOrder 'ACDEFGH'
             Open-FileControls
             Click (Id 'tmr-baseline-inspect')
@@ -1451,9 +1465,13 @@ public static class TmrFixtureLayout {
             }
             function Open-CompareResult($path, $slot) {
                 Open-FileControls
-                Open-FixtureFile $path -trigger (Id "tmr-compare-choose-$('ab'[$slot])")
-                if (Find $element::AutomationIdProperty 'tmr-compare-path-a') { Click (Id 'tmr-compare-files-toggle') }
-                Assert-FilesCollapsed
+                $letter = 'ab'[$slot]
+                Open-FixtureFile $path -trigger (Id "tmr-compare-choose-$letter")
+                $expected = (Get-Item -LiteralPath $path).FullName
+                $null = Wait-For "selected file $letter to show $expected" {
+                    (Find $element::AutomationIdProperty "tmr-compare-path-$letter" $type::Text).Current.Name -eq $expected
+                }
+                Close-ComparedFiles ($slot + 1)
             }
             function Assert-CompareHeading($count) {
                 $null = Wait-For "Choose files and Files ($count/8) beside the Compare title" {
