@@ -1,16 +1,32 @@
 # TODO 143. Performance and Compare charts, working-set sweeps and random bandwidth
 
-**Target release** TMR 0.1.4. **Priority** Immediate. **Status** Saved Performance charts, local file comparisons and the memory estimate implemented.
-Stages 4–6 are on the `codex/performance-plans` branch for review. See the desktop measurements below.
+**0.1.4 scope.** Performance charts, eight-run Compare, the memory estimate, saved calibration curves, mixed plans and working-set sweeps
+are implemented. The 5700X and 8600G validated matched sequential and shuffled Read, Write and Copy bandwidth. These six indexed
+methods remain opt-in given the measured spread near cache boundaries. Performance already reports ns per fenced 64-byte write.
 
 Give an overclocker two ways to read a Performance run. “How fast was each tier?” calls for
 bars at the working sets actually tested. “At what size did performance change?” calls for a
 line through measurements taken as the working set grows. Compare should answer both questions
 for two runs and show which captured memory timings changed.
 
+## Follow-up after 0.1.4
+
+1. **Filter recorded sweep curves.** Show All / Read / Write / Copy with matched sequential and shuffled curves together.
+   Decide whether users also need individual line switches. The plan builder controls what a run measures. These controls act
+   on an already recorded run in the chart.
+2. **Show just the measured tier points as bars.** The working-set line already includes tier markers and **By step** includes
+   intermediate sizes. Offer horizontal bars for the recorded L1, L2, L3 and DRAM tier measurements alone, with their actual footprints.
+3. **Validate copy time and turnaround in one controlled lab session.** Measure memory profile A, change one timing for B, then
+   restore A. Keep the worker, copy instruction, payload, buffer footprint and fence placement fixed. Take independent launches
+   at each setting. Promote a precisely labelled fixed-size copy time only if B clears the repeat spread and restoring A reproduces
+   the baseline. In the same session run TMR's production turnaround test at matched MiB/s to check the earlier standalone
+   `tRDWR` observation. [Write and copy evidence](#which-measurements-are-ready) · [Earlier turnaround check](119-summary-grid.md)
+
+The proposed overall performance index awaits agreement on weights. The online comparison catalogue has its own [TODO 145](145-community-performance-references.md).
+
 ## Implemented for 0.1.4
 
-Stages 1–3 below are implemented. Open **Final summary → As chart** at run end or choose one to eight files in **Compare**.
+Open **Final summary → As chart** at run end or choose one to eight files in **Compare**.
 Shared Reactor controls draw horizontal bars for cache and DRAM, and XY lines for turnaround. The eight-colour Appearance
 preview uses the same bar control and series palette. Performance owns grouping, measurement compatibility and clipboard text.
 The chart adapter takes a list of series and an explicit baseline. A future community reference can use another series.
