@@ -559,7 +559,7 @@ fn derive_memory_effect(test_name: &str, config: &crate::tests::TestMemoryConfig
     }
 
     // Tests that preserve existing memory contents (round-trip or read-only)
-    if test_name.starts_with("Mem-Mirror") || test_name.starts_with("Bench-Verify") {
+    if test_name == crate::tests::SLEEP_TEST || test_name.starts_with("Mem-Mirror") || test_name.starts_with("Bench-Verify") {
         return MemoryEffect::Preserves;
     }
 
@@ -940,7 +940,12 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         let plan = plan.unwrap_or(crate::plans::find("all").expect("a built-in plan"));
         log::info!("Using the built-in suite, plan {}", plan.name);
         match crate::plans::select(plan, create_test_definitions(cache_info)) {
-            Ok(tests) => tests,
+            Ok(mut tests) => {
+                if single_test_filter.is_none() {
+                    tests.retain(|test| test.actual_name != crate::tests::SLEEP_TEST);
+                }
+                tests
+            }
             Err(e) => {
                 fe.event(Run::NotRun(NotRun::Plan(e)).into());
                 return RunStatus::NotRun;
@@ -1660,7 +1665,7 @@ fn execute_test_cycle(ctx: &CycleContext, cycle: u64) -> CycleEnd {
         // The seal's work before the step, and the step's own around its test (TODO 90): each the slowest thread's time over all threads'
         // bytes
         let (mut between_ops, mut test_ops) = (crate::ops::OpTally::default(), crate::ops::OpTally::default());
-        if seal.is_some() {
+        if seal.is_some() && test_name != crate::tests::SLEEP_TEST {
             let between = Instant::now();
             // Its figures are the seal's until the step's test starts (TODO 109)
             progress.set_sealing(true);
@@ -4713,6 +4718,11 @@ pub(crate) fn registered_tests(cache_info: &CacheInfo) -> Vec<(&'static str, Tes
         })
         .collect::<Vec<_>>();
     test_definitions.splice(bench_at..bench_at, native_benches);
+    test_definitions.push((
+        crate::tests::SLEEP_TEST,
+        TestFunction::MultiBlock(crate::tests::sleep_multi),
+        TestMemoryConfig::new(ExtentMode::FullAllocation, ChunkMode::Whole).with_timing(TestTiming::duration_only(30)),
+    ));
     test_definitions
 }
 
@@ -5909,12 +5919,18 @@ mod tests {
             // step's) don't
             let writes_all = (def.actual_name.starts_with("Mem-") && def.actual_name != crate::storm::TEST_NAME)
                 || def.actual_name.starts_with("Bench-Init-");
-            if writes_all {
+            if writes_all || def.actual_name == crate::tests::SLEEP_TEST {
                 region.words().fill(UNTOUCHED);
             }
             let stats = unsafe { test_fn(&region.blocks, 0, ErrorMode::Log, &def.config.timing, &def.config, None) };
             assert_eq!(stats.error_count, 0, "{} found errors", def.display_name);
-            assert!(stats.bytes_processed > 0, "{} tested nothing", def.display_name);
+            if def.actual_name == crate::tests::SLEEP_TEST {
+                assert_eq!((stats.bytes_processed, stats.total_operations, stats.cycles_completed), (0, 0, 1));
+                assert!(stats.timed.unwrap() >= Duration::from_secs(1));
+                assert!(region.words().iter().all(|&word| word == UNTOUCHED));
+            } else {
+                assert!(stats.bytes_processed > 0, "{} tested nothing", def.display_name);
+            }
             if def.actual_name.starts_with("Bench-Init-") {
                 let passes = def.config.write_read_cycles as usize;
                 assert_eq!(stats.bytes_processed, passes * 10 * 68 * KIB, "{}: a chunk wasn't 68 KiB, or it got a fill", def.display_name);

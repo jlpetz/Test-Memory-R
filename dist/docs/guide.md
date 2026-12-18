@@ -727,6 +727,12 @@ and the memory's bandwidth and latency, and one of the memory's latency under lo
 [reading the summary](tests/README.md#reading-the-summary). See [choosing tests yourself](tests/README.md#choosing-tests-yourself)
 to run individual tests or compare SIMD widths.
 
+For a quiet telemetry baseline, use `tmr --cli test=Sleep cycles=1 cpus=1 memory=256MiB-target calibrate=off live=on`.
+The normal runner allocates its worker span and discovers the enabled companions. During the 30-second Sleep step each
+worker waits and reports zero bytes and memory operations. Stop and Ctrl+C remain available. Select Sleep by name or
+in a custom config. Built-in workload plans skip it. In a config each Sleep pass is one second and the usual step timing
+limits apply. Measure the Sleep interval separately from allocation, discovery and shutdown.
+
 ## Latency under load
 
 Two tests measure what a memory setting does to a read's latency while the other cores keep the

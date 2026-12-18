@@ -144,6 +144,9 @@ fn layout_text(test_name: &str, covered: usize, asked: usize, chunk: usize) -> S
 /// step's measurers alone, over their own block, and how many sit out (TODO 119): "Running Lat-DRAM-Read-Clean on 1 of 4 threads, ...;
 /// 3 sit out"
 pub fn step_line(name: &str, test_name: &str, config: &TestMemoryConfig, span_bytes: &[usize]) -> String {
+    if test_name == crate::tests::SLEEP_TEST {
+        return format!("Running {name} with {} sleeping worker(s), no test memory traffic", span_bytes.len());
+    }
     let mut groups: Vec<(String, usize)> = Vec::new();
     let mut sat_out = 0;
     for (thread, &memory) in span_bytes.iter().enumerate() {

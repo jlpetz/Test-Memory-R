@@ -214,6 +214,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "--ram-latency", "Run DRAM latency tests (6 tests)")?;
     cmd(out, "--cache-latency", "Run full cache hierarchy latency tests (12 tests)")?;
     cmd(out, "test=Spd-*", "Run tests matching pattern (glob wildcards)")?;
+    cmd(out, "test=Sleep", "Keep the recorder running with sleeping workers for 30 seconds per suite cycle")?;
     cmd(out, "test=Mem-Mirror*,Lat-L3-*", "Run multiple patterns (comma-separated)")?;
     cmd(out, "config=x.cfg --startup-debug", "Print the memory and test plan; allocate no test memory, run nothing")?;
     cmd(out, "--version", "Show version information")?;

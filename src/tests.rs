@@ -556,6 +556,7 @@ pub enum TestAction {
     RandomAccess,
     StuckBitTest,
     Latency,
+    Wait,
 }
 
 #[repr(C)]
@@ -1547,10 +1548,9 @@ pub const REFRESH_PATTERN: u64 = 0xA55AA55AA55AA55Au64;
 /// instead of 71, each word untouched for 12 s of it instead of 4.5 s.
 pub const REFRESH_WAIT_MS: u64 = 500;
 
-/// Mem-Refresh's wait between a pass's write and its check: `wait` in slices of at most 100 ms, so a long one (a bit fade's minutes,
-/// `wait_ms`) still stops at Ctrl+C, and the live display keeps moving and says how long is left. Whether the run asked to stop.
+/// Sleep in slices of at most 100 ms. Report the time remaining and return true if Stop or Ctrl+C interrupted the wait.
 #[inline(never)]
-fn refresh_wait(runner: &mut crate::test_scaffolding::TestRunner<'_>, wait: std::time::Duration) -> bool {
+fn interruptible_wait(runner: &mut crate::test_scaffolding::TestRunner<'_>, wait: std::time::Duration) -> bool {
     const SLICE: std::time::Duration = std::time::Duration::from_millis(100);
     let end = std::time::Instant::now() + wait;
     loop {
@@ -1568,9 +1568,29 @@ fn refresh_wait(runner: &mut crate::test_scaffolding::TestRunner<'_>, wait: std:
     }
 }
 
+pub(crate) const SLEEP_TEST: &str = "Sleep";
+
+/// A telemetry baseline. Workers sleep for one second per pass and report elapsed progress with zero memory traffic.
+pub(crate) fn sleep_multi(
+    blocks: &[crate::runner::AllocationBlock], thread_id: usize, error_mode: ErrorMode, timing: &TestTiming, config: &TestMemoryConfig,
+    progress: Option<&TestProgress>,
+) -> TestStats {
+    let (mut runner, _) =
+        crate::test_scaffolding::TestRunner::new(blocks, thread_id, error_mode, timing, config, progress, SLEEP_TEST, TestAction::Wait);
+    runner.set_stage(Stage::Waiting);
+    while runner.should_continue() {
+        if interruptible_wait(&mut runner, std::time::Duration::from_secs(1)) {
+            return runner.finish_aborted(0, 0);
+        }
+        runner.begin_cycle();
+        runner.update_progress();
+    }
+    runner.finish_completed(0)
+}
+
 /// Generates a Refresh `_impl` at a given SIMD width (the `_multi` runtime gate stays hand-written and calls this). A pass: every chunk
 /// written with the pattern (each CLFLUSHOPTed to DRAM when asked, ending in an MFENCE), one wait (`wait_ms`, else 500 ms;
-/// `refresh_wait`), then every chunk verified (TODO 112: the wait was a chunk's until then, a minute a cycle for 1 MB chunks on the dev
+/// `interruptible_wait`), then every chunk verified (TODO 112: the wait was a chunk's until then, a minute a cycle for 1 MB chunks on the dev
 /// box). The flush is what makes the post-wait verify actually read DRAM (defeats cache masking of bit-fade). Verify uses **4 independent
 /// accumulator chains** (MLP; see `memory/simd-loop-optimization.md`) — this is the cold-DRAM regime where MLP mattered most in
 /// benchmarking. A tripped accumulator rescans the chunk to count and log each bad word. `TestRunner` owns
@@ -1653,7 +1673,7 @@ macro_rules! refresh_impl {
                 // (TODO 16): the flush, when on, ends in its own MFENCE; the sleep is the wait. Stopped during it, the pass goes unchecked:
                 // the cycle's end check is skipped too
                 runner.set_stage(Stage::Waiting);
-                if refresh_wait(&mut runner, wait) {
+                if interruptible_wait(&mut runner, wait) {
                     let total_operations = (runner.bytes_processed() / lanes) as u64;
                     return runner.finish_aborted(cycle_errors, total_operations);
                 }

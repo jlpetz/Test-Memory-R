@@ -341,6 +341,7 @@ Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding
   - Spd-DRAMFull-Read-256
   - Spd-DRAMFull-Write-256
   - Spd-DRAMFull-Copy-256
+  - Sleep
 ## a sequence that doesn't parse
 [1m📊 Memory Status & Allocation Plan[0m
 -------------------------------------------------------------------------------
