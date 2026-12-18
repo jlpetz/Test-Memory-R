@@ -1,13 +1,13 @@
 //! Append-only flight recording. The writer owns the file. Neither the ticker nor a test worker waits on it.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
@@ -228,7 +228,7 @@ impl Sample {
             steps_per_cycle: s.tests_per_cycle,
             // A config supplies this label. Bound it even if every character expands to a six-byte JSON escape.
             name: test.map_or_else(String::new, |t| t.name.chars().take(96).collect()),
-            step_ms: test.map(|t| t.elapsed.as_millis() as u64),
+            step_ms: test.map(|t| t.elapsed.min(s.runtime).as_millis() as u64),
             stage: test.and_then(|t| t.live.stage).map(|stage| stage.label().into()),
             bytes: test.filter(|t| t.live.published).map(|t| t.live.bytes),
             recent_bytes_per_sec: test.filter(|t| t.live.published).map(|t| t.live.recent_bytes_per_sec),
@@ -263,33 +263,64 @@ impl Sample {
 /// Each write hands a complete line to Windows. A concurrent run can keep a separate file if the shared name is in use.
 struct Recording {
     file: File,
+    path: PathBuf,
     line: Vec<u8>,
+    complete: u64,
+    partial: bool,
 }
 
 impl Recording {
+    #[cfg(test)]
     fn create(log: &Path, header: &Header, keep: Retention) -> io::Result<Self> {
-        let paired =
-            || OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(log.with_extension("live.jsonl"));
-        let latest = if header.calibration.is_some() { LATEST_CALIBRATION } else { LATEST_FILE };
-        let file = match keep {
-            Retention::Latest => Self::reuse(&log.with_file_name(latest)).or_else(|e| {
-                log::warn!("Could not reuse {latest} ({e}). Trying {}", log.with_extension("live.jsonl").display());
-                paired()
-            })?,
-            Retention::Paired => paired()?,
-        };
-        let mut out = Self { file, line: Vec::with_capacity(1024) };
-        out.write_bounded(header, MAX_HEADER)?;
-        Ok(out)
+        let mut recording = Self::open(log, header, keep, &AtomicBool::new(false))?;
+        recording.write_bounded(header, MAX_HEADER)?;
+        Ok(recording)
     }
 
-    fn reuse(path: &Path) -> io::Result<File> {
+    fn open(log: &Path, header: &Header, keep: Retention, abort: &AtomicBool) -> io::Result<Self> {
+        if abort.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "recording startup cancelled"));
+        }
+        let paired = || {
+            let path = log.with_extension("live.jsonl");
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(FILE_SHARE_READ.0)
+                .open(&path)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            Ok::<_, io::Error>((file, path))
+        };
+        let latest = if header.calibration.is_some() { LATEST_CALIBRATION } else { LATEST_FILE };
+        let (file, path) = match keep {
+            Retention::Latest => {
+                let path = log.with_file_name(latest);
+                match Self::reuse(&path, abort) {
+                    Ok(file) => (file, path),
+                    Err(e) if abort.load(Ordering::Acquire) => return Err(e),
+                    Err(e) => {
+                        let (file, fallback) =
+                            paired().map_err(|other| io::Error::new(other.kind(), format!("{}: {e}; {other}", path.display())))?;
+                        log::info!("Could not reuse {} ({e}). Recording to {}", path.display(), fallback.display());
+                        (file, fallback)
+                    }
+                }
+            }
+            Retention::Paired => paired()?,
+        };
+        Ok(Self { file, path, line: Vec::with_capacity(1024), complete: 0, partial: false })
+    }
+
+    fn reuse(path: &Path, abort: &AtomicBool) -> io::Result<File> {
         let mut file = crate::atomic_file::open_live_file(path)?;
         if file.metadata()?.len() > 0 {
             if read_header(&file).is_none() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "unrecognized live history header"));
             }
             file.rewind()?;
+            if abort.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "recording startup cancelled"));
+            }
             file.set_len(0)?;
         }
         Ok(file)
@@ -306,7 +337,16 @@ impl Recording {
         if self.line.len() > limit {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "live record exceeds its size bound"));
         }
-        self.file.write_all(&self.line)
+        // A failed write_all may have accepted a prefix. Repair through this exclusively held handle before appending again.
+        if self.partial {
+            self.file.seek(SeekFrom::Start(self.complete))?;
+            self.file.set_len(self.complete)?;
+        }
+        self.partial = true;
+        self.file.write_all(&self.line)?;
+        self.complete += self.line.len() as u64;
+        self.partial = false;
+        Ok(())
     }
 }
 
@@ -314,6 +354,199 @@ pub(crate) struct Recorder {
     stop: mpsc::Sender<()>,
     collector: thread::JoinHandle<()>,
     writer: Option<thread::JoinHandle<()>>,
+}
+
+struct StartingWriter {
+    path: PathBuf,
+    ready: Arc<Startup>,
+    thread: thread::JoinHandle<()>,
+}
+
+// A timeout/cancellation and a completed first write may occur together. Publish their REC status under the same gate.
+#[derive(Default)]
+struct Startup {
+    result: std::sync::Mutex<Option<Result<(), String>>>,
+    changed: std::sync::Condvar,
+}
+
+impl Startup {
+    fn wait(
+        &self, tracker: &ProgressTracker, path: &Path, budget: Duration, strict: bool, abort: &AtomicBool, closed: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + budget;
+        let mut result = self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if crate::runner::startup_cancelled(closed) {
+                abort.store(true, Ordering::Release);
+                return Err("Recording startup cancelled".into());
+            }
+            if let Some(done) = result.take() {
+                if strict && done.is_err() {
+                    abort.store(true, Ordering::Release);
+                }
+                return if strict { done } else { Ok(()) };
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                let error = format!(
+                    "Timed out after {} s waiting for the recording header and first sample at {}",
+                    budget.as_secs(),
+                    path.display()
+                );
+                if strict {
+                    abort.store(true, Ordering::Release);
+                }
+                recording_failed(tracker, &error, !strict);
+                return if strict { Err(error) } else { Ok(()) };
+            }
+            (result, _) = self
+                .changed
+                .wait_timeout(result, remaining.min(Duration::from_millis(50)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+fn recording_failed(progress: &ProgressTracker, error: &str, warn: bool) {
+    if progress.replace_history_status(HistoryStatus::Failed) != HistoryStatus::Failed && warn {
+        log::warn!("{error}");
+    }
+}
+
+struct Stream {
+    log: PathBuf,
+    keep: Retention,
+    header: Header,
+    recording: Option<Recording>,
+    pending: VecDeque<crate::timeline::Failure>,
+    lost_detail: BTreeMap<crate::timeline::SummaryKey, u64>,
+    synced_close: bool,
+}
+
+impl Stream {
+    fn new(log: PathBuf, keep: Retention, header: Header, early: Vec<crate::timeline::Failure>) -> Self {
+        Self { log, keep, header, recording: None, pending: early.into(), lost_detail: BTreeMap::new(), synced_close: false }
+    }
+
+    // Keep the opened handle even on a partial header write. Reopening could overwrite another run or collide with our own paired file.
+    fn sample(&mut self, sample: &Sample, frame: &Frame, tracker: &ProgressTracker, abort: &AtomicBool) -> io::Result<()> {
+        if self.recording.is_none() {
+            if self.header.history_only || self.header.calibration.is_some() {
+                crate::logfile::create_dir()?;
+            }
+            self.recording = Some(Recording::open(&self.log, &self.header, self.keep, abort)?);
+        }
+        let recording = self.recording.as_mut().expect("opened recording");
+        if abort.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "startup cancelled"));
+        }
+        if recording.complete == 0 {
+            recording.write_bounded(&self.header, MAX_HEADER)?;
+        }
+        // Preserve an unwritten failed check for the next sample. Final summaries precede the recoverable end marker.
+        while let Some(detail) = self.pending.front() {
+            recording.detail(&self.header.run_id, "failed_check", detail)?;
+            self.pending.pop_front();
+        }
+        if sample.ended {
+            for mut summary in tracker.timeline.summaries() {
+                summary.dropped_detail += self.lost_detail.remove(&summary.summary_key()).unwrap_or_default();
+                recording.detail(&self.header.run_id, "failed_check_summary", summary)?;
+            }
+        }
+        recording.write(&sample.row(frame))?;
+        if sample.ended || (sample.window_closed && !self.synced_close) {
+            recording.file.sync_all()?;
+            self.synced_close = true;
+        }
+        Ok(())
+    }
+
+    fn run(mut self, tracker: &ProgressTracker, events: mpsc::Receiver<Event>, startup: Arc<Startup>, strict: bool, abort: &AtomicBool) {
+        let mut opening = true;
+        let mut writing = false;
+        for event in events {
+            if abort.load(Ordering::Acquire) {
+                return;
+            }
+            let (result, sample, ended) = match event {
+                Event::Progress(row) => (self.sample(&row.0, &row.1, tracker, abort), true, row.0.ended),
+                Event::Failure(mark) => {
+                    // The timeline keeps per-step counts/first/last. Bound detail retained until the disk is writable.
+                    if self.pending.len() >= 256 {
+                        *self.lost_detail.entry(mark.summary_key()).or_default() += 1;
+                    } else {
+                        self.pending.push_back(mark);
+                    }
+                    if !writing {
+                        continue;
+                    }
+                    let recording = self.recording.as_mut().expect("writing a started recording");
+                    let result = recording.detail(&self.header.run_id, "failed_check", self.pending.front().expect("queued failure"));
+                    if result.is_ok() {
+                        self.pending.pop_front();
+                    }
+                    (result, false, false)
+                }
+                Event::SamplerStopped => break,
+            };
+            let mut acknowledgement = opening.then(|| startup.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            if abort.load(Ordering::Acquire) {
+                return;
+            }
+            match result {
+                Ok(()) if sample => {
+                    let path = &self.recording.as_ref().expect("wrote the sample").path;
+                    if !writing {
+                        if tracker.replace_history_status(HistoryStatus::Writing) == HistoryStatus::Failed {
+                            log::info!("Live history resumed at {}", path.display());
+                        }
+                        writing = true;
+                    }
+                    if let Some(mut ready) = acknowledgement.take() {
+                        *ready = Some(Ok(()));
+                        startup.changed.notify_one();
+                        opening = false;
+                    }
+                    if ended {
+                        tracker.set_history_status(HistoryStatus::Finished);
+                        return;
+                    }
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    writing = false;
+                    // A later run can acquire and finish the latest slot during our outage. Recover only into this run's paired path.
+                    if self.recording.is_none() {
+                        self.keep = Retention::Paired;
+                    }
+                    let error = match &self.recording {
+                        Some(recording) => format!("Cannot write live history {}: {e}", recording.path.display()),
+                        None => format!("Cannot start live history for {}: {e}", self.log.display()),
+                    };
+                    let stop = opening && strict;
+                    recording_failed(tracker, &error, !stop);
+                    if let Some(mut ready) = acknowledgement.take() {
+                        *ready = Some(Err(error));
+                        startup.changed.notify_one();
+                        opening = false;
+                    }
+                    if stop || ended {
+                        return;
+                    }
+                }
+            }
+        }
+        let mut acknowledgement = opening.then(|| startup.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if !abort.load(Ordering::Acquire) {
+            let error = format!("Live history for {} stopped before its final sample", self.log.display());
+            recording_failed(tracker, &error, !(strict && opening));
+            if let Some(mut ready) = acknowledgement.take() {
+                *ready = Some(Err(error));
+                startup.changed.notify_one();
+            }
+        }
+    }
 }
 
 struct Options {
@@ -330,11 +563,16 @@ pub(crate) enum Event {
 }
 
 // The timeline keeps a sender for the life of the tracker. Wake the writer even if the sampler unwinds or its owner disappears.
-struct SamplerExit(mpsc::SyncSender<Event>);
+struct SamplerExit(mpsc::SyncSender<Event>, Arc<AtomicBool>);
 
 impl Drop for SamplerExit {
     fn drop(&mut self) {
-        let _ = self.0.send(Event::SamplerStopped);
+        if self.1.load(Ordering::Acquire) {
+            // On aborted startup the writer checks this same flag after I/O and before each queued event.
+            let _ = self.0.try_send(Event::SamplerStopped);
+        } else {
+            let _ = self.0.send(Event::SamplerStopped);
+        }
     }
 }
 
@@ -352,60 +590,82 @@ impl Recording {
     }
 }
 
-/// Ordinary samples never wait for disk. A full queue leaves a gap in `seq`. The final sample may wait while the writer drains the queue.
-fn collect(
-    id: &str, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>,
-    mut samples: Option<mpsc::SyncSender<Event>>, mut hardware: Monitor,
-) {
-    if let Err(e) = hardware.priority.apply() {
-        log::debug!("Live collector priority: {e}");
+// Own the sequence and resource subscription across the handoff from startup to the background collector.
+struct Sampler {
+    id: String,
+    system: Option<crate::system_load::SystemMonitor>,
+    samples: Option<mpsc::SyncSender<Event>>,
+    seq: u64,
+}
+
+impl Sampler {
+    fn new(id: String, samples: Option<mpsc::SyncSender<Event>>) -> Self {
+        let system = samples.as_ref().map(|_| crate::system_load::SystemMonitor::subscribe());
+        Self { id, samples, system, seq: 0 }
     }
-    let system = samples.as_ref().map(|_| crate::system_load::SystemMonitor::subscribe());
-    let mut seq = 0;
-    let mut stopping = false;
-    let mut due = Instant::now();
-    loop {
-        let next = Instant::now() + hardware.settings.period();
-        let mut frame = hardware.sample_due(progress, due);
-        if let Some(tx) = &samples
-            && let Some(snapshot) = progress.snapshot()
-        {
-            seq += 1;
-            let mut sample = Sample::capture(id, seq, &snapshot, system.as_ref().and_then(|s| s.latest()));
-            frame.retain_step_changes(sample.cycle, sample.step, &sample.name);
-            sample.window_closed = closed.is_some_and(|flag| flag.load(Ordering::Relaxed));
-            sample.ended = stopping;
-            let event = Event::Progress(Box::new((sample, frame)));
-            if stopping {
-                let _ = tx.send(event);
-                return;
-            }
-            if matches!(tx.try_send(event), Err(mpsc::TrySendError::Disconnected(_))) {
-                samples = None;
-            }
-        }
-        if stopping {
+
+    fn row(&mut self, mut frame: Frame, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopping: bool) -> Option<Event> {
+        let snapshot = progress.snapshot()?;
+        self.seq += 1;
+        let mut sample = Sample::capture(&self.id, self.seq, &snapshot, self.system.as_ref().and_then(|s| s.latest()));
+        frame.retain_step_changes(sample.cycle, sample.step, &sample.name);
+        sample.window_closed = closed.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        sample.ended = stopping;
+        Some(Event::Progress(Box::new((sample, frame))))
+    }
+
+    fn publish(&mut self, frame: Frame, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopping: bool) {
+        if self.samples.is_none() {
             return;
         }
-        stopping = match stopped.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            Ok(()) => true,
-            Err(mpsc::RecvTimeoutError::Timeout) => false,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        };
-        due = if stopping { Instant::now() } else { next };
+        let Some(event) = self.row(frame, progress, closed, stopping) else { return };
+        let tx = self.samples.as_ref().expect("writer connected");
+        if stopping {
+            let _ = tx.send(event);
+        } else if matches!(tx.try_send(event), Err(mpsc::TrySendError::Disconnected(_))) {
+            self.samples = None;
+        }
+    }
+
+    /// Ordinary samples never wait for disk. A full queue leaves a gap in seq. The final sample waits for the writer to drain.
+    fn collect(
+        mut self, progress: &ProgressTracker, closed: Option<&AtomicBool>, stopped: mpsc::Receiver<()>, mut hardware: Monitor,
+        mut due: Instant,
+    ) {
+        if let Err(e) = hardware.priority.apply() {
+            log::debug!("Live collector priority: {e}");
+        }
+        let mut stopping = false;
+        if self.seq == 0 {
+            let now = Instant::now();
+            self.publish(hardware.sample_due(progress, due), progress, closed, false);
+            due = now + hardware.settings.period();
+        }
+        while !stopping {
+            stopping = match stopped.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(()) => true,
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            let now = Instant::now();
+            let frame = hardware.sample_due(progress, if stopping { now } else { due });
+            self.publish(frame, progress, closed, stopping);
+            due = now + hardware.settings.period();
+        }
     }
 }
 
 impl Recorder {
     pub(crate) fn start(
         record: crate::results::Record, enabled: Option<bool>, keep: Option<Retention>, progress: &Arc<ProgressTracker>,
-        window_closed: Option<&'static AtomicBool>, hardware: Monitor,
-    ) -> Option<Self> {
-        Self::with_options(Options { record, enabled, keep, calibration: None }, progress, window_closed, hardware)
+        window_closed: Option<&'static AtomicBool>, hardware: Monitor, boundary: (Instant, impl FnMut(&str)),
+    ) -> Result<Option<Self>, String> {
+        Self::with_options(Options { record, enabled, keep, calibration: None }, progress, window_closed, hardware, boundary)
     }
 
     pub(crate) fn calibration(
         args: &[String], command: &str, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>,
+        mut report: impl FnMut(&str),
     ) -> Result<Option<Self>, String> {
         // Calibrations also take flags and output paths outside the session's key=value grammar.
         let mut options = Vec::new();
@@ -413,7 +673,9 @@ impl Recorder {
         while let Some(arg) = args.next() {
             if arg == "--output" {
                 args.next();
-            } else if arg.split_once('=').is_some_and(|(key, _)| matches!(key, "live" | "live-keep" | "record")) {
+            } else if arg.split_once('=').is_some_and(|(key, _)| {
+                matches!(key, "live" | "live-keep" | "record" | "wait-for-feeds" | "feed-wait-seconds" | "fail-on-timeout")
+            }) {
                 options.push(arg.clone());
             }
         }
@@ -421,63 +683,145 @@ impl Recorder {
         let record = crate::results::Record::parse(&crate::params::get_string(&args, "record", "full"))?;
         let enabled = args.contains_key("live").then(|| crate::params::get_bool(&args, "live", false));
         let keep = Retention::parse(&crate::params::get_string(&args, "live-keep", ""));
-        let hardware = Monitor::discover(progress, crate::runner::ThreadPriority::Normal);
+        let settings = crate::params::integration_settings(&args);
+        let priority = crate::runner::ThreadPriority::Normal;
+        let boundary;
+        let hardware = if settings.wait_for_feeds {
+            let mut monitor =
+                Monitor::wait_for_feeds(progress, priority, settings, || crate::runner::startup_cancelled(window_closed), &mut report)?;
+            // One provider may have been ready long before the others completed their wait.
+            boundary = Instant::now();
+            monitor.revalidate_live(progress, &mut report)?;
+            monitor
+        } else {
+            boundary = Instant::now();
+            Monitor::discover_with(progress, priority, settings)
+        };
         let kind = command.trim_start_matches("--calibrate-");
-        let now = Instant::now();
-        progress.begin_suite(now, Some(1), None, if kind == "all" { 2 } else { 1 }, false, Arc::from([]));
+        progress.prepare_suite(Some(1), None, if kind == "all" { 2 } else { 1 }, false, Arc::from([]));
         progress.start_new_cycle(1);
         let phase = match kind {
             "seal" => "Seal calibration",
             "curve" => "Curve calibration",
             _ => "Cache calibration",
         };
-        progress.start_test(1, phase, now, None, false);
+        // Label the startup row with its coming phase. Start both clocks only after the recorder has tried its first write.
+        progress.start_test(1, phase, Instant::now(), None, false);
         let options = Options { record, enabled, keep, calibration: Some(kind.to_owned()) };
-        Ok(Self::with_options(options, progress, window_closed, hardware))
+        let recorder = Self::with_options(options, progress, window_closed, hardware, (boundary, report))?;
+        let start = Instant::now();
+        progress.timeline.begin(start);
+        progress.start_new_cycle(1);
+        progress.start_test(1, phase, start, None, false);
+        Ok(recorder)
     }
 
     fn with_options(
-        options: Options, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>, hardware: Monitor,
-    ) -> Option<Self> {
-        let writer = Self::writer(options, progress, window_closed.is_some(), &hardware);
+        options: Options, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>, mut hardware: Monitor,
+        (boundary, report): (Instant, impl FnMut(&str)),
+    ) -> Result<Option<Self>, String> {
+        let strict = hardware.settings.fail_startup();
+        let budget = Duration::from_secs(u64::from(hardware.settings.wait_seconds));
+        let abort = Arc::new(AtomicBool::new(false));
+        let writer = match Self::writer(options, progress, window_closed.is_some(), &hardware, Arc::clone(&abort)) {
+            Ok(writer) => writer,
+            Err(error) => {
+                recording_failed(progress, &error, !strict);
+                if strict {
+                    return Err(error);
+                }
+                None
+            }
+        };
         if writer.is_none() {
             progress.timeline.connect(None);
             if !hardware.has_live_readers() {
-                return None;
+                return Ok(None);
             }
         }
         let (samples, writer) = writer.unzip();
+        // Keep the monitor on this thread until the startup write finishes. An I/O stall must not launch a workload with old live values.
+        let exit = samples.clone().map(|tx| SamplerExit(tx, Arc::clone(&abort)));
+        let mut sampler = Sampler::new(crate::run_context::run_id(), samples);
+        let mut due = boundary;
+        if let Some(writer) = &writer {
+            let frame = hardware.sample_due(progress, boundary);
+            sampler.publish(frame, progress, window_closed, false);
+            writer.ready.wait(progress, &writer.path, budget, strict, &abort, window_closed)?;
+            due = boundary + hardware.settings.period();
+            if hardware.has_live_readers() && Instant::now() >= due {
+                let checked = Instant::now();
+                if let Err(reason) = hardware.revalidate_live(progress, report) {
+                    // End the zero-workload receipt through the writer that acknowledged its first row. Do not wait past the cleanup budget.
+                    let frame = hardware.sample_due(progress, checked);
+                    let stop_by = Instant::now() + budget.min(Duration::from_secs(1));
+                    let mut terminal = sampler.row(frame, progress, window_closed, true);
+                    let tx = sampler.samples.as_ref().expect("writer connected");
+                    while let Some(event) = terminal.take() {
+                        match tx.try_send(event) {
+                            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => break,
+                            Err(mpsc::TrySendError::Full(event)) if Instant::now() < stop_by => {
+                                thread::sleep(Duration::from_millis(10));
+                                terminal = Some(event);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    while !writer.thread.is_finished() && Instant::now() < stop_by {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    if !writer.thread.is_finished() {
+                        abort.store(true, Ordering::Release);
+                        recording_failed(progress, "Could not finish the pre-workload recording before the cleanup timeout", true);
+                    }
+                    drop(exit);
+                    return Err(reason);
+                }
+                let frame = hardware.sample_due(progress, checked);
+                sampler.publish(frame, progress, window_closed, false);
+                due = checked + hardware.settings.period();
+            }
+            if crate::runner::startup_cancelled(window_closed) {
+                abort.store(true, Ordering::Release);
+                return Err("Recording startup cancelled".into());
+            }
+        }
         let (stop, stopped) = mpsc::channel();
-        let progress = Arc::clone(progress);
-        let id = crate::run_context::run_id();
-        let exit = samples.clone().map(SamplerExit);
-        let collector = thread::Builder::new()
-            .name("tmr-history-sampler".into())
-            .spawn(move || {
-                let _exit = exit;
-                collect(&id, &progress, window_closed, stopped, samples, hardware);
-            })
-            .inspect_err(|e| log::warn!("Could not start the live collector: {e}"))
-            .ok()?;
-        Some(Self { stop, collector, writer })
+        let tracker = Arc::clone(progress);
+        let collector = thread::Builder::new().name("tmr-history-sampler".into()).spawn(move || {
+            let _exit = exit;
+            sampler.collect(&tracker, window_closed, stopped, hardware, due);
+        });
+        let collector = match collector {
+            Ok(handle) => handle,
+            Err(e) => {
+                abort.store(true, Ordering::Release);
+                let error = format!("Could not start the live collector: {e}");
+                if writer.is_some() {
+                    recording_failed(progress, &error, !strict);
+                } else {
+                    log::warn!("{error}");
+                }
+                return if strict { Err(error) } else { Ok(None) };
+            }
+        };
+        Ok(Some(Self { stop, collector, writer: writer.map(|w| w.thread) }))
     }
 
     fn writer(
-        options: Options, progress: &Arc<ProgressTracker>, gui: bool, hardware: &Monitor,
-    ) -> Option<(mpsc::SyncSender<Event>, thread::JoinHandle<()>)> {
+        options: Options, progress: &Arc<ProgressTracker>, gui: bool, hardware: &Monitor, abort: Arc<AtomicBool>,
+    ) -> Result<Option<(mpsc::SyncSender<Event>, StartingWriter)>, String> {
         let Options { record, enabled, keep, calibration } = options;
         let standalone = record == crate::results::Record::Off;
         if (standalone && enabled != Some(true)) || enabled == Some(false) {
-            return None;
+            return Ok(None);
         }
         let (saved_on, saved_keep) = saved_preferences();
         if !enabled.unwrap_or(saved_on) {
-            return None;
+            return Ok(None);
         }
         if calibration.is_none() && !standalone && !crate::logfile::is_open() {
-            progress.set_history_status(HistoryStatus::Failed);
-            log::warn!("Could not start live history because the run log is unavailable");
-            return None;
+            return Err(format!("Could not start live history because the run log {} is unavailable", crate::logfile::path().display()));
         }
         let keep = keep.unwrap_or(saved_keep);
         let id = crate::run_context::run_id();
@@ -489,65 +833,30 @@ impl Recorder {
         header.startup_timings.clone_from(&progress.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).document);
         let log = if header.calibration.is_some() {
             let path = crate::logfile::calibration_path();
-            header.run_stem = path.file_stem()?.to_str()?.to_owned();
+            header.run_stem = path.file_stem().and_then(|s| s.to_str()).ok_or("Invalid calibration recording path")?.to_owned();
             path
         } else if standalone {
             crate::home::logs().join(format!("{}.{id}.{}.log", header.run_stem, header.source))
         } else {
             crate::logfile::path()
         };
+        let path = match keep {
+            Retention::Paired => log.with_extension("live.jsonl"),
+            Retention::Latest => log.with_file_name(if header.calibration.is_some() { LATEST_CALIBRATION } else { LATEST_FILE }),
+        };
         let (samples, received) = mpsc::sync_channel(256);
         let early = progress.timeline.connect(Some(samples.clone()));
+        let ready = Arc::new(Startup::default());
+        let started = Arc::clone(&ready);
+        let strict = hardware.settings.fail_startup();
         let tracker = Arc::clone(progress);
+        let stream = Stream::new(log, keep, header, early);
         progress.set_history_status(HistoryStatus::Opening);
-        let write = move || -> io::Result<()> {
-            if standalone || header.calibration.is_some() {
-                crate::logfile::create_dir()?;
-            }
-            let mut recording = Recording::create(&log, &header, keep)?;
-            tracker.set_history_status(HistoryStatus::Writing);
-            for failure in early {
-                recording.detail(&id, "failed_check", failure)?;
-            }
-            let mut synced_close = false;
-            let mut ended = false;
-            for event in received {
-                match event {
-                    Event::Progress(row) => {
-                        let (sample, frame) = *row;
-                        if sample.ended {
-                            for summary in tracker.timeline.summaries() {
-                                recording.detail(&id, "failed_check_summary", summary)?;
-                            }
-                        }
-                        recording.write(&sample.row(&frame))?;
-                        if sample.ended || (sample.window_closed && !synced_close) {
-                            recording.file.sync_all()?;
-                            synced_close = true;
-                        }
-                        ended |= sample.ended;
-                    }
-                    Event::Failure(mark) => recording.detail(&id, "failed_check", mark)?,
-                    Event::SamplerStopped => break,
-                }
-            }
-            if ended { Ok(()) } else { Err(io::Error::other("collector stopped before the final sample")) }
-        };
-        let tracker = Arc::clone(progress);
-        match thread::Builder::new().name("tmr-live-history".into()).spawn(move || match write() {
-            Ok(()) => tracker.set_history_status(HistoryStatus::Finished),
-            Err(e) => {
-                tracker.set_history_status(HistoryStatus::Failed);
-                log::warn!("Live history stopped: {e}");
-            }
-        }) {
-            Ok(writer) => Some((samples, writer)),
-            Err(e) => {
-                progress.set_history_status(HistoryStatus::Failed);
-                log::warn!("Could not start live history: {e}");
-                None
-            }
-        }
+        let thread = thread::Builder::new()
+            .name("tmr-live-history".into())
+            .spawn(move || stream.run(&tracker, received, started, strict, &abort))
+            .map_err(|e| format!("Could not start live history {}: {e}", path.display()))?;
+        Ok(Some((samples, StartingWriter { path, ready, thread })))
     }
 
     pub(crate) fn finish(self) {
@@ -668,7 +977,9 @@ mod tests {
         // Neither channel buffers. The stop rendezvous can succeed only after the sampler has tried publishing a tick.
         let (stop, stopped) = mpsc::sync_channel(0);
         let (samples, received) = mpsc::sync_channel(0);
-        let worker = thread::spawn(move || collect("run", &tracker, None, stopped, Some(samples), Monitor::default()));
+        let worker = thread::spawn(move || {
+            Sampler::new("run".into(), Some(samples)).collect(&tracker, None, stopped, Monitor::default(), Instant::now())
+        });
         let deadline = Instant::now() + Duration::from_secs(10);
         while let Err(mpsc::TrySendError::Full(())) = stop.try_send(()) {
             assert!(Instant::now() < deadline, "sampling blocked on the writer");
@@ -739,8 +1050,15 @@ mod tests {
         let tracker = tracker("read");
         let (stop, stopped) = mpsc::channel();
         let (samples, received) = mpsc::sync_channel(8);
-        let worker =
-            thread::spawn(move || collect("run", &tracker, Some(&AtomicBool::new(true)), stopped, Some(samples), Monitor::default()));
+        let worker = thread::spawn(move || {
+            Sampler::new("run".into(), Some(samples)).collect(
+                &tracker,
+                Some(&AtomicBool::new(true)),
+                stopped,
+                Monitor::default(),
+                Instant::now(),
+            )
+        });
         let next = || match received.recv_timeout(Duration::from_secs(10)).unwrap() {
             Event::Progress(row) => row.0,
             _ => panic!("expected progress"),
@@ -921,17 +1239,33 @@ mod tests {
         crate::logfile::create_dir().unwrap();
         let log = crate::logfile::path();
         let tracker = tracker("retention");
-        assert!(Recorder::start(Record::Full, None, None, &tracker, None, Monitor::default()).is_none());
+        assert!(
+            Recorder::start(Record::Full, None, None, &tracker, None, Monitor::default(), (Instant::now(), |_: &str| {}))
+                .unwrap()
+                .is_none()
+        );
         crate::logfile::open(&log).unwrap();
         let shared = log.with_file_name(LATEST_FILE);
         std::fs::write(&shared, "previous run").unwrap();
-        assert!(Recorder::start(Record::Off, None, None, &tracker, None, Monitor::default()).is_none());
+        assert!(
+            Recorder::start(Record::Off, None, None, &tracker, None, Monitor::default(), (Instant::now(), |_: &str| {})).unwrap().is_none()
+        );
         for record in [Record::Full, Record::Compact] {
-            assert!(Recorder::start(record, Some(false), None, &tracker, None, Monitor::default()).is_none());
+            assert!(
+                Recorder::start(record, Some(false), None, &tracker, None, Monitor::default(), (Instant::now(), |_: &str| {}))
+                    .unwrap()
+                    .is_none()
+            );
         }
         assert!(!log.with_extension("live.jsonl").exists());
         assert_eq!(std::fs::read_to_string(&shared).unwrap(), "previous run");
-        let history = Recorder::start(Record::Compact, None, None, &tracker, None, Monitor::default()).unwrap();
+        let history = Recorder::start(Record::Compact, None, None, &tracker, None, Monitor::default(), (Instant::now(), |_: &str| {}))
+            .unwrap()
+            .unwrap();
+        let first = latest(&log, &crate::run_context::run_id()).unwrap();
+        assert_eq!(first.seq, 1);
+        assert!(!first.ended);
+        assert_eq!(tracker.hardware_view().history, HistoryStatus::Writing);
         history.finish();
         crate::logfile::close();
         let id = crate::logfile::run_id_in(&log).unwrap().unwrap();
@@ -941,17 +1275,177 @@ mod tests {
     }
 
     #[test]
+    fn strict_recording_rejects_a_startup_write_failure_without_replacing_the_paired_file() {
+        crate::test_support::test_home();
+        crate::logfile::create_dir().unwrap();
+        let id = crate::run_context::run_id();
+        let path = crate::home::logs().join(format!("{}.{id}.cli.live.jsonl", crate::run_context::run_file_stem()));
+        std::fs::write(&path, b"another run").unwrap();
+        let tracker = tracker("startup");
+        let mut hardware = Monitor::default();
+        hardware.settings.wait_for_feeds = true;
+        hardware.settings.fail_on_timeout = true;
+        let Err(error) =
+            Recorder::start(Record::Off, Some(true), Some(Retention::Paired), &tracker, None, hardware, (Instant::now(), |_: &str| {}))
+        else {
+            panic!("a required recording started despite the collision");
+        };
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(path).unwrap(), b"another run");
+        assert_eq!(tracker.hardware_view().history, HistoryStatus::Failed);
+    }
+
+    #[test]
+    fn a_writable_destination_recovers_during_the_same_run_with_one_header_and_a_sequence_gap() {
+        let dir = TempDir::new("writer-recovery");
+        let log = PathBuf::from(dir.file("test.log"));
+        let path = log.with_extension("live.jsonl");
+        std::fs::write(&path, b"reserved").unwrap();
+        let p = tracker("read");
+        let stream = Stream::new(log, Retention::Paired, Header::new("r", "test".into(), false, false, &Integrations::default()), vec![]);
+        let (send, events) = mpsc::sync_channel(0);
+        let ready = Arc::new(Startup::default());
+        let (shared, tracker) = (Arc::clone(&ready), Arc::clone(&p));
+        let writer = thread::spawn(move || stream.run(&tracker, events, shared, false, &AtomicBool::new(false)));
+        let push = |seq, name, ended| {
+            let mut sample = Sample::capture("r", seq, &p.snapshot().unwrap(), None);
+            sample.name = name;
+            sample.ended = ended;
+            send.send(Event::Progress(Box::new((sample, Frame::default())))).unwrap();
+        };
+        let status = |expected| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while p.hardware_view().history != expected {
+                assert!(Instant::now() < deadline, "never reached {expected:?}");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        push(1, "start".into(), false);
+        ready.wait(&p, &path, Duration::from_secs(5), false, &AtomicBool::new(false), None).unwrap();
+        status(HistoryStatus::Failed);
+        assert_eq!(std::fs::read(&path).unwrap(), b"reserved");
+        std::fs::remove_file(&path).unwrap();
+        push(2, "running".into(), false);
+        status(HistoryStatus::Writing);
+        push(3, "X".repeat(MAX_RECORD), false);
+        status(HistoryStatus::Failed);
+        push(4, "X".repeat(MAX_RECORD), false);
+        push(5, "recovered".into(), false);
+        status(HistoryStatus::Writing);
+        push(6, "done".into(), true);
+        writer.join().unwrap();
+        status(HistoryStatus::Finished);
+        let rows: Vec<serde_json::Value> =
+            std::fs::read_to_string(path).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(rows[0]["kind"], "header");
+        assert_eq!(rows.iter().skip(1).map(|s| s["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 5, 6]);
+        assert_eq!(rows[3]["ended"], true);
+    }
+
+    #[test]
+    fn an_older_recorder_recovers_into_its_paired_file_if_another_run_took_the_latest_slot() {
+        let dir = TempDir::new("writer-overlap");
+        let old = PathBuf::from(dir.file("older.log"));
+        let new = PathBuf::from(dir.file("newer.log"));
+        let latest = old.with_file_name(LATEST_FILE);
+        let paired = old.with_extension("live.jsonl");
+        std::fs::write(&latest, b"reserved latest").unwrap();
+        std::fs::write(&paired, b"reserved paired").unwrap();
+        let p = tracker("older");
+        let header = Header::new("older", "older".into(), false, false, &Integrations::default());
+        let stream = Stream::new(old, Retention::Latest, header, vec![]);
+        let (send, events) = mpsc::sync_channel(0);
+        let ready = Arc::new(Startup::default());
+        let (shared, tracker) = (Arc::clone(&ready), Arc::clone(&p));
+        let writer = thread::spawn(move || stream.run(&tracker, events, shared, false, &AtomicBool::new(false)));
+        let sample = |seq, ended| {
+            let mut s = Sample::capture("older", seq, &p.snapshot().unwrap(), None);
+            s.ended = ended;
+            Event::Progress(Box::new((s, Frame::default())))
+        };
+        send.send(sample(1, false)).unwrap();
+        ready.wait(&p, &latest, Duration::from_secs(5), false, &AtomicBool::new(false), None).unwrap();
+        assert_eq!(p.hardware_view().history, HistoryStatus::Failed);
+        std::fs::remove_file(&latest).unwrap();
+        let header = Header::new("newer", "newer".into(), false, false, &Integrations::default());
+        drop(Recording::create(&new, &header, Retention::Latest).unwrap());
+        std::fs::remove_file(&paired).unwrap();
+        send.send(sample(2, true)).unwrap();
+        writer.join().unwrap();
+        assert_eq!(read_header(&File::open(latest).unwrap()).unwrap().run_id, "newer");
+        assert_eq!(read_header(&File::open(paired).unwrap()).unwrap().run_id, "older");
+    }
+
+    #[test]
+    fn detail_lost_during_a_recording_outage_counts_setup_and_suite_failures_separately() {
+        let dir = TempDir::new("writer-dropped");
+        let log = PathBuf::from(dir.file("r.log"));
+        let header = Header::new("r", "r".into(), false, false, &Integrations::default());
+        let tracker = ProgressTracker::new();
+        let (send, events) = mpsc::sync_channel(600);
+        let early = tracker.timeline.connect(Some(send.clone()));
+        let stream = Stream::new(log.clone(), Retention::Paired, header, early);
+        for _ in 0..258 {
+            tracker.timeline.whea(true, None);
+        }
+        tracker.begin_suite(Instant::now(), Some(1), None, 1, false, Arc::from([]));
+        for _ in 0..3 {
+            tracker.timeline.whea(true, None);
+        }
+        let mut sample = Sample::capture("r", 1, &tracker.snapshot().unwrap(), None);
+        sample.ended = true;
+        send.send(Event::Progress(Box::new((sample, Frame::default())))).unwrap();
+        stream.run(&tracker, events, Arc::new(Startup::default()), false, &AtomicBool::new(false));
+        let file = std::fs::read_to_string(log.with_extension("live.jsonl")).unwrap();
+        let sums: Vec<_> = file
+            .lines()
+            .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+            .filter(|row| row["kind"] == "failed_check_summary")
+            .collect();
+        assert_eq!(sums.len(), 2);
+        assert!(sums.iter().any(|row| row["first_run_ms"].is_null() && row["count"] == 258 && row["dropped_detail"] == 2));
+        assert!(sums.iter().any(|row| row["first_run_ms"].is_number() && row["count"] == 3 && row["dropped_detail"] == 3));
+    }
+
+    #[test]
+    fn a_partial_write_is_removed_before_retrying_on_the_owned_file_handle() {
+        let dir = TempDir::new("writer-partial");
+        let log = PathBuf::from(dir.file("test.log"));
+        let header = Header::new("r", "test".into(), false, false, &Integrations::default());
+        let mut out = Recording::create(&log, &header, Retention::Paired).unwrap();
+        out.file.write_all(b"partial JSON left by an interrupted write_all").unwrap();
+        out.partial = true;
+        out.write(&serde_json::json!({"seq":2})).unwrap();
+        drop(out);
+        let text = std::fs::read_to_string(log.with_extension("live.jsonl")).unwrap();
+        let rows: Vec<serde_json::Value> = text.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["seq"], 2);
+    }
+
+    #[test]
     fn explicitly_enabled_history_only_creates_one_file_without_a_log_or_results() {
         crate::test_support::test_home();
         let tracker = tracker("read test");
-        assert!(Recorder::start(Record::Off, None, None, &tracker, None, Monitor::default()).is_none());
+        assert!(
+            Recorder::start(Record::Off, None, None, &tracker, None, Monitor::default(), (Instant::now(), |_: &str| {})).unwrap().is_none()
+        );
         let args = crate::params::parse_and_validate_args(&["record=off".into(), "live=ON".into()]).unwrap();
         assert!(crate::params::parse_and_validate_args(&["live=typo".into()]).is_err());
         assert!(crate::params::parse_and_validate_args(&["live-keep=Paired".into()]).is_ok());
         assert!(crate::params::parse_and_validate_args(&["live-keep=typo".into()]).is_err());
-        Recorder::start(Record::Off, Some(crate::params::get_bool(&args, "live", false)), None, &tracker, None, Monitor::default())
-            .unwrap()
-            .finish();
+        Recorder::start(
+            Record::Off,
+            Some(crate::params::get_bool(&args, "live", false)),
+            None,
+            &tracker,
+            None,
+            Monitor::default(),
+            (Instant::now(), |_: &str| {}),
+        )
+        .unwrap()
+        .unwrap()
+        .finish();
         let mut files: Vec<_> = std::fs::read_dir(crate::home::logs()).unwrap().map(|e| e.unwrap().path()).collect();
         files.sort();
         assert_eq!(files.len(), 1);
@@ -979,7 +1473,7 @@ mod tests {
             let args: Vec<_> = ["tmr", command].into_iter().chain(options.iter().copied()).map(str::to_owned).collect();
             static CLOSED: AtomicBool = AtomicBool::new(false);
             let closed = gui.then_some(&CLOSED);
-            let recorder = Recorder::calibration(&args, command, &progress, closed).unwrap();
+            let recorder = Recorder::calibration(&args, command, &progress, closed, |_| {}).unwrap();
             if let Some(recorder) = recorder {
                 if command == "--calibrate-all" {
                     progress.start_test(2, "Seal calibration", Instant::now(), None, false);
@@ -997,6 +1491,9 @@ mod tests {
         assert_eq!(first[0]["run_stem"], crate::logfile::calibration_path().file_stem().unwrap().to_str().unwrap());
         assert_eq!(first[0]["source"], "gui");
         assert_eq!(first[0]["sensors"], serde_json::json!([]));
+        assert_eq!(first[1]["name"], "Cache calibration");
+        assert_eq!(first[1]["run_ms"], 0);
+        assert_eq!(first[1]["step_ms"], 0);
         assert!(first.len() >= 2 && first.iter().all(|r| r["run_id"] == first_id));
         let last = first.last().unwrap();
         assert_eq!(last["name"], "Seal calibration");

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations};
@@ -8,6 +9,9 @@ use crate::palette::Palette;
 
 pub(crate) enum Edit {
     Detect(bool),
+    Wait(bool),
+    WaitSeconds(u32),
+    Fail(bool),
     Timings(bool),
     Zen(bool),
     Libre(bool),
@@ -27,9 +31,10 @@ struct Check {
 pub(super) struct Preview {
     view: HardwareView,
     checks: [Check; 2],
-    generation: u64,
+    generation: Arc<AtomicU64>,
     pub(super) feeds_edited: bool,
     pub(super) recorder_edited: bool,
+    pub(super) last_calibration_history: Option<HistoryStatus>,
 }
 
 impl Preview {
@@ -37,24 +42,39 @@ impl Preview {
         Self {
             view: HardwareView::waiting(settings),
             checks: Default::default(),
-            generation: 0,
+            generation: Arc::default(),
             feeds_edited: false,
             recorder_edited: false,
+            last_calibration_history: None,
         }
     }
 
     pub(super) fn reset(&mut self, settings: &Integrations) {
-        self.generation += 1;
         self.view = HardwareView::waiting(settings);
+        self.expire_pending();
+    }
+
+    /// Drop queued preview work. An in-flight read remains accounted for until its single OS request returns.
+    pub(super) fn expire_pending(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         for check in &mut self.checks {
-            // Keep an outstanding read accounted for even when the user changes settings while its OS call is blocked.
             check.next = None;
+        }
+    }
+
+    fn recorder_status(&self, run: HistoryStatus, demo: bool) -> HistoryStatus {
+        if demo {
+            run
+        } else if self.recorder_edited {
+            HistoryStatus::Off
+        } else {
+            self.last_calibration_history.unwrap_or(run)
         }
     }
 
     pub(super) fn complete(&mut self, source: Companion, generation: u64, view: HardwareView) {
         self.checks[source as usize].pending = None;
-        if generation == self.generation {
+        if generation == self.generation.load(Ordering::Relaxed) {
             match source {
                 Companion::Zen => {
                     self.view.timings = view.timings;
@@ -92,12 +112,15 @@ impl Window {
                 continue;
             }
             let settings = self.settings.integrations.clone();
-            let generation = self.integration_preview.generation;
+            let current = Arc::clone(&self.integration_preview.generation);
+            let generation = current.load(Ordering::Relaxed);
             let previous = self.integration_preview.view.clone();
             check.pending = Some(now);
             check.next = Some(now + settings.period());
-            context
-                .spawn_background(move |_| Message::IntegrationPreview(source, generation, Box::new(source.preview(&settings, previous))));
+            context.spawn_background(move |_| {
+                let view = if generation == current.load(Ordering::Relaxed) { source.preview(&settings, previous) } else { previous };
+                Message::IntegrationPreview(source, generation, Box::new(view))
+            });
         }
     }
 
@@ -110,7 +133,11 @@ impl Window {
     pub(super) fn integration_view(&self) -> (HardwareView, Instant) {
         let now = Instant::now();
         if let Some((progress, initial_feeds)) = &self.calibration_progress {
-            let view = if progress.has_started() { progress.hardware_view() } else { initial_feeds.clone() };
+            let view = if progress.has_started() || self.settings.integrations.wait_for_feeds {
+                progress.hardware_view()
+            } else {
+                initial_feeds.clone()
+            };
             (view, now)
         } else if self.previewing_integrations() {
             (self.integration_preview.view.clone(), now)
@@ -127,8 +154,13 @@ impl Window {
         }
         let current = &self.settings.integrations;
         let mut next = current.clone();
+        let changes_preview = !matches!(edit, Edit::Wait(_) | Edit::WaitSeconds(_) | Edit::Fail(_));
         match edit {
             Edit::Detect(on) => next.auto_detect = on,
+            Edit::Wait(on) => next.wait_for_feeds = on,
+            Edit::WaitSeconds(seconds) if current.wait_for_feeds => next.wait_seconds = seconds,
+            Edit::Fail(on) if current.wait_for_feeds => next.fail_on_timeout = on,
+            Edit::WaitSeconds(_) | Edit::Fail(_) => return,
             Edit::Interval(index) => {
                 let Some(seconds) = index.and_then(|i| Integrations::INTERVALS.get(i)) else { return };
                 next.sample_seconds = *seconds;
@@ -165,11 +197,12 @@ impl Window {
         }
         if &next != current {
             match self.settings.save_integrations(next) {
-                Ok(()) => {
+                Ok(()) if changes_preview => {
                     self.integration_preview.reset(&self.settings.integrations);
                     self.integration_preview.feeds_edited = self.model.session_over();
                     self.check_integrations(context);
                 }
+                Ok(()) => {}
                 Err(error) => self.model.errors.push(error),
             }
         }
@@ -185,7 +218,8 @@ impl Window {
         let demo = self.demo.is_some();
         let idle = self.previewing_integrations();
         let finished = self.model.status.ended() && !idle && self.calibration_progress.is_none();
-        let history = match view.history {
+        let history = self.integration_preview.recorder_status(view.history, demo);
+        let history_label = match history {
             HistoryStatus::Off => P::NotifyOff,
             HistoryStatus::Opening => P::HistoryOpening,
             HistoryStatus::Writing => P::HistoryWriting,
@@ -197,14 +231,15 @@ impl Window {
         } else if idle {
             self.tr(P::FeedPreview).into()
         } else {
-            format!("{} · {}", self.tr(P::LiveHistory), self.tr(history))
+            format!("{} · {}", self.tr(P::LiveHistory), self.tr(history_label))
         };
         let editable = self.can_edit();
         let settings = &self.settings.integrations;
         let feed = |short, name, state, on, edit: fn(bool) -> Edit| {
             let (mark, color, detail) = feed_dot(state, finished, palette);
+            let detail = if state == FeedStatus::Ready && name != P::ZenTimingsStart { P::FeedNumericReady } else { detail };
             let mut tip = format!("{}\n{}", self.tr(name), self.tr(detail));
-            if matches!(state, FeedStatus::Ready | FeedStatus::Captured) && !view.timing_line.is_empty() {
+            if name == P::ZenTimingsStart && matches!(state, FeedStatus::Ready | FeedStatus::Captured) && !view.timing_line.is_empty() {
                 tip.push('\n');
                 tip.push_str(&view.timing_line);
             }
@@ -229,16 +264,18 @@ impl Window {
             resources::dot(s, short, mark, color, tip, toggle)
         };
         let record = self.settings.live_history;
-        let setting_only =
-            !demo && self.calibration_progress.is_none() && (self.model.progress().is_none() || self.integration_preview.recorder_edited);
-        let armed = !demo && record && (editable || setting_only || view.history == HistoryStatus::Finished);
-        let (mark, color) = recorder_dot(if setting_only { HistoryStatus::Off } else { view.history }, armed, palette);
+        // A strict startup can fail before SuiteStarted supplies the progress handle. Keep the reported writer fault visible.
+        let setting_only = !demo
+            && self.calibration_progress.is_none()
+            && (self.integration_preview.recorder_edited || self.model.progress().is_none() && history == HistoryStatus::Off);
+        let armed = !demo && record && (editable || setting_only || history == HistoryStatus::Finished);
+        let (mark, color) = recorder_dot(history, armed, palette);
         let mut tip = if demo {
-            format!("{}\n{}", self.tr(P::Simulated), self.tr(history))
-        } else if idle || setting_only {
+            format!("{}\n{}", self.tr(P::Simulated), self.tr(history_label))
+        } else if setting_only || idle && history == HistoryStatus::Off {
             self.tr(P::FeedPreview).into()
         } else {
-            self.tr(history).into()
+            self.tr(history_label).into()
         };
         if editable {
             tip.push_str(&format!("\n{} · {}", self.tr(P::NextRun), self.tr(if record { P::ToggleOn } else { P::NotifyOff })));
@@ -330,6 +367,28 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
                 .map_or(0, |i| i + 1),
         )
         .on_selection_changed(move |i| expected_edit.call(Edit::ZenExpected(i)));
+    let waiting = editable && settings.wait_for_feeds;
+    let timeout_edit = edit.clone();
+    let timeout = NumberBox::new()
+        .header(s.text().text(tr(P::FeedWaitSeconds)).text_wrapping(TextWrapping::Wrap))
+        .automation_name(tr(P::FeedWaitSeconds))
+        .automation_id("tmr-feed-wait-seconds")
+        .is_enabled(waiting)
+        .minimum(1.)
+        .maximum(f64::from(u32::MAX))
+        .small_change(1.)
+        .spin_button_placement_mode(NumberBoxSpinButtonPlacementMode::Inline)
+        .value(f64::from(settings.wait_seconds))
+        .on_value_changed(move |value: Option<f64>| {
+            if let Some(seconds) = value.filter(|n| (1.0..=f64::from(u32::MAX)).contains(n)) {
+                timeout_edit.call(Edit::WaitSeconds(seconds.round() as u32));
+            }
+        });
+    let startup = StackPanel::new().spacing(s.appearance.item_spacing).children((
+        toggle(P::WaitForFeeds, settings.wait_for_feeds, editable, Edit::Wait),
+        s.native_surface(timeout),
+        toggle(P::FailStartup, settings.fail_on_timeout, waiting, Edit::Fail),
+    ));
     let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
         s.text().text(tr(P::IntegrationHelp)).text_wrapping(TextWrapping::Wrap),
         s.text()
@@ -340,6 +399,7 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         toggle(P::ZenTimingsStart, settings.zen_timings, enabled, Edit::Timings),
         toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen),
         toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre),
+        startup,
         s.text().text(format!("{} · {path}", tr(P::SnapshotFile))).text_wrapping(TextWrapping::Wrap),
         buttons,
         s.text().text(tr(P::IntegrationInterval)).text_wrapping(TextWrapping::Wrap),
@@ -362,7 +422,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn entering_a_run_invalidates_queued_previews_and_ignores_an_in_flight_reply() {
+        let mut preview = Preview::new(&Integrations::default());
+        let generation = Arc::clone(&preview.generation);
+        let queued = generation.load(Ordering::Relaxed);
+        let zen = Companion::Zen;
+        preview.checks[zen as usize].pending = Some(Instant::now());
+        preview.expire_pending();
+        assert_ne!(queued, generation.load(Ordering::Relaxed), "a queued read will skip provider I/O");
+        assert!(preview.checks[zen as usize].pending.is_some(), "account for a read already inside the OS");
+        let mut stale = preview.view.clone();
+        stale.timings = FeedStatus::Ready;
+        preview.complete(zen, queued, stale);
+        assert_eq!(preview.view.timings, FeedStatus::Waiting);
+        assert!(preview.checks[zen as usize].pending.is_none());
+    }
+
+    #[test]
     fn recorder_shows_the_saved_switch_between_runs_and_actual_writer_activity_during_a_run() {
+        let mut preview = Preview::new(&Integrations::default());
+        preview.last_calibration_history = Some(HistoryStatus::Failed);
+        assert_eq!(preview.recorder_status(HistoryStatus::Off, false), HistoryStatus::Failed);
+        assert_eq!(preview.recorder_status(HistoryStatus::Writing, true), HistoryStatus::Writing);
+        preview.recorder_edited = true;
+        assert_eq!(preview.recorder_status(HistoryStatus::Failed, false), HistoryStatus::Off);
         for p in [&Palette::LIGHT, &Palette::DARK] {
             for history in [HistoryStatus::Off, HistoryStatus::Finished] {
                 assert_eq!(recorder_dot(history, true, p), (Dot::Solid, p.accent));

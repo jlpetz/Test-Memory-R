@@ -270,6 +270,13 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
         "Record the whole run in one JSONL file. Defaults on with full or compact. Use record=off live=on for history alone.",
     )?;
     entry(out, "live-keep=latest", "Keep logs/Live.jsonl (latest, default) or a separate file for each run (paired).")?;
+    entry(out, "wait-for-feeds=on", "Wait for enabled feeds before allocation or calibration (on/off, default off).")?;
+    entry(out, "feed-wait-seconds=30", "Shared deadline in seconds for enabled feeds. Start as soon as they are ready.")?;
+    entry(
+        out,
+        "fail-on-timeout=on",
+        "With wait-for-feeds on, stop if a feed times out or the enabled recorder cannot start (default off).",
+    )?;
     entry(out, "errors=halt", "Error handling (log/halt/panic)")?;
     entry(out, "errors=halt:100", "  ...or stop the run once it has found 100 errors, about: counted twice a second")?;
     entry(out, "seal=tmr", "Seal: check and reseal around every chunk (tmr, the default; tm5; off)")?;
@@ -867,11 +874,24 @@ pub fn calibrate(
         writeln!(out, "❌ {e}")?;
         return Ok(RunStatus::NotRun);
     }
-    let recorder = match crate::live_history::Recorder::calibration(args, command, progress, window_closed) {
+    let mut output = Ok(());
+    let recorder = crate::live_history::Recorder::calibration(args, command, progress, window_closed, |message| {
+        if output.is_ok() {
+            output = writeln!(out, "{message}").and_then(|()| out.flush());
+        }
+    });
+    if let Err(error) = output {
+        if let Ok(Some(recorder)) = recorder {
+            recorder.finish();
+        }
+        progress.finish();
+        return Err(error);
+    }
+    let recorder = match recorder {
         Ok(recorder) => recorder,
         Err(error) => {
             writeln!(out, "{error}")?;
-            return Ok(RunStatus::NotRun);
+            return Ok(if crate::runner::startup_cancelled(window_closed) { RunStatus::Interrupted } else { RunStatus::NotRun });
         }
     };
     let result = measure_calibration(args, command, progress, out, &mut save);

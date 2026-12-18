@@ -756,7 +756,8 @@ mod tests {
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"priorities\": {{\n    \"worker\": \"above-normal\",\n    \"window\": null\n  }},\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
-             \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null\n  }},\n  \
+             \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null,\n    \
+             \"wait_for_feeds\": false,\n    \"wait_seconds\": 30,\n    \"fail_on_timeout\": false\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
              \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \"custom_slots\": {{}},\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
@@ -1164,8 +1165,18 @@ mod tests {
         assert!(!first.integrations.zen_sensors);
         let mut second = first.clone();
         second.set_live_history(false).unwrap();
-        first.save_integrations(Integrations { zen_timings: false, zen_expected_seconds: Some(4), ..first.integrations.clone() }).unwrap();
-        second.save_integrations(Integrations { sample_seconds: 5, auto_detect: false, ..second.integrations.clone() }).unwrap();
+        first
+            .save_integrations(Integrations {
+                zen_timings: false,
+                zen_expected_seconds: Some(4),
+                wait_for_feeds: true,
+                wait_seconds: 75,
+                ..first.integrations.clone()
+            })
+            .unwrap();
+        second
+            .save_integrations(Integrations { sample_seconds: 5, auto_detect: false, fail_on_timeout: true, ..second.integrations.clone() })
+            .unwrap();
         first.chart = false;
         first.save().unwrap();
         let both = Integrations {
@@ -1174,6 +1185,9 @@ mod tests {
             zen_sensors: false,
             sample_seconds: 5,
             zen_expected_seconds: Some(4),
+            wait_for_feeds: true,
+            wait_seconds: 75,
+            fail_on_timeout: true,
             ..Default::default()
         };
         assert_eq!(Integrations::saved(), both);

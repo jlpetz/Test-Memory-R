@@ -184,6 +184,10 @@ pub fn request_stop() {
     SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
 }
 
+pub(crate) fn startup_cancelled(window_closed: Option<&AtomicBool>) -> bool {
+    SHUTDOWN_REQUESTED.load(Ordering::Relaxed) || window_closed.is_some_and(|closed| closed.load(Ordering::Relaxed))
+}
+
 /// The stop flag cleared, for a session after another (`session::reset_run`, TODO 109). A plain flag is enough: the next session starts
 /// only once the last one's thread has ended, so a stop for that one can't reach it, and the kernels' check stays one relaxed load.
 pub(crate) fn clear_stop() {
@@ -857,6 +861,7 @@ pub enum TestFunction {
 pub struct RunSetup<'a> {
     /// What the run does with the cache calibration on its memory before its tests (`calibrate=`, TODO 22), if anything
     pub calibrate_first: Option<CalibrateFirst>,
+    pub integrations: crate::hardware::Integrations,
     pub layout: EnhancedMemoryLayout,
     pub error_mode: ErrorMode,
     pub suite_timing: TestSuiteTiming,
@@ -878,7 +883,7 @@ pub enum CalibrateFirst {
 pub(crate) fn run_tests_with_layout_and_timing_filtered(
     setup: RunSetup, fe: &Arc<dyn Frontend>, mut notifications: Option<&mut crate::run_notifications::RunNotifications>,
 ) -> RunStatus {
-    let RunSetup { calibrate_first, layout, error_mode, suite_timing, runtime_config, config, overrides, cache_info } = setup;
+    let RunSetup { calibrate_first, integrations, layout, error_mode, suite_timing, runtime_config, config, overrides, cache_info } = setup;
     let TestRunOverrides {
         single_test_filter,
         plan,
@@ -1191,6 +1196,36 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     }
 
     let progress = Arc::new(ProgressTracker::new());
+    let monitor_priority = runtime_config.thread_priority;
+    let window_closed = fe.window_close_signal();
+    let show_readiness = |message: &str| {
+        fe.event(Run::StartupReadiness { message: message.to_string(), feeds: Box::new(progress.hardware_view()) }.into());
+    };
+    let ready_sensors = if integrations.wait_for_feeds {
+        match crate::hardware::Monitor::wait_for_feeds(
+            &progress,
+            monitor_priority,
+            integrations.clone(),
+            || startup_cancelled(window_closed),
+            show_readiness,
+        ) {
+            Ok(monitor) => Some(monitor),
+            Err(error) => {
+                if startup_cancelled(window_closed) {
+                    show_readiness(&error);
+                    return RunStatus::Interrupted;
+                }
+                fe.event(Run::NotRun(NotRun::Telemetry { reason: error, feeds: Box::new(progress.hardware_view()) }).into());
+                return RunStatus::NotRun;
+            }
+        }
+    } else {
+        None
+    };
+    if startup_cancelled(window_closed) {
+        show_readiness("Run cancelled before allocation");
+        return RunStatus::Interrupted;
+    }
 
     // Subscribe to WHEA before any memory is touched, so hardware errors during allocation are caught too. Failure is non-fatal — WHEA adds
     // visibility that our verify reads cannot have (DDR5 on-die ECC corrections, faults during non-verifying tests), but testing works
@@ -1295,21 +1330,6 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     fe.event(Run::Channels { channels: effective_channels, cache_line: cache_info.cache_line_size }.into());
     fe.event(test_plan(&test_definitions, &suite_timing, cache_info, &allocated, tm5, &plan_sequence).into());
 
-    // Start the monitor thread: the WHEA poll, and the frontend's ticks
-    let (progress_clone, fe_clone) = (Arc::clone(&progress), Arc::clone(fe));
-    // At the workers' priority (TODO 7): with a worker on every logical CPU, a Normal thread gets time only from Windows' starvation boost,
-    // and the ticker and the WHEA poll stalled for seconds
-    let monitor_priority = runtime_config.thread_priority;
-    // errors=halt:N's count, which the monitor watches (TODO 106)
-    let halt_after = error_mode.halt_after();
-    let first_error = notifications.as_ref().and_then(|n| n.first.clone());
-    let monitor_handle = thread::spawn(move || {
-        if let Err(e) = monitor_priority.apply() {
-            log::debug!("The monitor's thread at {monitor_priority} priority: {e}");
-        }
-        monitor(progress_clone, fe_clone, halt_after, first_error);
-    });
-
     // Create thread pool with pre-allocated blocks
     let thread_count = allocated_blocks.len();
 
@@ -1407,17 +1427,51 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     // neither limit set the suite runs until Ctrl+C or an error halt, as the "Unlimited" in the banner says.
     let cycle_limit = suite_timing.global_cycles;
     let time_limit = suite_timing.global_duration_secs.map(|secs| Duration::from_secs(secs.into()));
-    let sensors = crate::hardware::Monitor::discover(&progress, monitor_priority);
+    // Allocation and calibration can outlast a provider. Confirm the early wait's live feeds before opening the recorder.
+    let boundary_started = Instant::now();
+    let sensors = match ready_sensors {
+        Some(mut sensors) => sensors.revalidate_live(&progress, show_readiness).map(|()| sensors),
+        None => Ok(crate::hardware::Monitor::discover_with(&progress, monitor_priority, integrations)),
+    };
+    progress.prepare_suite(cycle_limit, time_limit, tests_per_cycle, seal_settings.on, thread_pool.live_progress());
+    let history = sensors.and_then(|sensors| {
+        crate::live_history::Recorder::start(
+            record,
+            live_override.or(config.and_then(|c| c.system.live)),
+            live_keep.or(config.and_then(|c| c.system.live_keep)),
+            &progress,
+            window_closed,
+            sensors,
+            (boundary_started, show_readiness),
+        )
+    });
+    let history = match history {
+        Ok(history) => history,
+        Err(error) => {
+            let cancelled = startup_cancelled(window_closed);
+            if cancelled {
+                show_readiness(&error);
+            } else {
+                fe.event(Run::NotRun(NotRun::Telemetry { reason: error, feeds: Box::new(progress.hardware_view()) }).into());
+            }
+            progress.finish();
+            drop(thread_pool.shutdown());
+            let status = finish_before_suite(&progress, fe.as_ref(), notifications, setup_started);
+            return if status == RunStatus::NotRun && cancelled { RunStatus::Interrupted } else { status };
+        }
+    };
+    // The WHEA subscription covers allocation and setup. Start ticking once the recorder is ready and workers can run.
     let suite_start = Instant::now();
-    progress.begin_suite(suite_start, cycle_limit, time_limit, tests_per_cycle, seal_settings.on, thread_pool.live_progress());
-    let history = crate::live_history::Recorder::start(
-        record,
-        live_override.or(config.and_then(|c| c.system.live)),
-        live_keep.or(config.and_then(|c| c.system.live_keep)),
-        &progress,
-        fe.window_close_signal(),
-        sensors,
-    );
+    progress.timeline.begin(suite_start);
+    let (progress_clone, fe_clone) = (Arc::clone(&progress), Arc::clone(fe));
+    let halt_after = error_mode.halt_after();
+    let first_error = notifications.as_ref().and_then(|n| n.first.clone());
+    let monitor_handle = thread::spawn(move || {
+        if let Err(e) = monitor_priority.apply() {
+            log::debug!("The monitor's thread at {monitor_priority} priority: {e}");
+        }
+        monitor(progress_clone, fe_clone, halt_after, first_error);
+    });
 
     // The native patterns' seed and transfer width, once: with the seed (and the same layout) a run writes the same bytes again
     let (seed, beat, beat_source) = (crate::pattern::run_seed(), crate::pattern::transfer_beat(), crate::pattern::transfer_source());
@@ -5747,6 +5801,7 @@ pub mod test_support {
             let (layout, runtime_config) = golden_layout();
             let setup = RunSetup {
                 calibrate_first: None,
+                integrations: Default::default(),
                 layout,
                 error_mode: ErrorMode::Log,
                 suite_timing: TestSuiteTiming::default(),
@@ -5818,6 +5873,51 @@ mod tests {
 
     use super::test_support::{CycleRun, FakeCycle, Flip, KIB, Region, golden_layout};
     use super::*;
+
+    #[test]
+    fn missing_required_feed_stops_the_suite_before_allocation() {
+        use crate::frontend::{Event, LargePageAnswer, LargePageQuestion};
+        struct Startup(Mutex<Vec<String>>);
+        impl Frontend for Startup {
+            fn event(&self, event: Event) {
+                match event {
+                    Event::Run(Run::AllocationStarting { .. } | Run::SuiteStarted { .. }) => panic!("work started after a feed timeout"),
+                    Event::Run(Run::NotRun(NotRun::Telemetry { reason, .. })) => self.0.lock().unwrap().push(reason),
+                    _ => {}
+                }
+            }
+
+            fn ask_large_pages(&self, _: &LargePageQuestion) -> LargePageAnswer {
+                LargePageAnswer::Quit
+            }
+        }
+        let root = crate::test_support::test_home();
+        let (layout, runtime_config) = golden_layout();
+        let cache = CacheInfo::default();
+        let setup = RunSetup {
+            calibrate_first: None,
+            integrations: crate::hardware::Integrations {
+                wait_for_feeds: true,
+                wait_seconds: 1,
+                fail_on_timeout: true,
+                zen_file: Some(root.join("missing-preflight.json")),
+                zen_sensors: false,
+                libre_sensors: false,
+                ..Default::default()
+            },
+            layout,
+            runtime_config,
+            cache_info: &cache,
+            error_mode: ErrorMode::Log,
+            suite_timing: TestSuiteTiming::default(),
+            config: None,
+            overrides: TestRunOverrides { single_test_filter: Some("Sleep"), ..Default::default() },
+        };
+        let events = Arc::new(Startup(Mutex::default()));
+        let frontend: Arc<dyn Frontend> = events.clone();
+        assert_eq!(run_tests_with_layout_and_timing_filtered(setup, &frontend, None), RunStatus::NotRun);
+        assert!(events.0.lock().unwrap().iter().any(|reason| reason.contains("ZT-T")));
+    }
 
     /// A word no test pattern writes, to find extent words a test never touched
     const UNTOUCHED: u64 = 0x5AF0_0FA5_C3D2_1E87;

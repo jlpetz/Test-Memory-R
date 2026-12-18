@@ -449,6 +449,7 @@ impl Window {
         tmr::session::cancel_pending_power();
         self.clear_output_view();
         self.model.prepare_run(self.feeds_awaiting_discovery());
+        self.integration_preview.expire_pending();
         if save_parameters {
             self.settings.parameters = Some(self.model.saved_parameters());
             self.save_settings();
@@ -456,6 +457,7 @@ impl Window {
         self.start_after_recovery_check = false;
         self.integration_preview.feeds_edited = false;
         self.integration_preview.recorder_edited = false;
+        self.integration_preview.last_calibration_history = None;
         self.config_open = false;
         // A run as a new process's first (TODO 109): the last run's settings, stamp and stop cleared, then a log file of its own
         tmr::session::reset_run();
@@ -513,6 +515,9 @@ impl Window {
     /// the new one once it ends; after one it keeps that run's facts, and Run again reads the new one. Start waits for it.
     fn calibrate(&mut self, context: &ComponentContext<Self>) {
         self.clear_output_view();
+        self.integration_preview.expire_pending();
+        self.integration_preview.recorder_edited = false;
+        self.integration_preview.last_calibration_history = None;
         self.start_after_recovery_check = false;
         tmr::session::reset_run();
         let log = self.log.take().unwrap_or_else(logger::install);
@@ -612,7 +617,9 @@ impl Window {
         // Raised at setup's selection, normal again as the session ends: here, as the model changes it, and before the log file closes
         self.follow_priority();
         if ended {
-            self.calibration_progress = None;
+            if let Some((progress, _)) = self.calibration_progress.take() {
+                self.integration_preview.last_calibration_history = Some(progress.hardware_view().history);
+            }
             self.notifications.run_ended();
             // The lines logged since the waiter took the batch's, the priority's line among them: this run's Log tab's, not the next's
             let (log, dropped) = feeds.log.take();
@@ -987,7 +994,10 @@ impl Component for Window {
                 };
                 if editable && on != self.settings.live_history {
                     match self.settings.set_live_history(on) {
-                        Ok(()) if self.demo.is_none() => self.integration_preview.recorder_edited = self.model.session_over(),
+                        Ok(()) if self.demo.is_none() => {
+                            self.integration_preview.last_calibration_history = None;
+                            self.integration_preview.recorder_edited = self.model.session_over();
+                        }
                         Ok(()) => {}
                         Err(error) => self.model.errors.push(format!("window.json: {error}")),
                     }

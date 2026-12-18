@@ -514,10 +514,16 @@ measured it. Intel runs can use LibreHardwareMonitor for sensors. Applied Intel 
 
 Each sensor has a source, a provider ID and a unit (`°C` or `V`). A LibreHardwareMonitor DIMM index identifies a module in that
 provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot.
-Before the first step, TMR gives the enabled readers a shared 500 ms discovery window. Only live sources that advertise
-supported sensors are polled during the run. An advertised sensor with an empty value still gets a column. A stale
-ZenTimings file can supply column names, but its values stay empty and TMR leaves the file alone for the rest of that run.
-A source that misses discovery is checked again on the next run. With **Rec** off and no live sources registered, the
+By default, before the first step TMR gives the enabled readers a shared 500 ms discovery window. For unattended runs,
+**Settings → Integrations → Wait for enabled feeds before starting** checks all selected inputs before allocation or
+calibration. Before starting the workload, TMR confirms that the live sources admitted by this wait still respond.
+Set a shared deadline and choose whether to fail or continue when a feed is missing or the enabled recorder cannot
+write its header and first sample. [Waiting for companions before a test](connected-apps.md#waiting-for-companions-before-a-test)
+
+During a run TMR polls only the live sources that supplied at least one supported numeric reading during startup.
+Ordinary discovery can reserve columns for advertised sensors with empty values. If every value is empty, or ZenTimings
+has only a stale file, those columns stay empty and TMR leaves the source alone for the rest of the run.
+Each new run checks the enabled feeds again. With **Rec** off and no live sources registered, the
 sensor sampler stays off. During the run a missing sensor on a registered source keeps its slot and resumes there when it
 returns. After a failure, TMR normally waits one, then two, then at most three polling intervals between attempts.
 With a two-second interval the waits are 2, 4 and 6 seconds. If LHM times out while returning HTTP headers or a body,

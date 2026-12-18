@@ -246,6 +246,9 @@ impl Component for Fixture {
             Msg::Demo => self.demo = self.demo.is_none().then_some(false),
             Msg::Edit(edit) => match edit {
                 integrations::Edit::Detect(on) => self.feeds.auto_detect = on,
+                integrations::Edit::Wait(on) => self.feeds.wait_for_feeds = on,
+                integrations::Edit::WaitSeconds(seconds) => self.feeds.wait_seconds = seconds,
+                integrations::Edit::Fail(on) => self.feeds.fail_on_timeout = on,
                 integrations::Edit::Timings(on) => self.feeds.zen_timings = on,
                 integrations::Edit::Zen(on) => self.feeds.zen_sensors = on,
                 integrations::Edit::Libre(on) => self.feeds.libre_sensors = on,

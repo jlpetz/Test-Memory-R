@@ -226,6 +226,28 @@ impl ParamRegistry {
                 _ => Err(format!("live '{v}': use on or off")),
             },
         });
+        for key in ["wait-for-feeds", "fail-on-timeout"] {
+            params.insert(key, ParamDef {
+                key,
+                can_override_config: true,
+                parser: |v| match v.to_ascii_lowercase().as_str() {
+                    "on" => Ok(ParamValue::Bool(true)),
+                    "off" => Ok(ParamValue::Bool(false)),
+                    _ => Err(format!("Invalid switch value '{v}': use on or off")),
+                },
+            });
+        }
+        params.insert("feed-wait-seconds", ParamDef {
+            key: "feed-wait-seconds",
+            can_override_config: true,
+            parser: |v| {
+                v.parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .map(ParamValue::U32)
+                    .ok_or_else(|| format!("Invalid feed-wait-seconds '{v}': use a positive whole number of seconds"))
+            },
+        });
 
         params.insert("channels", ParamDef {
             key: "channels",
@@ -575,6 +597,15 @@ pub fn get_bool(validated: &HashMap<String, ParamValue>, key: &str, default: boo
     }
 }
 
+/// Read the run's integration preferences and apply any one-run overrides without saving them.
+pub(crate) fn integration_settings(args: &HashMap<String, ParamValue>) -> crate::hardware::Integrations {
+    let mut settings = crate::hardware::Integrations::saved();
+    settings.wait_for_feeds = get_bool(args, "wait-for-feeds", settings.wait_for_feeds);
+    settings.wait_seconds = get_u32(args, "feed-wait-seconds", settings.wait_seconds);
+    settings.fail_on_timeout = get_bool(args, "fail-on-timeout", settings.fail_on_timeout);
+    settings
+}
+
 /// Check if a parameter was explicitly provided
 pub fn has_param(validated: &HashMap<String, ParamValue>, key: &str) -> bool {
     validated.contains_key(key)
@@ -582,6 +613,16 @@ pub fn has_param(validated: &HashMap<String, ParamValue>, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn readiness_arguments_override_saved_preferences_for_one_run() {
+        let args = ["wait-for-feeds=on", "feed-wait-seconds=17", "fail-on-timeout=on"].map(str::to_owned);
+        let settings = super::integration_settings(&super::parse_and_validate_args(&args).unwrap());
+        assert!(settings.wait_for_feeds && settings.fail_startup());
+        assert_eq!(settings.wait_seconds, 17);
+        for arg in ["wait-for-feeds=yes", "feed-wait-seconds=0", "feed-wait-seconds=-1", "fail-on-timeout=invalid"] {
+            assert!(super::parse_and_validate_args(&[arg.into()]).is_err(), "{arg}");
+        }
+    }
     /// `pattern-mode=` takes the numbered modes and the native families' numbers; 12 and 14, the
     /// old numbers of 20 and 30, are refused, saying so (TODO 97).
     #[test]

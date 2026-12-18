@@ -1694,6 +1694,24 @@ Assert-Toggle $auto $false $true
 Assert-Toggle $timings $true $false
 Assert-Toggle $zen $false $false
 Assert-Toggle $libre $true $false
+$waitForFeeds = 'Wait for enabled feeds before starting'
+$failStartup = 'Fail startup if a feed times out or the recording cannot start'
+Assert-Toggle $waitForFeeds $false $true
+Assert-Toggle $failStartup $false $false
+Toggle $waitForFeeds
+Assert-Toggle $failStartup $false $true
+$timeout = Id 'tmr-feed-wait-seconds'
+$range = $timeout.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+if ($range.Current.Value -ne 30) { throw "Unexpected feed timeout $($range.Current.Value)" }
+$range.SetValue(75)
+Toggle $failStartup
+Assert-Toggle $failStartup $true $true
+Toggle $waitForFeeds
+Assert-Toggle $failStartup $true $false
+Toggle $waitForFeeds
+$null = Wait-For 'saved 75 second timeout' {
+    (Id 'tmr-feed-wait-seconds').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq 75
+}
 Toggle $auto
 Assert-Toggle $zen $false $true
 Toggle $zen

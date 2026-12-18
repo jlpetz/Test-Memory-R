@@ -1121,7 +1121,16 @@ impl Model {
         self.sections.run(&run);
         match run {
             Run::MemoryPlan(plan) => self.ram_bytes = Some(plan.total_physical_bytes),
-            Run::NotRun(why) => self.errors.push(not_run(&why)),
+            Run::NotRun(why) => {
+                self.errors.push(not_run(&why));
+                if let NotRun::Telemetry { feeds, .. } = why {
+                    self.setup_feeds = Some(*feeds);
+                }
+            }
+            Run::StartupReadiness { message, feeds } => {
+                self.position = message;
+                self.setup_feeds = Some(*feeds);
+            }
             Run::Matchable { tests } => self.errors.push(format!("It could match: {}", tests.join(", "))),
             Run::LeftOut { tests } => {
                 // Each reason once: a 512-bit test without AVX-512, the tile test without AMX-INT8 (TODO 102)
@@ -1372,6 +1381,12 @@ impl Model {
             Ok(SessionEnd::Ran { plan_only: true, status: RunStatus::Passed, .. }) => {
                 position = "The plan only (--startup-debug): nothing allocated, no test run";
             }
+            Ok(SessionEnd::Ran { status: RunStatus::Interrupted, .. }) if self.progress.is_none() => {
+                self.status = Status::Interrupted;
+                self.position = "Stopped before testing".into();
+                self.ended_at = Some(Instant::now());
+                return;
+            }
             Ok(SessionEnd::Ran { .. }) => {}
         }
         if self.ended_at.is_some() {
@@ -1583,6 +1598,7 @@ fn stopped(why: &Stopped) -> String {
 fn not_run(why: &NotRun) -> String {
     match why {
         NotRun::Config(e) => format!("Config error: {e}"),
+        NotRun::Telemetry { reason, .. } => reason.clone(),
         NotRun::Plan(e) => e.clone(),
         NotRun::NoTestMatches { filter, plan: Some(plan) } => format!("No test of plan {plan} matches filter '{filter}'"),
         NotRun::NoTestMatches { filter, plan: None } => format!("No tests match filter '{filter}'"),

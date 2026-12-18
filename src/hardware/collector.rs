@@ -13,6 +13,8 @@ use crate::progress::ProgressTracker;
 use crate::runner::ThreadPriority;
 use crate::timeline::{Place, Stamp, Timeline};
 
+mod readiness;
+
 pub(crate) const READER_BUDGET: Duration = Duration::from_millis(500);
 pub(crate) const LHM_RUN_READER_BUDGET: Duration = Duration::from_millis(900);
 const MAX_RETRY_TICKS: u8 = 3;
@@ -73,8 +75,21 @@ struct Reply {
     data: FeedData,
 }
 
+struct ReadBatch {
+    frame: Frame,
+    replies: Vec<Option<Result<Reply, PollError>>>,
+    no_reply: Vec<Option<&'static str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollPhase {
+    Discovery,
+    BeforeWorkload,
+    Runtime(Instant),
+}
+
 struct Request {
-    startup: bool,
+    phase: PollPhase,
     capture_start: Instant,
     deadline: Instant,
     dispatched: Instant,
@@ -83,7 +98,10 @@ struct Request {
 
 impl Request {
     fn lhm_http_deadline(&self, reader_start: Instant) -> Instant {
-        if self.startup { reader_start + libre::DISCOVERY_HTTP_BUDGET } else { self.capture_start + libre::RUN_HTTP_BUDGET }
+        match self.phase {
+            PollPhase::Discovery | PollPhase::BeforeWorkload => reader_start + libre::DISCOVERY_HTTP_BUDGET,
+            PollPhase::Runtime(_) => self.capture_start + libre::RUN_HTTP_BUDGET,
+        }
     }
 }
 
@@ -102,6 +120,12 @@ struct Feed {
 }
 
 impl Feed {
+    fn unavailable(&self, progress: &ProgressTracker) {
+        let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.update(self.name, &[]);
+        cache.view.unavailable(if self.name == ZEN { Companion::Zen } else { Companion::Libre });
+    }
+
     fn start(
         name: &'static str, timeline: Arc<Timeline>, priority: ThreadPriority,
         mut poll: impl FnMut(&Request, &mut Diagnostics) -> Result<FeedData, PollError> + Send + 'static,
@@ -163,10 +187,11 @@ impl Feed {
     }
 
     fn accept(
-        &mut self, index: usize, reply: Reply, startup: bool, catalog: &mut Vec<Column>, frame: &mut Frame, progress: &ProgressTracker,
+        &mut self, index: usize, reply: Reply, phase: PollPhase, catalog: &mut Vec<Column>, frame: &mut Frame, progress: &ProgressTracker,
     ) {
         let Reply { time, place, data } = reply;
         let FeedData { mut readings, sampled_at_unix_ms, fresh, timings } = data;
+        let startup = phase == PollPhase::Discovery;
         remove_ambiguous(&mut readings);
         if startup {
             let room = MAX_COLUMNS - catalog.len();
@@ -175,19 +200,22 @@ impl Feed {
                     "{} reported {} more sensors than fit in TMR's {MAX_COLUMNS}-sensor recording limit. Those sensors are omitted for this run.",
                     self.name, readings.len() - room);
             }
-            for r in readings.iter().take(room) {
+            let registered = &readings[..readings.len().min(room)];
+            for r in registered {
                 self.columns.insert(r.id.clone(), catalog.len());
                 catalog.push(Column { source: self.name, id: r.id.clone(), label: r.label.clone(), unit: r.unit });
             }
             frame.values.resize(catalog.len(), None);
             self.discovery = if !fresh {
                 "stale"
-            } else if self.columns.is_empty() && timings.is_some() {
+            } else if registered.iter().any(|r| r.value.is_some()) {
+                "registered"
+            } else if timings.is_some() {
                 "timings_only"
-            } else if self.columns.is_empty() {
+            } else if registered.is_empty() {
                 "no_sensors"
             } else {
-                "registered"
+                "no_numeric_readings"
             };
         }
         self.refresh = sampled_at_unix_ms.or(self.refresh);
@@ -258,27 +286,44 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    #[cfg(test)]
     pub(crate) fn discover(progress: &ProgressTracker, priority: ThreadPriority) -> Self {
-        let settings = Integrations::saved();
-        let mut feeds = Vec::new();
-        if Companion::Zen.enabled(&settings) {
-            let mut zen = ZenFile::new(&settings, true);
-            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
-                zen.poll_measured(req.startup, diagnostics)
-            }));
-        }
-        if Companion::Libre.enabled(&settings) {
-            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |req, diagnostics| {
-                libre::poll(req.lhm_http_deadline(Instant::now()), diagnostics)
-            }));
-        }
+        Self::discover_with(progress, priority, Integrations::saved())
+    }
+
+    pub(crate) fn discover_with(progress: &ProgressTracker, priority: ThreadPriority, settings: Integrations) -> Self {
+        let feeds = Self::start_feeds(progress, priority, &settings, false);
         Self::register(feeds, progress, priority, settings)
+    }
+
+    fn start_feeds(progress: &ProgressTracker, priority: ThreadPriority, settings: &Integrations, waiting: bool) -> Vec<Feed> {
+        let mut feeds = Vec::new();
+        if Companion::Zen.enabled(settings) {
+            // The readiness loop reports the last failure once at the shared deadline. Suppress per-attempt warnings.
+            let mut zen = ZenFile::new(settings, !waiting);
+            let candidates = zen.paths.clone();
+            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
+                let discover = req.phase == PollPhase::Discovery;
+                let data = zen.poll_measured(discover, diagnostics)?;
+                if waiting && discover && !data.fresh && candidates.len() > 1 {
+                    // Newly launched providers can start writing a different candidate from the stale file selected by this probe.
+                    zen.paths.clone_from(&candidates);
+                }
+                Ok(data)
+            }));
+        }
+        if Companion::Libre.enabled(settings) {
+            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |req, diagnostics| {
+                libre::poll(req.lhm_http_deadline(Instant::now()), !matches!(req.phase, PollPhase::Runtime(_)), diagnostics)
+            }));
+        }
+        feeds
     }
 
     fn register(feeds: Vec<Feed>, progress: &ProgressTracker, priority: ThreadPriority, settings: Integrations) -> Self {
         progress.hardware.lock().unwrap_or_else(PoisonError::into_inner).view = HardwareView::waiting(&settings);
         let mut monitor = Self { feeds, priority, settings, ..Self::default() };
-        let initial = monitor.capture(progress, None);
+        let initial = monitor.capture(progress, PollPhase::Discovery);
         monitor.initial = Some(initial);
         monitor
     }
@@ -302,7 +347,7 @@ impl Monitor {
         if progress.is_finished() || !self.has_live_readers() {
             return self.empty_frame();
         }
-        self.capture(progress, Some(due))
+        self.capture(progress, PollPhase::Runtime(due))
     }
 
     fn empty_frame(&self) -> Frame {
@@ -315,14 +360,20 @@ impl Monitor {
         }
     }
 
-    fn capture(&mut self, progress: &ProgressTracker, due: Option<Instant>) -> Frame {
-        let startup = due.is_none();
+    fn poll_readers(&mut self, phase: PollPhase, wait_deadline: Option<Instant>, mut include: impl FnMut(usize) -> bool) -> ReadBatch {
+        let due = match phase {
+            PollPhase::Runtime(due) => Some(due),
+            _ => None,
+        };
         let capture_start = Instant::now();
         let mut frame = self.empty_frame();
         let mut pending = Vec::with_capacity(self.feeds.len());
         // Keep the failed dispatch or timeout reason until all readers have had an opportunity to answer.
         let mut no_reply = vec![None; self.feeds.len()];
         for (index, feed) in self.feeds.iter_mut().enumerate() {
+            if !include(index) {
+                continue;
+            }
             if feed.ticks_to_skip > 0 {
                 feed.ticks_to_skip -= 1;
                 continue;
@@ -330,10 +381,11 @@ impl Monitor {
             if let Some(requests) = &feed.requests {
                 let dispatch_at = chrono::Utc::now().timestamp_millis();
                 let dispatched = Instant::now();
-                let extended = !startup && feed.name == LIBRE;
-                let deadline = capture_start + if extended { LHM_RUN_READER_BUDGET } else { READER_BUDGET };
+                let extended = due.is_some() && feed.name == LIBRE;
+                let cutoff = capture_start + if extended { LHM_RUN_READER_BUDGET } else { READER_BUDGET };
+                let deadline = wait_deadline.map_or(cutoff, |end| end.min(cutoff));
                 let (reply, receive) = mpsc::channel();
-                let request = Request { startup, capture_start, deadline, dispatched, reply };
+                let request = Request { phase, capture_start, deadline, dispatched, reply };
                 let (outcome, reason) = match requests.try_send(request) {
                     Ok(()) => {
                         pending.push((index, deadline, receive));
@@ -351,7 +403,9 @@ impl Monitor {
                         ..Default::default()
                     });
                 }
-            } else if startup && let Some(slot) = frame.poll_for(feed.name) {
+            } else if phase == PollPhase::Discovery
+                && let Some(slot) = frame.poll_for(feed.name)
+            {
                 *slot = Some(Diagnostics { outcome: Outcome::ReaderUnavailable, ..Default::default() });
             }
         }
@@ -367,6 +421,12 @@ impl Monitor {
                 replies[index] = Some(reply);
             }
         }
+        ReadBatch { frame, replies, no_reply }
+    }
+
+    fn capture(&mut self, progress: &ProgressTracker, phase: PollPhase) -> Frame {
+        let startup = phase == PollPhase::Discovery;
+        let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(phase, None, |_| true);
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
             if let Some(Ok(reply)) = reply {
@@ -374,7 +434,7 @@ impl Monitor {
                     log::info!(target: crate::logfile::FILE_ONLY_TARGET, "{} reader responded again", feed.name);
                     feed.consecutive_misses = 0;
                 }
-                feed.accept(index, reply, startup, &mut self.columns, &mut frame, progress);
+                feed.accept(index, reply, phase, &mut self.columns, &mut frame, progress);
             } else if no_reply[index].is_some() || startup {
                 if startup && no_reply[index].is_some() && reply.is_none() {
                     feed.discovery = "timeout";
@@ -390,13 +450,9 @@ impl Monitor {
                     let reason = reply.and_then(Result::err).unwrap_or_else(|| no_reply[index].unwrap_or("reader unavailable").into());
                     log::log!(target: crate::logfile::FILE_ONLY_TARGET, level, "{} poll failed: {reason}, retry in {retry_ticks} collector tick(s)", feed.name);
                 }
-                let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(line) = cache.sources.get_mut(feed.name) {
-                    *line = format!("{} · unavailable", feed.name);
-                }
-                cache.view.unavailable(if feed.name == ZEN { Companion::Zen } else { Companion::Libre });
+                feed.unavailable(progress);
             }
-            // A stale file can describe columns, but only a live source at discovery is polled during this run.
+            // Discovery can describe columns even for a stale or null-only feed. Only a numeric registered reading keeps its reader.
             if startup && feed.discovery != "registered" {
                 feed.requests = None;
             }
@@ -515,7 +571,7 @@ mod tests {
         let capture_start = Instant::now();
         let reader_start = capture_start + Duration::from_millis(150);
         let mut req = Request {
-            startup: true,
+            phase: PollPhase::Discovery,
             capture_start,
             dispatched: capture_start,
             deadline: capture_start + READER_BUDGET,
@@ -523,7 +579,9 @@ mod tests {
         };
         assert_eq!(req.lhm_http_deadline(reader_start) - reader_start, Duration::from_millis(400));
         assert_eq!(req.deadline - reader_start, Duration::from_millis(350));
-        req.startup = false;
+        req.phase = PollPhase::BeforeWorkload;
+        assert_eq!(req.lhm_http_deadline(reader_start) - reader_start, Duration::from_millis(400));
+        req.phase = PollPhase::Runtime(capture_start);
         req.deadline = capture_start + LHM_RUN_READER_BUDGET;
         assert_eq!(req.lhm_http_deadline(reader_start) - reader_start, Duration::from_millis(650));
         assert_eq!(req.deadline - reader_start, Duration::from_millis(750));
@@ -558,13 +616,13 @@ mod tests {
         let (release, blocked) = mpsc::channel::<()>();
         let zen = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, move |req, _| {
             assert_eq!(req.deadline - req.capture_start, READER_BUDGET);
-            if !req.startup {
+            if req.phase != PollPhase::Discovery {
                 let _ = blocked.recv();
             }
             Ok(data(None, &[("zen", Some(40.0))]))
         });
         let lhm = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |req, diagnostics| {
-            assert_eq!((req.deadline - req.capture_start).as_millis(), if req.startup { 500 } else { 900 });
+            assert_eq!((req.deadline - req.capture_start).as_millis(), if req.phase == PollPhase::Discovery { 500 } else { 900 });
             libre::poll_at(address, req.lhm_http_deadline(Instant::now()), diagnostics)
         });
         let mut monitor = Monitor::register(vec![zen, lhm], &progress, ThreadPriority::Normal, Integrations::default());
@@ -774,7 +832,7 @@ mod tests {
 
         let progress = Arc::new(ProgressTracker::new());
         let reader = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, |req, diagnostics| {
-            assert!(req.startup);
+            assert!(req.phase == PollPhase::Discovery);
             diagnostics.outcome = Outcome::Stale;
             Ok(FeedData { fresh: false, ..data(Some(123), &[("dimm", Some(39.0))]) })
         });
@@ -789,7 +847,7 @@ mod tests {
         let next = monitor.sample_due(&progress, Instant::now());
         assert!(next.zen_poll.is_none() && next.feeds[0].1.is_none());
         assert_eq!(next.values, [None]);
-        assert!(Recorder::start(Record::Off, Some(false), None, &progress, None, monitor).is_none());
+        assert!(Recorder::start(Record::Off, Some(false), None, &progress, None, monitor, (Instant::now(), |_| {})).unwrap().is_none());
     }
 
     #[test]
@@ -850,7 +908,11 @@ mod tests {
         let p = Arc::new(ProgressTracker::new());
         let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_, _| Ok(data(None, &[("slot", Some(41.0))])));
         let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());
-        Recorder::start(Record::Off, Some(true), Some(Retention::Paired), &p, None, monitor).unwrap().finish();
+        p.begin_suite(Instant::now(), Some(1), None, 1, false, Arc::from([]));
+        Recorder::start(Record::Off, Some(true), Some(Retention::Paired), &p, None, monitor, (Instant::now(), |_| {}))
+            .unwrap()
+            .unwrap()
+            .finish();
         assert_eq!(std::fs::read(&name).unwrap(), b"existing history");
         let cache = p.hardware.lock().unwrap();
         assert_eq!(cache.view.history, super::super::HistoryStatus::Failed);
@@ -902,6 +964,8 @@ mod tests {
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.columns.len(), MAX_COLUMNS);
+        assert_eq!(monitor.discovery()[ZEN], "no_numeric_readings");
+        assert!(monitor.feeds[0].requests.is_none() && monitor.feeds[1].requests.is_some());
         let last = monitor.columns.last().unwrap();
         assert_eq!((last.source, last.id.as_str()), (LIBRE, "a"));
         let row = monitor.sample_due(&p, Instant::now());
@@ -928,14 +992,14 @@ mod tests {
                 diagnostics.parse_us = Some(7);
                 diagnostics.provider_refresh =
                     stamped.then(|| ProviderRefresh { instance_id: INSTANCE.into(), sequence: 42, completed_at_unix_ms: COMPLETED });
-                Ok(data(None, &[("slot", Some(if req.startup { 40.0 } else { final_value }))]))
+                Ok(data(None, &[("slot", Some(if req.phase == PollPhase::Discovery { 40.0 } else { final_value }))]))
             });
             let settings = Integrations { sample_seconds: 5, ..Default::default() };
             let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, settings);
             p.begin_suite(Instant::now(), Some(1), None, 1, false, Arc::from([]));
             p.start_new_cycle(1);
             p.start_test(1, "Read", Instant::now(), None, true);
-            Recorder::start(Record::Off, Some(live), None, &p, None, monitor).unwrap().finish();
+            Recorder::start(Record::Off, Some(live), None, &p, None, monitor, (Instant::now(), |_| {})).unwrap().unwrap().finish();
             let cache = p.hardware.lock().unwrap();
             let sensor = &cache.sensors[LIBRE]["slot"];
             assert_eq!((sensor.min.value, sensor.max.value), (40.0, final_value));

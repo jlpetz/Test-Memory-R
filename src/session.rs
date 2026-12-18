@@ -747,6 +747,7 @@ fn run_session(
     let status = run_tests_with_layout_and_timing_filtered(
         crate::runner::RunSetup {
             calibrate_first,
+            integrations: params::integration_settings(&validated_params),
             layout: enhanced_layout,
             error_mode,
             suite_timing,

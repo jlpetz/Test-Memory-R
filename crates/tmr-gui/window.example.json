@@ -31,7 +31,10 @@
     "libre_sensors": true,
     "zen_file": null,
     "sample_seconds": 2,
-    "zen_expected_seconds": null
+    "zen_expected_seconds": null,
+    "wait_for_feeds": false,
+    "wait_seconds": 30,
+    "fail_on_timeout": false
   },
   "check_updates_on_open": true,
   "chart": true,

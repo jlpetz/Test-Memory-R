@@ -596,22 +596,22 @@ separate choices. Ordinary RunAs or alternate PowerShell credentials alone selec
 watch mode, an opt-in helper already running in the signed-in user's session could open a viewer for a specific
 run. It would only need read access to that recording. [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) · [Per-user GUIs](https://learn.microsoft.com/en-us/windows/win32/services/interactive-services)
 
-**Current startup.** The GUI previews enabled feeds while idle. Each suite performs its own discovery after allocation and
+**Opportunistic startup (default).** The GUI previews enabled feeds while idle. Each suite performs its own discovery after allocation and
 any in-run calibration, just before the suite clock starts. Standalone calibration performs discovery before its first phase.
 Both readers run concurrently. Discovery ends as soon as their replies arrive, subject to one shared 500 ms ceiling. When the
-master switch is off or all inputs are disabled, there are no readers to wait for. A live sensor first seen after discovery
-can get a column in the next run. A registered provider can resume in the same columns after a missed poll.
+master switch is off or all inputs are disabled, there are no readers to wait for. A provider needs a supported numeric
+reading to keep its live reader. A missing provider, stale snapshot or catalog with only null values receives no further
+requests during this run. Each new run checks again. A registered provider can resume in the same columns after a missed poll.
 [Preview and feed selection](../../src/hardware/integrations.rs) · [Suite startup](../../src/runner.rs) · [Discovery](../../src/hardware/collector.rs) · [Standalone calibration](../../src/live_history.rs)
 
-**Agreed feed-wait behaviour (pending implementation).** Keep best-effort discovery as the default. Its bounded read gives a healthy
-provider time to register before TMR freezes the recording columns. Add three settings under **Integrations**, shared by
-the GUI and CLI. A scripted run could override them alongside source selection, the live file path and the polling interval.
+**Optional pre-allocation wait.** Under **Integrations**, the following settings apply to GUI runs, CLI runs and standalone
+calibration. A script can override them for one launch with `wait-for-feeds=on`, `feed-wait-seconds=30` and `fail-on-timeout=on`.
 
 | Setting | Behaviour |
 |---|---|
 | Wait for enabled feeds before starting | Off by default. When on, check just the enabled ZT-T, ZT-S and LHM inputs under **Auto-detect companions**. Skip the wait when that set is empty. |
-| Maximum wait (seconds) | Proposed default 30 s once waiting is enabled, editable for slower exports. All inputs share the same deadline. Start as soon as they are ready. |
-| Fail the run if the wait times out | Off by default. On timeout, list the missing inputs and start with the available feeds. When enabled, report a startup error and exit before allocating test memory or starting calibration. |
+| Maximum wait (seconds) | Defaults to 30 s once waiting is enabled, editable for slower exports. All inputs share the same deadline. Start as soon as they are ready. |
+| Fail startup if a feed times out or the recording cannot start | Off by default. When enabled, a feed timeout stops before allocation or calibration, and a recording startup failure stops before the workload. Otherwise report the failure and continue. |
 
 Start the opt-in wait before allocation or standalone calibration. Check the inputs concurrently, honour Stop or Ctrl+C, and
 keep the suite timer stopped. Publish progress as the state changes in the GUI and CLI and preserve the outcome in the run
@@ -625,28 +625,28 @@ cancels the run.
 | ZT-S | One schema-valid snapshot with a numeric reading. At discovery the provider timestamp must pass TMR's existing freshness check (up to 30 s old) and the readings must be marked fresh. An unchanged temperature is valid. |
 | LHM | One successful response with at least one supported numeric sensor reading. A value of zero qualifies. An open port, an empty tree, or fields with no numeric values leave LHM pending. |
 
-The proposed wait answers whether TMR can use each selected input now. A valid ZenTimings file can remain readable briefly
+The wait checks whether TMR can use each selected input now. A valid ZenTimings file can remain readable briefly
 after its producer exits. Observing a second, advancing timestamp demonstrates that the export advanced between observations,
 at the cost of waiting for another publication. TMR can collect that evidence during the run and already tracks cadence and
-staleness. LHM serves cached readings, so a second successful HTTP response may contain exactly the same update. Once LHM
-supplies a completed update timestamp, TMR can check its age on the first response. A lab comparison that needs particular
-DIMMs can check their IDs explicitly. The feed-level check succeeds once LHM returns any supported numeric reading.
-Carry the accepted timing snapshot and ready live sources through allocation into the recorder. If the wait times out
-and the run continues, report which inputs were left out and skip them until the next run. Apply this per input even
-when ZT-T and ZT-S share a file. A missing timings snapshot stays missing if ZT-S continues polling. A timings-only
-success needs no live reader. Do not repeat discovery during setup and accidentally start a timed-out input under load.
-A live source that was ready and later drops out follows the ordinary retry rules.
+staleness. LHM serves cached readings, so a second successful HTTP response may contain exactly the same update. When LHM
+supplies a completed update timestamp, TMR checks it at startup using the same 30-second freshness window as ZenTimings.
+Older LHM versions expose only the numeric response. A lab comparison that needs particular DIMMs can check their IDs explicitly.
+Carry the accepted timing snapshot through allocation. Just before opening the recorder, recheck the live sources that passed
+the wait, using the ordinary shared startup budget. A qualified source lost during setup follows the same fail-or-continue
+policy. If the wait times out and the run continues, report which inputs were left out and skip them until the next run.
+Apply this per input even when ZT-T and ZT-S share a file. A missing timings snapshot stays missing if ZT-S continues polling. A timings-only
+success needs no live reader. A live source present at the workload boundary and lost later follows the ordinary retry rules.
 
 **Feeds and recording.** The master switch and the three feed switches determine what TMR reads. The feed dots report what
 it received. Even with **Rec** off, the collector can display temperatures and accumulate extrema for saved results. **Rec**
 controls the time series in the flight-recorder JSONL. With **Rec** on and no companions, TMR can still record run progress.
 
-**Separate decision for jobs that require a recording.** Today the writer opens the file asynchronously. **Rec** turns green after
-the header write succeeds, and the workload can already be running when a write error surfaces. For a future script that
-explicitly requires a recording, the proposed acknowledgement would wait for successful writes of the header and first sample
-before its first workload step. A failure would identify the file and stop that required capture. Acknowledgement covers
-completed OS writes. It is a proposal for jobs that require a recording. Ordinary recording and the three feed-wait settings
-keep their existing scope. [Recorder and writer](../../src/live_history.rs)
+**Flight recorder startup and recovery.** With recording enabled, TMR asks the writer to confirm the JSONL header and first
+sample before the workload. The same Integrations failure policy applies to startup writes and unavailable feeds. On a
+startup write failure, strict runs stop and best-effort runs continue. During a workload, a failed write turns **Rec** red.
+The writer logs one warning per outage and logs recovery when writing resumes. Acknowledgement covers successful OS writes.
+If that acknowledgement consumes a polling interval, TMR rechecks admitted live feeds before releasing the workers.
+[Recorder and writer](../../src/live_history.rs)
 
 TMR now records each attempted LHM poll's dispatch UTC, scheduling delay, reader wait, HTTP duration, JSON parsing time and
 outcome in JSONL. Missing phases stay absent when the reader misses the collector deadline. The first captures used a

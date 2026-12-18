@@ -70,6 +70,7 @@ pub(super) fn text(run: &Run) -> (String, Written) {
             (line(report_text("consolidated memory report", |r| r.report_consolidated_memory(report))), Written::Plain)
         }
         Run::NotRun(why) => (not_run(why), Written::Plain),
+        Run::StartupReadiness { message, .. } => (line(message.clone()), Written::Plain),
         Run::Matchable { tests } => (tests.iter().map(|test| format!("  - {}\n", test)).collect(), Written::Plain),
         Run::LeftOut { tests } => (left_out(tests), Written::Plain),
         Run::Channels { channels, cache_line } => (
@@ -164,7 +165,7 @@ fn not_run(why: &NotRun) -> String {
         NotRun::Config(e) => {
             let _ = writeln!(text, "❌ Config error: {}", e);
         }
-        NotRun::Plan(e) => {
+        NotRun::Plan(e) | NotRun::Telemetry { reason: e, .. } => {
             let _ = writeln!(text, "❌ {e}");
         }
         // A filter narrows a named plan: the list (`Run::Matchable`) is what it could have picked from

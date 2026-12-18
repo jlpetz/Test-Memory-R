@@ -22,6 +22,7 @@ use crate::results::TestRunResult;
 use crate::timeline::{Place, Stamp};
 
 const MAX_INPUT: usize = 1024 * 1024;
+const MAX_REFRESH_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 const ZEN: &str = "ZenTimings";
 const LIBRE: &str = "LibreHardwareMonitor";
 

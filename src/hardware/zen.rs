@@ -12,11 +12,10 @@ use windows::Win32::Storage::FileSystem::{
 use windows::core::HSTRING;
 
 use super::poll::{Diagnostics, Outcome, RefreshSource};
-use super::{MAX_INPUT, PollError, Reading, label};
+use super::{MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
 use crate::run_context::RunDifference;
 
 const NAME: &str = "live_snapshot_device_config.json";
-pub(super) const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(super) fn paths(selected: Option<&Path>) -> Vec<PathBuf> {
     if let Some(path) = selected {
@@ -109,7 +108,7 @@ pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>, diagnostics: &mut Diag
         return Err("missing or stale readings");
     }
     let (time, _) = refresh.ok_or("invalid sample timestamp")?;
-    if !(now - time).to_std().is_ok_and(|age| age <= MAX_AGE) {
+    if !(now - time).to_std().is_ok_and(|age| age <= MAX_REFRESH_AGE) {
         diagnostics.outcome = Outcome::Stale;
         return Err("reading is stale or its timestamp is in the future");
     }

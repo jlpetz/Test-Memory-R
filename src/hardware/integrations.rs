@@ -18,6 +18,9 @@ pub struct Integrations {
     pub zen_file: Option<PathBuf>,
     pub sample_seconds: u64,
     pub zen_expected_seconds: Option<u64>,
+    pub wait_for_feeds: bool,
+    pub wait_seconds: u32,
+    pub fail_on_timeout: bool,
 }
 
 impl Default for Integrations {
@@ -30,6 +33,9 @@ impl Default for Integrations {
             zen_file: None,
             sample_seconds: 2,
             zen_expected_seconds: None,
+            wait_for_feeds: false,
+            wait_seconds: 30,
+            fail_on_timeout: false,
         }
     }
 }
@@ -49,6 +55,8 @@ impl Integrations {
             ("zen_timings", &mut settings.zen_timings),
             ("zen_sensors", &mut settings.zen_sensors),
             ("libre_sensors", &mut settings.libre_sensors),
+            ("wait_for_feeds", &mut settings.wait_for_feeds),
+            ("fail_on_timeout", &mut settings.fail_on_timeout),
         ] {
             if let Some(value) = fields.get(key) {
                 if let Some(on) = value.as_bool() {
@@ -56,6 +64,12 @@ impl Integrations {
                 } else {
                     problems.push(format!("integrations.{key} must be true or false"));
                 }
+            }
+        }
+        if let Some(value) = fields.get("wait_seconds") {
+            match value.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) {
+                Some(seconds) => settings.wait_seconds = seconds,
+                None => problems.push("integrations.wait_seconds must be a positive 32-bit whole number of seconds".into()),
             }
         }
         if let Some(value) = fields.get("sample_seconds") {
@@ -95,6 +109,11 @@ impl Integrations {
 
     pub fn period(&self) -> Duration {
         Duration::from_secs(self.sample_seconds)
+    }
+
+    /// A requested recording and enabled feeds share the selected startup failure policy.
+    pub fn fail_startup(&self) -> bool {
+        self.wait_for_feeds && self.fail_on_timeout
     }
 
     pub(crate) fn zen_expected_period(&self) -> Duration {
@@ -275,7 +294,7 @@ impl LiveFeed {
             }
             if let Some(last) = self.last_refresh {
                 let interval = Duration::from_millis(clock.saturating_sub(last) as u64).max(self.poll_period);
-                self.grace = (interval * 3).min(super::zen::MAX_AGE);
+                self.grace = (interval * 3).min(super::MAX_REFRESH_AGE);
             }
             self.last_refresh = Some(clock);
             age_ms = observed_ms.saturating_sub(clock).max(0) as u64;
@@ -318,7 +337,7 @@ impl HardwareView {
             // The snapshot has a provider clock but does not declare how often ZenTimings replaces the file.
             zen: LiveFeed {
                 state: state(settings.zen_sensors),
-                grace: super::zen::MAX_AGE,
+                grace: super::MAX_REFRESH_AGE,
                 poll_period: settings.period(),
                 cadence: Some(ZenCadence { target: settings.zen_expected_period(), ..Default::default() }),
                 ..Default::default()

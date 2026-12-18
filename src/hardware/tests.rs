@@ -211,6 +211,27 @@ fn zen_diagnostics_time_decoding_and_report_the_source_selected_during_discovery
 }
 
 #[test]
+fn startup_policy_uses_a_positive_shared_deadline_and_only_fails_when_wait_is_enabled() {
+    let mut problems = Vec::new();
+    let mut settings = Integrations::parse(&json!({}), &mut problems);
+    assert_eq!((settings.wait_for_feeds, settings.wait_seconds, settings.fail_on_timeout), (false, 30, false));
+    settings = Integrations::parse(&json!({"auto_detect":false, "wait_seconds":u32::MAX, "fail_on_timeout":true}), &mut problems);
+    assert_eq!(settings.wait_seconds, u32::MAX);
+    assert!(problems.is_empty());
+    assert!(!settings.fail_startup());
+    settings.wait_for_feeds = true;
+    assert!(settings.fail_startup(), "can require a recording with all feeds disabled");
+    for bad in [json!(0), json!(-1), json!(1.5), json!("60"), json!(u64::from(u32::MAX) + 1)] {
+        problems.clear();
+        let settings = Integrations::parse(&json!({"wait_seconds":bad,"wait_for_feeds":true}), &mut problems);
+        assert_eq!(settings.wait_seconds, 30);
+        assert!(settings.wait_for_feeds);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("integrations.wait_seconds"));
+    }
+}
+
+#[test]
 fn startup_timings_and_live_zen_readings_can_be_selected_independently() {
     use std::time::Instant;
 

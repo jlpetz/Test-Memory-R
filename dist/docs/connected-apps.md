@@ -93,10 +93,15 @@ A dotted feed circle means waiting for discovery. A red feed dot means readings 
 stays hollow. At Stop or completion, **ZT-S** and **LHM** keep their final status and tooltip, including an amber **ZT-S**.
 You can toggle **Rec** for the next run and still inspect both final feed indicators.
 
-Allow the companions to populate before starting the suite. TMR checks them at the start of each run. If a source is
-absent or ZenTimings has only a stale export, TMR leaves it alone during that run. If a source registered live sensors
-and then drops out, TMR retries it. With **Rec** off, registered sources still supply the display and saved sensor
-minima and maxima. With no live sources and **Rec** off, the sensor sampler stays off. **Menu → Demo** shows simulated readings.
+TMR checks the enabled feeds at the start of every run. A live feed needs a fresh reading from at least one supported
+numeric sensor. If the provider is absent, its export is stale or every sensor value is empty, TMR makes no further
+requests to that feed until the next run. This also applies after an optional startup wait expires and you choose to
+continue. A feed that supplied a reading and then drops out can reconnect during the same run. A timings-only capture
+needs just its startup snapshot.
+
+With **Rec** off, connected feeds still supply the display and saved sensor minima and maxima. With no connected live
+feeds and **Rec** off, the sensor sampler stays off. With **Rec** on, TMR can still record the test’s progress.
+**Menu → Demo** shows simulated readings.
 
 **TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. For readings
 about every two seconds with ZenTimings v143.791, set **Auto Refresh** to **2000 ms**, Live Snapshot **Write at most every**
@@ -115,6 +120,31 @@ The GUI shows the current CPU core average, hottest core and DIMM temperatures w
 readings it names the measurement. These live values also work with recording off. To examine temperatures and voltages
 around the first error, keep a paired recording. To compare a timing change against throughput or measured latency, open the
 two results files in **Compare**. [Reading the hardware data and locating the first error](guide.md#memory-timings-temperatures-and-voltages)
+
+### Waiting for companions before a test
+
+For an unattended capture, start the companions and enable the feeds you need in **Settings → Integrations**.
+Turn on **Wait for enabled feeds before starting**. TMR checks them together before allocating test memory or measuring
+a calibration. Setup can proceed as soon as each enabled input supplies one usable timing snapshot or numeric reading.
+**Maximum wait (seconds)** defaults to 30 for the whole group. The GUI and CLI show which feeds are still missing.
+An LHM response needs one supported numeric sensor. When LHM includes the hardware refresh time, TMR also checks that it
+is at most 30 seconds old. With older LHM versions, TMR can verify only the response it receives. When a comparison
+requires particular DIMMs, check those sensor IDs in your launcher as well.
+
+After setup, TMR checks the live feeds that passed the wait again, just before recording and starting the workload.
+If a live feed disappeared during allocation or calibration, TMR names it and applies your fail-or-continue setting.
+It retains the one-shot timings snapshot. If opening the recording takes a full polling interval, TMR checks those live
+feeds once more before releasing the workers. A green idle preview never qualifies a live feed for the run.
+
+By default TMR reports any missing inputs at the deadline and continues with the available ones. Enable
+**Fail startup if a feed times out or the recording cannot start** to stop instead. When recording is on, the same
+policy covers writing the JSONL header and first sample before the workload starts. During a run, a write failure turns
+**Rec** red and logs one warning for the incident. A successful retry turns it green again and logs recovery. A gap in
+the recording covers the missed samples.
+
+For a single CLI run, add `wait-for-feeds=on feed-wait-seconds=30 fail-on-timeout=on live=on`.
+Leaving the wait off preserves the ordinary shared 500 ms discovery pass before the workload. Registered LHM feeds use
+the [runtime budgets and retry behaviour](guide.md#memory-timings-temperatures-and-voltages) under either setting.
 
 ## Measured collection cost
 

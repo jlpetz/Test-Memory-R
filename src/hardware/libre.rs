@@ -7,7 +7,7 @@ use windows::core::GUID;
 
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
 use super::temperatures::{CpuTemperature, Temperature};
-use super::{FeedData, MAX_INPUT, PollError, Reading, label};
+use super::{FeedData, MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
 
 pub(crate) const DISCOVERY_HTTP_BUDGET: Duration = Duration::from_millis(400);
 pub(crate) const RUN_HTTP_BUDGET: Duration = Duration::from_millis(800);
@@ -15,11 +15,26 @@ const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
 
 pub(super) fn feed() -> Option<FeedData> {
-    poll(Instant::now() + DISCOVERY_HTTP_BUDGET, &mut Diagnostics::default()).ok()
+    poll(Instant::now() + DISCOVERY_HTTP_BUDGET, true, &mut Diagnostics::default()).ok()
 }
 
-pub(super) fn poll(deadline: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
-    poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics)
+pub(super) fn poll(deadline: Instant, startup: bool, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
+    let data = poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics)?;
+    if startup {
+        check_startup_refresh(diagnostics, chrono::Utc::now().timestamp_millis())?;
+    }
+    Ok(data)
+}
+
+fn check_startup_refresh(diagnostics: &mut Diagnostics, now: i64) -> Result<(), PollError> {
+    if let Some(refresh) = &diagnostics.provider_refresh {
+        let age_ms = now.saturating_sub(refresh.completed_at_unix_ms);
+        if !(0..=MAX_REFRESH_AGE.as_millis() as i64).contains(&age_ms) {
+            diagnostics.outcome = Outcome::Stale;
+            return Err(format!("hardware refresh timestamp is outside the startup freshness window (age {age_ms} ms)").into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn poll_at(addr: SocketAddr, deadline: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
@@ -217,6 +232,20 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn startup_checks_the_age_of_a_reported_hardware_refresh_and_accepts_older_servers() {
+        let now = 100_000;
+        let mut diagnostics = Diagnostics::default();
+        assert!(check_startup_refresh(&mut diagnostics, now).is_ok());
+        for (completed, accepted) in [(now, true), (now - 30_000, true), (now - 30_001, false), (now + 1, false)] {
+            diagnostics.provider_refresh =
+                Some(ProviderRefresh { instance_id: "test".into(), sequence: 4, completed_at_unix_ms: completed });
+            diagnostics.outcome = Outcome::Ok;
+            assert_eq!(check_startup_refresh(&mut diagnostics, now).is_ok(), accepted);
+            assert_eq!(diagnostics.outcome, if accepted { Outcome::Ok } else { Outcome::Stale });
+        }
+    }
 
     // Keep the server connected to exercise the read deadline, or close immediately to exercise EOF.
     fn respond(bytes: &'static [u8], hold_open: bool) -> (Result<FeedData, PollError>, Diagnostics) {

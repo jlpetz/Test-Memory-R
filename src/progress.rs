@@ -24,7 +24,6 @@ pub struct ProgressTracker {
 
 /// What the suite was asked to do, fixed when it starts.
 struct SuitePlan {
-    start: Instant,
     cycle_limit: Option<u32>,
     time_limit: Option<Duration>,
     tests_per_cycle: u64,
@@ -331,7 +330,7 @@ impl ProgressTracker {
         self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lines()
     }
 
-    /// True once the suite or calibration clock starts, after the initial sensor discovery.
+    /// True once the recorder can publish the suite's or calibration's setup state.
     pub fn has_started(&self) -> bool {
         self.suite.get().is_some()
     }
@@ -346,7 +345,12 @@ impl ProgressTracker {
     }
 
     pub(crate) fn set_history_status(&self, status: crate::hardware::HistoryStatus) {
-        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).view.history = status;
+        self.replace_history_status(status);
+    }
+
+    pub(crate) fn replace_history_status(&self, status: crate::hardware::HistoryStatus) -> crate::hardware::HistoryStatus {
+        let mut hardware = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut hardware.view.history, status)
     }
 
     pub(crate) fn save_observations(&self, result: &mut crate::results::TestRunResult) {
@@ -354,14 +358,20 @@ impl ProgressTracker {
         result.failed_checks = self.timeline.summaries();
     }
 
-    /// Start the suite clock. The progress line draws nothing until this is called, so Runtime is measured from the first test cycle — the
-    /// same span the final summary reports — rather than from before allocation.
+    /// Make the initial recorder sample available at elapsed zero while the workload clock is stopped.
+    pub(crate) fn prepare_suite(
+        &self, cycle_limit: Option<u32>, time_limit: Option<Duration>, tests_per_cycle: u64, sealed: bool, workers: Arc<[TestProgress]>,
+    ) {
+        let _ = self.suite.set(SuitePlan { cycle_limit, time_limit, tests_per_cycle, sealed, workers });
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn begin_suite(
         &self, start: Instant, cycle_limit: Option<u32>, time_limit: Option<Duration>, tests_per_cycle: u64, sealed: bool,
         workers: Arc<[TestProgress]>,
     ) {
+        self.prepare_suite(cycle_limit, time_limit, tests_per_cycle, sealed, workers);
         self.timeline.begin(start);
-        let _ = self.suite.set(SuitePlan { start, cycle_limit, time_limit, tests_per_cycle, sealed, workers });
     }
 
     pub(crate) fn start_new_cycle(&self, cycle_number: u32) {
@@ -481,7 +491,7 @@ impl ProgressTracker {
         let live = test.as_ref().filter(|test| !test.finished);
         let (live_errors, live_seal_errors) = live.map_or((0, 0), |test| (test.live.errors, test.live.seal_errors));
         Some(ProgressSnapshot {
-            runtime: plan.start.elapsed(),
+            runtime: self.timeline.elapsed(),
             time_limit: plan.time_limit,
             cycle: position.cycle,
             cycle_limit: plan.cycle_limit,
@@ -695,6 +705,18 @@ mod tests {
         );
         let test = finished.test.as_ref().expect("the test that finished");
         assert_eq!((test.finished, test.live.errors), (true, 3));
+    }
+
+    #[test]
+    fn recorder_startup_can_write_at_zero_without_consuming_the_workload_duration() {
+        let progress = ProgressTracker::new();
+        progress.prepare_suite(Some(1), Some(Duration::from_secs(1)), 1, false, Arc::from([]));
+        assert_eq!(progress.snapshot().unwrap().runtime, Duration::ZERO);
+        assert_eq!(progress.timeline.observation().0.run_ms, None);
+        let start = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        progress.timeline.begin(start);
+        assert!(progress.snapshot().unwrap().runtime >= Duration::from_secs(2));
+        assert!(progress.timeline.observation().0.run_ms.unwrap() >= 2000);
     }
 
     /// TODO 109: the errors' one form: the total, WHEA's in it, then its parts, the seal's in a sealed run, WHEA's split when it has any;

@@ -58,6 +58,21 @@ pub(crate) struct Failure {
     event_at_unix_ms: Option<i64>,
 }
 
+pub(crate) type SummaryKey = (Place, FailureClass, bool);
+
+impl Failure {
+    /// Associate detail that could not be retained during a recording outage with the corresponding final summary.
+    pub(crate) fn summary_key(&self) -> SummaryKey {
+        (self.place.clone(), self.class, self.time.run_ms.is_some())
+    }
+}
+
+impl FailureSummary {
+    pub(crate) fn summary_key(&self) -> SummaryKey {
+        (self.place.clone(), self.class, self.first_run_ms.is_some())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Moment {
     instant: Instant,
@@ -106,6 +121,10 @@ pub(crate) struct Timeline {
 }
 
 impl Timeline {
+    pub(crate) fn elapsed(&self) -> std::time::Duration {
+        self.start.get().map(Instant::elapsed).unwrap_or_default()
+    }
+
     pub(crate) fn begin(&self, start: Instant) {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if self.start.set(start).is_ok() {

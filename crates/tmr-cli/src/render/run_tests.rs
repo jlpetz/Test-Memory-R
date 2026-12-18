@@ -43,6 +43,7 @@ impl Frontend for Recording {
         let line = match run {
             Run::MemoryPlan(_) => "MemoryPlan".to_string(),
             Run::NotRun(_) => "NotRun".to_string(),
+            Run::StartupReadiness { message, .. } => message,
             Run::Matchable { .. } => "Matchable".to_string(),
             Run::LeftOut { .. } => "LeftOut".to_string(),
             Run::Channels { .. } => "Channels".to_string(),

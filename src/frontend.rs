@@ -402,6 +402,8 @@ pub enum Run {
     MemoryPlan(Box<ConsolidatedMemoryReport>),
     /// The run stops before testing, and why. Each config error is one: each is logged after it.
     NotRun(NotRun),
+    /// Startup progress for the selected companion feeds and recorder.
+    StartupReadiness { message: String, feeds: Box<HardwareView> },
     /// What a filter that matched no test could have matched, right after its `NotRun::NoTestMatches`: the named plan's tests, or the whole
     /// suite's. Its own event, because collecting them logs (each auto-dispatch test's width, at debug level).
     Matchable { tests: Vec<String> },
@@ -467,6 +469,8 @@ pub fn no_memory_on_calibration_node(node: u32, stored: bool) -> String {
 
 /// Why a run stops before testing.
 pub enum NotRun {
+    /// An enabled startup failure policy stopped the run before the workload.
+    Telemetry { reason: String, feeds: Box<HardwareView> },
     /// A config error: the config's, an override's, a test parameter's, the seal's, or a step's in the plan (`step N: ...`)
     Config(String),
     /// The built-in plan can't be taken from the suite
