@@ -21,6 +21,8 @@ function Wait-For($why, [scriptblock]$read) {
         Start-Sleep -Milliseconds 75
     } while ($timer.Elapsed.TotalSeconds -lt 12)
     if ($window) {
+        $focus = $element::FocusedElement
+        if ($focus) { Write-Host "Focus at timeout: PID $($focus.Current.ProcessId) [$($focus.Current.AutomationId)] $($focus.Current.Name)" }
         $window.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 55 | ForEach-Object {
             $c = $_.Current
             Write-Host "$($c.ControlType.ProgrammaticName) [$($c.AutomationId)] $($c.Name)"
@@ -216,9 +218,10 @@ if ($ResultsFollow) {
         }
     }
     $expand = Id 'tmr-expand-results'
-    $expand.SetFocus()
     Initialize-ResultInput
-    Click $expand
+    $expand.SetFocus()
+    Wait-ResultFocus 'tmr-expand-results'
+    Result-Key '{ENTER}'
     $null = Id 'tmr-live-results-heading'
     $null = Named 'Stop' $type::Button
     $null = Wait-For 'expanded run retains the latest step' { Last-StepVisible 179 }
@@ -792,9 +795,16 @@ public static class TmrFixtureDialog {
                 $result = [IntPtr]::Zero
                 # EM_SETSEL + EM_REPLACESEL lets the Common Item Dialog observe an edit even when it preselected an existing filename.
                 $editHandle = [IntPtr]$field.Current.NativeWindowHandle
+                # The Shell caps typed input at 259 characters on Server. The fixture types multiple quoted paths to simulate a selection.
+                if ($path.Length -gt 259) {
+                    [void][TmrFixtureDialog]::SendEditMessage($editHandle, 0x00C5, [IntPtr]$path.Length, [IntPtr]::Zero, 2, 3000, [ref]$result)
+                }
                 $selected = [TmrFixtureDialog]::SendEditMessage($editHandle, 0x00B1, [IntPtr]::Zero, [IntPtr](-1), 2, 3000, [ref]$result)
                 $set = [TmrFixtureDialog]::SendMessageTimeout($editHandle, 0x00C2, [IntPtr]::Zero, $path, 2, 3000, [ref]$result)
                 if ($selected -eq [IntPtr]::Zero -or $set -eq [IntPtr]::Zero) { throw 'Could not edit the file name for the fixture' }
+                $actual = [IntPtr]::Zero
+                [void][TmrFixtureDialog]::SendEditMessage($editHandle, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$actual)
+                if ($actual.ToInt32() -ne $path.Length) { throw "Picker file name contains $actual of $($path.Length) characters" }
             }
             $buttonId = '1'
         }
