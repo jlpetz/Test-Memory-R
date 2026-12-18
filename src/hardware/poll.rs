@@ -53,6 +53,14 @@ impl Refresh {
     }
 }
 
+/// A completed LibreHardwareMonitor WinForms hardware update. Sequence numbers are scoped to the provider instance.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ProviderRefresh {
+    pub instance_id: String,
+    pub sequence: i64,
+    pub completed_at_unix_ms: i64,
+}
+
 /// All durations use TMR's monotonic clock. Dispatch and provider timestamps are UTC milliseconds.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Diagnostics {
@@ -65,6 +73,8 @@ pub(super) struct Diagnostics {
     pub reader_wait_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_refresh: Option<ProviderRefresh>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

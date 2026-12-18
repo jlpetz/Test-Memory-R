@@ -415,7 +415,8 @@ The remaining hardware checks cover both providers together, DDR4 and a controll
    Examine non-null temperatures and rails through the run and gaps in TMR's `seq`. For ZenTimings, compare observation
    UTC with the provider time in `feeds`. Record typical and high sample ages under load and how often the timestamp repeats.
    The current export's whole-second precision limits this check. The proposed provider sequence would quantify skipped refreshes.
-   For LHM, use TMR's observation time because the feed omits the hardware refresh time. Keep the JSONL, log and result together.
+   For LHM, compare TMR's observation time with the optional provider update stamp. Older builds supply only the TMR time.
+   Keep the JSONL, log and result together.
    For one stability cycle use `tmr plan=stability cycles=1 memory=6GiB-target record=full live=on live-keep=paired`.
    The global `duration=` is checked between cycles. Step limits determine how long an individual cycle runs.
 3. For the separate startup-timings check, use **ZT-T** and **LHM** with **ZT-S** off. Once TMR captures the timings,
@@ -539,7 +540,8 @@ The ZenTimings live indicator now tracks distinct and repeated export timestamps
 advances. Four must exceed the requested export period by more than 25%, and at least two of those slow intervals must
 include a repeated stamp seen while TMR was polling on time. The rolling window also clears amber as the cadence recovers.
 A failed read resets that evidence. The header stores the requested export period, which defaults to the recorder interval.
-ZT-T captures timings once. LHM supplies no hardware refresh timestamp. [Interpreting the dots](../../dist/docs/connected-apps.md#check-a-run)
+ZT-T captures timings once. The LHM dot uses receipt of usable sensor values. Builds supporting the update stamp also
+expose the provider clock in the recording. [Interpreting the dots](../../dist/docs/connected-apps.md#check-a-run)
 
 Replaying the saved Petz007 12-thread high-priority pair at a 2 s target, the old ZenTimings export minimum produced amber
 at sample 13 (24.089 s), on 35 of 47 successful polls. With the 1 s write minimum, all 47 reads had new stamps and remained
@@ -769,12 +771,12 @@ and the enabled state of all ten hardware categories. A client can enable or dis
 between runs. TMR should request its categories and wait for the expected numeric readings before fixing the
 recording columns.
 
-A separate upstream draft adds a `Refresh` object to `/data.json`. `CompletedAtUnixMs` dates a completed WinForms hardware
+A separate upstream PR, ready for review, adds a `Refresh` object to `/data.json`. `CompletedAtUnixMs` dates a completed WinForms hardware
 update pass. `Sequence` advances once per completed pass, and `InstanceId` gives a restarted application a new baseline.
 Repeated reads of the same pass keep its sequence. A read without an unambiguous pass, including one overlapping an update,
 has a null stamp. Individual devices can refresh less often. Both WinForms targets passed a live endpoint smoke test, and a
-controlled loopback fixture exercised concurrent reads and hardware membership changes. TMR can use the stamp when available
-and continue accepting usable responses from older builds. [Refresh metadata draft PR #2696](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2696)
+controlled loopback fixture exercised concurrent reads and hardware membership changes. TMR now records the optional stamp
+in `lhm_poll.provider_refresh` and preserves readings from older builds. [Refresh metadata PR #2696](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2696) · [Upstream and lab build tracking](146-lhm-upstream-integration.md)
 
 The v0.9.6 Windows Forms app already serves cached sensor values over HTTP. Its listener, CPU/RAM selection and hardware
 update interval come from saved preferences. Its entry point accepts no command-line options for them. TMR reads

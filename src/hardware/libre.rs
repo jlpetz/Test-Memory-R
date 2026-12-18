@@ -3,8 +3,9 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use windows::core::GUID;
 
-use super::poll::{Diagnostics, Outcome, micros};
+use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
 use super::temperatures::{CpuTemperature, Temperature};
 use super::{FeedData, MAX_INPUT, PollError, Reading, label};
 
@@ -27,7 +28,7 @@ fn poll_at(addr: SocketAddr, timeout: Duration, diagnostics: &mut Diagnostics) -
     diagnostics.http_us = Some(micros(received - started));
     let (bytes, start) = response.map_err(|e| format!("HTTP {:?}: {e}", diagnostics.outcome))?;
     diagnostics.outcome = Outcome::Parse;
-    let readings = parse_tree(&bytes[start..]);
+    let readings = parse_tree(&bytes[start..], diagnostics);
     diagnostics.parse_us = Some(micros(received.elapsed()));
     let readings = readings?;
     diagnostics.outcome = Outcome::Ok;
@@ -116,15 +117,28 @@ fn length(header: &[u8]) -> io::Result<Option<usize>> {
 }
 
 pub(super) fn parse(data: &[u8]) -> Option<Vec<Reading>> {
-    parse_tree(data).ok()
+    parse_tree(data, &mut Diagnostics::default()).ok()
 }
 
-fn parse_tree(data: &[u8]) -> Result<Vec<Reading>, PollError> {
+fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics) -> Result<Vec<Reading>, PollError> {
     let tree: Value = serde_json::from_slice(data).map_err(|e| format!("JSON parse: {e}"))?;
     tree["Children"].as_array().ok_or("JSON parse: sensor tree lacks a Children array")?;
     let mut out = Vec::new();
     visit(&tree, &mut out);
+    diagnostics.provider_refresh = provider_refresh(&tree["Refresh"]);
     Ok(out)
+}
+
+fn provider_refresh(value: &Value) -> Option<ProviderRefresh> {
+    // DateTimeOffset.ToUnixTimeMilliseconds covers years 0001 through 9999, including times before the Unix epoch.
+    const UNIX_MS: std::ops::RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
+    let instance_id = value["InstanceId"].as_str()?;
+    let sequence = value["Sequence"].as_i64()?;
+    let completed_at_unix_ms = value["CompletedAtUnixMs"].as_i64()?;
+    if GUID::try_from(instance_id).ok()? == GUID::zeroed() || sequence < 1 || !UNIX_MS.contains(&completed_at_unix_ms) {
+        return None;
+    }
+    Some(ProviderRefresh { instance_id: instance_id.to_owned(), sequence, completed_at_unix_ms })
 }
 
 fn visit(node: &Value, out: &mut Vec<Reading>) {
@@ -228,6 +242,46 @@ mod tests {
         assert!(error.err().unwrap().starts_with("JSON parse:"));
         assert_eq!(failed.outcome, Outcome::Parse);
         assert!(failed.http_us.is_some() && failed.parse_us.is_some());
+    }
+
+    #[test]
+    fn refresh_metadata_is_optional_and_scoped_to_each_sensor_tree() {
+        use serde_json::json;
+
+        let sensor = json!({"SensorId": "/amdcpu/0/temperature/0", "Text": "CPU Package", "Type": "Temperature", "RawValue": 52.5});
+        let mut tree = json!({"Children": [sensor]});
+        let mut diagnostics = Diagnostics::default();
+        let mut read = |tree: &Value| {
+            let readings = parse_tree(&serde_json::to_vec(tree).unwrap(), &mut diagnostics).unwrap();
+            assert_eq!(readings.len(), 1);
+            assert_eq!(readings[0].value, tree["Children"][0]["RawValue"].as_f64());
+            serde_json::to_value(&diagnostics).unwrap().get("provider_refresh").cloned()
+        };
+        assert!(read(&tree).is_none()); // Unmodified LHM.
+        let instance = "d563f583-cbba-4cf4-8b41-80d8327ae77f";
+        let completed = 1_797_551_720_348_i64;
+        let refresh = json!({"InstanceId": instance, "Sequence": 42, "CompletedAtUnixMs": completed});
+        tree["Refresh"] = refresh.clone();
+        let stamp = json!({"instance_id": instance, "sequence": 42, "completed_at_unix_ms": completed});
+        assert_eq!(read(&tree).as_ref(), Some(&stamp));
+        tree["Children"][0]["RawValue"] = Value::Null;
+        assert_eq!(read(&tree).as_ref(), Some(&stamp)); // The update can contain a null sensor.
+        tree["Refresh"] = Value::Null; // Overlap with an LHM update or tree change.
+        assert!(read(&tree).is_none());
+        tree["Children"][0]["RawValue"] = json!(52.5);
+        for (field, invalid) in [
+            ("InstanceId", json!("invalid")),
+            ("InstanceId", json!("00000000-0000-0000-0000-000000000000")),
+            ("Sequence", json!(0)),
+            ("Sequence", json!("42")),
+            ("Sequence", json!(u64::MAX)),
+            ("CompletedAtUnixMs", Value::Null),
+            ("CompletedAtUnixMs", json!(i64::MAX)),
+        ] {
+            tree["Refresh"] = refresh.clone();
+            tree["Refresh"][field] = invalid;
+            assert!(read(&tree).is_none(), "{field}");
+        }
     }
 
     #[test]

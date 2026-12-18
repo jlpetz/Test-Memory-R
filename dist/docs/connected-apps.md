@@ -69,7 +69,8 @@ ZenTimings includes all its selected sections each time it writes, even when TMR
    TMR needs the JSON tree to open without a login. It connects only to that address and port. [Web server controls](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.Designer.cs#L968-L996)
 4. Enable **LibreHardwareMonitor · live temperatures and voltages** in TMR’s **Integrations** tab. Leave the app running.
    A green `LHM` dot means TMR received usable readings. Available sensors include CPU and DIMM temperatures and measured AMD
-   core/SoC voltages. LHM supplies no device refresh timestamp, so the dot confirms the server response.
+   core/SoC voltages. The dot confirms receipt of usable readings. TMR also records the completion time and sequence of
+   LHM's hardware update when the server supplies them. [Recording fields](guide.md#memory-timings-temperatures-and-voltages)
 
 ## Check a run
 

@@ -749,17 +749,24 @@ mod tests {
 
     #[test]
     fn recorder_and_live_off_update_the_same_sensor_summary() {
+        use crate::hardware::poll::ProviderRefresh;
         use crate::live_history::{LATEST_FILE, Recorder};
         use crate::results::Record;
 
+        const INSTANCE: &str = "d563f583-cbba-4cf4-8b41-80d8327ae77f";
+        const COMPLETED: i64 = 1_797_551_720_348;
         crate::test_support::test_home();
         let path = crate::home::logs().join(LATEST_FILE);
-        for live in [false, true] {
+        for (live, stamped) in [(false, false), (true, false), (true, true)] {
+            // The stamped run observes the same completed hardware update on discovery and on the final poll.
+            let final_value = if stamped { 40.0 } else { 42.0 };
             let p = Arc::new(ProgressTracker::new());
-            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |startup, diagnostics| {
+            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, move |startup, diagnostics| {
                 diagnostics.http_us = Some(35);
                 diagnostics.parse_us = Some(7);
-                Ok(data(None, &[("slot", Some(if startup { 40.0 } else { 42.0 }))]))
+                diagnostics.provider_refresh =
+                    stamped.then(|| ProviderRefresh { instance_id: INSTANCE.into(), sequence: 42, completed_at_unix_ms: COMPLETED });
+                Ok(data(None, &[("slot", Some(if startup { 40.0 } else { final_value }))]))
             });
             let settings = Integrations { sample_seconds: 5, ..Default::default() };
             let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, settings);
@@ -769,7 +776,7 @@ mod tests {
             Recorder::start(Record::Off, Some(live), None, &p, None, monitor).unwrap().finish();
             let cache = p.hardware.lock().unwrap();
             let sensor = &cache.sensors[LIBRE]["slot"];
-            assert_eq!((sensor.min.value, sensor.max.value), (40.0, 42.0));
+            assert_eq!((sensor.min.value, sensor.max.value), (40.0, final_value));
             assert!(sensor.observations >= 2);
             assert_eq!(path.is_file(), live);
             assert_eq!(cache.view.history, if live { super::super::HistoryStatus::Finished } else { super::super::HistoryStatus::Off });
@@ -786,9 +793,15 @@ mod tests {
                 assert_eq!(rows[1]["feed_steps"][0]["cycle"], 0);
                 let last = rows.last().unwrap();
                 assert_eq!(last["ended"], true);
-                assert_eq!(last["values"][0], 42.0);
+                assert_eq!(last["values"][0], final_value);
                 assert_eq!(last["lhm_poll"]["parse_us"], 7);
                 assert_eq!(last["feed_steps"], serde_json::json!([]));
+                let stamp = serde_json::json!({"instance_id": INSTANCE, "sequence": 42, "completed_at_unix_ms": COMPLETED});
+                assert_ne!(rows[1]["seq"], last["seq"]);
+                for row in [&rows[1], last] {
+                    assert_eq!(row["lhm_poll"].get("provider_refresh"), stamped.then_some(&stamp));
+                    assert!(row["feeds"][0][2].is_null());
+                }
             }
         }
     }

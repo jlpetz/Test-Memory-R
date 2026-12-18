@@ -116,7 +116,9 @@ impl Header {
                     "dispatch_at_unix_ms":"UTC milliseconds at the collector's dispatch attempt",
                     "dispatch_late_us":"scheduled tick to collector dispatch (omitted for discovery)",
                     "reader_wait_us":"dispatch to reader start","http_us":"HTTP connect, request and response transfer",
-                    "parse_us":"JSON decoding and sensor extraction"},
+                    "parse_us":"JSON decoding and sensor extraction",
+                    "provider_refresh":{"instance_id":"LHM process instance GUID","sequence":"completed hardware update number within that instance",
+                        "completed_at_unix_ms":"UTC milliseconds when that hardware update finished"}},
                 "zen_poll":{"outcome":"ok, stale or the failure stage for this poll",
                     "dispatch_at_unix_ms":"UTC milliseconds at dispatch","dispatch_late_us":"scheduled tick to dispatch (omitted for discovery)",
                     "reader_wait_us":"dispatch to reader start","file_us":"snapshot path checks, open and read across candidates",
@@ -683,7 +685,8 @@ mod tests {
         assert!(without_poll.get("lhm_poll").is_none());
         assert!(without_poll.get("zen_poll").is_none());
         let poll = serde_json::json!({"outcome":"ok", "dispatch_at_unix_ms":1750000000000_i64,
-            "dispatch_late_us":135, "reader_wait_us":94, "http_us":2351, "parse_us":399});
+            "dispatch_late_us":135, "reader_wait_us":94, "http_us":2351, "parse_us":399,
+            "provider_refresh":{"instance_id":"d563f583-cbba-4cf4-8b41-80d8327ae77f", "sequence":42, "completed_at_unix_ms":1749999999500_i64}});
         let zen = serde_json::json!({"outcome":"ok", "dispatch_at_unix_ms":1750000000000_i64,
             "dispatch_late_us":42, "reader_wait_us":150, "file_us":200, "parse_us":315,
             "refresh_at_unix_ms":1749999998500_i64, "refresh_source":"sampled_at", "generated_at_unix_ms":1749999999050_i64,
@@ -694,6 +697,7 @@ mod tests {
         assert_eq!(keys(&header.fields), keys(&sample));
         assert_eq!(sample["lhm_poll"], poll);
         assert_eq!(keys(&header.fields["lhm_poll"]), keys(&poll));
+        assert_eq!(keys(&header.fields["lhm_poll"]["provider_refresh"]), keys(&poll["provider_refresh"]));
         assert_eq!(sample["zen_poll"], zen);
         let mut zen_fields = keys(&zen);
         zen_fields.insert("os_error".into());

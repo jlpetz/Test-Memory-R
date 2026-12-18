@@ -522,8 +522,8 @@ When ZenTimings live readings are enabled, the header stores the requested expor
 `feeds` has one entry per source in header order. Its three numbers are TMR's elapsed and UTC milliseconds when it read that
 source, then the source's last known refresh in UTC milliseconds. If the read fails, the first two are `null`. A fresh read
 of an unchanged ZenTimings export advances the observation clock and leaves its sensor values `null` until its refresh time
-advances. LibreHardwareMonitor supplies no device refresh time. Two successful polls can therefore contain the same value,
-even if its sensor has frozen. Brief voltage excursions between polls can go unobserved.
+advances. For LHM, the third entry stays null. Its optional clock describes a complete application update. Individual
+devices may update more slowly. Brief voltage excursions between polls can go unobserved.
 
 Each attempted ZenTimings or LibreHardwareMonitor read adds `zen_poll` or `lhm_poll` to its sample row. `outcome` gives the
 result of that attempt. `dispatch_at_unix_ms` aligns it with other logs even when it failed. TMR measures durations with
@@ -539,7 +539,12 @@ a monotonic clock. Older v3 recordings and ticks skipped during backoff omit the
 
 Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
 its dispatch delay even when the reader supplies no timings. For LHM, compare `http_us` with `lhm_http_budget_ms` in the header.
-LHM refreshes its hardware independently of the HTTP request.
+LHM refreshes its hardware independently of the HTTP request. Builds supporting refresh metadata include
+`lhm_poll.provider_refresh` on responses that can be attributed to one completed hardware update. Within one
+`instance_id`, an equal `sequence` means both polls saw the same pass. A jump from 40 to 43 means two intervening passes
+were unobserved. A new instance ID starts a new sequence. `completed_at_unix_ms` is the provider's UTC completion time.
+TMR records numeric readings on every successful poll. Older builds and responses with a missing, null or invalid
+stamp omit the object. [LHM refresh metadata](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2696)
 
 For ZenTimings, an `open_file` or `read_file` outcome can carry `os_error`. For example, code **32** means Windows reported a
 sharing violation. `parse` identifies malformed JSON, `validate` identifies an unusable snapshot and `stale` flags an old or
@@ -550,7 +555,7 @@ Compare `refresh_at_unix_ms` with `generated_at_unix_ms` to see how far apart Ze
 the export. `refresh_source` identifies `readings.sampled_at` (`sampled_at`) or the `generated_at` fallback on an auto-refresh
 export with no readings section. These are provider clocks, with the precision supplied by the export. `refresh` is `first`,
 `advanced`, `repeated` or `backwards` relative to the last fresh observation. Switching clock sources starts a new comparison.
-The recorder's `seq` counts TMR samples. Schema 1.0 supplies no provider sequence or instance ID to count missed publications
+The recorder's `seq` counts TMR samples. ZenTimings snapshot schema 1.0 supplies no provider sequence or instance ID to count missed publications
 or confirm a provider restart.
 
 Results include the observed minimum, maximum and count for each sensor, even with `live=off`. Each extreme carries its
