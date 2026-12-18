@@ -444,11 +444,37 @@ reading headers or a body, the next attempt stays on the normal tick for the fir
 Continued failure backs off to the existing cap. The optional `lhm_poll.timed_out` records a confirmed timeout even
 when the log suppresses the repeated message. Discovery still freezes the catalog and the collector drops late replies.
 
+**Candidate runtime budget.** The 400 ms comparison held the existing 500 ms outer deadline fixed to isolate one
+variable. That outer deadline also bounds startup discovery and idle GUI previews. The recorder sets its next tick
+at the beginning of each sample. It sends one request per eligible feed and waits only the time remaining until
+the next tick. The inner-to-outer margin allows for reader scheduling and parsing. A slow LHM response
+can therefore delay a row containing an already-available ZenTimings reading, and a stop may wait for that capture.
+The memory workers continue independently. [Recorder scheduling](../../src/live_history.rs) · [Collector](../../src/hardware/collector.rs)
+
+Compare 400/500 ms with **800 ms for HTTP and 900 ms to collect a registered LHM response during a run**. An
+independent long-timeout client on the 8600G completed three high-load requests in 489, 640 and 698 ms.
+TMR's own failed 400 ms reads have unknown completion times. At a one-second interval, a 900 ms outer deadline
+leaves a nominal 100 ms before the next tick. Windows scheduling can still run late. Anchor the trial deadlines
+to the start of the collector tick, cap the reader by the remaining time and discard late results. Keep the
+existing bounds for ZenTimings, startup and idle checks. Record the effective limits in the JSONL header.
+In a local one-second trial using TMR's HTTP reader and collector, a loopback server deliberately delayed the first
+response byte by 650, 698 or 1,100 ms. The 800/900 ms pair captured the 650 and 698 ms replies on their original
+ticks. The 400/500 ms pair timed out on both. Neither captured the 1,100 ms reply. On this idle machine tick starts
+stayed 1,000.0–1,000.6 ms apart. When the server continued working after a client timeout, it briefly had two active
+handlers. TMR associated each successful reply with the right request. An injected reader delay after HTTP completion
+also confirmed that waiting nearly 900 ms delays the whole row, including a ready ZenTimings sample.
+Compare coverage, row and stop latency, actual poll spacing and throughput on hardware at **one second** before choosing
+the longer default. [Recorder scheduling](../../src/live_history.rs) · [LHM transport](../../src/hardware/libre.rs)
+
 Using the 400 ms build with the previous retry schedule and LHM at Above Normal, all 153 eligible ticks in the
 full high performance plan contained the CPU die and both DIMM temperatures. The longest gap was 2.038 s and the
-successful HTTP p95 was 36.83 ms. Petz007 then lost WinRM contact during the full stability plan. Its result and the
-separate retry-policy hardware check still need verification. The build, paired recordings and logs are in the
-private `petz007/lhm-reliability` campaign archive. [User guidance](../../dist/docs/connected-apps.md#keeping-temperatures-current-under-cpu-load)
+successful HTTP p95 was 36.83 ms. The full stability run froze at the desktop and Windows later recorded an unclean
+restart with bugcheck code zero. The recovered recording contained 37 consecutive samples through 73.117 s, during
+Mem-PageExchange, and an in-progress result checkpoint. LHM returned the CPU and both DIMM temperatures on 35/36
+workload polls. The final poll failed while reading headers at 411.886 ms. The recorded test, seal and WHEA error
+counts were zero through the last complete row. The freeze has no established cause or incident dump. The separate
+retry-policy hardware check remains open. The receipts are in the private `petz007/lhm-reliability` campaign archive.
+[User guidance](../../dist/docs/connected-apps.md#keeping-temperatures-current-under-cpu-load)
 
 ### Measuring collection cost
 
@@ -625,6 +651,25 @@ session actually launched. On normal GUI exit or CLI session completion, request
 With the option off, leave it running. Reused apps, including manually opened or other users' instances, stay open.
 Stopping a recording never closes its companions. Abrupt termination of TMR cannot guarantee delivery of the close request.
 If startup used the elevated helper, arrange an authorised close operation for that same instance at launch.
+
+**Proposed companion priority.** Add a per-companion **Process priority** choice alongside **Start with TMR**,
+shared by GUI and CLI. Default to **Automatic**, with **Normal** and **Above normal** as explicit overrides.
+For an LHM instance TMR starts, Automatic selects Above normal during a run that requests live LHM readings and
+pins High workers on every available logical CPU. Use the ordinary launch priority otherwise. Start ZenTimings at its ordinary
+priority until a matched run shows a benefit for that provider. Apply the choice to the owned process handle,
+including when the elevated launcher creates it. Recompute at run boundaries for an instance kept across runs
+and restore its original class after the run. Reuse user-opened companions at their existing priority. Show the
+effective process class, worker priority and any failure to apply the selection in the run log so a user can
+reproduce the run without Task Manager.
+
+For comparison, add **Above normal** to the candidate TMR *worker thread* priorities. In a Normal process,
+today's High workers use `THREAD_PRIORITY_HIGHEST` (base 10). Above normal workers would use
+`THREAD_PRIORITY_ABOVE_NORMAL` (base 9). Ordinary threads in an Above normal LHM *process* also start at base
+10. Windows can temporarily boost threads. Compare High workers plus Above normal LHM against Above normal
+workers plus Normal LHM at the same load, poll interval and HTTP budget. Check provider coverage and age as well
+as worker throughput and latency before choosing a different workload-wide default. The 8600G trials tested High
+and Normal TMR workers. They did not exercise the proposed middle setting.
+[Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) · [Matched priority trials](#diagnosing-the-longest-lhm-gaps-on-the-8600g)
 
 | How TMR starts | How to launch the selected companions |
 |---|---|
