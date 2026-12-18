@@ -16,9 +16,15 @@ starting them. An administrator normally launches apps from the desktop with a f
 - **At the desktop**, start the companion and approve the UAC prompt, then run TMR normally. With default UAC policy an
   administrator confirms consent and a standard user supplies administrator credentials. If the companion uses another
   account, select a ZenTimings export file that your TMR account can read or use LHM's loopback feed.
-- **For an interactive wrapper**, start the script from a normal PowerShell window. Use `Start-Process -Verb RunAs` for
-  each companion that needs elevation, wait for usable readings, then start TMR normally from the original script. A direct
-  process launch from a filtered token can fail with Windows error 740 (elevation required). [PowerShell Start-Process](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process) · [Windows error 740](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--500-999-)
+- **For one UAC prompt at the desktop**, keep the original launcher at normal privilege. If companions need starting,
+  the launcher can request elevation **once** for a helper that starts both installed companions. Its children inherit
+  its elevated token. The original launcher starts TMR as the desktop user with the original run arguments. Reuse of
+  already-running companions needs no elevation request. Calling `Start-Process -Verb RunAs` separately for each app can
+  prompt once per app. A direct launch from a filtered token can fail with Windows error 740. [PowerShell Start-Process](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process) · [Windows error 740](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--500-999-)
+- **If the launcher starts elevated**, ordinary child processes inherit that token. Starting TMR as the original desktop
+  user requires the original unelevated launcher or cooperation from that user's desktop shell. Choosing a username with
+  `RunAs` does not reliably recover the original user's token, especially if they supplied another administrator's credentials.
+  [Microsoft on launching with the desktop user's token](https://devblogs.microsoft.com/oldnewthing/20131118-00/?p=2643)
 - **For an unattended run**, an already-elevated launcher can start the companions and TMR directly without another UAC
   prompt. Wait for the requested timings or numeric readings before starting the test. TMR uses its administrator home and
   account-specific settings in this mode. Use `--allow-admin` for an elevated CLI run with no console to confirm the run.
