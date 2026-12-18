@@ -412,6 +412,18 @@ The first integration trial accidentally dispatched indexed names to the old dir
 were discarded. The config resolver now checks the six exact registrations, and a regression verifies each
 resolved function pointer before the hardware figures above are accepted.
 
+The clean release executable at `8dcbd85` repeated the 5700X 64 MiB check. Sequential and shuffled GiB/s
+were 53.20 / 22.59 for Read, 30.62 / 19.47 for Write and 45.48 / 24.93 for Copy. Shared, per-plan and filtered
+manifests passed. With `record=off live=off`, automatic calibration saved the profile in settings and wrote no
+result or curve file. The release CLI exported and reloaded the Performance preset and printed the measurements
+from a previous sweep. The native WinUI Plan builder fixture and 78 focused tests passed, including controlled
+Stop, a later allocation failure and missing indexed worker data.
+
+The 8600G direct controls at 64 MiB measured 67.97 GiB/s Read, 39.44 Write and 50.07 Copy. Its fixed-size-copy
+trials also finished. Repeating the indexed sweep is pending: the host became unreachable during a separate
+stability campaign. The direct controls and fixed-size-copy timings measure different operations and cannot
+stand in for those six indexed measurements.
+
 The independent fixed-size-copy trial ran twice on both desktops. These are the two launch medians in ns for a
 256-byte Windows CRT copy. The rotating case uses separate 32 MiB source and destination buffers.
 
