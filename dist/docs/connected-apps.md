@@ -115,3 +115,26 @@ The GUI shows the current CPU core average, hottest core and DIMM temperatures w
 readings it names the measurement. These live values also work with recording off. To examine temperatures and voltages
 around the first error, keep a paired recording. To compare a timing change against throughput or measured latency, open the
 two results files in **Compare**. [Reading the hardware data and locating the first error](guide.md#memory-timings-temperatures-and-voltages)
+
+## Measured collection cost
+
+On a Ryzen 5 8600G, polling both companions every two seconds used about **0.06% of one logical CPU** in TMR while its
+test worker slept. Keeping a paired flight recording added about **16 KiB of writes over 26 seconds**. We also measured
+throughput while six workers ran the same memory test.
+
+| TMR settings | TMR CPU time in 26 s with a sleeping worker | TMR logical writes in 26 s | Six-worker Mem-MovingInv mean |
+|---|---:|---:|---:|
+| Feeds off, recording off | 0 measured ticks | 0 KiB | 63.959 GiB/s |
+| Both feeds on, recording off | 15.625 ms | 0 KiB | 64.093 GiB/s |
+| Both feeds on, recording on | 15.625 ms | 16.0–16.1 KiB | 63.812 GiB/s |
+
+Each setting ran twice in reverse order on the second pass. We measured the middle 26 seconds of each 30-second
+`Sleep` step to exclude startup and shutdown. Windows accounted for TMR's CPU time in 15.625 ms ticks. The write
+counts are process I/O and can include buffered writes. Both companions kept refreshing in every trial. Their own
+CPU time ranged from 0.30–1.20% of one logical CPU for LibreHardwareMonitor and 1.92–3.30% for ZenTimings.
+
+The throughput runs used 6 GiB and one normal-priority worker on each physical core. With recording on, mean throughput
+was 0.23% below the feeds-off mean. The two recorded runs differed by 0.38%, so this test could not resolve a slowdown
+that small. Delivery under saturation is a separate measurement. In longer runs on the same CPU, both feeds returned
+all 286 medium-load polls. With all twelve logical CPUs running high-priority workers, LHM missed 62 of 283 requests
+with the tested 200 ms HTTP budget.

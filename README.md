@@ -103,7 +103,7 @@ choose the inputs in **Menu → Settings → Integrations** or click their dots 
 For readings about every two seconds, we tested ZenTimings v143.791 with **Auto Refresh** at **2000 ms**, Live Snapshot
 **Write at most every** at **1 second**, and TMR’s sensor interval at **2 seconds**. Keeping the write minimum shorter than
 Auto Refresh usually lets ZenTimings publish on each refresh. Under load, TMR can still read the same snapshot twice.
-[Connected apps and minimum versions](dist/docs/connected-apps.md) · [Recording and recovery](dist/docs/guide.md#live-history)
+[Connected apps and minimum versions](dist/docs/connected-apps.md) · [Measured collection cost](dist/docs/connected-apps.md#measured-collection-cost) · [Recording and recovery](dist/docs/guide.md#live-history)
 
 ## Key changes from TM5
 
