@@ -1168,8 +1168,9 @@ public static class TmrFixtureLayout {
                     $copy.Contains("Fixture CPU $($order[0])") -and $copy.Contains('ZenTimings DCT 0 CL')
                 }
             }
-            $cap = Id 'tmr-compare-limit-note'
-            if ($cap.Current.Name -notmatch '8.*9') { throw "Unexpected eight-file limit notice: $($cap.Current.Name)" }
+            $null = Wait-For 'the eight-of-nine picker limit notice' {
+                (Find $element::AutomationIdProperty 'tmr-compare-limit-note').Current.Name -match '8.*9'
+            }
             Assert-FilesCollapsed
             if ((Id 'tmr-compare-files-toggle').Current.Name -cne 'Selected files (8/8)') { throw 'The collapsed disclosure did not count eight runs' }
             $null = Id 'tmr-live-results-heading'
