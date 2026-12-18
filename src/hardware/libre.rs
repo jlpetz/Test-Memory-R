@@ -9,7 +9,7 @@ use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
 use super::temperatures::{CpuTemperature, Temperature};
 use super::{FeedData, MAX_INPUT, PollError, Reading, label};
 
-pub(crate) const HTTP_BUDGET: Duration = Duration::from_millis(200);
+pub(crate) const HTTP_BUDGET: Duration = Duration::from_millis(400);
 const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
 
@@ -26,7 +26,10 @@ fn poll_at(addr: SocketAddr, timeout: Duration, diagnostics: &mut Diagnostics) -
     let response = read_response(addr, started + timeout, &mut diagnostics.outcome);
     let received = Instant::now();
     diagnostics.http_us = Some(micros(received - started));
-    let (bytes, start) = response.map_err(|e| format!("HTTP {:?}: {e}", diagnostics.outcome))?;
+    let (bytes, start) = response.map_err(|e| {
+        diagnostics.timed_out = matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock);
+        format!("HTTP {:?}: {e}", diagnostics.outcome)
+    })?;
     diagnostics.outcome = Outcome::Parse;
     let readings = parse_tree(&bytes[start..], diagnostics);
     diagnostics.parse_us = Some(micros(received.elapsed()));
@@ -212,8 +215,8 @@ mod tests {
 
     use super::*;
 
-    // Hold the socket open after writing so a Content-Length success and an unfinished body exercise different paths.
-    fn respond(bytes: &'static [u8], timeout: Duration) -> (Result<FeedData, PollError>, Diagnostics) {
+    // Keep the server connected to exercise the read deadline, or close immediately to exercise EOF.
+    fn respond(bytes: &'static [u8], hold_open: bool) -> (Result<FeedData, PollError>, Diagnostics) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let (done, finished) = mpsc::channel::<()>();
@@ -223,10 +226,12 @@ mod tests {
             socket.read_exact(&mut request).unwrap();
             assert_eq!(request, REQUEST);
             socket.write_all(bytes).unwrap();
-            let _ = finished.recv();
+            if hold_open {
+                let _ = finished.recv();
+            }
         });
         let mut diagnostics = Diagnostics::default();
-        let result = poll_at(address, timeout, &mut diagnostics);
+        let result = poll_at(address, HTTP_BUDGET, &mut diagnostics);
         drop(done);
         server.join().unwrap();
         (result, diagnostics)
@@ -234,11 +239,11 @@ mod tests {
 
     #[test]
     fn successful_http_and_invalid_json_both_measure_transport_and_parse() {
-        let (data, success) = respond(b"HTTP/1.0 200 OK\r\nContent-Length: 15\r\n\r\n{\"Children\":[]}", HTTP_BUDGET);
+        let (data, success) = respond(b"HTTP/1.0 200 OK\r\nContent-Length: 15\r\n\r\n{\"Children\":[]}", true);
         assert!(data.unwrap().readings.is_empty());
         assert_eq!(success.outcome, Outcome::Ok);
         assert!(success.http_us.is_some() && success.parse_us.is_some());
-        let (error, failed) = respond(b"HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n{", HTTP_BUDGET);
+        let (error, failed) = respond(b"HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n{", true);
         assert!(error.err().unwrap().starts_with("JSON parse:"));
         assert_eq!(failed.outcome, Outcome::Parse);
         assert!(failed.http_us.is_some() && failed.parse_us.is_some());
@@ -285,14 +290,21 @@ mod tests {
     }
 
     #[test]
-    fn http_status_and_body_timeout_keep_the_failure_stage_without_a_parse_duration() {
-        let (status, headers) = respond(b"HTTP/1.0 403 Forbidden\r\n\r\n", HTTP_BUDGET);
+    fn response_timeouts_are_distinct_from_status_errors_and_early_eof_at_the_same_stage() {
+        let (status, headers) = respond(b"HTTP/1.0 403 Forbidden\r\n\r\n", true);
         assert!(status.err().unwrap().contains("HTTP status 403"));
         assert_eq!(headers.outcome, Outcome::ReadHeaders);
-        assert!(headers.http_us.is_some() && headers.parse_us.is_none());
-        let (timeout, body) = respond(b"HTTP/1.0 200 OK\r\nContent-Length: 50\r\n\r\n{", HTTP_BUDGET);
-        assert!(timeout.is_err());
-        assert_eq!(body.outcome, Outcome::ReadBody);
-        assert!(body.http_us.is_some() && body.parse_us.is_none());
+        assert!(serde_json::to_value(headers).unwrap().get("timed_out").is_none());
+        let partial_body: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Length: 50\r\n\r\n{";
+        let (error, body) = respond(partial_body, false);
+        assert!(error.err().unwrap().contains("body shorter than Content-Length"));
+        assert_eq!((body.outcome, body.timed_out), (Outcome::ReadBody, false));
+        for (partial, stage) in [(b"HTTP/1.0".as_slice(), Outcome::ReadHeaders), (partial_body, Outcome::ReadBody)] {
+            let (error, diag) = respond(partial, true);
+            assert!(error.is_err());
+            assert_eq!(diag.outcome, stage);
+            assert!(diag.http_us.is_some() && diag.parse_us.is_none());
+            assert_eq!(serde_json::to_value(diag).unwrap()["timed_out"], true);
+        }
     }
 }

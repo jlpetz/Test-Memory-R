@@ -508,8 +508,10 @@ supported sensors are polled during the run. An advertised sensor with an empty 
 ZenTimings file can supply column names, but its values stay empty and TMR leaves the file alone for the rest of that run.
 A source that misses discovery is checked again on the next run. With **Rec** off and no live sources registered, the
 sensor sampler stays off. During the run a missing sensor on a registered source keeps its slot and resumes there when it
-returns. TMR retries a previously available source on the next poll. After consecutive failures
-it waits two, then at most three polling intervals between attempts. With a two-second interval, the waits are 2, 4 and 6 seconds.
+returns. After a failure, TMR normally waits one, then two, then at most three polling intervals between attempts.
+With a two-second interval the waits are 2, 4 and 6 seconds. If LHM times out while returning HTTP headers or a body,
+TMR polls again on the next normal tick for the first three consecutive misses. From the fourth consecutive miss it waits
+three intervals. A successful poll resets the count.
 The saved run log records the first failure and the next successful read. `RUST_LOG=debug` also records unsuccessful retries.
 
 The first ZenTimings reading stays current for up to 30 seconds from its source timestamp. After two different timestamps,
@@ -539,6 +541,9 @@ a monotonic clock. Older v3 recordings and ticks skipped during backoff omit the
 
 Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
 its dispatch delay even when the reader supplies no timings. For LHM, compare `http_us` with `lhm_http_budget_ms` in the header.
+LHM's `timed_out: true` marks a socket timeout or an expired HTTP deadline. `outcome` identifies the stage, such as
+`read_headers` or `read_body`. Other failures in those stages, including a rejected HTTP status or a truncated response,
+omit the flag.
 LHM refreshes its hardware independently of the HTTP request. Builds supporting refresh metadata include
 `lhm_poll.provider_refresh` on responses that can be attributed to one completed hardware update. Within one
 `instance_id`, an equal `sequence` means both polls saw the same pass. A jump from 40 to 43 means two intervening passes

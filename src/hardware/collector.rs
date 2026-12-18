@@ -16,6 +16,7 @@ use crate::timeline::{Place, Stamp, Timeline};
 // Both readers get the same deadline. A blocked file read cannot hold up the HTTP reader, the tests or a subsequent tick.
 pub(super) const DEADLINE: Duration = Duration::from_millis(500);
 const MAX_RETRY_TICKS: u8 = 3;
+const LHM_RESPONSE_TIMEOUT_RETRIES: u8 = 3;
 // Even 2048 longest round-trip f64 strings leave space for progress and both clocks in a 64 KiB sample.
 const MAX_COLUMNS: usize = 2048;
 
@@ -84,7 +85,7 @@ struct Feed {
     name: &'static str,
     discovery: &'static str,
     requests: Option<mpsc::SyncSender<Request>>,
-    retry_ticks: u8,
+    consecutive_misses: u8,
     ticks_to_skip: u8,
     columns: BTreeMap<String, usize>,
     refresh: Option<i64>,
@@ -132,7 +133,7 @@ impl Feed {
             name,
             discovery: "unavailable",
             requests,
-            retry_ticks: 0,
+            consecutive_misses: 0,
             ticks_to_skip: 0,
             columns: BTreeMap::new(),
             refresh: None,
@@ -140,6 +141,19 @@ impl Feed {
             previous_zen_stamp: None,
             coverage: Coverage::default(),
         }
+    }
+
+    fn schedule_retry(&mut self, lhm_poll: Option<&Diagnostics>) -> u8 {
+        self.consecutive_misses = self.consecutive_misses.saturating_add(1);
+        let response_timeout = self.name == LIBRE
+            && matches!(lhm_poll, Some(Diagnostics { timed_out: true, outcome: Outcome::ReadHeaders | Outcome::ReadBody, .. }));
+        let ticks = if response_timeout && self.consecutive_misses <= LHM_RESPONSE_TIMEOUT_RETRIES {
+            1
+        } else {
+            self.consecutive_misses.min(MAX_RETRY_TICKS)
+        };
+        self.ticks_to_skip = ticks - 1;
+        ticks
     }
 
     fn accept(
@@ -340,9 +354,9 @@ impl Monitor {
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
             if let Some(Ok(reply)) = reply {
-                if feed.retry_ticks != 0 {
+                if feed.consecutive_misses != 0 {
                     log::info!(target: crate::logfile::FILE_ONLY_TARGET, "{} reader responded again", feed.name);
-                    feed.retry_ticks = 0;
+                    feed.consecutive_misses = 0;
                 }
                 feed.accept(index, reply, startup, &mut self.columns, &mut frame, progress);
             } else if no_reply[index].is_some() || startup {
@@ -355,11 +369,10 @@ impl Monitor {
                         log::debug!(target: crate::logfile::FILE_ONLY_TARGET, "{} discovery poll failed: {reason}", feed.name);
                     }
                 } else {
-                    let level = if feed.retry_ticks == 0 { log::Level::Info } else { log::Level::Debug };
-                    feed.retry_ticks = (feed.retry_ticks + 1).min(MAX_RETRY_TICKS);
-                    feed.ticks_to_skip = feed.retry_ticks - 1;
+                    let level = if feed.consecutive_misses == 0 { log::Level::Info } else { log::Level::Debug };
+                    let retry_ticks = feed.schedule_retry(frame.lhm_poll.as_ref());
                     let reason = reply.and_then(Result::err).unwrap_or_else(|| no_reply[index].unwrap_or("reader unavailable").into());
-                    log::log!(target: crate::logfile::FILE_ONLY_TARGET, level, "{} poll failed: {reason}, retry in {} collector tick(s)", feed.name, feed.retry_ticks);
+                    log::log!(target: crate::logfile::FILE_ONLY_TARGET, level, "{} poll failed: {reason}, retry in {retry_ticks} collector tick(s)", feed.name);
                 }
                 let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(line) = cache.sources.get_mut(feed.name) {
@@ -479,6 +492,62 @@ mod tests {
         assert!(final_row.get("lhm_poll").is_none());
         let older: Frame = serde_json::from_value(serde_json::json!({"feeds": [], "values": []})).unwrap();
         assert!(older.lhm_poll.is_none() && older.zen_poll.is_none());
+    }
+
+    #[test]
+    fn lhm_response_timeouts_retry_on_normal_ticks_then_cap_until_success() {
+        use Outcome::{Connect, Ok as Received, ReadBody, ReadHeaders};
+
+        let progress = ProgressTracker::new();
+        let mut attempts = [
+            (Received, false), // Register the source.
+            (ReadHeaders, true),
+            (ReadBody, true),
+            (ReadHeaders, true),
+            (ReadBody, true),
+            (ReadHeaders, true),
+            (Received, false), // Recovery resets the miss count.
+            (ReadBody, true),
+            (ReadHeaders, true),
+            (Connect, true), // A connection timeout takes the normal backoff for the third consecutive miss.
+            (Received, false),
+            (ReadBody, true),
+            (ReadHeaders, false), // Non-timeout header error on the second miss waits two ticks.
+            (Received, false),
+        ]
+        .into_iter();
+        let reader = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_, diagnostics| {
+            (diagnostics.outcome, diagnostics.timed_out) = attempts.next().unwrap();
+            if diagnostics.outcome == Received { Ok(data(None, &[("cpu", Some(40.0))])) } else { Err("read failed".into()) }
+        });
+        let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
+        let on_tick = [
+            Some(Received),
+            Some(ReadHeaders),
+            Some(ReadBody),
+            Some(ReadHeaders),
+            Some(ReadBody),
+            None,
+            None,
+            Some(ReadHeaders),
+            None,
+            None,
+            Some(Received),
+            Some(ReadBody),
+            Some(ReadHeaders),
+            Some(Connect),
+            None,
+            None,
+            Some(Received),
+            Some(ReadBody),
+            Some(ReadHeaders),
+            None,
+            Some(Received),
+        ];
+        for expected in on_tick {
+            let row = monitor.sample_due(&progress, Instant::now());
+            assert_eq!(row.lhm_poll.map(|p| p.outcome), expected);
+        }
     }
 
     #[test]

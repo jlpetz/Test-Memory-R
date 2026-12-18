@@ -73,6 +73,8 @@ pub(super) struct Diagnostics {
     pub reader_wait_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_refresh: Option<ProviderRefresh>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -116,6 +116,7 @@ impl Header {
                     "dispatch_at_unix_ms":"UTC milliseconds at the collector's dispatch attempt",
                     "dispatch_late_us":"scheduled tick to collector dispatch (omitted for discovery)",
                     "reader_wait_us":"dispatch to reader start","http_us":"HTTP connect, request and response transfer",
+                    "timed_out":"true when the socket operation times out or its HTTP deadline expires",
                     "parse_us":"JSON decoding and sensor extraction",
                     "provider_refresh":{"instance_id":"LHM process instance GUID","sequence":"completed hardware update number within that instance",
                         "completed_at_unix_ms":"UTC milliseconds when that hardware update finished"}},
@@ -696,7 +697,9 @@ mod tests {
         let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
         assert_eq!(keys(&header.fields), keys(&sample));
         assert_eq!(sample["lhm_poll"], poll);
-        assert_eq!(keys(&header.fields["lhm_poll"]), keys(&poll));
+        let mut lhm_fields = keys(&poll);
+        lhm_fields.insert("timed_out".into());
+        assert_eq!(keys(&header.fields["lhm_poll"]), lhm_fields);
         assert_eq!(keys(&header.fields["lhm_poll"]["provider_refresh"]), keys(&poll["provider_refresh"]));
         assert_eq!(sample["zen_poll"], zen);
         let mut zen_fields = keys(&zen);
