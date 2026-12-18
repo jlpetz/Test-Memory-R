@@ -396,7 +396,9 @@ readings at 14.7 s but still had no numeric DIMM temperatures after 75 s. A dire
 the existing PawnIO driver reproduced the omission after over 20 minutes idle, with TMR and the web server absent. Windows
 reported four DDR4 sticks. BlackSharp returned `slots=0, type=Other, complete=False` during memory discovery. Only the
 total and virtual memory nodes existed on the following 61 updates. This places the observed failure before DIMM objects
-or temperature channels are created. The trace does not identify which SMBus controller, lock or SPD identity read failed.
+or temperature channels are created. A second trace showed both controllers opened and four addresses returned
+unrecognised SPD headers. A retained upper SPD page reproduces the failure off-host. Confirming the selected page on
+hardware is the next observation. [DDR4 discovery investigation](147-lhm-ddr4-dimm-discovery.md)
 
 At this revision LHM asks BlackSharp to discover DIMMs when it creates the memory group. Polling updates existing nodes.
 The preceding implementation retried when it found no SPD accessor. That older condition would not cover a detected DIMM
