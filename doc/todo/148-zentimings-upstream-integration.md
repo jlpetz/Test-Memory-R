@@ -16,7 +16,7 @@ sensor groups at a negotiated interval. Each published hardware pass carries UTC
 sequence and a process instance ID. Releasing the subscription or disconnecting restores the GUI's cadence. The
 pipe accepts local clients, defaults to the same account and allows an explicit second SID at launch.
 The discussion also covers applied Intel timings, decoded DDR4 termination and drive-strength labels, CPU temperature,
-saved-snapshot comparison, schema compatibility and attribution. [Original requirements and rationale](122-timings-and-temperatures.md#zentimings-maintainer-requests-refreshed-2026-12-18)
+schema compatibility and attribution. [Original requirements and rationale](122-timings-and-temperatures.md#zentimings-maintainer-requests-refreshed-2026-12-18)
 
 ## Provider verification on the 8600G
 
@@ -93,16 +93,16 @@ field and its meaning, add an explicit mapping and verify recordings with a ZenT
 and both providers enabled. Each CPU reading should retain its provider and label so the user can compare them.
 [Current reader](../../src/hardware/zen.rs#L165-L197)
 
-## Draft for owner review
+## Published maintainer questions
 
-Proposed replacement text for the existing discussion #122. The open pipe PR #123 and the private CPU-export
-prototype have separate scopes. The private lab archive holds the 5700X overclock snapshot from
+The owner approved the revised questions, and the original discussion post was updated in place on 18 December 2026.
+The open pipe PR #123 and the private CPU-export prototype have separate scopes. The private lab archive holds the 5700X overclock snapshot from
 5 November and the 8600G one-off snapshot from 18 December. The DDR4 display strings below come from the decoder
 bundled with the 5700X build.
 
-The original eight topics included viewing one saved JSON snapshot and comparing two in ZenTimings. The published
-discussion already asks about the viewer. TMR compares timings in its own saved results, so the viewer is an optional
-ZenTimings feature. Schema compatibility is the integration requirement. Discovery and reuse of an already elevated
+The original eight topics included viewing one saved JSON snapshot and comparing two in ZenTimings. TMR compares
+timings in its own saved results, so we retained the viewer as an optional idea in these notes. The revised discussion
+asks about schema compatibility. Discovery and reuse of an already elevated
 launcher remain relevant to unattended starts. The transport results below come from the local benchmark's raw trials.
 [Original questions](https://github.com/jlpetz/Test-Memory-R/commit/191d16c626a93cc6d20b0742c8a85d3ea766ce43) ·
 [Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) ·

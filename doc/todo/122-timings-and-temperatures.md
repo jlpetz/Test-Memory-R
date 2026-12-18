@@ -756,7 +756,7 @@ capture. A second invocation normally brings the existing window forward.
 The questions were posted together in GitHub Ideas after the four dual-provider workload runs and the matched collection-cost trials.
 The draft below records the original proposal. Its side-by-side viewer was an optional ZenTimings feature idea.
 TMR already compares the embedded timings in its own result files. The revised discussion asks how to recognise
-incompatible changes to the exported fields. [Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) · [Implementation PR](https://github.com/irusanov/ZenTimings/pull/123) · [Current draft for review](148-zentimings-upstream-integration.md#draft-for-owner-review)
+incompatible changes to the exported fields. [Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) · [Implementation PR](https://github.com/irusanov/ZenTimings/pull/123) · [Published questions and research notes](148-zentimings-upstream-integration.md#published-maintainer-questions)
 
 > Hi Ivan, I maintain Test Memory R, an open-source Windows memory stability tester. Thanks to you and b1zya for Live Snapshot.
 > On a Ryzen 8600G we recorded both channels' timings and both DIMMs' temperatures from v143.791. We'd like to line
