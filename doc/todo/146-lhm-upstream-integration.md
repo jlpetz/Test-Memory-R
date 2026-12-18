@@ -2,11 +2,11 @@
 
 Track the two WinForms changes and the PawnIO memory transport fix through upstream review, distribution and verification with TMR.
 
-| Upstream change | State on 2026-12-18 | Behaviour TMR uses |
+| Upstream change | State on 2026-12-19 | Behaviour TMR uses |
 |---|---|---|
-| [#2695 · Temporary session controls](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2695) | Open draft, head `f0b3d0d` | Start the loopback server with session-only hardware categories and interval. The optional `--allow-web-config` permits runtime changes to both. Saved settings survive the session. |
+| [#2695 · Temporary session controls](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2695) | Open and ready for review, head `f0b3d0d` | Start the loopback server with session-only hardware categories and interval. The optional `--allow-web-config` permits runtime changes to both. Saved settings survive the session. |
 | [#2696 · Completed hardware update metadata](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2696) | Open and ready for review, head `1a74df8` | Attribute a sensor tree to a completed update using its application instance ID, sequence and UTC completion time. Overlap with an update or change to the tree can yield a null stamp. |
-| [#2697 · DDR4 page recovery in PawnIO](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2697) | Open draft, head `5c07fa9`; first [CI run](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/actions/runs/50236968684) reports `action_required` with zero jobs started | Rediscover DDR4 DIMMs and their temperatures when a previous SPD read left page 1 selected. |
+| [#2697 · DDR4 page recovery in PawnIO](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2697) | Open and ready for review, head `5c07fa9`; first [CI run](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/actions/runs/50236968684) reports `action_required` with zero jobs started | Rediscover DDR4 DIMMs and their temperatures when a previous SPD read left page 1 selected. |
 
 ## Lab build
 

@@ -10,7 +10,7 @@ Opened upstream [Ideas discussion #122](https://github.com/irusanov/ZenTimings/d
 completed the single- and dual-provider captures. It links TMR and asks the maintainer about the interface,
 second-account access and the related export questions.
 
-[Draft PR #123](https://github.com/irusanov/ZenTimings/pull/123) targets upstream master with the opt-in
+[PR #123](https://github.com/irusanov/ZenTimings/pull/123) is open and ready for review as of 19 December 2026. It targets upstream master with the opt-in
 `--snapshot-pipe` listener. It offers one shareable snapshot of cached applied timings and the latest requested live
 sensor groups at a negotiated interval. Each published hardware pass carries UTC completion time in milliseconds, a
 sequence and a process instance ID. Releasing the subscription or disconnecting restores the GUI's cadence. The
