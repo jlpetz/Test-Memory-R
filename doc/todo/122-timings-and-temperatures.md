@@ -459,35 +459,47 @@ separate choices. Ordinary RunAs or alternate PowerShell credentials alone selec
 watch mode, an opt-in helper already running in the signed-in user's session could open a viewer for a specific
 run. It would only need read access to that recording. [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) · [Per-user GUIs](https://learn.microsoft.com/en-us/windows/win32/services/interactive-services)
 
-For a suite, allocation and any in-run calibration precede sensor discovery. The two providers share a single
-500 ms discovery deadline before the first cycle. TMR builds the JSONL header from the fixed sensor catalogue and
-any accepted startup timings. The disk writer opens the file and writes the header on its own thread. The CLI can
-start the workload while that write is pending. A provider with zero registered columns at discovery can join
-the next run. The retry during this run covers sources that registered columns and subsequently stopped responding.
-[Suite startup](../../src/runner.rs) · [Discovery](../../src/hardware/collector.rs) · [Writer](../../src/live_history.rs)
+**Current startup.** The GUI previews enabled feeds while idle. Each suite performs its own discovery after allocation and
+any in-run calibration, just before the suite clock starts. Standalone calibration performs discovery before its first phase.
+Both readers run concurrently. Discovery ends as soon as their replies arrive, subject to one shared 500 ms ceiling. When the
+master switch is off or all inputs are disabled, there are no readers to wait for. A live sensor first seen after discovery
+can get a column in the next run. A registered provider can resume in the same columns after a missed poll.
+[Preview and feed selection](../../src/hardware/integrations.rs) · [Suite startup](../../src/runner.rs) · [Discovery](../../src/hardware/collector.rs) · [Standalone calibration](../../src/live_history.rs)
 
-For scripted capture, propose run-only overrides for source selection, the live file path and the polling interval.
-For a required capture, propose a cancellable wait with a caller-specified timeout **before memory allocation or
-calibration**. Check the inputs named for this run. ZT-T needs one fresh, shareable snapshot of the applied timings.
-ZT-S needs a fresh numeric reading and an advancing publication timestamp to establish that the export is live.
-LHM needs numeric values from the requested sensors. For Petz007 that could mean CPU and both DIMM temperatures.
-Other machines can request different sensors. LHM reports cached values without a hardware refresh timestamp.
-Report the missing input on timeout and exit before allocating memory. Optional feeds retain best-effort discovery.
+**Proposed startup settings for review.** Keep best-effort discovery as the default. Its bounded read gives a healthy
+provider time to register before TMR freezes the recording columns. Add three settings under **Integrations**, shared by
+the GUI and CLI. A scripted run could override them alongside source selection, the live file path and the polling interval.
 
-Carry accepted timings and the discovered sensors forward. Recheck live inputs if setup took time, freeze the
-columns and have the writer acknowledge the header and first sample before the first workload cycle. Report the
-run ID, recording path, effective interval and registered sources in one machine-readable ready event. A writer
-failure ends a required capture before the cycle. Recording allocation and calibration would also require distinct
-setup samples.
-
-**Readiness acceptance cases for review**
-
-| Case | Proposed result |
+| Setting | Proposed behaviour |
 |---|---|
-| LHM opens its port immediately, then supplies the requested CPU and both DIMM values 13 s later | Keep waiting before allocation. Accept zero as a numeric value. Identify each pending sensor by its configured provider ID. |
-| ZT-S repeatedly returns one recent numeric export | Keep waiting for a second, newer provider timestamp. The one-shot ZT-T requirement can complete on its first valid snapshot. |
-| A requested sensor stays missing, the user cancels, or the timeout expires | End before allocation and identify what was still missing. A slow optional feed does not hold up a run. |
-| Long setup separates discovery from the first workload step | Recheck the required live inputs, reuse the accepted timing snapshot, and wait for the writer to acknowledge the header and first sample. A write failure ends the required run before the workload. |
+| Wait for enabled feeds before starting | Off by default. When on, check just the enabled ZT-T, ZT-S and LHM inputs under **Auto-detect companions**. Skip the wait when that set is empty. |
+| Maximum wait (seconds) | Proposed default 30 s once waiting is enabled, editable for slower exports. All inputs share the same deadline. Start as soon as they are ready. |
+| Fail the run if the wait times out | Off by default. On timeout, list the missing inputs and start with the available feeds. When enabled, report a startup error and exit before allocating test memory or starting calibration. |
+
+Start the opt-in wait before allocation or standalone calibration. Check the inputs concurrently, honour Stop or Ctrl+C, and
+keep the suite timer stopped. Publish progress as the state changes in the GUI and CLI and preserve the outcome in the run
+log when enabled. For example, `ZT-T ready · ZT-S 1/2 fresh timestamps · LHM waiting for a numeric sensor`. On the next
+advancing export report `ZT-S 2/2`. On timeout include elapsed wait, the last observation for each missing input and the
+action taken. Cancelling the wait cancels the run.
+
+| Enabled input | Evidence that ends its wait |
+|---|---|
+| ZT-T | One fresh, shareable snapshot containing valid applied timings. Retain it for the run. |
+| ZT-S | Two fresh snapshots with usable numeric readings and an advancing provider timestamp. Rereading the same export leaves progress at 1/2. Amber still qualifies once the second timestamp arrives. |
+| LHM | One successful response with at least one supported numeric sensor reading. A value of zero qualifies. An open port, an empty tree, or fields with no numeric values leave LHM pending. |
+
+Waiting is at **feed** level. The lab script can continue to check for particular CPU and DIMM sensors when a comparison
+depends on those channels. LHM exposes cached values, so a second HTTP response would add no proof of a hardware refresh.
+Keep the accepted timing snapshot and discovered columns for the recorder. Resume live polling after setup to give the
+first workload sample a current observation. A feed that later drops out follows ordinary in-run availability and retry
+rules. The readiness timeout applies once to the startup wait.
+
+Feed readiness also applies when live history is off. When recording is enabled, TMR already builds the header from the
+fixed sensor catalogue and accepted timings in memory. Its writer opens the file and writes the header asynchronously.
+A separate recording guarantee for unattended captures remains open for review. The writer could acknowledge a successfully
+written header and first sample before the workload starts and report any write error explicitly. A machine-readable
+confirmation could include the run ID, recording path, polling interval and registered sources. Recording allocation and
+in-run calibration would also require distinct setup samples. [Recorder and writer](../../src/live_history.rs)
 
 TMR now records each attempted LHM poll's dispatch UTC, scheduling delay, reader wait, HTTP duration, JSON parsing time and
 outcome in JSONL. Missing phases stay absent when the reader misses the collector deadline. The header records the fixed
@@ -513,9 +525,8 @@ keep the setup instructions accessible from TMR. Verify a managed copy again bef
 own driver and Windows prompts. Elevated TMR leaves downloading and launching to the user.
 
 Make **Start with TMR** opt-in per companion and available from the GUI and CLI. Reuse an already running instance. Start
-selected apps before discovery and give them a bounded wait to produce a usable feed. If the app is running with its export
-off, show the relevant setup step. When the wait expires for optional feeds, start testing with the available feeds and
-identify the missing ones. A caller that requires a feed follows the proposed readiness rules above.
+selected apps before discovery. If an app is running with its export off, show the relevant setup step. Apply the user's
+chosen wait and timeout behaviour to the enabled feeds. [Proposed startup settings](#unattended-recording-and-readiness)
 
 Expose LHM's **hardware update interval** as a per-run TMR GUI and CLI choice once upstream supports requesting it.
 For example, ask LHM to refresh hardware every 1 s while TMR records every 2 s. For an already-running server,
