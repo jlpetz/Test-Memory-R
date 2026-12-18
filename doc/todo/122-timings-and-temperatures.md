@@ -423,6 +423,11 @@ can own the process when it must outlive the remote connection. The capture abov
 was already exporting in a signed-in session. Starting the companion and its hardware access with no desktop login
 needs a separate check.
 
+The 8600G lab script also started a closed LHM Windows Forms `0.9.7-pre795` directly in session 0 under an already-elevated
+WinRM account. A verified portable copy used the saved loopback settings and existing drivers, with CPU and RAM enabled by
+default. The first successful readiness check with numeric CPU and both DIMM temperatures came 12.8 s after launch. TMR's
+30 s run passed with all five readings in every workload row. The desktop user remained signed in during this cold app start.
+
 For a run the signed-in user wants to watch, an on-demand task can launch `tmr.exe --gui --start <run arguments>`
 using that user's interactive token. Task Scheduler can target a specific console or RDP session. The existing GUI
 starts the test once and exposes its normal Stop and Close controls. For a strictly read-only observer, keep the
@@ -481,6 +486,10 @@ own driver and Windows prompts. Elevated TMR leaves downloading and launching to
 Make **Start with TMR** opt-in per companion and available from the GUI and CLI. Reuse an already running instance. Start
 selected apps before discovery and give them a bounded wait to produce a usable feed. If the app is running with its export
 off, show the relevant setup step. When the wait expires, start testing with the available feeds and identify the missing ones.
+
+Expose LHM's **hardware update interval** as a per-run TMR GUI and CLI choice once upstream supports requesting it.
+For example, ask LHM to refresh hardware every 1 s while TMR records every 2 s. For an already-running server,
+an opt-in local endpoint could expose the effective interval and accept a temporary override until the session ends.
 
 The owner wants startup choices to apply to one session. Ask each provider for a supported way to request a refresh interval
 and selected data in memory. A companion TMR starts can exit when its last requested service finishes. For a user-opened
@@ -655,6 +664,13 @@ both the configured write interval and TMR's poll timing can contribute to the o
   record the candidates already investigated.
 
 ## LibreHardwareMonitor maintainer request
+
+The 0.9.7-pre795 Windows Forms entry point still accepts no arguments. Its HTTP sensor operations do not expose
+hardware group selection or the update interval. We added the per-launch configuration request and the option of
+temporary changes through an existing loopback listener to upstream's open unattended-server issue.
+[Posted request](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/1035#issuecomment-7826918672) ·
+[WinForms entry point](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Program.cs#L18-L35) ·
+[HTTP sensor operations](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L285-L328)
 
 The v0.9.6 Windows Forms app already serves cached sensor values over HTTP. Its listener, CPU/RAM selection and hardware
 update interval come from saved preferences. Its entry point accepts no command-line options for them. TMR reads
