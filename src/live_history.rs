@@ -7,12 +7,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
-use crate::hardware::{Column, Frame, HistoryStatus, Monitor};
+use crate::hardware::{Column, Companion, Frame, HistoryStatus, Integrations, LHM_HTTP_BUDGET, Monitor};
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
 const FORMAT: &str = "tmr.live";
@@ -59,6 +59,8 @@ struct Header {
     version: u32,
     run_id: String,
     sample_period_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_http_budget_ms: Option<u64>,
     #[serde(default)]
     run_stem: String,
     #[serde(default)]
@@ -82,13 +84,14 @@ struct Header {
 }
 
 impl Header {
-    fn new(id: &str, stem: String, gui: bool, history_only: bool, period: Duration) -> Self {
+    fn new(id: &str, stem: String, gui: bool, history_only: bool, settings: &Integrations) -> Self {
         Self {
             kind: "header",
             format: FORMAT.into(),
             version: VERSION,
             run_id: id.into(),
-            sample_period_ms: period.as_millis() as u64,
+            sample_period_ms: settings.period().as_millis() as u64,
+            lhm_http_budget_ms: Companion::Libre.enabled(settings).then_some(LHM_HTTP_BUDGET.as_millis() as u64),
             run_stem: stem,
             source: if gui { "gui" } else { "cli" }.into(),
             history_only,
@@ -105,6 +108,11 @@ impl Header {
                 "resources":{"at_unix_ms":"Unix ms UTC","cpu_percent":"%","available_bytes":"bytes","total_bytes":"bytes"},
                 "feeds":{"order":"sources","items":["observed_run_ms","observed_at_unix_ms","last_refresh_at_unix_ms"],
                     "type":"nullable integer milliseconds","observed":"TMR time for this tick","last_refresh":"latest known provider refresh"},
+                "lhm_poll":{"outcome":"ok or the failure stage for this poll",
+                    "dispatch_at_unix_ms":"UTC milliseconds at the collector's dispatch attempt",
+                    "dispatch_late_us":"scheduled tick to collector dispatch (omitted for discovery)",
+                    "reader_wait_us":"dispatch to reader start","http_us":"HTTP connect, request and response transfer",
+                    "parse_us":"JSON decoding and sensor extraction"},
                 "feed_steps":"feed (zero-based index in sources), cycle, step and name when the source observation differs from this row's progress",
                 "values":{"order":"sensors","item_type":"float64","nullable":true,"unit":"sensors[i].unit",
                     "null":"no new numeric reading for this sensor this tick"}
@@ -327,9 +335,10 @@ fn collect(
     let system = samples.as_ref().map(|_| crate::system_load::SystemMonitor::subscribe());
     let mut seq = 0;
     let mut stopping = false;
+    let mut due = Instant::now();
     loop {
         let next = Instant::now() + hardware.settings.period();
-        let mut frame = hardware.sample(progress);
+        let mut frame = hardware.sample_due(progress, due);
         if let Some(tx) = &samples
             && let Some(snapshot) = progress.snapshot()
         {
@@ -355,6 +364,7 @@ fn collect(
             Err(mpsc::RecvTimeoutError::Timeout) => false,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
+        due = if stopping { Instant::now() } else { next };
     }
 }
 
@@ -443,7 +453,7 @@ impl Recorder {
         }
         let keep = keep.unwrap_or(saved_keep);
         let id = crate::run_context::run_id();
-        let mut header = Header::new(&id, crate::run_context::run_file_stem(), gui, standalone, hardware.settings.period());
+        let mut header = Header::new(&id, crate::run_context::run_file_stem(), gui, standalone, &hardware.settings);
         header.calibration = calibration;
         header.sources = hardware.sources();
         header.discovery = hardware.discovery();
@@ -610,6 +620,8 @@ pub fn latest(log: &Path, id: &str) -> Option<Sample> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::results::{Record, TempDir};
 
@@ -641,12 +653,23 @@ mod tests {
     #[test]
     fn header_describes_each_sample_field_and_resource_unit() {
         use std::collections::BTreeSet;
-        let header = Header::new("run", "test".into(), false, false, Duration::from_secs(2));
+        let header = Header::new("run", "test".into(), false, false, &Integrations::default());
+        assert_eq!(header.lhm_http_budget_ms, Some(LHM_HTTP_BUDGET.as_millis() as u64));
+        let settings = Integrations { auto_detect: false, ..Integrations::default() };
+        let disabled = serde_json::to_value(Header::new("run", "test".into(), false, false, &settings)).unwrap();
+        assert!(disabled.get("lhm_http_budget_ms").is_none());
         let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
-        let sample = serde_json::to_value(sample.row(&Frame::default())).unwrap();
+        let without_poll = serde_json::to_value(sample.row(&Frame::default())).unwrap();
+        assert!(without_poll.get("lhm_poll").is_none());
+        let poll = serde_json::json!({"outcome":"ok", "dispatch_at_unix_ms":1750000000000_i64,
+            "dispatch_late_us":135, "reader_wait_us":94, "http_us":2351, "parse_us":399});
+        let frame: Frame = serde_json::from_value(serde_json::json!({"lhm_poll":poll})).unwrap();
+        let sample = serde_json::to_value(sample.row(&frame)).unwrap();
         let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
         assert_eq!(keys(&header.fields), keys(&sample));
+        assert_eq!(sample["lhm_poll"], poll);
+        assert_eq!(keys(&header.fields["lhm_poll"]), keys(&poll));
         assert_eq!(keys(&header.fields["resources"]), keys(&sample["resources"]));
         assert_eq!(header.fields["resources"]["available_bytes"], "bytes");
         assert_eq!(header.fields["recent_bytes_per_sec"], "bytes/s");
@@ -679,7 +702,7 @@ mod tests {
         let dir = TempDir::new("history-sensors");
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let doc = json!({"test":"⚙\n\"".repeat(24000)});
-        let mut header = Header::new("r", "test".into(), false, false, Duration::from_secs(2));
+        let mut header = Header::new("r", "test".into(), false, false, &Integrations::default());
         header.sources = vec!["ZenTimings", "LibreHardwareMonitor"];
         header.sensors = (0..144)
             .map(|i| Column {
@@ -728,7 +751,7 @@ mod tests {
             assert_eq!(old.seq, 9);
             assert!(!old.window_closed);
             drop(
-                Recording::create(&log, &Header::new("new", "test".into(), true, false, Duration::from_secs(2)), Retention::Latest)
+                Recording::create(&log, &Header::new("new", "test".into(), true, false, &Integrations::default()), Retention::Latest)
                     .unwrap(),
             );
             assert_eq!(read_header(&File::open(&path).unwrap()).unwrap().version, VERSION);
@@ -743,7 +766,7 @@ mod tests {
         let shared = log.with_file_name(LATEST_FILE);
         let snapshot = tracker("Read").snapshot().unwrap();
         let start = |base: &Path, id, keep| {
-            let header = Header::new(id, base.file_stem().unwrap().to_str().unwrap().into(), false, false, Duration::from_secs(2));
+            let header = Header::new(id, base.file_stem().unwrap().to_str().unwrap().into(), false, false, &Integrations::default());
             let mut out = Recording::create(base, &header, keep).unwrap();
             out.write(&Sample::capture(id, 1, &snapshot, None).row(&Frame::default())).unwrap();
             out
@@ -769,7 +792,7 @@ mod tests {
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let slot = log.with_file_name(LATEST_FILE);
         let dated = log.with_extension("live.jsonl");
-        let header = Header::new("run", "test".into(), true, false, Duration::from_secs(2));
+        let header = Header::new("run", "test".into(), true, false, &Integrations::default());
         let mut sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), None);
         std::fs::write(&slot, "another application's data\n").unwrap();
         let mut out = Recording::create(&log, &header, Retention::Latest).unwrap();
@@ -790,7 +813,7 @@ mod tests {
         let dir = TempDir::new("history-append");
         let log = std::path::PathBuf::from(dir.file("test.log"));
         let path = log.with_extension("live.jsonl");
-        let header = Header::new("run", "test".into(), false, false, Duration::from_secs(2));
+        let header = Header::new("run", "test".into(), false, false, &Integrations::default());
         let mut out = Recording::create(&log, &header, Retention::Paired).unwrap();
         assert!(Recording::create(&log, &header, Retention::Paired).is_err());
         let mut sample = Sample::capture("run", 1, &tracker("read test").snapshot().unwrap(), None);

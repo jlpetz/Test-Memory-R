@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use chrono::Utc;
 pub(crate) use collector::{Column, Frame, Monitor};
 pub use integrations::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LiveFeed};
+pub(crate) use libre::HTTP_BUDGET as LHM_HTTP_BUDGET;
 use serde::{Deserialize, Serialize};
 
 use crate::results::TestRunResult;

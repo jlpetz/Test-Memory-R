@@ -489,9 +489,11 @@ setup samples.
 | A requested sensor stays missing, the user cancels, or the timeout expires | End before allocation and identify what was still missing. A slow optional feed does not hold up a run. |
 | Long setup separates discovery from the first workload step | Recheck the required live inputs, reuse the accepted timing snapshot, and wait for the writer to acknowledge the header and first sample. A write failure ends the required run before the workload. |
 
-For the LHM timeout investigation, measure each TMR poll's scheduled time, reader start, HTTP completion and
-parse completion, including successful polls and the stage of each failure. Compare fixed I/O budgets under matched
-load with the same 2 s recorder interval and enough room inside the collector's separate 500 ms deadline.
+TMR now records each attempted LHM poll's dispatch UTC, scheduling delay, reader wait, HTTP duration, JSON parsing time and
+outcome in JSONL. Missing phases stay absent when the reader misses the collector deadline. The header records the fixed
+200 ms HTTP budget. Compare the stages at matching loads before choosing a different budget. Keep the recorder interval at
+2 s and account for the collector's separate 500 ms deadline. [Recording fields](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
+
 For ZenTimings, count new and repeated source timestamps and report observed publication spacing, TMR poll spacing
 and age of the last sample. An amber feed indicator could flag a sustained miss of a requested freshness target
 while readings remain usable. Polling more often than the requested export rate naturally produces repeats.

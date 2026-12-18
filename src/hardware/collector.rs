@@ -38,6 +38,8 @@ pub(crate) struct Frame {
     pub values: Vec<Option<f64>>,
     #[serde(default)]
     feed_steps: Vec<FeedStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_poll: Option<libre::Diagnostics>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,7 +65,8 @@ struct Request {
     index: usize,
     startup: bool,
     deadline: Instant,
-    reply: mpsc::Sender<(usize, Result<Reply, PollError>)>,
+    dispatched: Instant,
+    reply: mpsc::Sender<(usize, Result<Reply, PollError>, libre::Diagnostics)>,
 }
 
 struct Feed {
@@ -81,7 +84,7 @@ struct Feed {
 impl Feed {
     fn start(
         name: &'static str, timeline: Arc<Timeline>, priority: ThreadPriority,
-        mut poll: impl FnMut(bool) -> Result<FeedData, PollError> + Send + 'static,
+        mut poll: impl FnMut(bool, &mut libre::Diagnostics) -> Result<FeedData, PollError> + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
         let worker = thread::Builder::new().name(format!("tmr-{name}")).spawn(move || {
@@ -91,14 +94,16 @@ impl Feed {
             for req in rx {
                 let started = Instant::now();
                 if started < req.deadline {
-                    let reply = poll(req.startup)
+                    let mut diagnostics =
+                        libre::Diagnostics { reader_wait_us: Some(libre::micros(started - req.dispatched)), ..Default::default() };
+                    let reply = poll(req.startup, &mut diagnostics)
                         .map(|data| {
                             let (time, place) = timeline.observation();
                             Reply { time, place, data }
                         })
                         .map_err(|reason| format!("{reason} after {:.2} ms", started.elapsed().as_secs_f64() * 1000.0).into());
                     if Instant::now() <= req.deadline {
-                        let _ = req.reply.send((req.index, reply));
+                        let _ = req.reply.send((req.index, reply, diagnostics));
                     }
                 }
             }
@@ -212,12 +217,10 @@ impl Monitor {
         let mut feeds = Vec::new();
         if Companion::Zen.enabled(&settings) {
             let mut zen = ZenFile::new(&settings, true);
-            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |startup| zen.poll(startup)));
+            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |startup, _| zen.poll(startup)));
         }
         if Companion::Libre.enabled(&settings) {
-            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |_| {
-                libre::feed().ok_or("no usable response from the local HTTP feed".into())
-            }));
+            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |_, diagnostics| libre::poll(diagnostics)));
         }
         Self::register(feeds, progress, priority, settings)
     }
@@ -225,7 +228,7 @@ impl Monitor {
     fn register(feeds: Vec<Feed>, progress: &ProgressTracker, priority: ThreadPriority, settings: Integrations) -> Self {
         progress.hardware.lock().unwrap_or_else(PoisonError::into_inner).view = HardwareView::waiting(&settings);
         let mut monitor = Self { feeds, priority, settings, ..Self::default() };
-        let initial = monitor.capture(progress, true);
+        let initial = monitor.capture(progress, None);
         monitor.initial = Some(initial);
         monitor
     }
@@ -238,14 +241,14 @@ impl Monitor {
         self.feeds.iter().map(|f| (f.name, f.discovery)).collect()
     }
 
-    pub(crate) fn sample(&mut self, progress: &ProgressTracker) -> Frame {
+    pub(crate) fn sample_due(&mut self, progress: &ProgressTracker, due: Instant) -> Frame {
         if let Some(first) = self.initial.take() {
             return first;
         }
         if progress.is_finished() || self.columns.is_empty() {
             return self.empty_frame();
         }
-        self.capture(progress, false)
+        self.capture(progress, Some(due))
     }
 
     fn empty_frame(&self) -> Frame {
@@ -253,12 +256,15 @@ impl Monitor {
             feeds: self.feeds.iter().map(|f| FeedTime(None, None, f.refresh)).collect(),
             values: vec![None; self.columns.len()],
             feed_steps: Vec::new(),
+            lhm_poll: None,
         }
     }
 
-    fn capture(&mut self, progress: &ProgressTracker, startup: bool) -> Frame {
+    fn capture(&mut self, progress: &ProgressTracker, due: Option<Instant>) -> Frame {
+        let startup = due.is_none();
         let deadline = Instant::now() + DEADLINE;
         let (send, receive) = mpsc::channel();
+        let mut frame = self.empty_frame();
         // For each attempted read, keep the reason to report if the worker gives no reply for this tick.
         let mut no_reply = vec![None; self.feeds.len()];
         for (index, feed) in self.feeds.iter_mut().enumerate() {
@@ -267,20 +273,39 @@ impl Monitor {
                 continue;
             }
             if let Some(requests) = &feed.requests {
-                let request = Request { index, startup, deadline, reply: send.clone() };
-                no_reply[index] = Some(match requests.try_send(request) {
-                    Ok(()) => "no reader reply within the 500 ms deadline",
-                    Err(mpsc::TrySendError::Full(_)) => "reader queue full",
-                    Err(mpsc::TrySendError::Disconnected(_)) => "reader disconnected",
-                });
+                let dispatch_at = (feed.name == LIBRE).then(|| chrono::Utc::now().timestamp_millis());
+                let dispatched = Instant::now();
+                let request = Request { index, startup, deadline, dispatched, reply: send.clone() };
+                let (outcome, reason) = match requests.try_send(request) {
+                    Ok(()) => (libre::Outcome::CollectorDeadline, "no reader reply within the 500 ms deadline"),
+                    Err(mpsc::TrySendError::Full(_)) => (libre::Outcome::QueueFull, "reader queue full"),
+                    Err(mpsc::TrySendError::Disconnected(_)) => (libre::Outcome::ReaderDisconnected, "reader disconnected"),
+                };
+                no_reply[index] = Some(reason);
+                if dispatch_at.is_some() {
+                    frame.lhm_poll = Some(libre::Diagnostics {
+                        outcome,
+                        dispatch_at_unix_ms: dispatch_at,
+                        dispatch_late_us: due.map(|tick| libre::micros(dispatched.saturating_duration_since(tick))),
+                        ..Default::default()
+                    });
+                }
+            } else if feed.name == LIBRE && startup {
+                frame.lhm_poll = Some(libre::Diagnostics { outcome: libre::Outcome::ReaderUnavailable, ..Default::default() });
             }
         }
         drop(send);
         let mut replies: Vec<_> = self.feeds.iter().map(|_| None).collect();
-        while let Ok((index, reply)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        while let Ok((index, reply, mut diagnostics)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if self.feeds[index].name == LIBRE
+                && let Some(dispatch) = &mut frame.lhm_poll
+            {
+                diagnostics.dispatch_at_unix_ms = dispatch.dispatch_at_unix_ms;
+                diagnostics.dispatch_late_us = dispatch.dispatch_late_us;
+                *dispatch = diagnostics;
+            }
             replies[index] = Some(reply);
         }
-        let mut frame = self.empty_frame();
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
             if let Some(Ok(reply)) = reply {
@@ -294,7 +319,11 @@ impl Monitor {
                     feed.discovery = "timeout";
                     log::warn!(target: crate::logfile::SHOWN_TARGET, "{} did not reply within the 500 ms discovery window. Its sensors will be checked again next run.", feed.name);
                 }
-                if !startup {
+                if startup {
+                    if let Some(Err(reason)) = &reply {
+                        log::debug!(target: crate::logfile::FILE_ONLY_TARGET, "{} discovery poll failed: {reason}", feed.name);
+                    }
+                } else {
                     let level = if feed.retry_ticks == 0 { log::Level::Info } else { log::Level::Debug };
                     feed.retry_ticks = (feed.retry_ticks + 1).min(MAX_RETRY_TICKS);
                     feed.ticks_to_skip = feed.retry_ticks - 1;
@@ -326,6 +355,53 @@ mod tests {
     }
 
     #[test]
+    fn lhm_diagnostics_survive_discovery_and_misses_without_attaching_a_late_reply_to_the_next_tick() {
+        let progress = ProgressTracker::new();
+        let (release, wait) = mpsc::channel();
+        let mut polls = 0;
+        let reader = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_, diagnostics| {
+            polls += 1;
+            diagnostics.http_us = Some(polls);
+            if polls == 2 {
+                diagnostics.outcome = libre::Outcome::ReadBody;
+                return Err("body read failed".into());
+            }
+            if polls == 3 {
+                let _ = wait.recv();
+            }
+            diagnostics.parse_us = Some(2);
+            Ok(data(None, &[("slot", Some(polls as f64))]))
+        });
+        let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
+        let tick = || Instant::now() - Duration::from_millis(3);
+        let discovery = monitor.sample_due(&progress, tick()).lhm_poll.unwrap();
+        assert_eq!(discovery.outcome, libre::Outcome::Ok);
+        assert!(discovery.dispatch_at_unix_ms.is_some() && discovery.dispatch_late_us.is_none());
+        assert!(discovery.reader_wait_us.is_some() && discovery.http_us.is_some() && discovery.parse_us.is_some());
+        let failed = monitor.sample_due(&progress, tick());
+        assert_eq!(failed.values, [None]);
+        let json = serde_json::to_value(&failed).unwrap();
+        assert_eq!(json["lhm_poll"]["outcome"], "read_body");
+        assert!(json["lhm_poll"].get("parse_us").is_none());
+        let failed = failed.lhm_poll.unwrap();
+        assert!(failed.dispatch_late_us.unwrap() >= 3000 && failed.reader_wait_us.is_some());
+        assert_eq!(failed.http_us, Some(2));
+        let late = monitor.sample_due(&progress, tick()).lhm_poll.unwrap();
+        assert_eq!(late.outcome, libre::Outcome::CollectorDeadline);
+        assert!(late.reader_wait_us.is_none() && late.http_us.is_none() && late.parse_us.is_none());
+        release.send(()).unwrap();
+        assert!(monitor.sample_due(&progress, tick()).lhm_poll.is_none()); // Backoff after the second consecutive miss.
+        let recovery = monitor.sample_due(&progress, tick());
+        assert_eq!(recovery.values, [Some(4.0)]);
+        assert_eq!(recovery.lhm_poll.unwrap().http_us, Some(4));
+        progress.finish();
+        let final_row = serde_json::to_value(monitor.sample_due(&progress, tick())).unwrap();
+        assert!(final_row.get("lhm_poll").is_none());
+        let older: Frame = serde_json::from_value(serde_json::json!({"feeds": [], "values": []})).unwrap();
+        assert!(older.lhm_poll.is_none());
+    }
+
+    #[test]
     fn fixed_catalog_keeps_both_sources_in_one_tick_through_gaps_and_reconnection() {
         let p = ProgressTracker::new();
         let first_clock = chrono::Utc::now().timestamp_millis() - 20;
@@ -338,19 +414,19 @@ mod tests {
         ]
         .into_iter();
         let feeds = vec![
-            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| zen.next().unwrap().ok_or("read failed".into())),
-            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("a", Some(42.0))]))),
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, _| zen.next().unwrap().ok_or("read failed".into())),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_, _| Ok(data(None, &[("a", Some(42.0))]))),
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.sources(), [ZEN, LIBRE]);
         assert_eq!(monitor.columns.iter().map(|c| (c.source, c.id.as_str())).collect::<Vec<_>>(), [(ZEN, "a"), (ZEN, "b"), (LIBRE, "a")]);
         p.timeline.begin(Instant::now());
-        let mut first = monitor.sample(&p);
+        let mut first = monitor.sample_due(&p, Instant::now());
         assert_eq!(first.values, [Some(38.25), None, Some(42.0)]);
         assert!(first.feeds[0].0.is_none() && first.feeds[0].1.is_some());
         first.retain_step_changes(1, Some(1), "Read");
         assert_eq!(first.feed_steps.len(), 2); // Discovery was during setup, even if first progress is already in step 1.
-        let mut duplicate = monitor.sample(&p);
+        let mut duplicate = monitor.sample_due(&p, Instant::now());
         assert_eq!(duplicate.values, [None, None, Some(42.0)]);
         assert!(duplicate.feeds[0].0.is_some() && duplicate.feeds[0].1.is_some());
         assert_eq!(duplicate.feeds[0].2, Some(first_clock));
@@ -365,12 +441,12 @@ mod tests {
         assert_eq!((ended.zen.status(later), ended.libre.status(later)), (FeedStatus::Receiving, FeedStatus::Delayed));
         duplicate.retain_step_changes(0, None, "");
         assert!(duplicate.feed_steps.is_empty());
-        let missing = monitor.sample(&p);
+        let missing = monitor.sample_due(&p, Instant::now());
         assert_eq!(missing.values, [None, None, Some(42.0)]);
         assert!(missing.feeds[0].1.is_none());
         assert_eq!(missing.feeds[0].2, Some(first_clock));
         assert_eq!(p.hardware_view().zen.status(Instant::now()), FeedStatus::Unavailable);
-        assert_eq!(monitor.sample(&p).values, [None, Some(0.0), Some(42.0)]);
+        assert_eq!(monitor.sample_due(&p, Instant::now()).values, [None, Some(0.0), Some(42.0)]);
         assert_eq!(p.hardware_view().zen.status(Instant::now()), FeedStatus::Receiving);
         let cache = p.hardware.lock().unwrap();
         assert_eq!(cache.sensors[ZEN]["a"].observations, 1);
@@ -379,7 +455,7 @@ mod tests {
         assert_eq!(cache.sensors[LIBRE]["a"].observations, 4);
         drop(cache);
         p.finish();
-        assert_eq!(monitor.sample(&p).values, [None; 3]);
+        assert_eq!(monitor.sample_due(&p, Instant::now()).values, [None; 3]);
         // A late reply from a poll already in flight and time spent on the results screen cannot change the final feed dot.
         // The independent writer can still report a failed sync.
         p.hardware.lock().unwrap().view.unavailable(Companion::Libre);
@@ -398,7 +474,7 @@ mod tests {
         let polls = Arc::new(AtomicUsize::new(0));
         let worker_polls = Arc::clone(&polls);
         let mut responses = [Some(1.0), None, None, None, None, Some(2.0), None, Some(3.0)].into_iter();
-        let feed = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_| {
+        let feed = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_, _| {
             worker_polls.fetch_add(1, Ordering::Relaxed);
             responses.next().unwrap().map(|value| data(None, &[("dimm", Some(value))])).ok_or("read failed".into())
         });
@@ -419,7 +495,7 @@ mod tests {
             (8, Some(3.0)), // The next isolated miss again costs one tick.
         ];
         for (expected_polls, value) in expected {
-            assert_eq!(monitor.sample(&progress).values, [value]);
+            assert_eq!(monitor.sample_due(&progress, Instant::now()).values, [value]);
             assert_eq!(polls.load(Ordering::Relaxed), expected_polls);
         }
     }
@@ -458,8 +534,8 @@ mod tests {
         assert_eq!(monitor.sources(), [ZEN]);
         assert!(monitor.feeds[0].requests.is_none());
         assert_eq!(monitor.discovery()[ZEN], "timings_only");
-        assert!(monitor.columns.is_empty() && monitor.sample(&p).values.is_empty());
-        assert!(monitor.sample(&p).feeds[0].1.is_none());
+        assert!(monitor.columns.is_empty() && monitor.sample_due(&p, Instant::now()).values.is_empty());
+        assert!(monitor.sample_due(&p, Instant::now()).feeds[0].1.is_none());
         let view = p.hardware_view();
         assert_eq!((view.timings, view.zen.status(Instant::now())), (FeedStatus::Captured, FeedStatus::Off));
     }
@@ -474,7 +550,7 @@ mod tests {
         let name = crate::home::logs().join(format!("{}.{id}.cli.live.jsonl", crate::run_context::run_file_stem()));
         std::fs::write(&name, b"existing history").unwrap();
         let p = Arc::new(ProgressTracker::new());
-        let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("slot", Some(41.0))])));
+        let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_, _| Ok(data(None, &[("slot", Some(41.0))])));
         let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());
         Recorder::start(Record::Off, Some(true), Some(Retention::Paired), &p, None, monitor).unwrap().finish();
         assert_eq!(std::fs::read(&name).unwrap(), b"existing history");
@@ -489,19 +565,19 @@ mod tests {
         let p = ProgressTracker::new();
         let (release, blocked) = mpsc::channel();
         let feeds = vec![
-            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_| {
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, _| {
                 let _ = blocked.recv();
                 Ok(data(Some(20), &[("late", Some(90.0))]))
             }),
-            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("dimm", Some(41.0))]))),
-            Feed::start("absent", p.timeline.clone(), ThreadPriority::Normal, |_| Err("absent".into())),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_, _| Ok(data(None, &[("dimm", Some(41.0))]))),
+            Feed::start("absent", p.timeline.clone(), ThreadPriority::Normal, |_, _| Err("absent".into())),
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         let _ = release.send(());
         assert_eq!(monitor.columns.len(), 1);
         assert_eq!(monitor.discovery(), BTreeMap::from([(ZEN, "timeout"), (LIBRE, "registered"), ("absent", "unavailable")]));
         for _ in 0..2 {
-            let row = monitor.sample(&p);
+            let row = monitor.sample_due(&p, Instant::now());
             assert_eq!(row.values, [Some(41.0)]);
             assert!(row.feeds[0].1.is_none() && row.feeds[1].1.is_some());
         }
@@ -511,17 +587,17 @@ mod tests {
     fn the_recording_limit_counts_registered_sensors_across_sources() {
         let p = ProgressTracker::new();
         let feeds = vec![
-            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, |_| {
+            Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, |_, _| {
                 let readings = (0..MAX_COLUMNS - 1).map(|n| Reading::new(format!("sensor/{n}"), "DIMM".into(), "°C", None)).collect();
                 Ok(FeedData { readings, sampled_at_unix_ms: None, fresh: true, timings: None })
             }),
-            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_| Ok(data(None, &[("a", Some(0.0)), ("b", Some(42.5))]))),
+            Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |_, _| Ok(data(None, &[("a", Some(0.0)), ("b", Some(42.5))]))),
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.columns.len(), MAX_COLUMNS);
         let last = monitor.columns.last().unwrap();
         assert_eq!((last.source, last.id.as_str()), (LIBRE, "a"));
-        let row = monitor.sample(&p);
+        let row = monitor.sample_due(&p, Instant::now());
         assert_eq!(row.values.len(), MAX_COLUMNS);
         assert_eq!(row.values[MAX_COLUMNS - 1], Some(0.0));
     }
@@ -535,7 +611,9 @@ mod tests {
         let path = crate::home::logs().join(LATEST_FILE);
         for live in [false, true] {
             let p = Arc::new(ProgressTracker::new());
-            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |startup| {
+            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, |startup, diagnostics| {
+                diagnostics.http_us = Some(35);
+                diagnostics.parse_us = Some(7);
                 Ok(data(None, &[("slot", Some(if startup { 40.0 } else { 42.0 }))]))
             });
             let settings = Integrations { sample_seconds: 5, ..Default::default() };
@@ -557,10 +635,14 @@ mod tests {
                 assert_eq!(rows[0]["sample_period_ms"], 5000);
                 assert_eq!(rows[0]["sensors"][0]["id"], "slot");
                 assert_eq!(rows[1]["values"][0], 40.0);
+                assert_eq!(rows[1]["lhm_poll"]["outcome"], "ok");
+                assert_eq!(rows[1]["lhm_poll"]["http_us"], 35);
+                assert!(rows[1]["lhm_poll"].get("dispatch_late_us").is_none());
                 assert_eq!(rows[1]["feed_steps"][0]["cycle"], 0);
                 let last = rows.last().unwrap();
                 assert_eq!(last["ended"], true);
                 assert_eq!(last["values"][0], 42.0);
+                assert_eq!(last["lhm_poll"]["parse_us"], 7);
                 assert_eq!(last["feed_steps"], serde_json::json!([]));
             }
         }
