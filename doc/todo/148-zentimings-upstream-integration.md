@@ -40,6 +40,46 @@ The TMR application still uses the file reader.
 - On Petz007 exercise timings-only plus LHM with ZenTimings sensors off. Keep the paired JSONL, result and run log.
 - Track upstream review, the first published Windows build, and when TMR can offer the new interface in **Integrations**.
 
+## CPU die temperature implementation check
+
+LHM returned `/amdcpu/0/temperature/2`, labelled **Core (Tctl/Tdie)**, on both the 8600G and 5700X. The 5700X
+also had a separate **CCD1 (Tdie)** sensor. LHM's AMD CPU reader acquires the PCI bus, reads the thermal register
+at SMN `0x59800`, and converts bits 31–21 in steps of 0.125 °C. It subtracts 49 °C for the encoded range when
+either bit 19 is set or bits 17–16 are both set. Neither lab CPU has a further model offset. On selected early
+Ryzen and Threadripper CPUs LHM exposes the control temperature (Tctl) and corrected die temperature (Tdie)
+separately. A motherboard's `CPU Core` input, DIMM temperature and the CPU's CCD reading each have their own source.
+[LHM hardware read](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L193-L198) ·
+[LHM range, offsets and labels](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs#L288-L324)
+
+The core bundled with ZenTimings v143.791 already implements the same conversion in `Cpu.GetCpuTemperature()`.
+On offset models it returns the corrected Tdie. A failed PCI mutex acquisition (up to 5 seconds) or exhausted
+register read (up to 10 tries) returns null. There is no plausibility check on a successful register word. A zero
+word on these two CPUs decodes to 0 °C. Track read failure separately from a valid numeric zero. LHM's PCI lock
+wait at the corresponding sampling point is 10 ms. A ZenTimings export should request one reading on the refresh
+worker and share its result with consumers. Its actual cost under contention still needs measurement.
+[ZenStates-Core address](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Common/Constants.cs#L24-L26) ·
+[Conversion and failure semantics](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2254-L2297) ·
+[Register retries](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L1046-L1066)
+
+PR #109 is open. It adds the worker read for the main readout and Sensors window. Its author tested a 9800X3D.
+Its older core pin checks only bit 19 for the 49 °C adjustment. A follow-up should use the current core when
+rebasing. The reading and decoder can be shared without importing LHM or duplicating the GUI work.
+[PR worker read](https://github.com/b1zya/ZenTimings/blob/1bc2b43934ee0b3b98ca67379af4b05d0c592780/WPF/MainWindow.xaml.cs#L993-L1038) ·
+[GUI cache](https://github.com/b1zya/ZenTimings/blob/1bc2b43934ee0b3b98ca67379af4b05d0c592780/WPF/MainWindow.xaml.cs#L1081-L1083) ·
+[PR core pin](https://github.com/irusanov/ZenStates-Core/blob/3cd193166fde06f064e591e0a319cf58953498ed/Cpu.cs#L1575-L1610)
+
+The local review patch adds `readings.cpu_tdie_c` to the Sensors selection in both one-off and live exports.
+The GUI and exporter share the worker's single measurement. On supported Zen families, Sensors can be selected
+before the first successful reading, including on a board with no other sensor group. A first request may return
+null until a refresh completes. With Auto Refresh off it returns null. It adds no synchronous hardware read to
+the exporter. The patched WPF Release compiled on the PR's original source and core pin. The built JSON writer
+round-tripped 42.125 °C and null. Hardware validation of the ZenTimings value and timing remains open.
+
+TMR's current ZenTimings reader extracts power-table voltages and DIMM telemetry. Once upstream agrees the CPU
+field and its meaning, add an explicit mapping and verify recordings with a ZenTimings-only feed, an older export,
+and both providers enabled. Each CPU reading should retain its provider and label so the user can compare them.
+[Current reader](../../src/hardware/zen.rs#L165-L197)
+
 ## Draft for owner review
 
 Proposed replacement text for discussion #122. The private lab archive holds the 5700X overclock snapshot from
@@ -78,21 +118,33 @@ the GUI needs a faster cadence. Which interface would best serve your other cons
 Would adding that refresh metadata to today's file be a useful first step? How should a portable client discover
 an existing endpoint or a user-selected file? A one-shot stdout export would also suit timings-only scripts.
 
-**Could DDR4 BIOS-controller exports carry the labels the GUI uses?** Our 5700X JSON (142.714+9e482d3) has
-`config.ddr4_bios_controller.ProcODT = 56` and `RttNom = 7`. Those are valid register codes. ZenTimings decodes
-them as `40.0 Ω` and `RZQ/7 (34)`. In v143.791 the manual and live JSON still use the same builder and emit the
-integers when this section is selected. On the 8600G, the separate DDR5 APOB section already gives us both
-`raw: 60` and `text: "30.0 Ω"` for ProcOdt. Could you add the decoded DDR4 termination and drive-strength labels
-alongside the existing numbers so readers can show them without maintaining another decoder?
+**Could DDR4 BIOS-controller exports carry the resistance a user sees in the GUI?** Our 5700X JSON (142.714+9e482d3)
+has `config.ddr4_bios_controller.ProcODT = 56`. This is a valid register encoding for **40.0 Ω** of processor-side
+termination. A user comparing a saved run with a BIOS setting would expect 40 Ω. The same capture has `RttNom = 7`
+for DRAM nominal termination. Its DDR4 mode-register encoding selects **RZQ/7**. With the nominal 240 Ω DDR4
+reference, that is about **34.3 Ω**. The GUI decoder displays `RZQ/7 (34)` using whole ohms.
+
+In v143.791 both manual and live JSON still emit the integers when the DDR4 BIOS-controller section is selected.
+On the 8600G the separate DDR5 APOB section already gives us `raw: 60` and `text: "30.0 Ω"` for ProcOdt.
+Would you keep the existing raw fields and add the GUI label and a numeric nominal resistance in ohms wherever
+your decoder knows it? DDR4 RTT fields should retain their RZQ label. Disabled, Hi-Z or unknown encodings could
+omit the numeric resistance. Using the appropriate decoder for each memory generation and field would also keep
+a future reader from interpreting the same integer using the wrong table.
 [DDR4 GUI](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/MainWindow.xaml.cs#L1009-L1058) ·
 [DDR4 decoder](https://github.com/irusanov/ZenStates-Core/blob/869b7e82572337e5a673e92230edc92bddf0e44b/Dictionaries/EncodedValueDictionaries.cs#L104-L148) ·
+[DDR4 reference resistance and label formatting](https://github.com/irusanov/ZenStates-Core/blob/869b7e82572337e5a673e92230edc92bddf0e44b/Common/EncodedValues.cs#L70-L106) ·
 [Controller export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L663-L690)
 
-**Could both exports include a labelled CPU Tctl/Tdie reading where supported?** With Sensors selected, our
-v143.791 8600G JSON had a Nuvoton `CPU Core` reading, SVI3 VRM temperatures and both DIMM SPD-hub temperatures.
-PR #109 proposes a dedicated Tctl/Tdie read for the GUI. Could clients request that specific temperature, with
-its source and unit, even when the Sensors window is closed? We'd like the latest cached value on each live read.
+**Could both exports include the CPU die temperature where supported?** With Sensors selected, our v143.791
+8600G JSON had a Nuvoton `CPU Core` reading, SVI3 VRM temperatures and both DIMM SPD-hub temperatures. On both
+the 5700X and the 8600G, LHM separately reported `Core (Tctl/Tdie)` from the CPU's thermal register. ZenStates-Core
+already supplies this reading through `Cpu.GetCpuTemperature()`. PR #109 uses it on the refresh worker for the GUI.
+Would you welcome a small export contribution that shares that read when either a GUI or export client requests it?
+We'd like one labelled value in °C per completed refresh, available with the Sensors window closed, and a missing
+value when the read fails. On older parts that have a control-temperature offset, a label identifying the actual
+quantity (e.g. corrected Tdie) would help consumers.
 [Current sensor export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/SnapshotBuilder.cs#L726-L766) ·
+[Bundled CPU-temperature method](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2254-L2297) ·
 [CPU temperature proposal](https://github.com/irusanov/ZenTimings/pull/109)
 
 **Where do applied Intel timings fit?** We need the timings actually applied by the controller on each channel.
