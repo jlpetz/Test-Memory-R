@@ -1171,12 +1171,15 @@ mod tests {
     /// (the owner, 2026-11-02): given, from `priority=`, from the config, and from neither
     #[test]
     fn the_window_takes_the_workers_priority_unless_given_its_own() {
-        use ThreadPriority::{High, Normal, Realtime};
+        use ThreadPriority::{AboveNormal, High, Normal, Realtime};
         let resolve = |line: &[&str], config: Option<&str>| {
             let args: Vec<String> = line.iter().map(|s| s.to_string()).collect();
             priorities(&params::parse_and_validate_args(&args).unwrap(), config).unwrap()
         };
         assert_eq!(resolve(&[], None), (High, High), "neither");
+        assert_eq!(resolve(&[], Some("AboveNormal")), (AboveNormal, AboveNormal), "from the config");
+        assert_eq!(resolve(&["window-priority=above-normal"], None), (High, AboveNormal));
+        assert_eq!(AboveNormal.win32_name(), "THREAD_PRIORITY_ABOVE_NORMAL");
         assert_eq!(resolve(&["window-priority=normal"], None), (High, Normal), "given");
         assert_eq!(resolve(&["window-priority=Realtime", "priority=normal"], Some("high")), (Normal, Realtime), "given, over the workers'");
         assert_eq!(resolve(&["priority=realtime"], None), (Realtime, Realtime), "from priority=");

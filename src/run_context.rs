@@ -394,8 +394,8 @@ pub struct ThreadSnapshot {
     /// Whether workers were pinned to specific logical CPUs. Unpinned, the OS scheduler may move a thread across cache or NUMA domains
     /// mid-test and the numbers stop meaning much.
     pub pinned: bool,
-    /// Worker scheduling priority (`normal`, `high` or `realtime`). Under contention from other processes a lower one loses time slices,
-    /// which shows up as lower throughput.
+    /// Worker scheduling priority, stored using the same spelling as `priority=`. Under contention from other processes a lower
+    /// priority can reduce worker throughput.
     pub thread_priority: String,
     /// `(thread_id, logical_cpu, numa_node)` as actually assigned.
     pub assignments: Vec<ThreadAssignment>,

@@ -451,9 +451,9 @@ impl ParamRegistry {
             key: "window-priority",
             can_override_config: true,
             parser: |v| {
-                v.parse::<crate::runner::ThreadPriority>()
-                    .map(|p| ParamValue::String(p.to_string()))
-                    .map_err(|_| format!("Invalid window-priority '{v}': normal, high or realtime (default: the workers', priority=)"))
+                v.parse::<crate::runner::ThreadPriority>().map(|p| ParamValue::String(p.to_string())).map_err(|_| {
+                    format!("Invalid window-priority '{v}': normal, above-normal, high or realtime (default: the workers', priority=)")
+                })
             },
         });
 
@@ -600,7 +600,15 @@ mod tests {
     #[test]
     fn window_priority_takes_the_workers_values() {
         let parse = |key: &str, v: &str| super::parse_and_validate_args(&[format!("{key}={v}")]);
-        for (given, name) in [("normal", "normal"), ("High", "high"), ("REALTIME", "realtime")] {
+        for (given, name) in [
+            ("normal", "normal"),
+            ("above-normal", "above-normal"),
+            ("AboveNormal", "above-normal"),
+            ("above_normal", "above-normal"),
+            ("Above normal", "above-normal"),
+            ("High", "high"),
+            ("REALTIME", "realtime"),
+        ] {
             for key in ["priority", "window-priority"] {
                 let parsed = parse(key, given).unwrap_or_else(|e| panic!("{key}={given}: {e}"));
                 assert_eq!(super::get_string(&parsed, key, ""), name, "{key}={given}");

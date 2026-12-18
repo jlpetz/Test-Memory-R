@@ -121,7 +121,7 @@ pub struct SystemConfig {
     /// `crate::simd::Width`): `"auto"` (the default, the widest the CPU has), `"128"`, `"256"`, `"512"`; `width=` overrides it.
     #[serde(default)]
     pub width: Option<String>,
-    /// The workers' scheduling priority (TODO 77): `"normal"`, `"high"` (the default) or `"realtime"`; `priority=` overrides it.
+    /// The workers' scheduling priority (TODO 77): `"normal"`, `"above-normal"`, `"high"` (the default) or `"realtime"`; `priority=` overrides it.
     #[serde(default)]
     pub thread_priority: Option<String>,
 }
@@ -3918,6 +3918,8 @@ mod tests {
         ok.system.width = Some("128".to_string());
         ok.validate_system().unwrap();
         assert!(matches!(ok.to_error_mode(), ErrorMode::Halt));
+        ok.system.thread_priority = Some("above-normal".to_string());
+        ok.validate_system().unwrap();
         // TODO 106: halt:N, N at least 1, from a config as from the command line
         ok.system.error_mode = "halt:25".to_string();
         assert!(ok.validate_system().is_ok());

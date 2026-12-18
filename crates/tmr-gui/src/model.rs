@@ -2186,7 +2186,7 @@ mod tests {
             m.ended(end);
             assert_eq!(m.window_priority(), ThreadPriority::Normal, "{how}");
         }
-        for priority in [ThreadPriority::Normal, ThreadPriority::High] {
+        for priority in [ThreadPriority::Normal, ThreadPriority::AboveNormal, ThreadPriority::High] {
             assert_eq!(selected(priority).window_priority(), priority);
         }
 

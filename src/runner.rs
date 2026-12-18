@@ -4979,6 +4979,7 @@ pub fn set_thread_ideal_processor_ex(_thread_handle: windows::Win32::Foundation:
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ThreadPriority {
     Normal,
+    AboveNormal,
     #[default]
     High,
     /// `THREAD_PRIORITY_TIME_CRITICAL`: base priority 15, the top of the normal range. Not the realtime priority *class* (16-31). With a
@@ -4992,18 +4993,22 @@ impl std::str::FromStr for ThreadPriority {
     fn from_str(s: &str) -> Result<Self, String> {
         match s.to_ascii_lowercase().as_str() {
             "normal" => Ok(Self::Normal),
+            "above-normal" | "abovenormal" | "above_normal" | "above normal" => Ok(Self::AboveNormal),
             "high" => Ok(Self::High),
             "realtime" => Ok(Self::Realtime),
-            _ => Err(format!("Invalid priority '{s}': normal, high (the default) or realtime")),
+            _ => Err(format!("Invalid priority '{s}': normal, above-normal, high (the default) or realtime")),
         }
     }
 }
 
 impl ThreadPriority {
     fn win32(self) -> (windows::Win32::System::Threading::THREAD_PRIORITY, &'static str) {
-        use windows::Win32::System::Threading::{THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL};
+        use windows::Win32::System::Threading::{
+            THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL,
+        };
         match self {
             Self::Normal => (THREAD_PRIORITY_NORMAL, "THREAD_PRIORITY_NORMAL"),
+            Self::AboveNormal => (THREAD_PRIORITY_ABOVE_NORMAL, "THREAD_PRIORITY_ABOVE_NORMAL"),
             Self::High => (THREAD_PRIORITY_HIGHEST, "THREAD_PRIORITY_HIGHEST"),
             Self::Realtime => (THREAD_PRIORITY_TIME_CRITICAL, "THREAD_PRIORITY_TIME_CRITICAL"),
         }
@@ -5028,6 +5033,7 @@ impl std::fmt::Display for ThreadPriority {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Normal => "normal",
+            Self::AboveNormal => "above-normal",
             Self::High => "high",
             Self::Realtime => "realtime",
         })
