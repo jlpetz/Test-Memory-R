@@ -456,6 +456,38 @@ The timed batches verify copied payloads afterwards. Fence placement and buffer 
 substantially on both hosts. Keep this an experimental copy-time metric until a controlled change in memory
 timings produces a repeatable difference above the run-to-run variation.
 
+### Which measurements are ready?
+
+| Measurement | What we established | Where it belongs |
+| --- | --- | --- |
+| Sequential and shuffled Read, Write, Copy | Changing only the index order reproducibly reduced 64 MiB throughput on both Ryzen desktops. Cache-boundary results showed larger repeat spread. | The six opt-in sweep methods, reported in GiB/s. |
+| Fenced write | TMR computes the address in registers and orders a 64-byte non-temporal write at each line. The production Xeon kernel repeated at 182.3 ns per line across three runs. | Keep the existing Performance result in ns per fenced 64-byte line. |
+| Fixed-size copy | A known payload reached the destination. Copy size, buffer reuse, transfer instruction and fence policy all affected elapsed ns per copy. | Standalone probe until a controlled memory-setting change exceeds repeat variation. Record the method and footprint with every point. |
+
+The follow-up probe compared the Windows CRT with explicit `REP MOVSB`, `REP MOVSQ`, 256-bit cached and 256-bit
+non-temporal transfers at 64, 256, 1,024 and 4,096 bytes. Each Ryzen desktop completed two launches per candidate
+with eight repeats per case on a pinned worker. The table gives ranges of the two launch medians for **256 bytes**,
+rotating through separate 32 MiB source and destination buffers. The batch condition drains once at the end.
+
+| CPU | Cached, batch (ns) | Streaming, batch (ns) | Cached, fence each copy (ns) | Streaming, fence each copy (ns) |
+| --- | ---: | ---: | ---: | ---: |
+| Ryzen 7 5700X | 11.42–11.59 | 9.51–9.52 | 92.45–94.99 | 120.71–120.81 |
+| Ryzen 5 8600G | 9.56–9.78 | 6.00–6.06 | 94.83–94.89 | 88.06–88.10 |
+
+Both Ryzen desktops advertised ERMS and FSRM. Neither advertised `MOVDIR64B`. The Xeon VM did, so the same probe
+also exercised that instruction there. With two 8 MiB buffers, its 256-byte batch measurement was 33.92–34.95 ns
+for direct stores and 17.65–17.91 ns for cached vectors. The older four-worker Xeon 128 MiB-per-worker line
+rotation gave comparable throughput for `MOVDIR64B` and 256-bit streaming stores (41,126 and 41,089 MiB/s).
+These experiments answer different questions. Intel specifies a 64-byte atomic destination write and permits
+multiple source reads. None of these user-mode instructions exposes the instant the DIMM finishes the write.
+Earlier write experiments also tried flush, writeback and readback sequences. The next discriminating experiment
+is a controlled memory-profile A/B/A with the copy method, core, buffer sizes and fence policy held fixed.
+Raw CSVs, probe sources, binary hash, CPUID flags and the full table are archived in the workspace under
+`baselines/copy-instructions-20261218-233113/`.
+[Earlier instruction survey](65-instruction-survey.md) · [Write probes](117-write-latency.md) ·
+[Production write cross-check](119-summary-grid.md#write-latency-w-ntsf-ported-2026-11-19-as-lat-dram-ntstore-sfence-step-4) ·
+[Intel instruction reference, MOVDIR64B](https://cdrdv2-public.intel.com/671110/325383-sdm-vol-2abcd.pdf#page=799)
+
 ## Design references and release checks
 
 [Clam](https://github.com/clamchowder/MicrobenchmarksGui) shows working-set sizes and selectable series on separate
