@@ -478,28 +478,35 @@ the GUI and CLI. A scripted run could override them alongside source selection, 
 
 Start the opt-in wait before allocation or standalone calibration. Check the inputs concurrently, honour Stop or Ctrl+C, and
 keep the suite timer stopped. Publish progress as the state changes in the GUI and CLI and preserve the outcome in the run
-log when enabled. For example, `ZT-T ready · ZT-S 1/2 fresh timestamps · LHM waiting for a numeric sensor`. On the next
-advancing export report `ZT-S 2/2`. On timeout include elapsed wait, the last observation for each missing input and the
-action taken. Cancelling the wait cancels the run.
+log when enabled. For example, `2/3 feeds ready · ZT-T ready · ZT-S ready · LHM waiting for a numeric reading`.
+On timeout include elapsed wait, the last observation for each missing input and the action taken. Cancelling the wait
+cancels the run.
 
 | Enabled input | Evidence that ends its wait |
 |---|---|
 | ZT-T | One fresh, shareable snapshot containing valid applied timings. Retain it for the run. |
-| ZT-S | Two fresh snapshots with usable numeric readings and an advancing provider timestamp. Rereading the same export leaves progress at 1/2. Amber still qualifies once the second timestamp arrives. |
+| ZT-S | One schema-valid snapshot with a numeric reading. At discovery the provider timestamp must pass TMR's existing freshness check (up to 30 s old) and the readings must be marked fresh. An unchanged temperature is valid. |
 | LHM | One successful response with at least one supported numeric sensor reading. A value of zero qualifies. An open port, an empty tree, or fields with no numeric values leave LHM pending. |
 
-Waiting is at **feed** level. The lab script can continue to check for particular CPU and DIMM sensors when a comparison
-depends on those channels. LHM exposes cached values, so a second HTTP response would add no proof of a hardware refresh.
-Keep the accepted timing snapshot and discovered columns for the recorder. Resume live polling after setup to give the
-first workload sample a current observation. A feed that later drops out follows ordinary in-run availability and retry
-rules. The readiness timeout applies once to the startup wait.
+The proposed wait answers whether TMR can use each selected input now. A valid ZenTimings file can remain readable briefly
+after its producer exits. Observing a second, advancing timestamp demonstrates that the export advanced between observations,
+at the cost of waiting for another publication. TMR can collect that evidence during the run and already tracks cadence and
+staleness. LHM serves cached readings, so a second successful HTTP response may contain exactly the same update. Once LHM
+supplies a completed update timestamp, TMR can check its age on the first response. A lab comparison that needs particular
+DIMMs can check their IDs explicitly. The feed-level check succeeds once LHM returns any supported numeric reading.
+Keep the accepted timing snapshot and discovered columns, then resume live polling after setup. The readiness timeout
+applies once to startup. Later dropouts follow the ordinary availability and retry rules.
 
-Feed readiness also applies when live history is off. When recording is enabled, TMR already builds the header from the
-fixed sensor catalogue and accepted timings in memory. Its writer opens the file and writes the header asynchronously.
-A separate recording guarantee for unattended captures remains open for review. The writer could acknowledge a successfully
-written header and first sample before the workload starts and report any write error explicitly. A machine-readable
-confirmation could include the run ID, recording path, polling interval and registered sources. Recording allocation and
-in-run calibration would also require distinct setup samples. [Recorder and writer](../../src/live_history.rs)
+**Feeds and recording.** The master switch and the three feed switches determine what TMR reads. The feed dots report what
+it received. Even with **Rec** off, the collector can display temperatures and accumulate extrema for saved results. **Rec**
+controls the time series in the flight-recorder JSONL. With **Rec** on and no companions, TMR can still record run progress.
+
+**What would count as a recording having started?** Today the writer opens the file asynchronously. **Rec** turns green after
+the header write succeeds, and the workload can already be running when a write error surfaces. For a future script that
+explicitly requires a recording, the proposed acknowledgement would wait for successful writes of the header and first sample
+before its first workload step. A failure would identify the file and stop that required capture. Acknowledgement covers
+completed OS writes. It is a proposal for jobs that require a recording. Ordinary recording and the three feed-wait settings
+keep their existing scope. [Recorder and writer](../../src/live_history.rs)
 
 TMR now records each attempted LHM poll's dispatch UTC, scheduling delay, reader wait, HTTP duration, JSON parsing time and
 outcome in JSONL. Missing phases stay absent when the reader misses the collector deadline. The header records the fixed
@@ -527,21 +534,36 @@ timestamps in the workspace's `../baselines/2026-12-18-flight-recorder/petz007/l
 
 Put each companion's minimum version, official release link and the versioned setup guide in **Settings → Integrations**.
 Offer an explicit per-companion **Download** using a tested release and pinned SHA-256. Open the downloaded tools' folder and
-keep the setup instructions accessible from TMR. Verify a managed copy again before launching it. Each companion handles its
-own driver and Windows prompts. Elevated TMR leaves downloading and launching to the user.
+keep the setup instructions accessible from TMR. Keep installation and download separate from startup. For an elevated launch,
+resolve and verify the installed executable and its loadable dependencies from an administrator-controlled location. Each
+companion manages its own driver.
 
-Make **Start with TMR** opt-in per companion and available from the GUI and CLI. Reuse an already running instance. Start
-selected apps before discovery. If an app is running with its export off, show the relevant setup step. Apply the user's
-chosen wait and timeout behaviour to the enabled feeds. [Proposed startup settings](#unattended-recording-and-readiness)
+**Proposed launch behaviour.** Add **Start with TMR** per companion in **Settings → Integrations**, off by default and
+available to CLI runs. On a normal double-click, read the account's settings first. Check the master switch and corresponding
+feeds, reuse a running provider, and start the selected missing companions before discovery. If a running app's export is
+off, identify the setup step. Opening another recording reuses the companion. Avoid cycling its process or driver per run.
+
+| How TMR starts | How to launch the selected companions |
+|---|---|
+| Ordinary interactive desktop | When a selected missing companion requires administrator rights, request one UAC elevation for a short-lived launcher. It starts all such companions and exits. The original TMR process retains the desktop user's settings, arguments, window and privilege level. |
+| Already elevated, including an unattended WinRM session | TMR can launch the verified companions directly with its existing token. Continue the run under that identity using its protected TMR home. This path works with everyone signed out. |
+| Non-elevated unattended session, or desktop user declines UAC | Give an actionable launch status. Continue with any accessible feeds under the configured wait and timeout policy. A job requiring prompt-free administrative startup must itself start with an elevated token. |
+
+The installed `tmr.exe` keeps its current `asInvoker` launch level. Windows evaluates a manifest before TMR can read
+settings. Marking it `requireAdministrator` or marking its shortcut **Run as administrator** would prompt for ordinary
+desktop starts even when all companions are disabled or already running. Conditional elevation belongs at the point when
+a launch actually needs it. The privileged launcher accepts known companion selections and supported session options.
+The original process keeps the TMR command line, including paths and test parameters. Passing arbitrary user-specified
+commands through the launcher would give those commands administrator rights. [Current TMR manifest handling](../../crates/tmr-app/build.rs) · [Windows application manifests](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests#requestedexecutionlevel) · [Proposed startup settings](#unattended-recording-and-readiness)
 
 Expose LHM's **hardware update interval** as a per-run TMR GUI and CLI choice once upstream supports requesting it.
 For example, ask LHM to refresh hardware every 1 s while TMR records every 2 s. For an already-running server,
 an opt-in local endpoint could expose the effective interval and accept a temporary override until the session ends.
 
 The owner wants startup choices to apply to one session. Ask each provider for a supported way to request a refresh interval
-and selected data in memory. A companion TMR starts can exit when its last requested service finishes. For a user-opened
-instance, attach to its existing feed or request a temporary session and release it afterwards. Preserve the user's GUI
-preferences and their open instance. TMR's generic startup command supervises its process tree for at most 60 seconds.
+and selected data in memory. Keep a TMR-started companion available across runs in the same TMR session, and release it at
+session exit. For a user-opened instance, attach to its existing feed or request a temporary session and release it afterwards.
+Preserve the user's GUI preferences and their open instance. TMR's generic startup command supervises its process tree for at most 60 seconds.
 It does not wait for sensor discovery. [Command lifetime](../../dist/docs/guide.md#run-notifications)
 
 Standalone calibrations now use the same sensor discovery, fixed columns and reconnect behavior as stability runs.
