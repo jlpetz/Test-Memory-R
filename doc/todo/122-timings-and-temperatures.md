@@ -390,6 +390,18 @@ Every miss recovered on the next tick. The failed HTTP polls took 199.93–223.6
 All 590 recorder rows retained their sequence. All four runs passed with zero test, seal or WHEA errors.
 The private flight-recorder baseline holds the recordings, raw sensor inventory and temperature plot under `lhm-only/`.
 
+On the signed-out 5700X/DDR4 machine, LHM showed all four DIMM temperatures on one launch. Another launch supplied CPU
+readings at 14.7 s but still had no numeric DIMM temperatures after 75 s. A direct probe using the deployed LHM library and
+the existing PawnIO driver reproduced the omission after over 20 minutes idle, with TMR and the web server absent. Windows
+reported four DDR4 sticks. BlackSharp returned `slots=0, type=Other, complete=False` during memory discovery. Only the
+total and virtual memory nodes existed on the following 61 updates. This places the observed failure before DIMM objects
+or temperature channels are created. The trace does not identify which SMBus controller, lock or SPD identity read failed.
+
+At this revision LHM asks BlackSharp to discover DIMMs when it creates the memory group. Polling updates existing nodes.
+The preceding implementation retried when it found no SPD accessor. That older condition would not cover a detected DIMM
+with no temperature reading. Investigate incomplete discovery in the provider and retain the raw provider trace in the
+private baseline. [LHM memory group](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L31-L51) · [Earlier retry condition](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/9e2d677cefff5c614ecc38da88fbc447eb478e2a/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L97-L174) · [BlackSharp discovery](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L245-L258)
+
 The remaining hardware checks cover both providers together, DDR4 and a controlled timing change.
 
 1. To reproduce the **LHM-only** reference on the 8600G, run LibreHardwareMonitor with ZenTimings closed. In TMR enable
