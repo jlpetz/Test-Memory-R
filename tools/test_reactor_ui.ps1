@@ -529,7 +529,8 @@ if ($ProductionRoot) {
             }
             if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
             $match = [System.Windows.Automation.AndCondition]::new((Condition $element::NameProperty $name), (Condition $element::ControlTypeProperty $type::ListItem))
-            $item = $current.FindAll($scope, $match) | Where-Object { !$_.Current.IsOffscreen } | Select-Object -First 1
+            # SelectionItemPattern can select a realized child above the visible part of a long dropdown.
+            $item = $current.FindFirst($scope, $match)
             if (!$item) {
                 # A separate popup peer can report the popup List as its container. Disambiguate by owner or a single visible match.
                 $visible = @(foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
