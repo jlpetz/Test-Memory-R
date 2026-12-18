@@ -759,6 +759,13 @@ and the enabled state of all ten hardware categories. A client can enable or dis
 between runs. TMR should request its categories and wait for the expected numeric readings before fixing the
 recording columns.
 
+A separate upstream draft adds a `Refresh` object to `/data.json`. `CompletedAtUnixMs` dates a completed WinForms hardware
+update pass. `Sequence` advances once per completed pass, and `InstanceId` gives a restarted application a new baseline.
+Repeated reads of the same pass keep its sequence. A read without an unambiguous pass, including one overlapping an update,
+has a null stamp. Individual devices can refresh less often. Both WinForms targets passed a live endpoint smoke test, and a
+controlled loopback fixture exercised concurrent reads and hardware membership changes. TMR can use the stamp when available
+and continue accepting usable responses from older builds. [Refresh metadata draft PR #2696](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2696)
+
 The v0.9.6 Windows Forms app already serves cached sensor values over HTTP. Its listener, CPU/RAM selection and hardware
 update interval come from saved preferences. Its entry point accepts no command-line options for them. TMR reads
 `http://127.0.0.1:8085/data.json`. The explicit loopback address choice landed after v0.9.6.
