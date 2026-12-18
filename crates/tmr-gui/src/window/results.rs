@@ -34,6 +34,7 @@ pub(super) struct ResultScroll {
     buttons: RefCell<BTreeMap<u64, ElementRef<Button>>>,
     cursor: Rc<Cell<Option<Opened>>>,
     focus_on_layout: Cell<bool>,
+    focus_generation: Cell<u64>,
     closed_row: Cell<Option<Opened>>,
     toggle: ElementRef<Button>,
 }
@@ -81,6 +82,7 @@ impl ResultScroll {
 
     pub(super) fn focus_after_layout(&self) {
         self.focus_on_layout.set(true);
+        self.focus_generation.set(self.focus_generation.get().wrapping_add(1));
     }
 
     pub(super) fn focus_closed_row(&self, which: Opened) {
@@ -89,7 +91,8 @@ impl ResultScroll {
     }
 
     fn list(
-        &self, context: &mut ViewContext<Window>, rows: Vec<KeyedView>, page: &Page, live: bool, expanded: bool, focus: Option<usize>,
+        &self, context: &mut ViewContext<Window>, rows: Vec<KeyedView>, page: &Page, live: bool, expanded: bool,
+        focus_row: Option<(usize, ElementRef<Button>)>,
     ) -> View {
         let start = page.steps.start;
         let count = rows.len();
@@ -114,13 +117,15 @@ impl ResultScroll {
         self.following.set(live || final_position);
         let following = self.following.clone();
         let reference = self.reference.clone();
+        let (focus, focus_button) = focus_row.unzip();
         // The same OutputViews follows its live run across tab/expanded-layout changes. A newly opened saved run starts on the summary.
-        let identity = (Rc::as_ptr(&metrics) as usize, page.number, expanded);
+        let identity = (Rc::as_ptr(&metrics) as usize, page.number, expanded, self.focus_generation.get());
         let open_at_end = live || page.summary;
         context.use_effect_guard("results-viewport", identity, move || {
             let scroll = reference.clone();
             let initial = Cell::new(true);
             let pending = Rc::new(Cell::new(None::<f64>));
+            let focus_button = Rc::new(Cell::new(focus_button));
             reference.observe_view(move |view| {
                 if view.viewport_height <= 0. || view.extent_height <= 0. {
                     return;
@@ -155,11 +160,15 @@ impl ResultScroll {
                     if pending.replace(Some(target)) != Some(target) {
                         let pending = pending.clone();
                         let metrics = metrics.clone();
+                        let focus_button = focus_button.clone();
                         let _ = scroll.request_scroll_to(view.horizontal_offset, target, false, move |result| {
                             if pending.get() == Some(target) {
                                 pending.set(None);
                                 if let Ok(final_view) = result {
                                     metrics.set(Some(final_view));
+                                    if let Some(button) = focus_button.take() {
+                                        let _ = button.request_focus();
+                                    }
                                 }
                             }
                         });
@@ -168,6 +177,9 @@ impl ResultScroll {
                 }
                 pending.set(None);
                 metrics.set(Some(view));
+                if let Some(button) = focus_button.take() {
+                    let _ = button.request_focus();
+                }
             })
         });
         // Once SHOWN rows are visible, an append evicts a row at the top. Restore the first surviving row under the reader.
@@ -200,17 +212,12 @@ impl Window {
         let stripe = brush(p.stripe);
         let scroll = &self.output_views().results;
         let buttons = scroll.buttons(page);
-        // Request focus after Reactor publishes the buttons in the new layout. Only an explicit layout switch arms this effect.
+        // A new ScrollView can mount before its rows can take focus. Restore focus after its viewport has reached the target row.
         let focus = if scroll.focus_on_layout.take() && !buttons.is_empty() {
             let index_of = |row| buttons.iter().position(|(which, _)| Some(*which) == row);
             let index = index_of(scroll.closed_row.take().or(model.opened))
                 .unwrap_or_else(|| visible_cursor(buttons.len(), index_of(scroll.cursor.get()), scroll.metrics.get()));
-            let target = buttons[index].1.clone();
-            context.use_effect("results-keyboard-focus", self.live_results_expanded(), move || {
-                let _ = target.request_focus();
-                None
-            });
-            Some(index)
+            Some((index, buttons[index].1.clone()))
         } else {
             None
         };
