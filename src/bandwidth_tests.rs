@@ -13,6 +13,8 @@
 // Width variants: 128-bit (SSE2), 256-bit (AVX2), 512-bit (AVX-512F)
 // Auto-dispatch selects best available at runtime.
 
+pub(crate) mod indexed;
+
 use crate::ErrorMode;
 use crate::runner::AllocationBlock;
 use crate::test_scaffolding::TestRunner;

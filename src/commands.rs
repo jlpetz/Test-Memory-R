@@ -26,6 +26,7 @@ pub enum Command {
     DemoConfigs,
     /// `--check-config <settings|plan> <file> [unknown=accept|warn|halt]`: one JSON file, read only.
     CheckConfig(Vec<String>),
+    ExportPlan(Vec<String>),
     /// `--compare-results <baseline.json> <current.json> [output.json]`: the command line, the exe's name first
     Compare(Vec<String>),
     /// `--show-results <results.json>`: the command line, the exe's name first
@@ -62,6 +63,9 @@ impl Command {
     /// The command `args` (the exe's name first) names with its first argument, if it names one. Public for the console, which tells a
     /// run from a one-shot command before the session starts (its classic-console warning, TODO 121).
     pub fn parse(args: &[String]) -> Option<Command> {
+        if args.iter().skip(1).any(|arg| arg == "--export-plan") {
+            return Some(Command::ExportPlan(args.to_vec()));
+        }
         if args.len() > 1 {
             match args[1].as_str() {
                 "--create-demo-configs" => return Some(Command::DemoConfigs),
@@ -112,6 +116,18 @@ pub fn run(
     match command {
         Command::DemoConfigs => return demo_configs(out),
         Command::CheckConfig(args) => return crate::config_check::run(args, out),
+        Command::ExportPlan(args) => {
+            return match crate::manifest::export(args) {
+                Ok(path) => {
+                    writeln!(out, "Exported plan to {path}")?;
+                    Ok(RunStatus::Passed)
+                }
+                Err(reason) => {
+                    writeln!(out, "{reason}")?;
+                    Ok(RunStatus::NotRun)
+                }
+            };
+        }
         Command::Compare(args) => return compare(args, out),
         Command::ShowResults(args) => return show_results(args, out, text),
         Command::Sanitize(args) => return sanitize(args, false, out),
@@ -136,7 +152,7 @@ pub fn run(
         Command::Calibrate(args) => {
             return calibrate(args, out, confirm, &std::sync::Arc::new(crate::progress::ProgressTracker::new()), None);
         }
-        Command::ShowCalibration(args) => show_calibration(args, out)?,
+        Command::ShowCalibration(args) => return show_calibration(args, out),
         Command::Help(program_name) => help(out, program_name)?,
         Command::Version => {
             writeln!(out, "Test Memory R (TMR) version {}", crate::BUILD.version)?;
@@ -181,6 +197,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     more(out, "ACTION: off, shutdown, restart, sleep, hibernate or restart-uefi.")?;
     writeln!(out, "  {program_name} --check-config <settings|plan> <file> [unknown=accept|warn|halt]")?;
     more(out, "Check a JSON file without running tests or saving changes (default: accept)")?;
+    cmd(out, "[plan=NAME | config=FILE] --export-plan FILE.tmrplan.json", "Save a portable plan without starting the tests")?;
     writeln!(out, "  {} --compare-results baseline.json current.json [output.json]", program_name)?;
     more(out, "Compare two test results (here, or in the results folder)")?;
     cmd(out, "--show-results results.json", "How a run ended, then its final summary (here, or in the results folder)")?;
@@ -205,6 +222,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "--calibrate-all --output x.json", "  --calibrate-cache or -all: also writes the cache tiers it measured to x.json, here")?;
     cmd(out, "--show-calibration", "What the calibrations stored (the cache tiers, the seal's widths), and whether")?;
     more(out, "  each is this machine's, which a run takes")?;
+    cmd(out, "--show-calibration <file.calibration.json>", "Inspect a saved working-set curve, its tier picks and every probe")?;
     cmd(out, "plan=stability", "The stability tests at the widest width (or width=): the default plan")?;
     cmd(out, "plan=quick", "The stability tests once")?;
     cmd(out, "plan=widths", "Every width of the tests that have them, side by side")?;
@@ -494,7 +512,7 @@ impl ComparisonReport {
     }
 }
 
-pub use crate::reporting::perf::charts::{ChartPanel, ChartPoint, ChartRun, ChartValue};
+pub use crate::reporting::perf::charts::{ChartPanel, ChartPoint, ChartRun, ChartValue, MeasurementMethod, SweepSample};
 
 fn load_result(file: &str) -> Result<TestRunResult, String> {
     let found =
@@ -617,44 +635,42 @@ fn summarize(result: &TestRunResult) -> SavedRun {
 /// timed milliseconds, bytes and errors), a thread with no CPU left out as there; the run's WHEA and pinning from the file
 fn saved_work(result: &TestRunResult) -> Option<crate::frontend::CpuPerformanceSummary> {
     use crate::reporting::models::ThreadPerformance;
-    /// A thread's sums over the run's steps, and where it ran
+    /// Work from steps executed on the same worker placement.
     #[derive(Default)]
     struct Sums {
-        cpu: Option<usize>,
-        core: Option<usize>,
-        node: Option<u32>,
         bytes: u64,
         ms: f64,
         errors: u64,
     }
-    let mut by_thread: std::collections::BTreeMap<usize, Sums> = std::collections::BTreeMap::new();
+    let mut by_placement = std::collections::BTreeMap::new();
     for record in result.cycles.iter().flat_map(|cycle| &cycle.tests).flat_map(|test| &test.threads) {
-        let sums = by_thread.entry(record.thread).or_default();
-        (sums.cpu, sums.core, sums.node) = (sums.cpu.or(record.cpu), sums.core.or(record.core), sums.node.or(record.node));
+        let Some(cpu) = record.cpu else { continue };
+        let placement = (record.thread, cpu, record.core.unwrap_or(cpu), record.node.unwrap_or(0));
+        let sums = by_placement.entry(placement).or_insert_with(Sums::default);
         (sums.bytes, sums.ms, sums.errors) = (sums.bytes + record.bytes, sums.ms + record.ms, sums.errors + record.errors);
     }
-    let threads: Vec<ThreadPerformance> = by_thread
+    let threads: Vec<ThreadPerformance> = by_placement
         .into_iter()
-        .filter_map(|(thread_id, sums)| {
-            let cpu_id = sums.cpu?;
+        .map(|((thread_id, cpu_id, physical_core_id, numa_node), sums)| {
             let throughput_mib_s = if sums.ms > 0.0 { (sums.bytes as f64 / (1024.0 * 1024.0)) / (sums.ms / 1000.0) } else { 0.0 };
-            Some(ThreadPerformance {
+            ThreadPerformance {
                 thread_id,
                 cpu_id,
-                physical_core_id: sums.core.unwrap_or(cpu_id),
-                numa_node: sums.node.unwrap_or(0),
+                physical_core_id,
+                numa_node,
                 total_time_ms: sums.ms as u128,
                 total_bytes: sums.bytes,
                 throughput_mib_s,
                 total_errors: sums.errors,
-            })
+            }
         })
         .collect();
     if threads.is_empty() {
         return None;
     }
     let whea = crate::whea::WheaCounts { total: result.overall_stats.whea_total, corrected: result.overall_stats.whea_corrected };
-    Some(crate::runner::cpu_performance_of(threads, whea, result.run_config.threads.pinned))
+    let pinned = result.run_config.threads.pinned && result.allocations.iter().all(|a| a.config.threads.pinned);
+    Some(crate::runner::cpu_performance_of(threads, whea, pinned))
 }
 
 /// `--show-results`' lines before the summary, `summary` the run's
@@ -733,6 +749,9 @@ fn ending(result: &TestRunResult, errors: ErrorCounts) -> String {
         1 => "1 cycle".to_string(),
         n => format!("{n} cycles"),
     };
+    if let Some(reason) = &result.manifest_setup_failure {
+        return format!("❌ The run failed during manifest setup: {reason} ({cycles}, {errors})");
+    }
     let (outcome, status) = (stats.outcome.as_deref(), stats.status.as_deref());
     let (how, verdict) = match (outcome.and_then(RunOutcome::from_key), status.and_then(RunStatus::from_key)) {
         (Some(how), Some(verdict)) => (how, verdict),
@@ -998,7 +1017,8 @@ fn calibrate_cache(
 ) -> io::Result<RunStatus> {
     let cache_info = system_info.get_cache_info();
     // The sweep, then a finer one around each edge
-    let calibration_test = crate::calibration::CalibrationTest::with_config(cache_info.clone(), config);
+    let calibration_test =
+        crate::calibration::CalibrationTest::with_config(cache_info.clone(), config).record_probes(save.choice != SaveChoice::Keep);
     let measured = calibration_test.run();
     let what = "Calibration";
     match measured {
@@ -1098,7 +1118,22 @@ fn calibrate_seal(
 /// `--show-calibration`, `args` the command line: the calibrations tmr-cfg.json holds (`write_calibrations`), each checked against this
 /// machine as a run checks it (`AppConfig::is_calibration_valid`, `valid_seal_calibration`). It reads CPUID, the TSC's rate and SMBIOS,
 /// which the check compares, and measures nothing.
-fn show_calibration(args: &[String], out: &mut dyn Write) -> io::Result<()> {
+fn show_calibration(args: &[String], out: &mut dyn Write) -> io::Result<RunStatus> {
+    if let Some(file) = args.iter().skip(2).find(|arg| !arg.starts_with("--")) {
+        let curve = crate::home::find(file, &crate::home::results())
+            .map_err(|looked| format!("Could not find {file} ({looked})"))
+            .and_then(|path| crate::calibration::curve::Capture::load(&path));
+        return match curve {
+            Ok(curve) => {
+                curve.write_report(out)?;
+                Ok(RunStatus::Passed)
+            }
+            Err(error) => {
+                writeln!(out, "{error}")?;
+                Ok(RunStatus::NotRun)
+            }
+        };
+    }
     // Serials out of what it logs unless `--serials`, before SMBIOS is first read and logged, as a session has it (TODO 105)
     crate::smbios::hide_serials_unless_kept(args);
     // From its last good copy when the file is damaged, which the header names
@@ -1109,7 +1144,8 @@ fn show_calibration(args: &[String], out: &mut dyn Write) -> io::Result<()> {
         cache: config.calibration.is_some() && config.is_calibration_valid(system_info, smbios),
         seal: config.valid_seal_calibration(system_info, smbios).is_some(),
     };
-    write_calibrations(&config, &path.display().to_string(), system_info.get_cache_info(), ours, out)
+    write_calibrations(&config, &path.display().to_string(), system_info.get_cache_info(), ours, out)?;
+    Ok(RunStatus::Passed)
 }
 
 /// Whether each calibration stored is this machine's
@@ -1160,6 +1196,11 @@ fn write_calibrations(
                 ),
             };
             writeln!(out, "Cache calibration: {line}")?;
+            if let Some(id) = &cal.calibration_id
+                && let Ok(file) = crate::calibration::curve::Capture::path_for_id(id)
+            {
+                writeln!(out, "Probe curve: {}", file.display())?;
+            }
             crate::calibration::CalibrationTest::display_results(cal, &sizes, out)?;
         }
     }
@@ -1386,6 +1427,33 @@ mod tests {
         assert!((threads[1].throughput_mib_s - 4096.0).abs() < 1e-6, "2 GiB a step in 0.5 s: {}", threads[1].throughput_mib_s);
         assert_eq!((work.by_cpu.cpus.len(), work.by_core.cores.len()), (2, 2));
         assert_eq!((work.by_thread.whea.total, work.by_thread.whea.corrected, work.by_thread.pinned), (3, 2, false));
+    }
+
+    #[test]
+    fn saved_work_preserves_reassigned_worker_placement() {
+        use crate::results::ThreadStepRecord;
+        let mut run = crate::test_support::run_with_errors();
+        for cycle in &mut run.cycles {
+            for step in &mut cycle.tests {
+                step.threads.clear();
+            }
+        }
+        let placement = |cpu, core, node, bytes| ThreadStepRecord {
+            thread: 0,
+            cpu: Some(cpu),
+            core: Some(core),
+            node: Some(node),
+            bytes,
+            ..Default::default()
+        };
+        run.cycles[0].tests[0].threads.push(placement(2, 1, 0, 100));
+        run.cycles[1].tests[0].threads.push(placement(6, 3, 1, 200));
+        run.cycles[1].tests[1].threads.push(placement(6, 3, 1, 400));
+        let work = saved_work(&run).unwrap();
+        let places: Vec<_> =
+            work.by_thread.threads.iter().map(|t| (t.thread_id, t.cpu_id, t.physical_core_id, t.numa_node, t.total_bytes)).collect();
+        assert_eq!(places, [(0, 2, 1, 0, 100), (0, 6, 3, 1, 600)]);
+        assert_eq!(work.by_cpu.cpus.iter().map(|c| (c.cpu_id, c.total_bytes)).collect::<Vec<_>>(), [(2, 100), (6, 600)]);
     }
 
     /// `--help` has a line for every parameter and flag a run takes, as the guide and the README say it does: minpage=, maxpage= and

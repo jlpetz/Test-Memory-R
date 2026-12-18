@@ -1,0 +1,88 @@
+{
+  "format": "tmr-plan-manifest",
+  "version": 1,
+  "name": "Read latency before and after a stability pass",
+  "run": { "cycles": 1, "allocation": "once" },
+  "plans": {
+    "read-sweep": {
+      "kind": "size-sweep",
+      "metrics": ["dependent-read-latency"],
+      "min_per_worker": "32KiB",
+      "max_per_worker": "32MiB",
+      "points_per_doubling": 1,
+      "sample_seconds": 1,
+      "repeats": 3,
+      "measuring_threads": 1
+    },
+    "stability-check": {
+      "kind": "tmr-config",
+      "config": {
+        "config_format_version": "2.0",
+        "application_name": "Test Memory R",
+        "metadata": {
+          "name": "One stuck-bit and moving-inversions pass",
+          "author": "TMR",
+          "version": "1",
+          "tested_with_version": "0.1.3"
+        },
+        "system": {
+          "memory_strategy": {
+            "allocation_mode": "percentage_reserve",
+            "reserve_percent": 50,
+            "default_extent": { "mode": "full_allocation" },
+            "default_chunk": { "mode": "auto" }
+          },
+          "cpu_config": { "type": "cores", "usage_percent": 100 },
+          "error_mode": "log",
+          "timing": { "global_cycles": 1, "default_test_cycles": 1 },
+          "large_pages": true
+        },
+        "test_sequence": [
+          { "id": "bits", "enabled": true, "function": "Mem-StuckBitAuto" },
+          { "id": "inversions", "enabled": true, "function": "Mem-MovingInv" }
+        ],
+        "cycle_order": ["bits", "inversions"]
+      }
+    },
+    "bandwidth-check": {
+      "kind": "tmr-config",
+      "config": {
+        "config_format_version": "2.0",
+        "application_name": "Test Memory R",
+        "metadata": {
+          "name": "Full allocation sequential read",
+          "author": "TMR",
+          "version": "1",
+          "tested_with_version": "0.1.3"
+        },
+        "system": {
+          "memory_strategy": {
+            "allocation_mode": "percentage_reserve",
+            "reserve_percent": 50,
+            "default_extent": { "mode": "full_allocation" },
+            "default_chunk": { "mode": "absolute", "size": "256MiB" }
+          },
+          "cpu_config": { "type": "cores", "usage_percent": 100 },
+          "error_mode": "log",
+          "timing": { "global_cycles": 1, "default_test_cycles": 1 },
+          "large_pages": true
+        },
+        "test_sequence": [
+          { "id": "read", "enabled": true, "function": "Spd-DRAMFull-Read-256" }
+        ]
+      }
+    }
+  },
+  "blocks": [
+    { "id": "cold", "label": "Before stability", "plan": "read-sweep" },
+    { "id": "stress", "label": "Stability pass", "plan": "stability-check" },
+    { "id": "warm", "label": "After stability", "plan": "read-sweep" },
+    { "id": "bandwidth", "label": "Sequential read", "plan": "bandwidth-check" }
+  ],
+  "report": {
+    "charts": [
+      { "view": "latency-by-size", "blocks": ["cold", "warm"] },
+      { "view": "bandwidth-by-step", "blocks": ["bandwidth"] }
+    ]
+  }
+}

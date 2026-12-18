@@ -137,7 +137,8 @@ The Memory report's 4 KB column says which kind a run took.
 
 - **Double-click TMR** (or its Start menu entry) for its window. The header and **System** tab
   show the CPU, caches, RAM and DIMMs before you press Start. Open **Run setup** for the plan,
-  cycles, error action, CPU and memory controls, **Load config…** and the command-line box. Choose a memory
+  cycles, error action, CPU and memory controls, **Load file…** and the command-line box. The picker accepts
+  experiment plans (`.tmrplan.json`), individual TMR configs (`.json`) and TM5 configs (`.cfg`). Choose a memory
   mode to reserve from available RAM, reserve from installed RAM, or target an allocation directly. Each takes
   a percentage or a size in GiB. Drag the slider, or focus it and use the arrow keys. GiB sliders span zero to installed
   capacity in 0.25 GiB steps. The command-line box accepts exact sizes, including fractions between slider steps.
@@ -169,7 +170,7 @@ The Memory report's 4 KB column says which kind a run took.
   where you can also select a single value. Plan, System, Threads and Memory show the run's setup
   information.
 
-  **Performance charts.** In a finished Performance run, open **Final summary → As chart**. In **Compare**, use
+  **Performance charts.** In a finished run with recorded benchmark measurements, open **Final summary → As chart**. In **Compare**, use
   **Choose files…** to replace the selection with one or more saved runs. TMR takes the first eight paths
   Windows returns and assigns them to A through H in that order, with A as the initial baseline. Windows can return
   files in a different order from your Ctrl/Shift clicks. Opening a comparison gives the report the space used by
@@ -177,7 +178,7 @@ The Memory report's 4 KB column says which kind a run took.
   available during a live test. **Dashboard** restores the gauges on Compare. **Expand results** hides them again.
   **Files (2/8)** means two of eight slots are filled. The list starts collapsed. Expand it to **Choose…** a file for one slot,
   use **This run**, or remove a file with **×**. **Swap** exchanges A and B. **Make baseline** exchanges A with
-  the selected file in C through H. The chart header starts at **All**.
+  the selected file in C through H. The chart header starts at **All** unless a single manifest run specifies a **Plan report**.
   Scroll down through **Bandwidth**, **Latency** and **Turnaround**, or select one in the header to focus on it.
   The Run chart opens full width. Choose **Show steps** to browse the list beside it. Returning to **Final summary**
   restores the chart and its selected metric. This also works when inspecting a saved run.
@@ -223,6 +224,20 @@ The Memory report's 4 KB column says which kind a run took.
   A single percentage sweep shows offered load as a percentage of its lower read/write peak. Compare overlays one
   line per run on a shared MiB/s axis because the same percentage can mean different traffic on different machines.
   Missing or unmatched levels leave gaps. Compare gives a numerical difference at matching rates and test conditions.
+
+  Config and manifest runs show the registered measurement method and actual working set for each measured step.
+  An edited test called `Lat-DRAM-Read` that chased 2 MiB appears as a 2 MiB dependent read. Earlier files can show
+  these panels when the saved kernel and measured extent identify the measurement. Workload throughput from
+  stability tests remains in the individual step reports.
+
+  Fixed-size sweeps plot measured bytes per worker on a logarithmic horizontal axis. Bandwidth is aggregate GiB/s
+  across workers. Each point is the median of its complete repeats. Hover to see the requested and actual bytes,
+  repeat count, and range. A size with no complete repeat leaves a gap. Selected cache and DRAM tiers have separate
+  labelled markers at their actual working sets within the sweep range. A latency marker's whiskers extend from
+  the lowest captured P5 to the highest P95 when those percentiles were recorded. Bandwidth whiskers span the repeats.
+  Separate block visits keep their own series. **Plan report** follows the manifest's selected panels and source
+  blocks. **All** shows every available panel. **Copy** includes the displayed chart points.
+  The CLI command `tmr --show-results <result.json>` lists the individual observations, including incomplete steps.
 
   **Log → Copy** copies the latest displayed log entries, up to 1,000 lines. **As text** holds those
   lines still while the run continues. **Copy** then copies the held lines, and **Ctrl+C** copies a
@@ -474,6 +489,26 @@ offers the last sample and opens the logs folder.
 **Keep each run** writes `logs\<run>.<id>.calibration.live.jsonl`. When enabled, the text log shares that name up to `.calibration`.
 A calibration leaves the last stability recording available for recovery. Both **Menu → Calibrate** and the CLI
 calibration commands use the saved recorder and sensor settings. A combined cache and seal calibration has one recording.
+
+Cache calibration also saves its measured working sets to `results\<id>.calibration.json`. This includes automatic
+calibration before a run and works with the flight recorder off. A run with `record=off` skips the automatic curve file.
+A standalone recording shares the curve's ID.
+Stopping after a probe saves the measurements so far and leaves the stored calibration in place. Passing
+`--no-save` skips the curve and profile save. The diagnostic `--calibrate-curve` checks shared L3 reach separately.
+
+Open **System → Run calibration** for the calibration a run used, or **Open calibration curve…** for another capture.
+The picker starts in this TMR home's `results` folder. You can browse to a `.calibration.json` from another machine.
+Profiles saved before curve recording contain the chosen tier sizes and latencies. Run a new cache calibration to capture the individual probes.
+With a curve open, choose **Compare curve…** to overlay a second capture. A and B keep their own colour, tier markers
+and probe selector. Select a phase to compare the same measurement and sharing arrangement at each capture's actual sizes.
+For a phase captured on only one system, that curve appears by itself. **Remove B** returns to the first capture.
+With an older result, **Calibrated tiers** shows the saved measurements. From the CLI,
+`tmr --show-calibration <file.calibration.json>` prints the placements, tier picks and each measured repeat.
+The horizontal axis is the actual working set per worker in powers of two. Selected markers show where TMR chose
+each tier, and dashed guides show the CPU's nominal capacities. The probe selector shows P5, P50 and P95 latency for
+one repeat and the range of repeat medians at its size. For shared probes each statistic is the median across workers.
+To share a Performance run with its calibration, keep the curve beside the results JSON. Delete the curve to remove
+the probe history. The performance result still contains its original tier sizes and calibration ID.
 
 In Settings, **Keep a separate history for each run** selects paired retention for both frontends.
 A plan can set `"live_keep": "latest"` or `"paired"` under `"system"`. The command line takes
@@ -795,6 +830,14 @@ can). They also compare only at the same `cpus=` and `skip-cores=`, as any bandw
 those set how many cores load, which the report shows.
 
 ## Configurations
+
+To run a saved plan, choose **Run setup → Load file…**, select the file, then press **Start**. For an experiment plan,
+the setup caption shows its name and cycle count, and **Plan builder** is highlighted.
+
+To edit an experiment, choose **Plan builder → Open…**, then **Use in Run setup → Start**. A saved plan with no pending
+edits runs from its original file. A new plan or unsaved edits run from a copy held in that window’s memory.
+Use **Save…** or **Save as…** to keep a plan for the next launch. Choosing a different file or preset in Run setup
+replaces the current selection. [Experiments with multiple plans and working-set sweeps](plan-manifests.md)
 
 `config=` loads either a TM5 `.cfg` or a TMR `.json` file. A relative path is looked for in the
 current folder, then in TMR's `configs\` folder. Put the configs you use there and run them by

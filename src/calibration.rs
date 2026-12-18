@@ -6,6 +6,8 @@
 //! The calibration uses a "start high, search down" strategy: begin probing just above each tier's detected size to trigger spills, then
 //! reduce workload size until measurements converge to stable values.
 
+pub mod curve;
+
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -207,6 +209,9 @@ pub struct SharedReach {
 /// Complete calibration results for all tiers
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationResults {
+    /// ID of the separately saved probe curve used to choose these tiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_id: Option<String>,
     /// Timestamp when calibration was performed
     pub timestamp: DateTime<Utc>,
     /// CPU signature for validation
@@ -255,7 +260,15 @@ fn default_page_size() -> String {
 impl CalibrationResults {
     /// Create new empty results
     pub fn new(cpu_signature: CpuSignature) -> Self {
-        Self { timestamp: Utc::now(), cpu_signature, tiers: HashMap::new(), total_time_ms: 0, page_size: "large".to_string(), shared: None }
+        Self {
+            calibration_id: None,
+            timestamp: Utc::now(),
+            cpu_signature,
+            tiers: HashMap::new(),
+            total_time_ms: 0,
+            page_size: "large".to_string(),
+            shared: None,
+        }
     }
 
     /// Add a tier result
@@ -401,8 +414,12 @@ impl OnlineStats {
 // ============================================================================
 
 /// Statistical summary of probe measurements
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProbeStatistics {
+    /// Bytes traversed per worker, after rounding down to a whole pointer slot or cache line.
+    pub working_set_bytes: usize,
+    pub p5_ns: f64,
+    pub p95_ns: f64,
     /// Median (P50) latency in nanoseconds
     pub median_ns: f64,
     /// Spread ratio (P95/P5) - high values indicate bimodal/unstable measurements
@@ -420,7 +437,7 @@ impl StatisticsAnalyzer {
     /// Compute statistics from a slice of samples
     pub fn analyze(samples: &[f64]) -> ProbeStatistics {
         if samples.is_empty() {
-            return ProbeStatistics { median_ns: 0.0, spread_ratio: 0.0 };
+            return ProbeStatistics::default();
         }
 
         // Sort samples for percentile calculation
@@ -435,7 +452,7 @@ impl StatisticsAnalyzer {
         // Calculate spread ratio (P95/P5)
         let spread_ratio = if p5_ns > 0.0 { p95_ns / p5_ns } else { 0.0 };
 
-        ProbeStatistics { median_ns, spread_ratio }
+        ProbeStatistics { median_ns, p5_ns, p95_ns, spread_ratio, working_set_bytes: 0 }
     }
 
     /// Calculate percentile using linear interpolation
@@ -835,7 +852,7 @@ impl FineProbe {
 /// one L3 group has. One node's, as a run's thread uses its own node's memory: the calibration measures on memory on `node`, and on an
 /// Intel CPU with SNC each node's memory is cached in that node's part of the L3 alone. On the m8i.metal-48xl (SNC3, 2026-11-05) A read
 /// the L3 at 37 ns on its own node's memory and 57 ns on another's, and C on every CPU put all 192 in one node's L3.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CalibrationCpus {
     pub single: usize,
     pub node: u32,
@@ -1102,6 +1119,9 @@ fn probe_shared(slots: &[Slot], size: usize, tsc_ghz: f64, time: std::time::Dura
     }
     let stats: Vec<ProbeStatistics> = per_thread.iter().map(|samples| StatisticsAnalyzer::analyze(samples)).collect();
     Some(ProbeStatistics {
+        working_set_bytes: slots.iter().map(|s| size.min(s.bytes) / 64 * 64).min()?,
+        p5_ns: median(&stats.iter().map(|s| s.p5_ns).collect::<Vec<_>>()),
+        p95_ns: median(&stats.iter().map(|s| s.p95_ns).collect::<Vec<_>>()),
         median_ns: median(&stats.iter().map(|s| s.median_ns).collect::<Vec<_>>()),
         spread_ratio: median(&stats.iter().map(|s| s.spread_ratio).collect::<Vec<_>>()),
     })
@@ -1113,11 +1133,11 @@ const LOADED_PROBE_TIME: std::time::Duration = std::time::Duration::from_millis(
 
 /// A stop asked for (a first Ctrl+C, the window's Stop: `runner::request_stop`), which a run's calibration, before its tests, would
 /// otherwise sit through, about 2 minutes: each sweep checks it before each probe and ends there, and a stopped calibration is an
-/// error, `STOPPED`, so nothing partial is saved
+/// error, `STOPPED`, so the selected-tier profile is never replaced by a partial calibration
 pub(crate) fn stopped() -> bool {
     crate::runner::SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
 }
-pub(crate) const STOPPED: &str = "stopped before it finished; nothing saved";
+pub(crate) const STOPPED: &str = "stopped before it finished";
 
 fn check_running() -> Result<(), String> {
     if stopped() { Err(STOPPED.to_string()) } else { Ok(()) }
@@ -1131,13 +1151,20 @@ pub struct CalibrationTest {
     tsc_frequency_ghz: f64,
     /// Calibration configuration
     config: CalibrationConfig,
+    capture: Option<std::sync::Mutex<Vec<curve::Phase>>>,
 }
 
 impl CalibrationTest {
     /// Create with custom configuration
     pub fn with_config(cache_info: CacheInfo, config: CalibrationConfig) -> Self {
         let tsc_frequency_ghz = cache_info.tsc_frequency_ghz;
-        Self { cache_info, tsc_frequency_ghz, config }
+        Self { cache_info, tsc_frequency_ghz, config, capture: None }
+    }
+
+    /// Retain the actual probes in a standalone calibration result, independently of live sensor recording.
+    pub fn record_probes(mut self, enabled: bool) -> Self {
+        self.capture = enabled.then(Default::default);
+        self
     }
 
     /// Get tier size from cache info
@@ -1162,11 +1189,8 @@ impl CalibrationTest {
         let mut probe_engine = ProbeEngine::new(self.tsc_frequency_ghz);
         probe_engine.initialize_with_page_size(bytes, &self.config.page_size, cpus.node)?;
         let page = probe_engine.page_obtained();
-        let mut results = self.measure(probe_engine, &cpus, bytes)?;
-        // The page size the buffer got, else the one asked for
-        results.page_size = page.map_or_else(|| self.config.page_size.clone(), |p| page_size_str(p).to_string());
-        results.total_time_ms = start.elapsed().as_millis() as u64;
-        Ok(results)
+        let page = page.map_or_else(|| self.config.page_size.clone(), |p| page_size_str(p).to_string());
+        self.measure_recorded(probe_engine, &cpus, bytes, page, start, crate::run_context::run_id)
     }
 
     /// The calibration on a run's own memory, its pages `page`, before its tests (TODO 22): the `bytes` at `base`, as much as it needs,
@@ -1196,10 +1220,7 @@ impl CalibrationTest {
         // SAFETY: as this fn's contract says
         unsafe { probe_engine.initialize_from_region(base, bytes) }?;
         log::info!(target: SHOWN_TARGET, "Calibration on the run's memory: {} on {} pages", format_size(bytes), page_size_name(page_size_str(page)));
-        let mut results = self.measure(probe_engine, &cpus, bytes)?;
-        results.page_size = page_size_str(page).to_string();
-        results.total_time_ms = start.elapsed().as_millis() as u64;
-        Ok(results)
+        self.measure_recorded(probe_engine, &cpus, bytes, page_size_str(page).to_owned(), start, crate::run_context::new_calibration_id)
     }
 
     /// The recheck on a run's memory (TODO 116, `calibrate=recheck`): from the `stored` calibration, the L3 one thread reaches (anchor
@@ -1280,6 +1301,35 @@ impl CalibrationTest {
         Ok(Recheck { probes, l3_ns, held, time_ms: start.elapsed().as_millis() as u64 })
     }
 
+    fn measure_recorded(
+        &self, engine: ProbeEngine, cpus: &CalibrationCpus, bytes: usize, page: String, start: Instant, id: fn() -> String,
+    ) -> Result<CalibrationResults, String> {
+        let began = Utc::now();
+        let mut result = self.measure(engine, cpus, bytes);
+        if let Ok(selected) = &mut result {
+            selected.page_size.clone_from(&page);
+            selected.total_time_ms = start.elapsed().as_millis() as u64;
+        }
+        if let Some(capture) = &self.capture {
+            let phases = std::mem::take(&mut *capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            if phases.iter().flat_map(|p| &p.probes).any(|p| p.statistics.is_some()) {
+                let id = id();
+                let curve =
+                    curve::Capture::new(&id, began, CpuSignature::from_cache_info(&self.cache_info), cpus.clone(), page, phases, &result);
+                match curve.save() {
+                    Ok(path) => {
+                        if let Ok(selected) = &mut result {
+                            selected.calibration_id = Some(id);
+                        }
+                        log::info!(target: SHOWN_TARGET, "Calibration curve saved to {}", path.display());
+                    }
+                    Err(error) => log::warn!("Could not save the calibration curve: {error}"),
+                }
+            }
+        }
+        result
+    }
+
     /// Anchor A on its CPU, pinned, as a worker is, then B and C (`run_shared`), on `probe_engine`'s `bytes`
     fn measure(&self, probe_engine: ProbeEngine, cpus: &CalibrationCpus, bytes: usize) -> Result<CalibrationResults, String> {
         let single = cpus.single;
@@ -1348,11 +1398,30 @@ impl CalibrationTest {
             let block = (bytes / 2) / crate::test_memory::GRANULE * crate::test_memory::GRANULE;
             let pair_slots = slots(base, block, &pair);
             let mut probe = |size: usize| probe_shared(&pair_slots, size, tsc, SMT_PROBE_TIME);
-            let sweep = self.run_sweep(&mut probe, (a_l1 / 8).max(4096), (a_l2 * 3 / 2).min(block), "Sweep, two threads on one core");
+            let sweep = self.run_sweep(
+                &mut probe,
+                (a_l1 / 8).max(4096),
+                (a_l2 * 3 / 2).min(block),
+                (curve::Anchor::Siblings, "Sweep, two threads on one core"),
+            );
             let tps: Vec<usize> = self.find_tipping_points(&sweep).iter().map(|(s, _, _)| *s).collect();
             let (tp1, tp2) = (tps.first().copied().unwrap_or(a_l1 / 2), tps.get(1).copied().unwrap_or(a_l2 / 2));
-            let fine_l1 = self.run_fine_sweep(&mut probe, tp1.min(a_l1) / 2, tp1.min(a_l1), fine_step, repeats, "L1→L2, two threads");
-            let fine_l2 = self.run_fine_sweep(&mut probe, tp2.min(a_l2) / 2, tp2.min(a_l2), fine_step, repeats, "L2→L3, two threads");
+            let fine_l1 = self.run_fine_sweep(
+                &mut probe,
+                tp1.min(a_l1) / 2,
+                tp1.min(a_l1),
+                fine_step,
+                repeats,
+                (curve::Anchor::Siblings, "L1→L2, two threads"),
+            );
+            let fine_l2 = self.run_fine_sweep(
+                &mut probe,
+                tp2.min(a_l2) / 2,
+                tp2.min(a_l2),
+                fine_step,
+                repeats,
+                (curve::Anchor::Siblings, "L2→L3, two threads"),
+            );
             l1_smt = Self::find_largest_reliable(&fine_l1, stable_spread).map(|fp| fp.size);
             l2_smt = Self::find_largest_reliable(&fine_l2, stable_spread).map(|fp| fp.size);
             log::info!(target: SHOWN_TARGET,
@@ -1401,7 +1470,7 @@ impl CalibrationTest {
         let tsc = self.tsc_frequency_ghz;
         let mut probe = |size: usize| probe_shared(&loaded_slots, size, tsc, LOADED_PROBE_TIME);
         let low = (own + own / 10).max(4096);
-        let sweep = self.run_sweep(&mut probe, low, block, &format!("Sweep, {label}"));
+        let sweep = self.run_sweep(&mut probe, low, block, (curve::Anchor::Loaded, &format!("Sweep, {label}")));
         // A stop ended it early: not that it found no edge
         if stopped() {
             return None;
@@ -1413,7 +1482,14 @@ impl CalibrationTest {
             log::warn!("{label}: no L3 edge between {} and {} a thread", format_size(low), format_size(block));
             return None;
         };
-        let fine = self.run_fine_sweep(&mut probe, (edge / 2).max(low), edge, fine_step, repeats, &format!("L3→DRAM, {label}"));
+        let fine = self.run_fine_sweep(
+            &mut probe,
+            (edge / 2).max(low),
+            edge,
+            fine_step,
+            repeats,
+            (curve::Anchor::Loaded, &format!("L3→DRAM, {label}")),
+        );
         let cap = L3_CLIMB * l3_ns;
         // The sizes that qualify, largest first: steady, and within the cap
         let mut candidates: Vec<(usize, f64)> = fine
@@ -1436,7 +1512,17 @@ impl CalibrationTest {
             if stopped() {
                 break;
             }
-            let medians: Vec<f64> = (0..3).filter_map(|_| probe(size).map(|stats| stats.median_ns)).collect();
+            let mut confirmation = self.capture.as_ref().map(|_| curve::Phase::new(curve::Anchor::Loaded, "L3 confirmation"));
+            let medians: Vec<f64> = (1..=3)
+                .filter_map(|repeat| {
+                    let stats = probe(size);
+                    if let Some(phase) = &mut confirmation {
+                        phase.record(size, repeat, &stats);
+                    }
+                    stats.map(|s| s.median_ns)
+                })
+                .collect();
+            self.finish_phase(confirmation);
             let confirmed = if medians.is_empty() { f64::INFINITY } else { median(&medians) };
             if confirmed <= 1.5 * l3_ns {
                 return Some((size, ns.max(confirmed)));
@@ -1526,9 +1612,15 @@ impl CalibrationTest {
         let config = self.config.clone();
         let mut probe = |size: usize| {
             let samples = probe_engine.probe(size, &config);
-            (!samples.is_empty()).then(|| StatisticsAnalyzer::analyze(&samples))
+            (!samples.is_empty())
+                .then(|| ProbeStatistics { working_set_bytes: size.min(max_working_set) / 8 * 8, ..StatisticsAnalyzer::analyze(&samples) })
         };
-        let sweep_results = self.run_sweep(&mut probe, (l1_size / 4).max(4096), (l3_size * 4).min(max_working_set), "Sweep, one thread");
+        let sweep_results = self.run_sweep(
+            &mut probe,
+            (l1_size / 4).max(4096),
+            (l3_size * 4).min(max_working_set),
+            (curve::Anchor::Alone, "Sweep, one thread"),
+        );
         // The L3's edge checked: a gradual one where no step reaches 1.4x over the three before it, or where the step found is already
         // past the L3 (`checked_l3_edge`)
         let tipping_points = Self::checked_l3_edge(&sweep_results, self.find_tipping_points(&sweep_results));
@@ -1562,9 +1654,9 @@ impl CalibrationTest {
         let l3_cap = tp_l3_dram.min(l3_size);
 
         // Search window: from 50% below cap to the cap
-        let fine_l1 = self.run_fine_sweep(&mut probe, l1_cap / 2, l1_cap, fine_step, repeats, "L1→L2");
-        let fine_l2 = self.run_fine_sweep(&mut probe, l2_cap / 2, l2_cap, fine_step, repeats, "L2→L3");
-        let fine_l3 = self.run_fine_sweep(&mut probe, l3_cap / 2, l3_cap, fine_step, repeats, "L3→DRAM");
+        let fine_l1 = self.run_fine_sweep(&mut probe, l1_cap / 2, l1_cap, fine_step, repeats, (curve::Anchor::Alone, "L1→L2"));
+        let fine_l2 = self.run_fine_sweep(&mut probe, l2_cap / 2, l2_cap, fine_step, repeats, (curve::Anchor::Alone, "L2→L3"));
+        let fine_l3 = self.run_fine_sweep(&mut probe, l3_cap / 2, l3_cap, fine_step, repeats, (curve::Anchor::Alone, "L3→DRAM"));
         // A stop ended the sweeps early: no tier from them, nor their warnings, nor B and C after
         check_running()?;
 
@@ -1723,8 +1815,10 @@ impl CalibrationTest {
     /// Run fine-grain sweep around a tipping point with multiple repeats per size, ended early by a stop (`stopped`)
     fn run_fine_sweep(
         &self, probe: &mut dyn FnMut(usize) -> Option<ProbeStatistics>, min_size: usize, max_size: usize, step_factor: f64, repeats: u32,
-        label: &str,
+        phase: (curve::Anchor, &str),
     ) -> Vec<FineProbe> {
+        let (anchor, label) = phase;
+        let mut probes = self.capture.as_ref().map(|_| curve::Phase::new(anchor, label));
         let mut results = Vec::new();
         let mut current_size = min_size.max(4096);
 
@@ -1743,8 +1837,15 @@ impl CalibrationTest {
             let mut stable_count = 0u32;
             let mut worst_spread = 0.0f64;
 
-            for _rep in 0..repeats {
-                if let Some(stats) = probe(current_size) {
+            for repeat in 1..=repeats {
+                if stopped() {
+                    break;
+                }
+                let stats = probe(current_size);
+                if let Some(phase) = &mut probes {
+                    phase.record(current_size, repeat, &stats);
+                }
+                if let Some(stats) = stats {
                     median_latencies.push(stats.median_ns);
                     if stats.spread_ratio < 1.5 {
                         stable_count += 1;
@@ -1800,7 +1901,16 @@ impl CalibrationTest {
             current_size = next_size.max(current_size + 4096);
         }
 
+        self.finish_phase(probes);
         results
+    }
+
+    fn finish_phase(&self, phase: Option<curve::Phase>) {
+        if let (Some(capture), Some(phase)) = (&self.capture, phase)
+            && !phase.probes.is_empty()
+        {
+            capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(phase);
+        }
     }
 
     /// Find the largest size where ALL repeats were stable
@@ -1821,8 +1931,10 @@ impl CalibrationTest {
     /// Run a continuous sweep from small to large sizes, ended early by a stop (`stopped`)
     /// Collects comprehensive stats for each probe to enable accurate tier detection
     fn run_sweep(
-        &self, probe: &mut dyn FnMut(usize) -> Option<ProbeStatistics>, min_size: usize, max_size: usize, label: &str,
+        &self, probe: &mut dyn FnMut(usize) -> Option<ProbeStatistics>, min_size: usize, max_size: usize, phase: (curve::Anchor, &str),
     ) -> Vec<SweepProbe> {
+        let (anchor, label) = phase;
+        let mut probes = self.capture.as_ref().map(|_| curve::Phase::new(anchor, label));
         let mut results = Vec::new();
 
         log::info!(target: SHOWN_TARGET, "{label}: {} to {}", format_size(min_size), format_size(max_size));
@@ -1853,7 +1965,11 @@ impl CalibrationTest {
         while current_size <= max_size && !stopped() {
             probe_num += 1;
 
-            if let Some(stats) = probe(current_size) {
+            let stats = probe(current_size);
+            if let Some(phase) = &mut probes {
+                phase.record(current_size, 1, &stats);
+            }
+            if let Some(stats) = stats {
                 // Calculate derivative (latency change per size doubling)
                 let derivative = if let (Some(prev_lat), Some(prev_sz)) = (prev_latency, prev_size) {
                     let lat_change = stats.median_ns - prev_lat;
@@ -1915,6 +2031,7 @@ impl CalibrationTest {
         }
 
         log::info!(target: SHOWN_TARGET, "Sweep complete: {} probes collected", results.len());
+        self.finish_phase(probes);
         results
     }
 
@@ -2731,13 +2848,13 @@ mod tests {
             if calls.get() == 3 {
                 crate::runner::request_stop();
             }
-            Some(ProbeStatistics { median_ns: 1.0, spread_ratio: 1.0 })
+            Some(ProbeStatistics { median_ns: 1.0, spread_ratio: 1.0, ..Default::default() })
         };
-        let sweep = test.run_sweep(&mut probe, 4096, 1 << 30, "stopped");
+        let sweep = test.run_sweep(&mut probe, 4096, 1 << 30, (curve::Anchor::Alone, "stopped"));
         crate::runner::clear_stop();
         assert_eq!(sweep.len(), 3);
         calls.set(0);
-        let fine = test.run_fine_sweep(&mut probe, 4096, 1 << 30, 1.05, 3, "stopped");
+        let fine = test.run_fine_sweep(&mut probe, 4096, 1 << 30, 1.05, 3, (curve::Anchor::Alone, "stopped"));
         crate::runner::clear_stop();
         assert_eq!(fine.len(), 1, "the size whose third repeat stopped it");
 

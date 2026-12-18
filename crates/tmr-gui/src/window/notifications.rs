@@ -581,7 +581,7 @@ impl Window {
                 let title = self.language.text(title);
                 let filter = self.language.text(filter);
                 let folder = picker_folder(target.path(profile), audio);
-                let ask = Open { title, filter: (filter, pattern), folder, multiple: false };
+                let ask = Open { title, filters: vec![(filter, pattern)], folder, multiple: false };
                 page.picking = Some(target);
                 dialogs::open(context, ask, move |paths| Message::Notification(Edit::Chosen(target, paths)));
             }

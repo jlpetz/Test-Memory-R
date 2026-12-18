@@ -342,7 +342,7 @@ impl Window {
             dialogs::save(
                 context,
                 self.tr(P::SaveTheme),
-                self.tr(P::ThemeFiles),
+                (self.tr(P::ThemeFiles), "json"),
                 format!("tmr-{}.theme.json", if self.settings.skin == Skin::Custom { "custom-1" } else { self.settings.skin.id() }),
                 move |path| theme_file::export(path, &snapshot),
                 complete,
@@ -351,7 +351,7 @@ impl Window {
         }
         let ask = Open {
             title: self.tr(P::LoadTheme),
-            filter: (self.tr(P::ThemeFiles), "*.json"),
+            filters: vec![(self.tr(P::ThemeFiles), "*.json")],
             folder: tmr::home::dir().join(tmr::settings_file::FOLDER),
             multiple: false,
         };

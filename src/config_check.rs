@@ -9,7 +9,7 @@ use crate::runner::RunStatus;
 
 const USAGE: &str = "tmr --check-config <settings|plan> <file> [unknown=accept|warn|halt]";
 
-fn check(kind: &str, path: &str) -> Result<Vec<String>, String> {
+fn check(kind: &str, path: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
         return Err("expected a JSON object".into());
@@ -20,6 +20,13 @@ fn check(kind: &str, path: &str) -> Result<Vec<String>, String> {
             fields::decode::<AppConfig>(&bytes, &mut unknown).map_err(|e| e.to_string())?;
         }
         "plan" => {
+            if crate::manifest::is_manifest(&bytes) {
+                let manifest = fields::decode(&bytes, &mut unknown).map_err(|e| e.to_string())?;
+                let plan = crate::manifest::Resolved::from_recipe(manifest, &[])?;
+                unknown.sort_unstable();
+                unknown.dedup();
+                return Ok((unknown, plan.preview_lines()));
+            }
             let config: ModernConfig = fields::decode(&bytes, &mut unknown).map_err(|e| e.to_string())?;
             config.validate_version()?;
             config.validate_system()?;
@@ -32,7 +39,7 @@ fn check(kind: &str, path: &str) -> Result<Vec<String>, String> {
     }
     unknown.sort_unstable();
     unknown.dedup();
-    Ok(unknown)
+    Ok((unknown, Vec::new()))
 }
 
 pub(crate) fn run(args: &[String], out: &mut dyn Write) -> io::Result<RunStatus> {
@@ -54,7 +61,7 @@ pub(crate) fn run(args: &[String], out: &mut dyn Write) -> io::Result<RunStatus>
             writeln!(out, "Invalid {kind} file {path}: {reason}")?;
             Ok(RunStatus::NotRun)
         }
-        Ok(fields) => {
+        Ok((fields, preview)) => {
             if policy != "accept" && !fields.is_empty() {
                 writeln!(out, "{} unknown fields in {path}:", fields.len())?;
                 for field in fields {
@@ -66,6 +73,9 @@ pub(crate) fn run(args: &[String], out: &mut dyn Write) -> io::Result<RunStatus>
                 }
             }
             writeln!(out, "Valid {kind} file: {path} (unknown={policy}).")?;
+            for line in preview {
+                writeln!(out, "{line}")?;
+            }
             Ok(RunStatus::Passed)
         }
     }
@@ -85,6 +95,22 @@ mod tests {
         let mut out = Vec::new();
         let status = commands::run(&command, &mut out, &mut |_| panic!("unexpected prompt"), &|_| panic!("unexpected run")).unwrap();
         (status, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn manifest_config_check_and_gui_preview_agree_on_the_expanded_recipe() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/configs/cold-warm.tmrplan.json");
+        let path = path.to_str().unwrap();
+        let (status, cli) = invoke("plan", path, &[]);
+        assert_eq!(status, RunStatus::Passed, "{cli}");
+        let gui = crate::frontend::preflight::SetupSettings::from_file(path).unwrap();
+        assert!(gui.manifest_preview.iter().all(|line| cli.contains(line)));
+        assert!(cli.contains("11 fixed working sets per worker · 32 KiB, 64 KiB"));
+        assert!(cli.contains("33 s at the requested sizes + up to 15 s for tier anchors"));
+        assert!(cli.contains("bits, inversions"));
+        let gui =
+            crate::frontend::preflight::SetupSettings::from_file_with_args(path, &["cycles=3".into(), "duration=120".into()]).unwrap();
+        assert!(gui.manifest_preview[0].contains("3 outer cycle(s) · 120 s run limit"));
     }
 
     #[test]

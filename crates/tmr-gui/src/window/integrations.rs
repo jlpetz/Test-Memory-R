@@ -181,7 +181,7 @@ impl Window {
             _ if !Companion::Zen.enabled(current) => return,
             Edit::Browse => {
                 let title = self.tr(P::SnapshotFile);
-                let ask = Open { title, filter: (title, "*.json"), folder: tmr::home::dir().to_owned(), multiple: false };
+                let ask = Open { title, filters: vec![(title, "*.json")], folder: tmr::home::dir().to_owned(), multiple: false };
                 dialogs::open(context, ask, |paths| Message::Integration(Edit::Chosen(paths)));
                 return;
             }

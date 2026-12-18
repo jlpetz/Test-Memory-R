@@ -383,6 +383,12 @@ fn desktop_main_window() {
 
 #[test]
 #[ignore = "requires a Windows desktop and Windows App Runtime 2.6.4 or later"]
+fn desktop_plan_builder() {
+    drive_main_window("window::ui_fixture::desktop_plan_builder", &["-ProductionRoot", "-PlanBuilder"]);
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_throughput_bar() {
     drive_main_window("window::ui_fixture::desktop_throughput_bar", &["-ProductionRoot", "-ThroughputBar"]);
 }

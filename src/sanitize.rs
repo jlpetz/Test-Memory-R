@@ -39,7 +39,7 @@
 //!
 //! The results file stays JSON that TMR reads (`--show-results`, `--compare-results`, the window's Compare tab): only its strings change,
 //! each a whole value, its layout as it was, and the copy is read back before anything is written. The values as words and the names
-//! are replaced only in its free text (`FREE_TEXT_FIELDS`: its command line, its config's name), never in TMR's own values: an account
+//! are replaced only in its free text (`is_free_text`), never in TMR's own values: an account
 //! named `failed` leaves the verdict as it was. What it can't know stays: a name in a folder outside `\Users\`, a config's own name, the
 //! time zone in the timestamps, the hardware itself.
 
@@ -134,11 +134,21 @@ const LABELED_FIELDS: [(&[&str], Kind); 4] = [
     (&["identity", "memory_id"], Kind::MemoryId),
 ];
 
-/// The results file's fields of free text, which the run's command line and its config gave, each by its keys from the file's top: where
-/// the values are replaced as words, and the names. Every other string is TMR's own (a verdict, a test's name, a page size), which only
-/// the rules' patterns change (a path's user folder, a SID), so an account named `failed` leaves the verdict as it was.
-const FREE_TEXT_FIELDS: [&[&str]; 4] =
-    [&["run_config", "command_line"], &["run_config", "config_name"], &["metadata", "config_name"], &["metadata", "filename"]];
+/// Names learned from the machine also come out of user-supplied descriptions, including copies in allocation and sweep snapshots.
+/// IDs, chart references and measurement methods have structural meaning. An account named `failed` leaves the verdict intact.
+fn is_free_text(field: &[&str]) -> bool {
+    match field {
+        ["run_config", rest @ ..] | ["allocations", "config", rest @ ..] => {
+            matches!(rest, ["command_line" | "config_name"] | ["tests", "label"] | ["tests", "sweep", "label"])
+        }
+        ["metadata", "config_name" | "filename"]
+        | ["manifest_setup_failure"]
+        | ["manifest", "name"]
+        | ["manifest", "blocks", "label"]
+        | ["manifest", "plans", _, "config", "metadata", "name" | "author" | "description"] => true,
+        _ => false,
+    }
+}
 
 /// The names a share's path can have that name no particular PC (`share_hosts`): this PC's own (`localhost`), WSL's, and a remote
 /// desktop's for its client's drives (`tsclient`)
@@ -532,7 +542,7 @@ impl Scrubber {
     }
 
     /// `json`, a results file's text, with each of its strings scrubbed by its field, the rest as it was: a labeled field's value whole
-    /// (`LABELED_FIELDS`), but a stand-in; free text (`FREE_TEXT_FIELDS`) as a log's text is; and TMR's own values by the rules'
+    /// (`LABELED_FIELDS`), but a stand-in; free text (`is_free_text`) as a log's text is; and TMR's own values by the rules'
     /// patterns only, never by a value or a name as a word. Why it couldn't be read as JSON, otherwise.
     fn json(&self, json: &str, counts: &mut BTreeMap<Kind, usize>) -> Result<String, String> {
         json_strings(json, |field, value| {
@@ -543,7 +553,7 @@ impl Scrubber {
                 *counts.entry(*kind).or_default() += 1;
                 return REMOVED.to_string();
             }
-            let free = FREE_TEXT_FIELDS.contains(&field);
+            let free = is_free_text(field);
             let text = if free { self.values(value, counts) } else { value.to_string() };
             self.rest(&text, counts, free)
         })
@@ -1130,7 +1140,7 @@ fn event_computers(text: &str) -> Vec<(usize, usize)> {
 
 /// `json` with each of its string values replaced by what `scrub` makes of it, given its field (the keys from the file's top to it, an
 /// array's items each the array's field) and its value, decoded; re-encoded only where it changed: its layout, its keys, its numbers and
-/// every other string as they were. Why a string in it isn't JSON's, otherwise.
+/// every other string as they were. A manifest's definition keys are user-chosen plan references and receive the same scrub as their values.
 fn json_strings(json: &str, mut scrub: impl FnMut(&[&str], &str) -> String) -> Result<String, String> {
     let bytes = json.as_bytes();
     let mut out = String::with_capacity(json.len());
@@ -1160,12 +1170,16 @@ fn json_strings(json: &str, mut scrub: impl FnMut(&[&str], &str) -> String) -> R
         i = end;
         let literal = &json[start..end];
         let value: String = serde_json::from_str(literal).map_err(|e| format!("a string the results file has isn't JSON's ({e})"))?;
-        // A key, which a colon follows, is TMR's own name for a field: its object's key from here
         if json[end..].trim_start().starts_with(':') {
+            let definition = open.len() == 3 && open[0].as_deref() == Some("manifest") && open[1].as_deref() == Some("plans");
             if let Some(Some(key)) = open.last_mut() {
-                *key = value;
+                if definition {
+                    key.clone_from(&value);
+                } else {
+                    *key = value;
+                    continue;
+                }
             }
-            continue;
         }
         let field: Vec<&str> = open.iter().flatten().map(String::as_str).collect();
         let scrubbed = scrub(&field, &value);
@@ -1313,6 +1327,69 @@ mod tests {
             for path in copies.copies {
                 std::fs::remove_file(path).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn manifest_descriptions_and_allocation_copies_use_the_same_privacy_rules() {
+        use serde_json::json;
+        for paired in [true, false] {
+            let dir = TempDir::new("sanitize-manifest");
+            let run = Run::new(&dir, "experiment", RUN, true, false);
+            let mut original: serde_json::Value = serde_json::from_str(&read(&run.results)).unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_str(include_str!("../dist/configs/cold-warm.tmrplan.json")).unwrap();
+            let secret = format!("{} on jamie", SERIALS[0]);
+            manifest["name"] = json!(secret);
+            manifest["blocks"][0]["label"] = json!(secret);
+            let metadata = &mut manifest["plans"]["stability-check"]["config"]["metadata"];
+            for field in ["name", "author", "description"] {
+                metadata[field] = json!(secret);
+            }
+            // A symbolic ID can coincide with a Windows account name. Definition, visit and chart links still refer to that same ID.
+            manifest["blocks"][0]["id"] = json!("jamie");
+            manifest["report"]["charts"][0]["blocks"][0] = json!("jamie");
+            let definition = manifest["plans"].as_object_mut().unwrap().remove("read-sweep").unwrap();
+            let key = r"C:\Users\jamie\read-sweep".to_string();
+            manifest["plans"][&key] = definition;
+            for block in manifest["blocks"].as_array_mut().unwrap() {
+                if block["plan"] == "read-sweep" {
+                    block["plan"] = json!(key);
+                }
+            }
+            original["manifest"] = manifest;
+            original["manifest_setup_failure"] = json!(secret);
+            let mut plan = original["run_config"].clone();
+            plan["command_line"] = json!(["tmr.exe", format!("config=D:/configs/{secret}.json")]);
+            plan["config_name"] = json!(secret);
+            plan["tests"] = json!([crate::run_context::TestConfigSnapshot::default()]);
+            plan["tests"][0]["manifest_block"] = json!("jamie");
+            plan["tests"][0]["sweep"] = json!({"series":"jamie/random-read","label":secret,"requested_bytes":4096,"repeat":1});
+            original["run_config"] = plan.clone();
+            original["allocations"] = json!([{"id":1,"first_step":1,"setup_ms":0,"config":plan}]);
+            // The results file alone can learn the account name from a profile path, and the serial from the DIMM inventory.
+            std::fs::write(&run.results, original.to_string()).unwrap();
+            let path = run.results.to_str().unwrap();
+            let copies = if paired { sanitize(path) } else { sanitize_single(path) }.unwrap();
+            let clean: serde_json::Value = serde_json::from_str(&read(&copies.copies[0])).unwrap();
+            let description = "<removed> on <removed>";
+            assert_eq!(clean["manifest"]["name"], description);
+            assert_eq!(clean["manifest"]["blocks"][0]["label"], description);
+            assert_eq!(clean["manifest_setup_failure"], description);
+            for field in ["name", "author", "description"] {
+                assert_eq!(clean["manifest"]["plans"]["stability-check"]["config"]["metadata"][field], description);
+            }
+            for config in [&clean["run_config"], &clean["allocations"][0]["config"]] {
+                assert_eq!(config["config_name"], description);
+                assert_eq!(config["command_line"][1], format!("config=D:/configs/{description}.json"));
+                assert_eq!(config["tests"][0]["sweep"]["label"], description);
+                assert_eq!(config["tests"][0]["manifest_block"], "jamie");
+                assert_eq!(config["tests"][0]["sweep"]["series"], "jamie/random-read");
+            }
+            let recipe: crate::manifest::Manifest = serde_json::from_value(clean["manifest"].clone()).unwrap();
+            recipe.validate().unwrap();
+            assert_eq!(recipe.blocks[0].id, "jamie");
+            assert_eq!(recipe.blocks[0].plan, r"C:\Users\<removed>\read-sweep");
+            assert_eq!(clean["metadata"]["run_id"], RUN);
         }
     }
 

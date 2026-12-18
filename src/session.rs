@@ -19,6 +19,7 @@ use crate::frontend::{
     CacheCalibrationState, Candidate, Frontend, LargePageAnswer, LargePageQuestion, MeasureWhy, ParamNote, SealCalibrationState, Selection,
     Setup,
 };
+use crate::manifest::{Manifest, Resolved};
 use crate::memory::allocation_strategy::EnhancedMemoryStrategy;
 use crate::priorities::Priorities;
 use crate::runner::{RunStatus, TestSuiteTiming, detect_runtime_capabilities, run_tests_with_layout_and_timing_filtered};
@@ -30,6 +31,18 @@ pub(crate) const RAM_LATENCY_FILTER: &str = "Lat-DRAM-Read,Lat-DRAM-Write,Lat-DR
 /// `--cache-latency`: Read/Write/Copy at L1, L2, L3 and DRAM, 12 tests; DRAMFull is `--ram-latency`'s (TODO 92)
 pub(crate) const CACHE_LATENCY_FILTER: &str =
     "Lat-L1-*,Lat-L2-*,Lat-L3-Read,Lat-L3-Write,Lat-L3-Copy,Lat-DRAM-Read,Lat-DRAM-Write,Lat-DRAM-Copy";
+
+/// The effective test selection used both when previewing the first allocation and when dispatching the tests.
+pub fn test_filter(args: &[String]) -> Option<&str> {
+    if args.iter().any(|a| a == "--cache-latency") {
+        Some(CACHE_LATENCY_FILTER)
+    } else if args.iter().any(|a| a == "--ram-latency") {
+        Some(RAM_LATENCY_FILTER)
+    } else {
+        args.iter().rev().find_map(|a| a.strip_prefix("test="))
+    }
+}
+
 /// The flags that pick a mode's defaults, which `run` takes out before it looks for a one-shot command (`logfile::wanted` too)
 pub(crate) const MODE_FLAGS: [&str; 3] = ["--ram-latency", "--cache-latency", "--quick-test"];
 pub(crate) const RAM_DEFAULTS: &[(&str, &str)] = &[("memory", "10%-from-available"), ("cpus", "50%")];
@@ -37,11 +50,11 @@ pub(crate) const CACHE_DEFAULTS: &[(&str, &str)] = &[("memory", "10%-from-availa
 pub(crate) const QUICK_DEFAULTS: &[(&str, &str)] =
     &[("memory", "60%-from-available"), ("skip-cores", "1"), ("cpus", "100%"), ("plan", "quick")];
 /// Every flag a session takes, exactly: any other is refused before anything runs (`Stopped::UnknownFlags`); `--help` names each
-pub(crate) const KNOWN_FLAGS: [&str; 30] = [
-    "--ram-latency", "--cache-latency", "--quick-test", "--calibrate-cache", "--calibrate-curve", "--calibrate-seal", "--calibrate-all",
-    "--show-calibration", "--output", "--yes", "--no-save", "--create-demo-configs", "--compare-results", "--show-results", "--sanitize",
-    "--sanitize-single", "--check-config", "--debug-topology", "--show-topology", "--setup-large-pages", "--remove-large-pages",
-    "--startup-debug", "--allow-admin", "--disable-pinning", "--serials", "--help", "-h", "-?", "--version", "-v",
+pub(crate) const KNOWN_FLAGS: [&str; 31] = [
+    "--export-plan", "--ram-latency", "--cache-latency", "--quick-test", "--calibrate-cache", "--calibrate-curve", "--calibrate-seal",
+    "--calibrate-all", "--show-calibration", "--output", "--yes", "--no-save", "--create-demo-configs", "--compare-results",
+    "--show-results", "--sanitize", "--sanitize-single", "--check-config", "--debug-topology", "--show-topology", "--setup-large-pages",
+    "--remove-large-pages", "--startup-debug", "--allow-admin", "--disable-pinning", "--serials", "--help", "-h", "-?", "--version", "-v",
 ];
 
 /// How a session ended. An error that stops it is `run`'s `Err`.
@@ -92,6 +105,7 @@ pub fn reset_run() {
 /// and under `calibrate=auto` measures one first when it isn't this machine's or lacks the anchors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredCalibration {
+    pub profile: crate::frontend::CalibrationSnapshot,
     pub at: chrono::DateTime<chrono::Utc>,
     pub cpu: String,
     pub shared: bool,
@@ -101,7 +115,12 @@ pub struct StoredCalibration {
 pub fn stored_calibration() -> Option<StoredCalibration> {
     let config = crate::app_config::AppConfig::load(&crate::app_config::AppConfig::default_path());
     let cpu = config.machine_identity.as_ref().map_or_else(String::new, |identity| identity.cpu_brand.trim().to_string());
-    config.calibration.map(|cal| StoredCalibration { at: cal.timestamp, cpu, shared: cal.shared.is_some() })
+    config.calibration.map(|cal| StoredCalibration {
+        profile: crate::frontend::CalibrationSnapshot::from_measurement(&cal),
+        at: cal.timestamp,
+        cpu,
+        shared: cal.shared.is_some(),
+    })
 }
 
 /// Consume the process flag before positional commands and config processing.
@@ -122,19 +141,22 @@ pub fn authorize_run(allow_admin: bool, fe: &dyn Frontend) -> crate::Result<()> 
 
 /// A session: `command_line` (the exe's name first) set up, then run, its events to `fe`. Returns how it ended.
 pub fn run(command_line: Vec<String>, fe: Arc<dyn Frontend>) -> crate::Result<SessionEnd> {
-    session(command_line, fe, None)
+    run_with_applied_plan(command_line, fe, None, None)
 }
 
 pub use crate::notification_actions::NotificationGate;
 
 /// The GUI supplies its live switch before Start so a toggle takes effect even while preflight or consent is pending.
 pub fn run_with_notification_gate(command_line: Vec<String>, fe: Arc<dyn Frontend>, gate: NotificationGate) -> crate::Result<SessionEnd> {
-    session(command_line, fe, Some(gate))
+    run_with_applied_plan(command_line, fe, Some(gate), None)
 }
 
-fn session(command_line: Vec<String>, fe: Arc<dyn Frontend>, gate: Option<NotificationGate>) -> crate::Result<SessionEnd> {
+/// An unsaved GUI plan is an in-memory run input. Named plans and CLI sessions read the selected file at Start.
+pub fn run_with_applied_plan(
+    command_line: Vec<String>, fe: Arc<dyn Frontend>, gate: Option<NotificationGate>, applied: Option<Arc<Manifest>>,
+) -> crate::Result<SessionEnd> {
     let mut notifications = None;
-    let result = run_session(command_line, fe, &mut notifications, gate);
+    let result = run_session(command_line, fe, &mut notifications, gate, applied);
     if let Some(notifications) = notifications {
         let status = match &result {
             Ok(SessionEnd::Ran { status, .. }) => *status,
@@ -150,9 +172,37 @@ pub use crate::run_notifications::{
     take_action_messages,
 };
 
+/// An explicit plan or config replaces the GUI's in-memory selection. A test filter narrows the selected experiment.
+pub fn has_plan_selector(args: &[String]) -> bool {
+    args.iter().any(|arg| arg.starts_with("config=") || arg.starts_with("plan=") || arg == "--quick-test")
+}
+
+fn resolve_manifest(args: &[String], applied: Option<Arc<Manifest>>) -> Result<Option<Resolved>, String> {
+    if Command::parse(args).is_some() {
+        return Ok(None);
+    }
+    if let Some(config) = args.iter().rev().find_map(|a| a.strip_prefix("config=")) {
+        return Resolved::open(config, args);
+    }
+    if let Some(recipe) = applied
+        && !has_plan_selector(args)
+    {
+        return Resolved::from_recipe(Arc::unwrap_or_clone(recipe), args).map(Some);
+    }
+    Ok(None)
+}
+
+fn session_config(manifest: Option<&Resolved>, config_path: &str) -> Result<Option<crate::config::ModernConfig>, String> {
+    match manifest {
+        Some(m) => Ok(Some(m.setup.clone())),
+        None if !config_path.is_empty() => load_config(config_path).map(Some),
+        None => Ok(None),
+    }
+}
+
 fn run_session(
     command_line: Vec<String>, fe: Arc<dyn Frontend>, notifications: &mut Option<crate::run_notifications::RunNotifications>,
-    gate: Option<NotificationGate>,
+    gate: Option<NotificationGate>, applied: Option<Arc<Manifest>>,
 ) -> crate::Result<SessionEnd> {
     // A frontend checks first (tmr.exe does), and this is for one that didn't: the kernels would fault on a CPU without them
     if let Some(refusal) = crate::cpu_check::refusal() {
@@ -161,6 +211,16 @@ fn run_session(
     // The command line as typed, for the results file (`RunConfigSnapshot::command_line`): `args` gains the defaults the modes below add
     let mut args = command_line.clone();
     let allow_admin = take_admin_flag(&mut args);
+    // Export snapshots a plan's own limits. Parse it before test/plan defaults add execution-only arguments.
+    if let Some(command @ Command::ExportPlan(_)) = Command::parse(&args) {
+        return Ok(SessionEnd::Command(command));
+    }
+    // A recipe may provide run settings but cannot execute commands or grant consent. Explicit invocation settings take precedence.
+    let mut manifest = resolve_manifest(&args, applied)?;
+    if let Some(m) = &manifest {
+        let defaults = m.first_args(&args);
+        args.extend(defaults);
+    }
     if args.iter().skip(1).any(|a| a == "--live-size" || a.starts_with("--live-size=")) {
         return Ok(SessionEnd::Stopped(Stopped::Invalid(
             "Live history now records the whole run. Remove --live-size or use live=off.".into(),
@@ -194,16 +254,14 @@ fn run_session(
     }
 
     // Handle test= parameter for filtering tests by pattern
-    let mut test_filter_param: Option<String> = None;
     for arg in &args {
         if let Some(test_pattern) = arg.strip_prefix("test=") {
-            test_filter_param = Some(test_pattern.to_string());
             fe.event(Setup::TestFilter { pattern: test_pattern.to_string() }.into());
         }
     }
 
     // A test= filter's runs are quick targeted ones: one cycle, unless cycles= or duration= limits the run
-    if test_filter_param.is_some() {
+    if args.iter().any(|a| a.starts_with("test=")) {
         default_cycles(&mut args, 1);
     }
 
@@ -233,9 +291,6 @@ fn run_session(
         return Ok(SessionEnd::Stopped(Stopped::UnknownFlags(unknown_flags)));
     }
 
-    // Track if a test filter should be applied (for --ram-latency and --cache-latency)
-    let mut test_filter: Option<String> = None;
-
     // Handle --ram-latency: DRAM latency characterization with TLB analysis
     // Tests: Read/Write/Copy × (DRAM, DRAMFull) = 6 tests
     // Uses 50% CPUs for realistic multi-threaded DRAM behavior
@@ -252,8 +307,6 @@ fn run_session(
         }
         // Single cycle for quick latency measurement, unless cycles= or duration= limits the run
         default_cycles(&mut args, 1);
-
-        test_filter = Some(RAM_LATENCY_FILTER.to_string());
     }
 
     // Handle --cache-latency: Full cache hierarchy diagnostic (single-thread)
@@ -272,8 +325,6 @@ fn run_session(
         }
         // Single cycle for quick latency measurement, unless cycles= or duration= limits the run
         default_cycles(&mut args, 1);
-
-        test_filter = Some(CACHE_LATENCY_FILTER.to_string());
     }
 
     // Handle --quick-test by injecting defaults BEFORE parameter parsing
@@ -327,27 +378,22 @@ fn run_session(
         Err(e) => return Ok(SessionEnd::Stopped(Stopped::Invalid(e))),
     };
 
-    // Check for config file parameter
-    let config_file = params::get_string(&validated_params, "config", "");
-    let config_file = if config_file.is_empty() { None } else { Some(config_file) };
-
-    let (mut enhanced_memory_strategy, mut error_mode, mut suite_timing, cpu, mut alloc_config, config_opt) =
-        if let Some(ref config_path) = config_file {
-            let config = load_config(config_path)?;
-            (
-                config.to_memory_strategy(),
-                config.to_error_mode(),
-                config.to_test_suite_timing(),
-                config.system.cpu_settings().overridden(&validated_params),
-                config.system.memory_allocation.clone(), // Use the config's allocation settings
-                Some(config),                            // Keep the full config for test sequence
-            )
-        } else {
-            // Build config from validated command-line parameters
-            let (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config) =
-                build_config_from_validated_params(&validated_params, fe.as_ref());
-            (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config, None)
-        };
+    let config = session_config(manifest.as_ref(), &params::get_string(&validated_params, "config", ""))?;
+    let (mut enhanced_memory_strategy, mut error_mode, mut suite_timing, cpu, mut alloc_config, config_opt) = if let Some(config) = config {
+        (
+            config.to_memory_strategy(),
+            config.to_error_mode(),
+            config.to_test_suite_timing(),
+            config.system.cpu_settings().overridden(&validated_params),
+            config.system.memory_allocation.clone(), // Use the config's allocation settings
+            Some(config),                            // Keep the full config for test sequence
+        )
+    } else {
+        // Build config from validated command-line parameters
+        let (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config) =
+            build_config_from_validated_params(&validated_params, fe.as_ref());
+        (enhanced_memory_strategy, error_mode, suite_timing, cpu, alloc_config, None)
+    };
 
     // A config's SIMD width (TODO 99), unless width= gave one: a width this CPU lacks stops the run
     if let Some(width) = config_opt.as_ref().and_then(|c| c.system.width.as_deref()) {
@@ -463,8 +509,8 @@ fn run_session(
         }
     }
 
-    // Add defaults that weren't explicitly set (only if no config file)
-    if config_file.is_none() {
+    // An experiment or standalone config supplies its own defaults.
+    if config_opt.is_none() {
         if !args.iter().any(|a| a.starts_with("cputype=")) {
             default_params.push("cputype=threads (default)".to_string());
         }
@@ -530,8 +576,9 @@ fn run_session(
     let actual_threads = cpu_list.len();
 
     // The workers' priority, and the window's thread's, which the selection carries to the window
+    let priorities = manifest.as_ref().map_or_else(Priorities::saved, |plan| plan.priorities);
     let (thread_priority, window_priority) =
-        Priorities::saved().resolve(&validated_params, config_opt.as_ref().and_then(|c| c.system.thread_priority.as_deref()))?;
+        priorities.resolve(&validated_params, config_opt.as_ref().and_then(|c| c.system.thread_priority.as_deref()))?;
 
     // Detect SIMD capabilities
     let simd_caps = crate::detect_simd_capabilities();
@@ -559,7 +606,10 @@ fn run_session(
     // Without the privilege, a run whose maxpage= allows large pages (the default) is asked first (TODO 113, the owner's rule): it takes
     // 4 KiB pages only when told to, or with minpage=reg-page maxpage=reg-page, which asks nothing
     use crate::memory::allocator::PageSizeLevel;
-    let wants_large = PageSizeLevel::from_config_str(&alloc_config.max_page_size) > PageSizeLevel::Regular;
+    let wants_large = manifest.as_ref().map_or_else(
+        || PageSizeLevel::from_config_str(&alloc_config.max_page_size) > PageSizeLevel::Regular,
+        crate::manifest::Resolved::wants_large_pages,
+    );
     match settle_large_pages(&*fe, crate::memory::large_page_question(wants_large), crate::memory::grant_large_pages) {
         // A run of 4 KiB pages (maxpage=reg-page) needs no right, so its check isn't shown, as after the question's "4 KiB pages this
         // time": without the right its lines read as faults when nothing is wrong (review)
@@ -569,6 +619,9 @@ fn run_session(
         // 4 KiB pages this time, both ends of the range (decision 5a), pageable: the default minpage needs large pages (TODO 88; its
         // locked 4 KiB pages are only a tail where they run short, TODO 131)
         LargePages::Regular => {
+            if let Some(manifest) = manifest.as_mut() {
+                manifest.regular_pages = true;
+            }
             let pageable = crate::memory::allocator::RegularPages::Pageable.label();
             alloc_config.min_page_size = pageable.to_string();
             alloc_config.max_page_size = pageable.to_string();
@@ -735,9 +788,7 @@ fn run_session(
 
     let start_time = std::time::Instant::now();
 
-    // Unified test execution path - works for bandwidth tests, latency tests, or mixed test_filter may be set by --ram-latency or
-    // --cache-latency to run specific test subsets test_filter_param may be set by test=Pattern for CLI filtering
-    let final_test_filter = test_filter.as_deref().or(test_filter_param.as_deref());
+    let final_test_filter = test_filter(&command_line);
 
     let plan = crate::plans::resolve(plan_param, config_opt.is_some(), final_test_filter.is_some())?;
     if let Some(plan) = plan {
@@ -754,6 +805,7 @@ fn run_session(
             runtime_config,
             config: config_opt.as_ref(),
             overrides: crate::runner::TestRunOverrides {
+                manifest: manifest.as_ref(),
                 single_test_filter: final_test_filter,
                 plan,
                 seal_override: seal_override.as_deref(),
@@ -1016,6 +1068,73 @@ fn parse_enhanced_memory_parameter(param: &str) -> EnhancedMemoryStrategy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applied_gui_plan_is_the_run_configuration_without_a_file_or_default_stability_plan() {
+        let _width = crate::simd::TestWidth::set(Some(crate::simd::Width::W256));
+        let mut recipe = Manifest::new("In memory".into());
+        recipe.add_preset("perf").unwrap();
+        let recipe = Arc::new(recipe);
+        let mut args = vec!["tmr".into(), "cycles=3".into(), "test=Lat-DRAM-Read".into()];
+        let selected = resolve_manifest(&args, Some(Arc::clone(&recipe))).unwrap().unwrap();
+        let config = session_config(Some(&selected), "").unwrap().unwrap();
+        assert_eq!(config.metadata.name, recipe.name);
+        assert_eq!(config.to_test_suite_timing().global_cycles, Some(3));
+        struct PlanReport(std::sync::Mutex<Option<Box<crate::reporting::models::TestConfigurationReport>>>);
+        impl Frontend for PlanReport {
+            fn event(&self, event: crate::frontend::Event) {
+                if let crate::frontend::Event::Run(crate::frontend::Run::TestPlan(plan)) = event {
+                    *self.0.lock().unwrap() = Some(plan);
+                }
+            }
+            fn ask_large_pages(&self, _: &LargePageQuestion) -> LargePageAnswer {
+                LargePageAnswer::Quit
+            }
+        }
+        let report = Arc::new(PlanReport(Default::default()));
+        let fe: Arc<dyn Frontend> = report.clone();
+        let (layout, runtime_config) = crate::runner::test_support::golden_layout();
+        // The normal runner's plan-only path stops before allocation. It must publish exactly the filtered step and the experiment's notes.
+        let config = Some(&config);
+        assert!(crate::plans::resolve(None, config.is_some(), false).unwrap().is_none());
+        let run = crate::runner::RunSetup {
+            calibrate_first: None,
+            integrations: Default::default(),
+            layout,
+            runtime_config,
+            error_mode: ErrorMode::Log,
+            suite_timing: selected.setup.to_test_suite_timing(),
+            config,
+            cache_info: &crate::cache::CacheInfo::default(),
+            overrides: crate::runner::TestRunOverrides {
+                manifest: Some(&selected),
+                single_test_filter: test_filter(&args),
+                plan_only: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(run_tests_with_layout_and_timing_filtered(run, &fe, None), RunStatus::Passed);
+        let report = report.0.lock().unwrap().take().unwrap();
+        assert_eq!(report.tests.len(), 1);
+        assert_eq!(report.tests[0].name, "Lat-DRAM-Read (b0.5:Lat-DRAM-Read)");
+        assert!(report.notes.iter().any(|n| n.contains("In memory · 3 outer cycle(s)")));
+        assert!(resolve_manifest(&args, None).unwrap().is_none());
+        args[2] = "test=nonexistent-step".into();
+        assert!(resolve_manifest(&args, Some(Arc::clone(&recipe))).is_err_and(|e| e.contains("nonexistent-step")));
+
+        let dir = crate::results::TempDir::new("named-run-plan");
+        let path = dir.file("Named.tmrplan.json");
+        let mut named = Manifest::new("Named".into());
+        named.add_preset("quick").unwrap();
+        named.save(std::path::Path::new(&path)).unwrap();
+        let from_file = vec!["tmr".into(), format!("config={path}")];
+        for applied in [None, Some(Arc::clone(&recipe))] {
+            assert_eq!(resolve_manifest(&from_file, applied).unwrap().unwrap().recipe.name, named.name);
+        }
+        for selector in ["plan=quick", "--quick-test", "--help"] {
+            assert!(resolve_manifest(&["tmr".into(), selector.into()], Some(Arc::clone(&recipe))).unwrap().is_none());
+        }
+    }
 
     /// `--yes` and `--no-save` go with a calibration, which takes them before this check; a run that gives either is stopped with what they
     /// are for.

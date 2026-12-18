@@ -587,6 +587,7 @@ pub struct Model {
     /// The cache calibration tmr-cfg.json holds, as the info line says it before a run (TODO 110); the window reads it as it opens, at Run
     /// again and after its own calibration
     pub stored_calibration: Option<String>,
+    pub calibration_profile: Option<tmr::frontend::CalibrationSnapshot>,
 }
 
 impl Model {
@@ -638,6 +639,7 @@ impl Model {
             calibrating: false,
             rechecking: false,
             stored_calibration: None,
+            calibration_profile: None,
         }
     }
 
@@ -663,13 +665,15 @@ impl Model {
         args_text(&args)
     }
 
-    /// A config chosen in the Open dialog (TODO 109): `config=<path>` in the parameters box, in place of the one there
-    pub fn set_config(&mut self, path: &Path) {
+    /// Replace the plan selector while keeping run overrides. A window-local draft has no command-line filename.
+    pub fn select_plan_file(&mut self, path: Option<&Path>) {
         let mut args: Vec<String> = args_of(&self.args)
             .into_iter()
             .filter(|arg| !arg.starts_with("config=") && !arg.starts_with("plan=") && arg != "--quick-test")
             .collect();
-        args.push(format!("config={}", path.display()));
+        if let Some(path) = path {
+            args.push(format!("config={}", path.display()));
+        }
         self.args = args_text(&args);
     }
 
@@ -687,11 +691,17 @@ impl Model {
         next
     }
 
+    pub fn refresh_stored_calibration(&mut self) {
+        let stored = tmr::session::stored_calibration();
+        self.stored_calibration = Some(stored_calibration_text(stored.as_ref()));
+        self.calibration_profile = stored.map(|s| s.profile);
+    }
+
     pub fn prepare_run(&mut self, setup_feeds: HardwareView) {
         if self.session_over() {
             *self = self.again();
             // The previous run or a subsequent calibration may have saved a new measurement.
-            self.stored_calibration = Some(stored_calibration_text(tmr::session::stored_calibration().as_ref()));
+            self.refresh_stored_calibration();
         }
         self.setup_feeds = Some(setup_feeds);
     }
@@ -852,6 +862,7 @@ impl Model {
                 }
             }
             Setup::SystemInfo { report, memory_modules, .. } => {
+                self.calibration_profile = report.calibration.as_ref().map(tmr::frontend::CalibrationSnapshot::from_measurement);
                 let mut panel = SystemPanel::of(&Machine::of(&report, memory_modules));
                 if let Some(dimm) = self.system.as_ref().and_then(SystemPanel::chosen) {
                     panel.choose(&dimm.choice());
@@ -1157,7 +1168,8 @@ impl Model {
                 }
                 .to_string();
             }
-            Run::Calibrated(Ok(_)) => {
+            Run::Calibrated(Ok(now)) => {
+                self.calibration_profile = Some(tmr::frontend::CalibrationSnapshot::from_measurement(&now.results));
                 self.calibrating = false;
                 self.position = "Calibrated".to_string();
             }
@@ -1914,7 +1926,8 @@ mod tests {
         let mut m = model();
         m.stored_calibration = Some(stored_calibration_text(None));
         assert_eq!(m.info_line(), "no cache calibration: the first run measures one, about 2 minutes");
-        let stored = tmr::session::StoredCalibration { at, cpu: "Intel(R) Xeon(R) 6975P-C".to_string(), shared: false };
+        let stored =
+            tmr::session::StoredCalibration { profile: Default::default(), at, cpu: "Intel(R) Xeon(R) 6975P-C".to_string(), shared: false };
         let local = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M");
         assert_eq!(
             stored_calibration_text(Some(&stored)),
@@ -2693,10 +2706,12 @@ mod tests {
     #[test]
     fn a_config_chosen_takes_the_place_of_the_one_there() {
         let mut m = model();
-        m.set_config(Path::new(r"C:\TMR\configs\anta777.cfg"));
+        m.select_plan_file(Some(Path::new(r"C:\TMR\configs\anta777.cfg")));
         assert_eq!(m.args, r"memory=50% cycles=2 config=C:\TMR\configs\anta777.cfg");
-        m.set_config(Path::new(r"C:\My configs\x.cfg"));
+        m.select_plan_file(Some(Path::new(r"C:\My configs\x.cfg")));
         assert_eq!(m.args, r#"memory=50% cycles=2 "config=C:\My configs\x.cfg""#, "the one chosen last, in place of the first");
+        m.select_plan_file(None);
+        assert_eq!(m.args, "memory=50% cycles=2");
         assert!(m.takes_parameters(), "before Start");
         m.start();
         assert!(!m.takes_parameters(), "while the session runs");

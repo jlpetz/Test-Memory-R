@@ -127,7 +127,9 @@ pub fn step_report(cycle: u64, step: &TestResult, config: Option<&TestConfigSnap
         bytes_processed: step.bytes_processed,
         operations: step.operations,
         cycles_completed: (step.cycles_completed_min, step.cycles_completed_max),
-        stopped_by: ["time", "cycles", "stopped"].into_iter().find(|reason| Some(*reason) == step.stopped_by.as_deref()),
+        stopped_by: ["time", "cycles", "stopped", "index_unavailable"]
+            .into_iter()
+            .find(|reason| Some(*reason) == step.stopped_by.as_deref()),
         ops,
         throughput_mib_s: step.throughput_mib_s,
         errors: step.errors,

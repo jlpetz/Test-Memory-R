@@ -148,3 +148,89 @@ fn inspect_saved_performance_pair() {
         }
     }
 }
+
+#[test]
+fn named_configs_recover_registered_measurements_at_actual_sizes_and_keep_occurrences() {
+    let mut result = perf_run_of(
+        &[
+            PerfStep { extent_bytes: 2 << 30, ..PerfStep::speed("Spd-DRAMFull-Read-256", "Spd-DRAMFull-Read-256", 59_900.364779) },
+            PerfStep { extent_bytes: 512 << 10, ..PerfStep::latency("Lat-DRAM-Read", 7.) },
+            PerfStep { extent_bytes: 2 << 20, ..PerfStep::latency("Lat-DRAM-Read", 19.) },
+            PerfStep { extent_bytes: 1 << 20, ..PerfStep::speed("Mem-Random", "Mem-Random", 12_000.) },
+        ],
+        &[],
+    );
+    result.run_config.config_name = Some("custom".into());
+    for c in &mut result.run_config.tests {
+        c.function = c.name.clone();
+        c.id = Some(c.name.clone());
+        c.label = "L1 read".into();
+    }
+    result.run_config.tests[0].chunk_bytes = 256 << 20;
+    let rows = ChartRun::saved(&result).points;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].panel, ChartPanel::ConfiguredBandwidth);
+    assert_eq!(rows[0].chunk_bytes, Some(256 << 20));
+    assert!(matches!(rows[0].value,ChartValue::Measured{value,partial:false} if (value-59_900.364779/1024.).abs()<1e-9));
+    assert_eq!(rows[0].extent_bytes, Some(2 << 30));
+    assert_eq!(rows[1].panel, ChartPanel::ConfiguredLatency);
+    assert_ne!(rows[1].step_key, rows[2].step_key);
+    assert_eq!((rows[1].extent_bytes, rows[2].extent_bytes), (Some(512 << 10), Some(2 << 20)));
+    // Legacy result where the user-visible label is all that remains, or the actual size wasn't captured.
+    result.run_config.tests[0].extent_bytes = 0;
+    result.run_config.tests[1].function.clear();
+    result.run_config.tests[2].measurement = Some(MeasurementMethod::Unknown);
+    let archive = ChartRun::saved(&result);
+    assert!(archive.points.is_empty());
+    assert_eq!(archive.notes.len(), 3);
+}
+
+#[test]
+fn indexed_methods_record_traffic_order_and_copy_policy_separately_from_direct_streams() {
+    use MeasurementMethod::*;
+    assert_eq!(MeasurementMethod::registered("Spd-Indexed-Rand-Copy-256"), Some(IndexedRandomCopyV1));
+    assert_eq!(MeasurementMethod::registered("Spd-Indexed-Seq-Copy-256"), Some(IndexedSequentialCopyV1));
+    assert_eq!(MeasurementMethod::registered("Spd-DRAMFull-Copy-256"), Some(SequentialStreamingCopyV1));
+    assert_eq!(MeasurementMethod::registered("Spd-L3-Copy-256"), Some(SequentialCachedCopyV1));
+    assert_eq!(MeasurementMethod::registered("Lat-DRAM-Copy"), None);
+    assert_eq!(MeasurementMethod::registered("Spd-Indexed-Rand-Copy-512"), None);
+}
+
+#[test]
+fn manifest_visit_snapshots_do_not_blend_before_and_after_stress() {
+    let step = PerfStep { extent_bytes: 65536, ..PerfStep::latency("Lat-DRAM-Read", 5.) };
+    let mut result = perf_run_of(&[step], &[None, None]);
+    let c = &mut result.run_config.tests[0];
+    c.manifest_block = Some("warm".into());
+    c.id = Some("b0.1:probe".into());
+    c.function = "Lat-DRAM-Read".into();
+    c.sweep = Some(SweepSample { series: "probe".into(), label: "Warm probe".into(), requested_bytes: 65536, repeat: 1, tier: None });
+    for (i, cycle) in result.cycles.iter_mut().enumerate() {
+        cycle.visit =
+            Some(crate::manifest::Visit { outer_cycle: 1, block: "warm".into(), pass: i as u32 + 1, local_cycle: 1, allocation_id: 1 });
+        cycle.tests[0].latency_p50_ns = Some([5., 11.][i]);
+    }
+    let mut a = result.run_config.clone();
+    a.threads.thread_count = 1;
+    let mut b = a.clone();
+    b.threads.thread_count = 4;
+    b.tests[0].extent_bytes = 32768;
+    result.allocations =
+        vec![crate::manifest::AllocationRecord { id: 1, first_step: 1, setup_ms: 1, config: a }, crate::manifest::AllocationRecord {
+            id: 2,
+            first_step: 1,
+            setup_ms: 1,
+            config: b,
+        }];
+    result.cycles[1].visit.as_mut().unwrap().allocation_id = 2;
+    let chart = ChartRun::saved(&result);
+    assert!(chart.context.contains("2 allocations · 1–4 workers"));
+    assert_eq!((chart.points[0].workers, chart.points[1].workers), (Some(1), Some(4)));
+    assert_eq!((chart.points[0].extent_bytes, chart.points[1].extent_bytes), (Some(65536), Some(32768)));
+    assert_eq!(chart.points.len(), 2);
+    assert_eq!(chart.points[0].value, ChartValue::Measured { value: 5., partial: false });
+    assert_eq!(chart.points[1].value, ChartValue::Measured { value: 11., partial: false });
+    assert_eq!(chart.points[0].step_key, chart.points[1].step_key);
+    assert_ne!(chart.points[0].visit, chart.points[1].visit);
+    assert_ne!(chart.points[0].sweep.as_ref().unwrap().series, chart.points[1].sweep.as_ref().unwrap().series);
+}

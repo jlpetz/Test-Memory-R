@@ -91,14 +91,56 @@ impl Host {
 
 #[derive(Default)]
 pub struct SetupSettings {
+    pub manifest_preview: Vec<String>,
     pub cpu: CpuSettings,
     pub(crate) memory: EnhancedMemoryStrategy,
     pub(crate) blocks: MemoryAllocationConfig,
 }
 
+/// Keep a valid source recipe available to edit even when its effective invocation cannot run.
+pub struct SetupFile {
+    pub manifest: Option<(std::path::PathBuf, crate::manifest::Manifest)>,
+    pub settings: Result<SetupSettings, String>,
+}
+
+impl SetupFile {
+    /// Only these invocation arguments can change the resolved manifest preview or make its setup invalid.
+    pub fn manifest_args(args: &[String]) -> Vec<String> {
+        args.iter()
+            .filter(|arg| {
+                matches!(arg.as_str(), "--disable-pinning" | "--ram-latency" | "--cache-latency")
+                    || arg
+                        .split_once('=')
+                        .is_some_and(|(k, _)| matches!(k, "cycles" | "duration" | "test") || crate::manifest::setup_setting(k))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn preview_manifest(recipe: &crate::manifest::Manifest, args: &[String]) -> Result<SetupSettings, String> {
+        crate::manifest::Resolved::from_recipe(recipe.clone(), args).map(|resolved| resolved.setup_preview())
+    }
+
+    pub fn read(path: &str, args: &[String]) -> Self {
+        match crate::manifest::selected_manifest(path) {
+            Ok(Some((source, recipe))) => {
+                let settings =
+                    crate::manifest::Resolved::from_validated_recipe(recipe.clone(), args).map(|resolved| resolved.setup_preview());
+                Self { manifest: Some((source, recipe)), settings }
+            }
+            Ok(None) => Self { manifest: None, settings: crate::config::read_setup_settings(path) },
+            Err(error) => Self { manifest: None, settings: Err(error) },
+        }
+    }
+}
+
 impl SetupSettings {
     pub fn from_file(path: &str) -> Result<Self, String> {
-        crate::config::read_setup_settings(path)
+        Self::from_file_with_args(path, &[])
+    }
+
+    pub fn from_file_with_args(path: &str, args: &[String]) -> Result<Self, String> {
+        SetupFile::read(path, args).settings
     }
 
     pub fn memory_request(&self, args: &[String]) -> Result<MemoryRequest, String> {
@@ -277,7 +319,9 @@ mod tests {
         plan.system.cpu_pinning.avoid_smt_doubling = true;
         std::fs::write(&native, serde_json::to_string(&plan).unwrap()).unwrap();
         for (path, expected) in [(tm5, ("threads", "3", "0")), (native, ("cores", "2", "25%"))] {
-            let setup = SetupSettings::from_file(&path).unwrap();
+            let source = SetupFile::read(&path, &[]);
+            assert!(source.manifest.is_none());
+            let setup = source.settings.unwrap();
             let config = crate::config::load_config(&path).unwrap();
             let request = setup.memory_request(&[]).unwrap();
             assert_eq!(request.mode.describe_spec(), config.to_memory_strategy().describe_spec());
@@ -288,6 +332,22 @@ mod tests {
             assert_eq!(fields(&preview), fields(&run));
             assert_eq!((preview.cpu_type.as_str(), preview.cpus.as_str(), preview.skip()), expected);
         }
+    }
+
+    #[test]
+    fn renamed_experiment_remains_editable_when_run_overrides_reject_it() {
+        let dir = crate::results::TempDir::new("gui-source-recipe");
+        let file = dir.file("desktop.json");
+        let path = std::path::Path::new(&file);
+        let mut recipe = crate::manifest::Manifest::new("Desktop trials".into());
+        recipe.add_preset("perf").unwrap();
+        recipe.save(path).unwrap();
+        let source = SetupFile::read(&file, &["cycles=nonsense".into()]);
+        assert!(source.settings.is_err());
+        let (found, draft) = source.manifest.unwrap();
+        assert_eq!(found, path);
+        assert_eq!(draft.name, recipe.name);
+        assert_eq!(draft.blocks[0].id, recipe.blocks[0].id);
     }
 
     #[test]

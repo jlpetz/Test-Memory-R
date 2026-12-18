@@ -1,5 +1,9 @@
 TMR's configs
 
+cold-warm.tmrplan.json measures read latency before and after a stability block, then runs
+a bandwidth test. Open it in Run setup > Plan builder or run tmr config=cold-warm.tmrplan.json.
+See docs\plan-manifests.md for the file format, allocation choices and charts.
+
 Put your own here, TM5 .cfg files or TMR .json configs, and run one by its name:
 
     tmr config=my_tm5.cfg

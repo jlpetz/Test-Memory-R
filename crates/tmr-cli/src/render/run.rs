@@ -287,7 +287,13 @@ fn step_report(report: &StepReport) -> String {
     // 109): WHEA always shown, even at zero, so a clean line still states that we were watching, its C/UC split only when there is
     // something to split
     let errors = report.errors();
-    let pass_indicator = if errors.total() == 0 { "✅" } else { "❌" };
+    let pass_indicator = if s.stopped_by == Some("index_unavailable") {
+        "❌ Could not prepare access index"
+    } else if errors.total() == 0 {
+        "✅"
+    } else {
+        "❌"
+    };
 
     // The step's verdict and wall time, the bits that failed on a line of their own (TODO 109: after each count they cluttered it), then
     // its test's own figures, the work around it by operation (TODO 90, `n/a` where it did none), and its config

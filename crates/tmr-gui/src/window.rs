@@ -6,6 +6,7 @@
 mod about;
 mod appearance;
 mod appearance_style;
+mod calibration_curve;
 mod configuration;
 mod cpus;
 mod heatmap;
@@ -14,6 +15,7 @@ mod integrations;
 mod log_view;
 mod native_theme;
 mod notifications;
+mod plan_builder;
 pub(crate) use notifications::PendingMaster;
 mod replay;
 mod reset;
@@ -74,6 +76,7 @@ fn icon_path() -> Option<&'static str> {
 pub(crate) enum Message {
     #[cfg(test)]
     FixtureResults(ui_fixture::ResultsAction),
+    CalibrationCurve(calibration_curve::Action),
     PickerStarted,
     PickerFinished(Box<Message>),
     Feed(Box<Batch>),
@@ -86,12 +89,13 @@ pub(crate) enum Message {
     },
     ExitDemo,
     ToggleConfig,
+    PlanBuilder(plan_builder::Edit),
     Preset(&'static str, String),
     MemoryMode(Option<configuration::MemoryMode>),
     MemoryAmount(configuration::MemoryMode, Option<f64>),
     Host(Box<tmr::frontend::preflight::Host>),
     ReadCpuSource(u64),
-    CpuSource(u64, Box<Result<cpus::Source, String>>),
+    CpuSource(u64, Box<cpus::Source>),
     CpuSlider(cpus::SliderKind, usize),
     LoadSample(tmr::system_load::SystemMonitor, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
@@ -246,6 +250,9 @@ pub(crate) struct Window {
     previous: Option<recovery::Observation>,
     start_after_recovery_check: bool,
     config_open: bool,
+    /// Selecting or saving the next plan can replace the recipe without changing its config= argument.
+    next_plan_selected: bool,
+    plan_builder: plan_builder::Builder,
     compare_files_open: bool,
     live_results_layout: LiveResultsLayout,
     cpu_setup: cpus::Setup,
@@ -282,6 +289,7 @@ pub(crate) struct Window {
     startup_error: Option<String>,
     launch_allows_admin: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
+    calibration_curve: calibration_curve::Page,
     calibration_question: Option<(String, mpsc::SyncSender<bool>)>,
     calibration_stopping: bool,
     calibration_progress: Option<(Arc<ProgressTracker>, tmr::frontend::HardwareView)>,
@@ -450,11 +458,12 @@ impl Window {
         self.clear_output_view();
         self.model.prepare_run(self.feeds_awaiting_discovery());
         self.integration_preview.expire_pending();
-        if save_parameters {
+        if save_parameters && self.plan_builder.applied_draft().is_none() {
             self.settings.parameters = Some(self.model.saved_parameters());
             self.save_settings();
         }
         self.start_after_recovery_check = false;
+        self.next_plan_selected = false;
         self.integration_preview.feeds_edited = false;
         self.integration_preview.recorder_edited = false;
         self.integration_preview.last_calibration_history = None;
@@ -481,8 +490,9 @@ impl Window {
         if self.settings.keep_serials && !args.iter().any(|arg| arg == "--serials") {
             args.push("--serials".to_string());
         }
+        let applied = self.plan_builder.applied_draft();
         let session = std::thread::Builder::new().name("tmr-engine".to_string()).spawn(move || {
-            let result = tmr::session::run_with_notification_gate(args, fe, gate).map_err(|e| {
+            let result = tmr::session::run_with_applied_plan(args, fe, Some(gate), applied).map_err(|e| {
                 // In the log file, as the CLI has it; the window shows it as the session's end
                 log::error!(target: tmr::logfile::FILE_ONLY_TARGET, "{e}");
                 e.to_string()
@@ -514,6 +524,7 @@ impl Window {
     /// asks before replacing either stored measurement, and the position line says how it did. Before a run the info line says
     /// the new one once it ends; after one it keeps that run's facts, and Run again reads the new one. Start waits for it.
     fn calibrate(&mut self, context: &ComponentContext<Self>) {
+        self.calibration_curve.reset();
         self.clear_output_view();
         self.integration_preview.expire_pending();
         self.integration_preview.recorder_edited = false;
@@ -596,8 +607,7 @@ impl Window {
                 }
                 Feed::Calibrated(result) => {
                     self.model.calibration_ended(result);
-                    self.model.stored_calibration =
-                        Some(crate::model::stored_calibration_text(tmr::session::stored_calibration().as_ref()));
+                    self.model.refresh_stored_calibration();
                     ended = true;
                 }
             }
@@ -728,7 +738,7 @@ impl Window {
                     } else {
                         "Sanitize: a run's results file or its log, either names the pair"
                     },
-                    filter: ("TMR results and logs", "*.json;*.log"),
+                    filters: vec![("TMR results and logs", "*.json;*.log")],
                     folder: tmr::home::results(),
                     multiple: false,
                 };
@@ -825,7 +835,7 @@ impl Component for Window {
         let (args, app_launch) = initial_plan(args, settings.parameters.as_deref());
         let mut model = Model::new(&args);
         // The cache calibration a run finds, from tmr-cfg.json (TODO 110): the info line says it before Start
-        model.stored_calibration = Some(crate::model::stored_calibration_text(tmr::session::stored_calibration().as_ref()));
+        model.refresh_stored_calibration();
         // Before Start there is no log file to take them, and maybe no console
         model.errors.extend(problems.into_iter().map(|problem| format!("window.json: {problem}")));
         let initial_client_size = settings.size.unwrap_or((WIDTH, HEIGHT));
@@ -847,6 +857,8 @@ impl Component for Window {
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             config_open: false,
+            next_plan_selected: false,
+            plan_builder: Default::default(),
             compare_files_open: false,
             live_results_layout: LiveResultsLayout::Dashboard,
             cpu_setup: Default::default(),
@@ -881,6 +893,7 @@ impl Component for Window {
             startup_error: None,
             launch_allows_admin,
             admin_answer: None,
+            calibration_curve: Default::default(),
             calibration_question: None,
             calibration_stopping: false,
             calibration_progress: None,
@@ -918,6 +931,7 @@ impl Component for Window {
         let (previous_tab, previous_report) = (self.tab, self.model.opened);
         let had_summary = self.model.summary.is_some();
         match message {
+            Message::PlanBuilder(edit) => self.edit_plan(edit, context),
             #[cfg(test)]
             Message::FixtureResults(action) => ui_fixture::apply_results(self, action),
             Message::PickerStarted | Message::PickerFinished(_) => {}
@@ -1013,7 +1027,7 @@ impl Component for Window {
                 self.output.summary.chart = false;
                 self.output.steps_hidden = false;
                 self.tab = Tab::Run;
-                self.refresh_cpus(context, true);
+                self.refresh_cpus(context, self.config_open && self.can_edit());
             }
             Message::Preset(key, value) if self.can_edit() => {
                 self.apply_preset(key, &value);
@@ -1031,7 +1045,7 @@ impl Component for Window {
             }
             Message::ReadCpuSource(id) => self.read_cpu_source(id, context),
             Message::CpuSource(id, result) if id == self.cpu_setup.generation => {
-                self.cpu_setup.source = Some(*result);
+                self.cpu_setup.receive(*result);
                 self.refresh_cpus(context, false);
             }
             Message::CpuSource(..) => {}
@@ -1054,6 +1068,7 @@ impl Component for Window {
                 self.check_integrations(context);
                 resources::sample(sampler, Duration::from_secs(3), context);
             }
+            Message::CalibrationCurve(action) => self.curve_action(action, context),
             Message::OpenWordBits => self.panel = Some(Panel::WordBits),
             Message::Meters(index) => {
                 if let Some(&(mode, _, _)) = index.and_then(|i| crate::settings::MeterDisplay::OPTIONS.get(i))
@@ -1088,11 +1103,11 @@ impl Component for Window {
             }
             Message::ExitDemo => {}
             Message::Feed(batch) => self.take(*batch, context),
-            Message::Start if self.model.status == Status::Ready && self.can_edit() => {
+            Message::Start if self.model.status == Status::Ready && self.can_edit() && !self.showing_plan_builder() => {
                 self.start(context, true);
             }
             Message::Start => {}
-            Message::RunAgain if self.model.session_over() && self.can_edit() => {
+            Message::RunAgain if self.model.session_over() && self.can_edit() && !self.showing_plan_builder() => {
                 self.start(context, true);
             }
             Message::RunAgain => {}
@@ -1215,7 +1230,12 @@ impl Component for Window {
             Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
                     title: self.tr(P::LoadConfigTitle),
-                    filter: ("TMR and TM5 configs", "*.cfg;*.json"),
+                    filters: vec![
+                        (self.tr(P::AllSupportedFiles), "*.json;*.cfg"),
+                        (self.tr(P::TmrPlansFilter), "*.tmrplan.json"),
+                        (self.tr(P::TmrConfigsFilter), "*.json"),
+                        (self.tr(P::Tm5ConfigsFilter), "*.cfg"),
+                    ],
                     folder: tmr::home::configs(),
                     multiple: false,
                 };
@@ -1226,14 +1246,16 @@ impl Component for Window {
                 if let Some(path) = paths.first()
                     && self.can_edit()
                 {
-                    self.model.set_config(path);
+                    self.plan_builder.forget_run_draft();
+                    self.next_plan_selected = true;
+                    self.model.select_plan_file(Some(path));
                     self.refresh_cpus(context, true);
                 }
             }
             Message::ConfigChosen(Err(e)) => self.model.errors.push(format!("Load config: the Open dialog failed: {e}")),
             Message::Choose(slot) => {
                 let title = self.tr(if slot == Slot::Baseline { P::CompareBaseline } else { P::CompareOther });
-                let ask = Open { title, filter: RESULTS_FILES, folder: tmr::home::results(), multiple: false };
+                let ask = Open { title, filters: vec![RESULTS_FILES], folder: tmr::home::results(), multiple: false };
                 dialogs::open(context, ask, move |paths| Message::Chosen(slot, paths));
             }
             Message::Chosen(slot, Ok(paths)) => {
@@ -1244,8 +1266,12 @@ impl Component for Window {
             }
             Message::ToggleCompareFiles => self.compare_files_open = !self.compare_files_open,
             Message::ChooseFiles => {
-                let ask =
-                    Open { title: self.tr(P::CompareFilesTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
+                let ask = Open {
+                    title: self.tr(P::CompareFilesTitle),
+                    filters: vec![RESULTS_FILES],
+                    folder: tmr::home::results(),
+                    multiple: true,
+                };
                 dialogs::open(context, ask, Message::ChosenFiles);
             }
             Message::ChosenFiles(Ok(files)) => {
@@ -1412,6 +1438,9 @@ impl Component for Window {
                         self.history_load.cancel();
                     }
                     self.tab = tab;
+                    if tab == Tab::Plan && self.history.is_none() && self.can_edit() {
+                        self.refresh_cpus(context, true);
+                    }
                 }
             }
             Message::ToggleLogSelection => {
@@ -2187,12 +2216,14 @@ impl Window {
                     p.stop_button(button, self.tr(P::Stop)).on_click(context.callback(|()| Message::Stop))
                 }
             }
-            Status::Ready => p.button(button, self.tr(P::Start), ButtonStyle::Accent).on_click(context.callback(|()| Message::Start)),
+            Status::Ready => p
+                .button_when(button, self.tr(P::Start), ButtonStyle::Accent, !self.showing_plan_builder())
+                .on_click(context.callback(|()| Message::Start)),
             Status::Running => p.stop_button(button, self.tr(P::Stop)).on_click(context.callback(|()| Message::Stop)),
             Status::Stopping => p.button_when(button, self.tr(P::Stopping), ButtonStyle::Default, false),
-            _ if self.model.session_over() => {
-                p.button(button, self.tr(P::RunAgain), ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain))
-            }
+            _ if self.model.session_over() => p
+                .button_when(button, self.tr(P::RunAgain), ButtonStyle::Accent, !self.showing_plan_builder())
+                .on_click(context.callback(|()| Message::RunAgain)),
             _ => p.button_when(button, self.tr(P::Finishing), ButtonStyle::Default, false),
         };
         button.into()
@@ -2216,9 +2247,14 @@ impl Window {
             .into()
     }
 
+    fn showing_plan_builder(&self) -> bool {
+        self.tab == Tab::Run && self.plan_builder.open && self.config_open && self.can_edit()
+    }
+
     /// The tab chosen, below the tabs
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         match self.tab {
+            Tab::Run if self.showing_plan_builder() => self.plan_editor(row, context),
             // Browsing back from the chart to a step keeps the same list and browse button mounted, including under dashboard chrome.
             Tab::Run if self.output_views().summary.chart && self.display_model().opened.is_some() => self.results(row, context),
             Tab::Run if (self.history.is_some() || self.live_results_expanded()) && !self.display_model().errors.is_empty() => Grid::new()
@@ -2241,6 +2277,7 @@ impl Window {
                 .into(),
             Tab::Log => self.log_card(row, context),
             Tab::Compare => self.compare_card(row, context),
+            Tab::System => self.system_with_calibration(row, context),
             _ => {
                 let (title, blocks) = self.startup_section().expect("startup section tab");
                 section_card(row, title, &blocks, self.style(), self.report_mode(context))
@@ -2252,6 +2289,13 @@ impl Window {
         let model = self.display_model();
         let sections = &model.sections;
         let (title, blocks) = match self.tab {
+            Tab::Plan
+                if self.history.is_none()
+                    && model.sections.plan.is_empty()
+                    && let Some(lines) = self.cpu_setup.manifest_preview() =>
+            {
+                return Some(("Plan manifest", Cow::Owned(lines.iter().cloned().map(Block::Text).collect())));
+            }
             Tab::Plan => ("Plan · the plan, its tests' configuration, the memory channels, the patterns' seed", &sections.plan),
             Tab::System => {
                 if sections.system.is_empty()
@@ -2347,7 +2391,7 @@ impl Window {
     }
 
     fn has_performance(&self) -> bool {
-        self.performance_series().0.iter().any(|s| !s.run.points.is_empty())
+        self.performance_series().0.iter().any(|s| !s.run.points.is_empty() || !s.run.notes.is_empty())
     }
 
     fn active_metric(&self, series: &[perf_chart::Series<'_>]) -> Option<Metric> {
@@ -2358,17 +2402,22 @@ impl Window {
         let p = self.style();
         let (series, _) = self.performance_series();
         let metric = self.active_metric(&series);
+        let preferred = matches!(series.as_slice(), [s] if s.run.preferred.is_some());
         let metrics: Vec<_> = std::iter::once(None)
+            .chain(preferred.then_some(Some(Metric::All)))
             .chain(Metric::ALL.into_iter().filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel)))).map(Some))
             .collect();
-        let has_bars = metrics.iter().flatten().any(|m| *m != Metric::Turnaround && metric.is_none_or(|selected| *m == selected));
+        let has_bars = perf_chart::has_bars(&series, metric);
         let selector = ComboBox::new()
             .automation_id("tmr-performance-metric")
             .automation_name(self.tr(P::ChartMetric))
             .grid_column(1)
             .items_source(metrics.iter().map(|m| {
+                if m.is_none() && preferred {
+                    return "Plan report";
+                }
                 self.tr(match m {
-                    None => P::AllChartMetrics,
+                    None | Some(Metric::All) => P::AllChartMetrics,
                     Some(Metric::Bandwidth) => P::BandwidthMetric,
                     Some(Metric::Latency) => P::LatencyMetric,
                     Some(Metric::Turnaround) => P::TurnaroundMetric,

@@ -63,6 +63,8 @@ USAGE:
                                       # ACTION: off, shutdown, restart, sleep, hibernate or restart-uefi.
   tmr --check-config <settings|plan> <file> [unknown=accept|warn|halt]
                                       # Check a JSON file without running tests or saving changes (default: accept)
+  tmr [plan=NAME | config=FILE] --export-plan FILE.tmrplan.json
+                                      # Save a portable plan without starting the tests
   tmr --compare-results baseline.json current.json [output.json]
                                       # Compare two test results (here, or in the results folder)
   tmr --show-results results.json     # How a run ended, then its final summary (here, or in the results folder)
@@ -87,6 +89,8 @@ USAGE:
   tmr --calibrate-all --output x.json #   --calibrate-cache or -all: also writes the cache tiers it measured to x.json, here
   tmr --show-calibration              # What the calibrations stored (the cache tiers, the seal's widths), and whether
                                       #   each is this machine's, which a run takes
+  tmr --show-calibration <file.calibration.json>
+                                      # Inspect a saved working-set curve, its tier picks and every probe
   tmr plan=stability                  # The stability tests at the widest width (or width=): the default plan
   tmr plan=quick                      # The stability tests once
   tmr plan=widths                     # Every width of the tests that have them, side by side

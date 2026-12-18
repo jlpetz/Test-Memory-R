@@ -1,7 +1,7 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
-    [string]$Baseline, [string]$Compared, [string]$CompareFolder)
+    [string]$Baseline, [string]$Compared, [string]$CompareFolder, [switch]$PlanBuilder)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -705,7 +705,9 @@ if ($ProductionRoot) {
                 $slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq $margin
         }
     }
-    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null, [switch]$SaveSuggested) {
+    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null, [switch]$SaveSuggested, [switch]$ConfirmOverwrite,
+        [string[]]$ExpectedTypes) {
+        if ($ConfirmOverwrite -and !$SaveSuggested) { throw 'Overwrite confirmation requires an isolated test-home Save picker.' }
         if (-not ('TmrFixtureDialog' -as [type])) {
             Add-Type -TypeDefinition @'
 using System;
@@ -713,6 +715,10 @@ using System.Runtime.InteropServices;
 public static class TmrFixtureDialog {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    public static extern IntPtr SendEditMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+    public static extern IntPtr ReadCombo(IntPtr hwnd, uint message, IntPtr index, System.Text.StringBuilder text);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
@@ -735,6 +741,24 @@ public static class TmrFixtureDialog {
         $null = Wait-For 'the picker to be modal to the fixture window' {
             [TmrFixtureDialog]::GetWindow($picker, 4) -eq $owner -and ![TmrFixtureDialog]::IsWindowEnabled($owner)
         }
+        if ($ExpectedTypes) {
+            $combo = Wait-For 'the native file-type combo' {
+                $control = Find $element::AutomationIdProperty '1136' $null $dialog  # cmb1 in the common dialog
+                if ($control -and $control.Current.NativeWindowHandle) { return [IntPtr]$control.Current.NativeWindowHandle }
+            }
+            # CB_GETCOUNT, CB_GETLBTEXTLEN and CB_GETLBTEXT read the options without opening a global popup.
+            $count = [TmrFixtureDialog]::ReadCombo($combo, 0x0146, [IntPtr]::Zero, $null).ToInt32()
+            $items = @(for ($i = 0; $i -lt $count; $i++) {
+                $length = [TmrFixtureDialog]::ReadCombo($combo, 0x0149, [IntPtr]$i, $null).ToInt32()
+                $name = [Text.StringBuilder]::new($length + 1)
+                [void][TmrFixtureDialog]::ReadCombo($combo, 0x0148, [IntPtr]$i, $name)
+                $name.ToString()
+            })
+            $selected = [TmrFixtureDialog]::ReadCombo($combo, 0x0147, [IntPtr]::Zero, $null).ToInt32()  # CB_GETCURSEL
+            if ($selected -ne 0 -or ($items -join '|') -cne ($ExpectedTypes -join '|')) {
+                throw "File-type choices [$($items -join ', ')] with selection $selected; expected [$($ExpectedTypes -join ', ')] with selection 0."
+            }
+        }
         # On Server, UIA reports the native file picker buttons and edit as plain panes without Value or Invoke patterns.
         # Address the fixture's real Win32 controls directly to avoid sending keystrokes to another desktop window.
         $buttonId = '2'
@@ -746,12 +770,16 @@ public static class TmrFixtureDialog {
                 }
             }
             $buttonId = '1'
-        } elseif ($path) {
+        }
+        if ($path) {
             $field = Wait-For 'the file name edit' {
                 $nameHost = Find $element::AutomationIdProperty 'FileNameControlHost' $null $dialog
                 if ($nameHost) {
                     $edit = Find $element::ControlTypeProperty $type::Edit $null $nameHost
                     if ($edit) { return $edit }
+                    # Server can expose the native filename Edit as a Pane with its Win32 control ID.
+                    $edit = Find $element::AutomationIdProperty '1001' $null $nameHost
+                    if ($edit -and $edit.Current.NativeWindowHandle -and $edit.Current.ClassName -eq 'Edit') { return $edit }
                 }
                 foreach ($entry in $dialog.FindAll($scope, (Condition $element::AutomationIdProperty '1148'))) {
                     if ($entry.Current.ClassName -eq 'Edit' -and $entry.Current.NativeWindowHandle) { return $entry }
@@ -762,10 +790,11 @@ public static class TmrFixtureDialog {
                 $setText.SetValue($path)
             } else {
                 $result = [IntPtr]::Zero
-                $sent = [TmrFixtureDialog]::SendMessageTimeout([IntPtr]$field.Current.NativeWindowHandle, 0x000C, [IntPtr]::Zero, $path, 2, 3000, [ref]$result)
-                if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) {
-                    throw 'Could not set the file name for the fixture'
-                }
+                # EM_SETSEL + EM_REPLACESEL lets the Common Item Dialog observe an edit even when it preselected an existing filename.
+                $editHandle = [IntPtr]$field.Current.NativeWindowHandle
+                $selected = [TmrFixtureDialog]::SendEditMessage($editHandle, 0x00B1, [IntPtr]::Zero, [IntPtr](-1), 2, 3000, [ref]$result)
+                $set = [TmrFixtureDialog]::SendMessageTimeout($editHandle, 0x00C2, [IntPtr]::Zero, $path, 2, 3000, [ref]$result)
+                if ($selected -eq [IntPtr]::Zero -or $set -eq [IntPtr]::Zero) { throw 'Could not edit the file name for the fixture' }
             }
             $buttonId = '1'
         }
@@ -778,6 +807,24 @@ public static class TmrFixtureDialog {
         if (![TmrFixtureDialog]::PostMessage($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
             throw "Could not press file picker button $buttonId"
         }
+        if ($ConfirmOverwrite) {
+            $yes = Wait-For 'overwrite confirmation owned by the isolated Save picker' {
+                foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                    $dialogs = @($top) + @($top.FindAll($scope, (Condition $element::ControlTypeProperty $type::Window)))
+                    foreach ($prompt in $dialogs) {
+                        $hwnd = [IntPtr]$prompt.Current.NativeWindowHandle
+                        if ($hwnd -eq [IntPtr]::Zero -or [TmrFixtureDialog]::GetWindow($hwnd, 4) -ne $picker) { continue }
+                        # This Shell exposes the TaskDialog Yes/No as nested native controls.
+                        $accept = Find $element::AutomationIdProperty 'CommandButton_6' $null $prompt
+                        $decline = Find $element::AutomationIdProperty 'CommandButton_7' $null $prompt
+                        if ($accept -and $decline -and $accept.Current.NativeWindowHandle) { return [IntPtr]$accept.Current.NativeWindowHandle }
+                    }
+                }
+            }
+            if (![TmrFixtureDialog]::PostMessage($yes, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
+                throw 'Could not approve overwrite of the isolated fixture plan'
+            }
+        }
         if ($CloseOwner) {
             $null = Wait-For 'the missing-file prompt to disable its picker' { ![TmrFixtureDialog]::IsWindowEnabled($picker) }
             if (![TmrFixtureDialog]::PostMessage($owner, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'Could not close the fixture' }
@@ -787,6 +834,154 @@ public static class TmrFixtureDialog {
             return
         }
         $null = Wait-For 'the picker to release the fixture window' { [TmrFixtureDialog]::IsWindowEnabled($owner) }
+    }
+    if ($PlanBuilder) {
+        if (!(Find $element::AutomationIdProperty 'tmr-plan-builder')) { Click (Id 'tmr-run-setup') }
+        Click (Id 'tmr-plan-builder')
+        if ((Named 'Start' $type::Button).Current.IsEnabled) { throw 'Start can launch the previous plan while editing.' }
+        $planType = 'TMR plans (*.tmrplan.json)'
+        $loadTypes = 'All supported files', $planType, 'TMR configs (*.json)', 'TM5 configs (*.cfg)', 'All files'
+        Open-FixtureFile $null -trigger (Named ('Open' + [char]0x2026) $type::Button) -ExpectedTypes @($planType, 'All files')
+        Open-FixtureFile $null -trigger (Named ('Add config' + [char]0x2026) $type::Button) -ExpectedTypes @(
+            'All supported files', 'TMR configs (*.json)', 'TM5 configs (*.cfg)', 'All files')
+        $label = (Id 'tmr-plan-overrides-label').Current.BoundingRectangle
+        $inputBox = (Id 'tmr-plan-overrides').Current.BoundingRectangle
+        if ($inputBox.IsEmpty -or $label.IsEmpty -or [Math]::Abs($label.Left - $inputBox.Left) -gt 4 -or $inputBox.Top -lt $label.Bottom - 1) {
+            throw "Run overrides label ($label) and input ($inputBox) should line up vertically."
+        }
+        Select-ComboItem (Named 'Memory allocation' $type::ComboBox) 'Each block pass'
+        Click (Named 'Add size sweep' $type::Button)
+        if (!(Id 'tmr-plan-all-charts').Current.HelpText.StartsWith('Selected.')) { throw 'All charts should start selected.' }
+        # Move focus off Add size sweep so the scroller doesn't immediately bring that button back into view.
+        (Id 'tmr-plan-all-charts').SetFocus()
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $parent = $walker.GetParent((Id 'tmr-plan-all-charts'))
+        while ($parent -and $parent.Current.ProcessId -eq $FixturePid) {
+            $scroll = $null
+            if ($parent.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and $scroll.Current.VerticallyScrollable) {
+                $scroll.SetScrollPercent(-1, 100)
+                break
+            }
+            $parent = $walker.GetParent($parent)
+        }
+        # Wrapped captions give the same row different button heights. Test its shared vertical centre and horizontal gaps.
+        $null = Wait-For 'the report choices to have consistent compact spacing' {
+            if ($scroll -and $scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 99) {
+                $scroll.SetScrollPercent(-1, 100)
+                return
+            }
+            $all = (Find $element::AutomationIdProperty 'tmr-plan-all-charts').Current.BoundingRectangle
+            $latency = (Find $element::NameProperty 'Latency by size' $type::Button).Current.BoundingRectangle
+            $bandwidth = (Find $element::NameProperty 'Bandwidth by size' $type::Button).Current.BoundingRectangle
+            if (!$all -or !$latency -or !$bandwidth -or $all.IsEmpty -or $latency.IsEmpty -or $bandwidth.IsEmpty) { return }
+            $firstGap = $latency.Left - $all.Right
+            $secondGap = $bandwidth.Left - $latency.Right
+            $rowCentre = $all.Top + $all.Height / 2
+            [Math]::Abs($latency.Top + $latency.Height / 2 - $rowCentre) -le 1 -and
+                [Math]::Abs($bandwidth.Top + $bandwidth.Height / 2 - $rowCentre) -le 1 -and
+                $firstGap -gt 0 -and $secondGap -gt 0 -and [Math]::Max($firstGap, $secondGap) -lt $all.Height / 3 -and
+                [Math]::Abs($firstGap - $secondGap) -le 1
+        }
+        Click (Named 'Bandwidth by size' $type::Button)
+        $null = Wait-For 'All charts to clear after choosing a chart' {
+            $all = Find $element::AutomationIdProperty 'tmr-plan-all-charts'
+            $all -and !$all.Current.HelpText.StartsWith('Selected.')
+        }
+        Click (Id 'tmr-plan-all-charts')
+        $null = Wait-For 'All charts to become selected again' {
+            $all = Find $element::AutomationIdProperty 'tmr-plan-all-charts'
+            $all -and $all.Current.HelpText.StartsWith('Selected.')
+        }
+        Click (Named 'Duplicate' $type::Button)
+        Click (Named 'Remove' $type::Button)
+        $saveLabel = 'Save' + [char]0x2026
+        $saveAs = 'Save as' + [char]0x2026
+        function Save-FixturePlan($button, $entered, $expected) {
+            Open-FixtureFile $entered -trigger (Named $button $type::Button) -SaveSuggested
+            $pattern = '^Saved .+[\\/]' + [regex]::Escape($expected) + '$'
+            $path = (Text-Matching $pattern).Current.Name.Substring(6)
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or [IO.Path]::GetFileName($path) -cne $expected) {
+                throw "Expected saved plan '$expected', got '$path'"
+            }
+            return $path
+        }
+        $null = Save-FixturePlan $saveLabel $null 'experiment.tmrplan.json'
+        $complete = Save-FixturePlan $saveAs 'explicit.tmrplan.json' 'explicit.tmrplan.json'
+        # A bare basename and the full suffix must resolve to the same Shell overwrite prompt and target.
+        [IO.File]::WriteAllText($complete, 'fixture overwrite sentinel')
+        Open-FixtureFile 'explicit' -trigger (Named $saveAs $type::Button) -SaveSuggested -ConfirmOverwrite
+        $null = Wait-For 'the approved overwrite to replace the sentinel at the original filename' {
+            (Get-Content -LiteralPath $complete -Raw) -match '"blocks"'
+        }
+        $saved = Save-FixturePlan $saveAs 'builder-test' 'builder-test.tmrplan.json'
+        $recipe = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json
+        if ($recipe.run.allocation -cne 'per_plan') { throw 'The saved allocation should be per block pass.' }
+        function Assert-SetupFile($path, [bool]$experiment) {
+            $null = Wait-For "Run setup to select '$path' with active experiment=$experiment" {
+                $builder = Find $element::AutomationIdProperty 'tmr-plan-builder' $type::Button
+                $argsBox = Find $element::NameProperty 'Command-line parameters' $type::Edit
+                if (!$builder -or !$argsBox) { return }
+                $parameters = $argsBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+                $help = $builder.Current.HelpText
+                $resolved = if ($experiment) { $help.StartsWith('Active experiment') } else { $help -ceq 'Build an experiment plan.' }
+                $configs = [regex]::Matches($parameters, '(?:^|\s)"?config=')
+                $selection = if ($null -eq $path) {
+                    $configs.Count -eq 0
+                } else {
+                    $configs.Count -eq 1 -and $parameters -imatch ('(?:^|\s)"?config=' + [regex]::Escape($path) + '"?(?:\s|$)')
+                }
+                $resolved -and $selection -and (Find $element::NameProperty 'Start' $type::Button).Current.IsEnabled
+            }
+        }
+        $folder = Split-Path -Parent $saved
+        $userPlan = Join-Path $folder 'configs\run-draft.tmrplan.json'
+        Copy-Item -LiteralPath $saved -Destination $userPlan
+        $userPlanText = [IO.File]::ReadAllText($userPlan)
+        function Assert-NoGeneratedPlans {
+            $planDirs = (Join-Path $folder 'configs'), (Join-Path $folder 'settings')
+            $files = @(Get-ChildItem -LiteralPath $planDirs -Filter '*.tmrplan.json' -File -Recurse)
+            if ($files.Count -ne 1 -or $files[0].FullName -ine $userPlan -or [IO.File]::ReadAllText($userPlan) -cne $userPlanText) {
+                throw 'Expected only the original user plan in configs and settings after Use in Run setup.'
+            }
+        }
+        Click (Named 'Use in Run setup' $type::Button)
+        Assert-SetupFile $saved $true
+        Assert-NoGeneratedPlans
+        $previousLabel = $recipe.blocks[0].label
+        foreach ($newLabel in 'Trial only', 'Revised trial') {
+            Click (Id 'tmr-plan-builder')
+            $label = (Named 'Block label' $type::Edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if ($label.Current.Value -cne $previousLabel) { throw "Reopened builder did not retain '$previousLabel'." }
+            $label.SetValue($newLabel)
+            Click (Named 'Use in Run setup' $type::Button)
+            Assert-SetupFile $null $true
+            $expectedCaption = "Memory experiment${dot}Unsaved plan${dot}cycles=1"
+            $null = Wait-For 'the unsaved plan name and effective cycles in the Run setup caption' {
+                (Find $element::AutomationIdProperty 'tmr-run-config-caption').Current.Name -ceq $expectedCaption
+            }
+            $null = Wait-For 'the active unsaved plan in the Plan menu' {
+                foreach ($button in $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Button))) {
+                    if ($button.Current.Name -like 'Plan: unsaved*') { return $true }
+                }
+            }
+            Assert-NoGeneratedPlans
+            $previousLabel = $newLabel
+        }
+        $savedAgain = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json
+        if ($savedAgain.blocks[0].label -cne $recipe.blocks[0].label) { throw 'Using the edited draft overwrote the named plan.' }
+        $plain = Join-Path $folder 'renamed experiment.json'
+        Copy-Item -LiteralPath $saved -Destination $plain
+        $native = Join-Path $folder 'native v2.json'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../dist/configs/access_geometry.json') -Destination $native
+        $tm5 = Join-Path $folder 'legacy.cfg'
+        [IO.File]::WriteAllLines($tm5, [string[]]@('[Main Section]', 'Test Sequence=1', '[Global Memory Setup]', '[Test1]', 'Function=SimpleTest'))
+        foreach ($file in $saved, $native, $plain, $tm5) {
+            Open-FixtureFile $file -trigger (Id 'tmr-load-config') -ExpectedTypes $loadTypes
+            Assert-SetupFile $file ($file -eq $saved -or $file -eq $plain)
+            if ((Id 'tmr-run-config-caption').Current.Name.Contains('Unsaved plan')) { throw 'Loading a file retained the unsaved plan caption.' }
+        }
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     function Read-ChartClipboard {
         # UI Automation runs in MTA; Windows clipboard access needs an STA thread.

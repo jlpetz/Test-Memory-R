@@ -67,6 +67,14 @@ Extent column shows each test's size.
   non-temporal too.
 - **No data checking.** Nothing is compared, so a bandwidth step's own error count is always 0.
 
+## Sequential and shuffled bandwidth at a chosen size
+
+**Run setup → Plan builder → Add size sweep** offers matched Read, Write and Copy for both access orders.
+Each worker visits 64-byte lines using cached 256-bit transfers. The indexed sequential method pays the same address lookup
+as its shuffled counterpart. A 64 MiB working set with a whole chunk therefore needs another 4 MiB for the Read or Write index,
+or 2 MiB for Copy. The plotted GiB/s counts useful payload bytes, including both halves of Copy. The methods above remain
+available as direct-stream controls. See the [size sweep and plan guide](../plan-manifests.md).
+
 ## Widths
 
 Each test exists at three SIMD widths: 128 bits (SSE2), 256 (AVX2) and 512 (AVX-512). The plans

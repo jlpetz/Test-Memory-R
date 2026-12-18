@@ -184,6 +184,62 @@ impl<R: Renderer> Reporter<R> {
 
     /// The run's bandwidth and latency a cache tier, and memory under load, when steps that fill them ran (TODO 119)
     fn report_perf(&mut self, report: &FinalTestSummaryReport) -> Result<()> {
+        use perf::charts::{ChartPanel, ChartValue};
+        for note in &report.chart.notes {
+            self.renderer.render_text(note)?;
+        }
+        for (panels, unit) in [
+            ([ChartPanel::ConfiguredBandwidth, ChartPanel::SweepBandwidth], "GiB/s"),
+            ([ChartPanel::ConfiguredLatency, ChartPanel::SweepLatency], "ns"),
+            ([ChartPanel::Turnaround, ChartPanel::Turnaround], "ns"),
+        ] {
+            let mut table = TableData::new()
+                .with_title(format!("Measured steps ({unit})"))
+                .add_header("Step / series", ColumnAlignment::Left)
+                .add_header("Method / level", ColumnAlignment::Left)
+                .add_header("Requested", ColumnAlignment::Right)
+                .add_header("B/worker (min)", ColumnAlignment::Right)
+                .add_header("Chunk (B)", ColumnAlignment::Right);
+            let indexed = report.chart.points.iter().any(|p| panels.contains(&p.panel) && p.index_table_bytes.is_some());
+            if indexed {
+                table = table.add_header("Index B/worker", ColumnAlignment::Right);
+            }
+            table = table
+                .add_header("Workers", ColumnAlignment::Right)
+                .add_header("Repeat", ColumnAlignment::Right)
+                .add_header(unit, ColumnAlignment::Right);
+            for p in report.chart.points.iter().filter(|p| p.step_key.is_some() && panels.contains(&p.panel)) {
+                let sample = p.sweep.as_ref();
+                let value = match p.value {
+                    ChartValue::Measured { value, partial: false } => format!("{value:.2}"),
+                    ChartValue::Measured { value, partial: true } => format!("{value:.2} (partial)"),
+                    ChartValue::NotMatched => "not matched".into(),
+                    ChartValue::NotReached => "not reached".into(),
+                };
+                let label = sample.map(|s| s.label.as_str()).or(p.step_label.as_deref()).unwrap_or(&p.label);
+                let method = if p.panel == ChartPanel::Turnaround { &p.label } else { p.method.as_deref().unwrap_or("") };
+                let mut row = vec![
+                    label.into(),
+                    method.into(),
+                    sample.map(|s| s.tier.clone().unwrap_or_else(|| s.requested_bytes.to_string())).unwrap_or_default(),
+                    p.extent_bytes.map(|n| n.to_string()).unwrap_or_default(),
+                    p.chunk_bytes.map(|n| n.to_string()).unwrap_or_default(),
+                ];
+                if indexed {
+                    row.push(p.index_table_bytes.map(|n| n.to_string()).unwrap_or_default());
+                }
+                row.extend([
+                    p.workers.map(|n| n.to_string()).unwrap_or_default(),
+                    sample.map(|s| s.repeat.to_string()).unwrap_or_default(),
+                    value,
+                ]);
+                table.rows.push(row);
+            }
+            if !table.rows.is_empty() {
+                self.renderer.render_separator()?;
+                self.renderer.render_table(&table)?;
+            }
+        }
         if let Some(perf) = &report.perf {
             if let Some(grid) = &perf.grid {
                 self.renderer.render_separator()?;

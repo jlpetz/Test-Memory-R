@@ -1,11 +1,13 @@
 //! Measurements shared by the final report and saved-file comparisons. No display geometry or palette lives in the engine.
 
-use super::{Figure, OPS, PerfRecord, PerfSummary, Steps, Tier, UnderLoadRecord, mean, speed_steps, width};
+use super::{Figure, OPS, PerfRecord, PerfSummary, Steps, Tier, UnderLoadRecord, mean, speed_steps};
 use crate::loaded::{Load, LoadedSummary};
 use crate::results::TestRunResult;
 
+mod configured;
 #[cfg(test)]
 mod tests;
+pub use configured::{MeasurementMethod, SweepSample};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChartPanel {
@@ -14,6 +16,10 @@ pub enum ChartPanel {
     CacheLatency,
     DramLatency,
     Turnaround,
+    ConfiguredBandwidth,
+    ConfiguredLatency,
+    SweepBandwidth,
+    SweepLatency,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +33,15 @@ pub enum ChartValue {
 pub struct ChartPoint {
     pub panel: ChartPanel,
     pub label: String,
+    /// A declared block, local step and occurrence for comparisons. Tier charts use their registered tier labels.
+    pub step_key: Option<(Option<String>, String, usize)>,
+    pub step_label: Option<String>,
+    /// Outer cycle, block pass and local cycle within that pass. Calibration and ordinary configs have none.
+    pub visit: Option<(u32, u32, u32)>,
+    pub allocation_id: Option<u32>,
+    pub sweep: Option<SweepSample>,
+    pub chunk_bytes: Option<u64>,
+    pub index_table_bytes: Option<u64>,
     /// The smallest participating worker's working set when workers differ.
     pub extent_bytes: Option<u64>,
     pub workers: Option<usize>,
@@ -48,6 +63,10 @@ pub struct ChartPoint {
 }
 
 impl ChartPoint {
+    pub fn in_blocks(&self, blocks: Option<&[String]>) -> bool {
+        blocks.is_none_or(|ids| self.step_key.as_ref().and_then(|(block, _, _)| block.as_ref()).is_some_and(|block| ids.contains(block)))
+    }
+
     /// Compare topology and the measuring policy separately from per-worker working sets.
     pub fn same_measurer_placement(&self, other: &Self) -> bool {
         match (&self.measurers, &other.measurers) {
@@ -77,6 +96,8 @@ impl ChartPoint {
 
 #[derive(Clone, Debug, Default)]
 pub struct ChartRun {
+    /// The page mix and placement actually serving each visit, indexed by allocation ID.
+    pub allocations: std::collections::BTreeMap<u32, ChartAllocation>,
     pub context: String,
     pub cpu: String,
     pub system: String,
@@ -87,6 +108,17 @@ pub struct ChartRun {
     pub started: String,
     pub elapsed_secs: u64,
     pub points: Vec<ChartPoint>,
+    pub notes: Vec<String>,
+    /// User-selected report ordering and source blocks. An explicitly empty report can still switch to all measurements.
+    pub preferred: Option<Vec<crate::manifest::Chart>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChartAllocation {
+    pub pages: crate::run_context::PageSizeMix,
+    pub pinned: bool,
+    pub workers: Vec<crate::run_context::ThreadAssignment>,
+    pub worker_count: usize,
 }
 
 fn start_minute(metadata: &crate::results::TestRunMetadata) -> String {
@@ -101,14 +133,19 @@ fn start_minute(metadata: &crate::results::TestRunMetadata) -> String {
 
 impl ChartRun {
     fn points(result: &TestRunResult, summary: Option<&PerfSummary>) -> Vec<ChartPoint> {
-        if result.run_config.config_name.is_some() {
-            return Vec::new();
-        }
         let reconstructed = result.overall_stats.perf.is_none().then(|| summary.map(PerfRecord::from)).flatten();
         let record = result.overall_stats.perf.as_ref().or(reconstructed.as_ref());
         let steps = Steps::of(result);
         let threads = result.run_config.threads.thread_count;
-        let mut points = Vec::new();
+        let configured = result.run_config.config_name.is_some()
+            || steps.steps.iter().any(|s| s.config.manifest_block.is_some() || s.config.sweep.is_some());
+        if result.cycles.iter().any(|c| c.visit.is_some()) {
+            return configured::visits(result);
+        }
+        let mut points = configured::points(&steps, configured);
+        if configured {
+            return points;
+        }
         if let Some(grid) = record.and_then(|r| r.grid.as_ref()) {
             for tier in Tier::ALL {
                 let row = grid.tiers.iter().find(|r| r.tier == tier.name());
@@ -174,13 +211,34 @@ impl ChartRun {
         } else {
             "Bare metal".to_owned()
         };
-        let mut context = format!("{cpu} · {platform} · {threads} workers · {}", pages.describe());
+        let allocations = result
+            .allocations
+            .iter()
+            .map(|a| {
+                (a.id, ChartAllocation {
+                    pages: a.config.memory.page_mix.clone(),
+                    pinned: a.config.threads.pinned,
+                    workers: a.config.threads.assignments.clone(),
+                    worker_count: a.config.threads.thread_count,
+                })
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let allocation_context = if allocations.len() > 1 {
+            let min = allocations.values().map(|a| a.worker_count).min().unwrap_or(threads);
+            let max = allocations.values().map(|a| a.worker_count).max().unwrap_or(threads);
+            let workers = if min == max { min.to_string() } else { format!("{min}–{max}") };
+            format!("{} allocations · {workers} workers", allocations.len())
+        } else {
+            format!("{threads} workers · {}", pages.describe())
+        };
+        let mut context = format!("{cpu} · {platform} · {allocation_context}");
         if !state.is_empty() {
             context.push_str(" · ");
             context.push_str(state);
         }
         Self {
             context,
+            allocations,
             cpu: cpu.clone(),
             system: result.identity.machine.system_product.clone(),
             platform,
@@ -189,6 +247,8 @@ impl ChartRun {
             started: start_minute(&result.metadata),
             elapsed_secs: result.overall_stats.total_runtime_secs,
             points: Self::points(result, summary),
+            notes: configured::notes(result),
+            preferred: result.manifest.as_ref().and_then(|m| m.report.as_ref()).map(|r| r.charts.clone()),
         }
     }
 
@@ -210,21 +270,38 @@ fn point(panel: ChartPanel, label: String, steps: &[&super::Step<'_>], threads: 
     // The latency table takes the first measured occurrence. Throughput can average repeated occurrences of the same plan step.
     let step = steps.iter().copied().find(|s| s.average.runs > 0).or_else(|| steps.first().copied());
     let config = step.map(|s| s.config);
+    let mut point = configured_point(panel, label, config, threads, figure, divisor);
+    point.p5_ns = step.and_then(|s| s.average.latency_p5_ns);
+    point.p95_ns = step.and_then(|s| s.average.latency_p95_ns);
+    point.p99_ns = step.and_then(|s| s.average.latency_p99_ns);
+    point
+}
+
+fn configured_point(
+    panel: ChartPanel, label: String, config: Option<&crate::run_context::TestConfigSnapshot>, threads: usize, figure: Figure, divisor: f64,
+) -> ChartPoint {
     let plan = config.and_then(|c| c.measure.as_ref());
     let extent_bytes = plan.and_then(|p| p.block_bytes).or_else(|| config.map(|c| c.extent_bytes)).filter(|&v| v > 0);
     ChartPoint {
         panel,
         label,
+        step_key: None,
+        step_label: None,
+        visit: None,
+        allocation_id: None,
+        sweep: None,
+        index_table_bytes: config.and_then(|c| c.index_table_bytes),
+        chunk_bytes: config.map(|c| c.chunk_bytes).filter(|&v| v > 0),
         extent_bytes,
         workers: plan.map(|p| p.measurers).or(Some(threads)).filter(|&n| n > 0),
         method: config
             .filter(|c| matches!(panel, ChartPanel::DramLatency | ChartPanel::CacheLatency) && !c.function.is_empty())
             .map(|c| c.function.clone()),
         measurers: plan.cloned(),
-        width_bits: step.and_then(width),
-        p5_ns: step.and_then(|s| s.average.latency_p5_ns),
-        p95_ns: step.and_then(|s| s.average.latency_p95_ns),
-        p99_ns: step.and_then(|s| s.average.latency_p99_ns),
+        width_bits: config.and_then(|c| c.simd_width_bits.or_else(|| c.test.rsplit('-').next()?.parse().ok())),
+        p5_ns: None,
+        p95_ns: None,
+        p99_ns: None,
         target_mib_s: None,
         target_range_mib_s: None,
         paired_range_ns: None,
@@ -247,9 +324,20 @@ fn turnaround(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, steps: &Step
         .filter(|t| selected.iter().any(|s| s.average.step == t.step))
         .filter_map(|t| t.loaded.as_deref())
         .collect();
+    turnaround_points(points, load, &summaries)
+}
+
+fn turnaround_points(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, summaries: &[&LoadedSummary]) {
     let mut point = ChartPoint {
         panel: ChartPanel::Turnaround,
         label: "Turnaround".to_string(),
+        step_key: None,
+        step_label: None,
+        visit: None,
+        allocation_id: None,
+        sweep: None,
+        chunk_bytes: None,
+        index_table_bytes: None,
         extent_bytes: summaries.first().map(|s| s.chain_bytes as u64).filter(|&n| n > 0),
         workers: None,
         method: summaries.first().map(|s| {
