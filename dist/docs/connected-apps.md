@@ -139,15 +139,23 @@ that small.
 
 ### Keeping temperatures current under CPU load
 
-On the same system, both feeds answered all 286 medium-load polls. With high-priority workers on all twelve logical
-CPUs, LHM took longer to serve its sensor tree. In matched short runs with LHM at its normal process priority, TMR
-captured CPU and both DIMM temperatures on **70/90 scheduled ticks at a 200 ms HTTP budget** and **83/90 at 400 ms**.
-During a run, TMR gives a registered LHM feed up to 800 ms for HTTP and 900 ms for the reader to finish.
-Discovery allows 400 ms for HTTP and 500 ms overall. The default recording interval is two seconds.
+On the same Ryzen 5 8600G, both feeds answered all 286 medium-load polls at the default two-second interval. To test
+the shortest supported interval, we polled every second with 12 High-priority workers on all 12 logical CPUs and a
+12 GiB target. Each setting ran the same three stability steps twice. A complete sample held the CPU temperature and
+both DIMM temperatures in the same recorder row.
 
-If the `lhm_poll` entries in your recording show repeated response timeouts while all logical CPUs are busy, try
-`priority=normal` for the TMR workers. That delivered **44/44** complete temperature samples at 200 ms in the short
-test. To keep workers at High, we also tried **Above normal** for the LibreHardwareMonitor process in Windows Task
-Manager. It delivered **45/45** at 200 ms in the short test and **153/153** at 400 ms in the full performance plan.
-Priority affects when the provider can serve a request. Each sensor still follows its own hardware update cadence.
+| LHM process priority | 400 ms HTTP, 500 ms reader | 800 ms HTTP, 900 ms reader | Longest gap at 800 ms |
+|---|---:|---:|---:|
+| Normal | 175/182 complete | 178/182 complete | 2.365 s |
+| Above normal | 180/180 complete | 180/180 complete | 1.259 s |
+
+TMR now gives a registered LHM feed 800 ms for HTTP and 900 ms for the reader to finish. At Normal priority,
+13 successful responses took over 400 ms. Four others still timed out waiting for headers. With LHM at Above normal,
+95% of successful requests finished within 43 ms. The longest interval between poll starts across all eight runs was
+1.044 s. Discovery allows 400 ms for HTTP and 500 ms overall. The default recording interval is two seconds.
+
+If you run High-priority workers on every logical CPU and need continuous temperature readings, set the
+**LibreHardwareMonitor process** to **Above normal** in Task Manager. You can also choose `priority=normal` for the TMR
+workers. That delivered 44/44 complete samples in an earlier short run on this machine. Each sensor follows its own
+hardware update cadence. Where LHM provides a refresh timestamp, the recording includes it so you can check the age.
 [Reading poll diagnostics](guide.md#memory-timings-temperatures-and-voltages)

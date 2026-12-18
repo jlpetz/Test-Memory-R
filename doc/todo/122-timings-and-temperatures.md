@@ -439,32 +439,31 @@ yielded 45/45. These two runs averaged 55.76 and 55.78 GiB/s against 55.80–55.
 controls. The provider's sequence still advanced more slowly in the Above Normal run, so delivery and hardware
 refresh cadence should be measured separately.
 
-TMR now gives LHM a 400 ms HTTP budget inside the shared 500 ms deadline. When a registered LHM feed times out
+The first change gave LHM a 400 ms HTTP budget inside the shared 500 ms deadline. When a registered LHM feed times out
 reading headers or a body, the next attempt stays on the normal tick for the first three consecutive misses.
 Continued failure backs off to the existing cap. The optional `lhm_poll.timed_out` records a confirmed timeout even
 when the log suppresses the repeated message. Discovery still freezes the catalog and the collector drops late replies.
 
-**Candidate runtime budget.** The 400 ms comparison held the existing 500 ms outer deadline fixed to isolate one
+**Choosing the runtime budget.** The 400 ms comparison held the existing 500 ms outer deadline fixed to isolate one
 variable. That outer deadline also bounds startup discovery and idle GUI previews. The recorder sets its next tick
 at the beginning of each sample. It sends one request per eligible feed and waits only the time remaining until
 the next tick. The inner-to-outer margin allows for reader scheduling and parsing. A slow LHM response
 can therefore delay a row containing an already-available ZenTimings reading, and a stop may wait for that capture.
 The memory workers continue independently. [Recorder scheduling](../../src/live_history.rs) · [Collector](../../src/hardware/collector.rs)
 
-Compare 400/500 ms with **800 ms for HTTP and 900 ms to collect a registered LHM response during a run**. An
+We selected **800 ms for HTTP and 900 ms to collect a registered LHM response during a run** for the next comparison. An
 independent long-timeout client on the 8600G completed three high-load requests in 489, 640 and 698 ms.
 TMR's own failed 400 ms reads have unknown completion times. At a one-second interval, a 900 ms outer deadline
-leaves a nominal 100 ms before the next tick. Windows scheduling can still run late. Anchor the trial deadlines
-to the start of the collector tick, cap the reader by the remaining time and discard late results. Keep the
-existing bounds for ZenTimings, startup and idle checks. Record the effective limits in the JSONL header.
+leaves a nominal 100 ms before the next tick. Windows scheduling can still run late. The collector anchors both runtime
+deadlines to the start of the tick and discards late results. ZenTimings keeps its own 500 ms limit. LHM discovery allows
+400 ms from when the reader begins and accepts results within 500 ms of starting discovery. The JSONL header records the limits.
 In a local one-second trial using TMR's HTTP reader and collector, a loopback server deliberately delayed the first
 response byte by 650, 698 or 1,100 ms. The 800/900 ms pair captured the 650 and 698 ms replies on their original
 ticks. The 400/500 ms pair timed out on both. Neither captured the 1,100 ms reply. On this idle machine tick starts
 stayed 1,000.0–1,000.6 ms apart. When the server continued working after a client timeout, it briefly had two active
 handlers. TMR associated each successful reply with the right request. An injected reader delay after HTTP completion
 also confirmed that waiting nearly 900 ms delays the whole row, including a ready ZenTimings sample.
-Compare coverage, row and stop latency, actual poll spacing and throughput on hardware at **one second** before choosing
-the longer default. [Recorder scheduling](../../src/live_history.rs) · [LHM transport](../../src/hardware/libre.rs)
+[Recorder scheduling](../../src/live_history.rs) · [LHM transport](../../src/hardware/libre.rs)
 
 Using the 400 ms build with the previous retry schedule and LHM at Above Normal, all 153 eligible ticks in the
 full high performance plan contained the CPU die and both DIMM temperatures. The longest gap was 2.038 s and the
@@ -472,9 +471,48 @@ successful HTTP p95 was 36.83 ms. The full stability run froze at the desktop an
 restart with bugcheck code zero. The recovered recording contained 37 consecutive samples through 73.117 s, during
 Mem-PageExchange, and an in-progress result checkpoint. LHM returned the CPU and both DIMM temperatures on 35/36
 workload polls. The final poll failed while reading headers at 411.886 ms. The recorded test, seal and WHEA error
-counts were zero through the last complete row. The freeze has no established cause or incident dump. The separate
-retry-policy hardware check remains open. The receipts are in the private `petz007/lhm-reliability` campaign archive.
+counts were zero through the last complete row. The freeze has no established cause or incident dump. The private
+`petz007/lhm-reliability` archive holds these receipts. The subsequent one-second runs exercised the new retry policy.
 [User guidance](../../dist/docs/connected-apps.md#keeping-temperatures-current-under-cpu-load)
+
+**One-second polling with a registered LHM feed.** Eight short runs compared `0fee28f` (400/500 ms) and `819da86`
+(800/900 ms). Each ran Mem-PageExchange, Mem-MovingInv and Mem-ModuloX with 12 High workers, a 12 GiB allocation,
+and both providers registered. Both LHM process priorities ran twice with each budget, with the old build before and
+after the new build at each priority. The same LHM process and fixed library served all eight runs. Each allocated
+5 GiB in huge pages and 7 GiB in large pages. Median reported system CPU utilisation was 100% in every run. Eligible
+ticks exclude discovery and empty terminal frames. The 400 ms Normal group includes one successful final-seal poll.
+
+| HTTP / reader | LHM process | CPU and both DIMMs / eligible ticks | Header timeouts | HTTP p95, successful | Longest successful-read gap | Mean workload throughput |
+|---|---|---:|---:|---:|---:|---:|
+| 400/500 ms | Normal | 175/182 | 7 | 271 ms | 2.149 s | 55.96 GiB/s |
+| 800/900 ms | Normal | 178/182 | 4 | 542 ms | 2.365 s | 56.02 GiB/s |
+| 400/500 ms | Above normal | 180/180 | 0 | 49 ms | 1.305 s | 55.82 GiB/s |
+| 800/900 ms | Above normal | 180/180 | 0 | 42 ms | 1.259 s | 55.93 GiB/s |
+
+The 800 ms budget admitted 13 successful responses over 400 ms at Normal priority, including 12 over 500 ms.
+Successful-response percentiles exclude timed-out requests. The slower replies now included can raise this percentile.
+TMR attempted every eligible LHM tick. All eleven misses were confirmed HTTP header timeouts. No attempt hit the outer
+collector deadline and the longest interval between consecutive dispatches was 1.044 s. All eight workloads passed.
+ZenTimings answered 711/724 polls and reported 13 file-open failures. The wider LHM window reduced the missing count on
+this host. Raising LHM priority gave the most consistent delivery with all logical CPUs busy. The raw JSONL, logs and
+per-run settings are saved in the [private crossover report](../../../baselines/2026-12-18-flight-recorder/petz007/lhm-800ms/one-second-crossover/REPORT.md).
+
+Of 713 complete LHM samples, 328 carried a timestamp identifying a single hardware pass. Their median age at TMR's
+observation was 384 ms, p95 was 834 ms and the oldest was 1.595 s. All came from one LHM process instance. One stamped
+sequence repeated within a run. Average completed hardware-update periods across the runs ranged from 1.31 to 1.47 s
+despite LHM's 1 s setting. The other 385 numeric samples have unknown batch age. A complete recorder row establishes
+delivery. Its temperatures can have individual hardware cadences. [Per-run refresh ages](../../../baselines/2026-12-18-flight-recorder/petz007/lhm-800ms/one-second-crossover/REFRESH-AGE.md)
+
+A ninth run used the 800/900 ms build, Normal-priority LHM and a separately instrumented copy of its Windows Forms
+server with the same sensor library. All 90 requests during the three workload steps matched one server record each.
+The final seal supplied one more successful poll. Two consecutive workload requests
+timed out waiting for headers during Mem-PageExchange. The first reached managed LHM code 2 ms after dispatch, then
+waited 107 ms for its handler and spent 873 ms of wall time building the sensor tree. TMR timed out at 816 ms, before
+the server attempted its write. The next request reached the managed accept callback 835 ms after dispatch, about 19 ms
+after TMR's read timed out. Each later write reported Windows error 64. Two successful reads took 600 and 715 ms, of
+which 482 and 640 ms elapsed serialising the tree. TMR's reader scheduling delay stayed below 0.13 ms. These phase
+times include time waiting to run. The trace cannot split pre-accept delay among the client, HTTP.sys and the managed
+continuation. [Phase-by-phase trace](../../../baselines/2026-12-18-flight-recorder/petz007/lhm-800ms/one-second-trace/SERVER-PHASES.md)
 
 ### Measuring collection cost
 
@@ -611,9 +649,9 @@ completed OS writes. It is a proposal for jobs that require a recording. Ordinar
 keep their existing scope. [Recorder and writer](../../src/live_history.rs)
 
 TMR now records each attempted LHM poll's dispatch UTC, scheduling delay, reader wait, HTTP duration, JSON parsing time and
-outcome in JSONL. Missing phases stay absent when the reader misses the collector deadline. The header records the fixed
-200 ms HTTP budget. Compare the stages at matching loads before choosing a different budget. Keep the recorder interval at
-2 s and account for the collector's separate 500 ms deadline. [Recording fields](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
+outcome in JSONL. Missing phases stay absent when the reader misses the collector deadline. The first captures used a
+200 ms HTTP budget. The header now records the discovery and runtime limits. The recorder defaults to a 2 s interval.
+[Recording fields](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) · [Deadline measurements](#diagnosing-the-longest-lhm-gaps-on-the-8600g)
 
 Each attempted ZenTimings read now carries the same dispatch and reader scheduling measurements in `zen_poll`, with file
 access and JSON processing timed separately. A failed file operation carries the Windows error code when available. For
@@ -655,7 +693,9 @@ If startup used the elevated helper, arrange an authorised close operation for t
 **Proposed companion priority.** Add a per-companion **Process priority** choice alongside **Start with TMR**,
 shared by GUI and CLI. Default to **Automatic**, with **Normal** and **Above normal** as explicit overrides.
 For an LHM instance TMR starts, Automatic selects Above normal during a run that requests live LHM readings and
-pins High workers on every available logical CPU. Use the ordinary launch priority otherwise. Start ZenTimings at its ordinary
+pins High workers on every available logical CPU. At one-second polling with the 800 ms runtime HTTP budget this gave
+180/180 complete temperature samples, against 178/182 with LHM at Normal. Successful HTTP p95 fell from 542 ms to 42 ms.
+Use the ordinary launch priority otherwise. Start ZenTimings at its ordinary
 priority until a matched run shows a benefit for that provider. Apply the choice to the owned process handle,
 including when the elevated launcher creates it. Recompute at run boundaries for an instance kept across runs
 and restore its original class after the run. Reuse user-opened companions at their existing priority. Show the
