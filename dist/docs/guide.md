@@ -522,21 +522,33 @@ of an unchanged ZenTimings export advances the observation clock and leaves its 
 advances. LibreHardwareMonitor supplies no device refresh time. Two successful polls can therefore contain the same value,
 even if its sensor has frozen. Brief voltage excursions between polls can go unobserved.
 
-On each attempted LibreHardwareMonitor poll, `lhm_poll` records its `outcome`. Use `dispatch_at_unix_ms` to align the attempt
-with other logs, even when it failed. Filter sample rows on `lhm_poll.outcome` to compare successful requests (`ok`) with
-failures such as `read_body`. The header stores TMR's fixed `lhm_http_budget_ms` when LHM is enabled. TMR measures durations
-with a monotonic clock.
+Each attempted ZenTimings or LibreHardwareMonitor read adds `zen_poll` or `lhm_poll` to its sample row. `outcome` gives the
+result of that attempt. `dispatch_at_unix_ms` aligns it with other logs even when it failed. TMR measures durations with
+a monotonic clock. Older v3 recordings and ticks skipped during backoff omit these optional objects.
 
 | Field | Time measured in microseconds |
 |---|---|
 | `dispatch_late_us` | From the scheduled tick until the collector dispatches the request. Discovery has no scheduled tick. |
 | `reader_wait_us` | From dispatch until the reader thread starts the request. |
-| `http_us` | From starting the loopback connection through receiving the response body, or until the HTTP operation fails. |
-| `parse_us` | From starting JSON decoding through extracting sensors, or until decoding fails. |
+| `file_us` (ZenTimings) | Checking the snapshot path, opening the file and reading its contents. Discovery sums the time spent on all candidate paths. |
+| `http_us` (LHM) | From starting the loopback connection through receiving the response body, or until the HTTP operation fails. |
+| `parse_us` | JSON decoding, validation and sensor extraction, including time spent before a failure. ZenTimings discovery sums these times across candidates. |
 
-Only completed measurements appear. For example, `collector_deadline` means the reader missed the collector's deadline. The
-collector can report its dispatch delay even when it has no reply with HTTP timings. A retry skipped during backoff has no
-`lhm_poll` object. LHM refreshes its hardware independently. `http_us` measures how long TMR waited for the cached tree.
+Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
+its dispatch delay even when the reader supplies no timings. For LHM, compare `http_us` with `lhm_http_budget_ms` in the header.
+LHM refreshes its hardware independently of the HTTP request.
+
+For ZenTimings, an `open_file` or `read_file` outcome can carry `os_error`. For example, code **32** means Windows reported a
+sharing violation. `parse` identifies malformed JSON, `validate` identifies an unusable snapshot and `stale` flags an old or
+stale-marked snapshot. `ok` means a fresh export was parsed. `numeric` says whether the fresh export supplied a numeric value
+for a registered sensor. `startup_timings` in the header shows whether applied timings were captured.
+
+Compare `refresh_at_unix_ms` with `generated_at_unix_ms` to see how far apart ZenTimings stamped the readings and generated
+the export. `refresh_source` identifies `readings.sampled_at` (`sampled_at`) or the `generated_at` fallback on an auto-refresh
+export with no readings section. These are provider clocks, with the precision supplied by the export. `refresh` is `first`,
+`advanced`, `repeated` or `backwards` relative to the last fresh observation. Switching clock sources starts a new comparison.
+The recorder's `seq` counts TMR samples. Schema 1.0 supplies no provider sequence or instance ID to count missed publications
+or confirm a provider restart.
 
 Results include the observed minimum, maximum and count for each sensor, even with `live=off`. Each extreme carries its
 observation time, its active cycle and step, and the number of readings from that sensor in that step. The row's cycle and

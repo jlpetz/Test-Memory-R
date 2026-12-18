@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::poll::{Diagnostics, Outcome, Refresh, RefreshSource, micros};
 use super::{
     Companion, Coverage, FeedData, FeedStatus, HardwareView, Integrations, LIBRE, Poll, PollError, ZEN, ZenFile, libre, remove_ambiguous,
 };
@@ -39,7 +40,9 @@ pub(crate) struct Frame {
     #[serde(default)]
     feed_steps: Vec<FeedStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    lhm_poll: Option<libre::Diagnostics>,
+    lhm_poll: Option<Diagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zen_poll: Option<Diagnostics>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,6 +55,14 @@ struct FeedStep {
 impl Frame {
     pub(crate) fn retain_step_changes(&mut self, cycle: u32, step: Option<u64>, name: &str) {
         self.feed_steps.retain(|s| s.place.cycle != cycle || s.place.step != step || s.place.name != name);
+    }
+
+    fn poll_for(&mut self, source: &str) -> Option<&mut Option<Diagnostics>> {
+        match source {
+            ZEN => Some(&mut self.zen_poll),
+            LIBRE => Some(&mut self.lhm_poll),
+            _ => None,
+        }
     }
 }
 
@@ -66,7 +77,7 @@ struct Request {
     startup: bool,
     deadline: Instant,
     dispatched: Instant,
-    reply: mpsc::Sender<(usize, Result<Reply, PollError>, libre::Diagnostics)>,
+    reply: mpsc::Sender<(usize, Result<Reply, PollError>, Diagnostics)>,
 }
 
 struct Feed {
@@ -78,13 +89,15 @@ struct Feed {
     columns: BTreeMap<String, usize>,
     refresh: Option<i64>,
     accepted_refresh: Option<i64>,
+    // Clock comparison includes fresh backwards observations even though numeric de-duplication keeps its high-water mark.
+    previous_zen_stamp: Option<(RefreshSource, i64)>,
     coverage: Coverage,
 }
 
 impl Feed {
     fn start(
         name: &'static str, timeline: Arc<Timeline>, priority: ThreadPriority,
-        mut poll: impl FnMut(bool, &mut libre::Diagnostics) -> Result<FeedData, PollError> + Send + 'static,
+        mut poll: impl FnMut(bool, &mut Diagnostics) -> Result<FeedData, PollError> + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
         let worker = thread::Builder::new().name(format!("tmr-{name}")).spawn(move || {
@@ -94,8 +107,7 @@ impl Feed {
             for req in rx {
                 let started = Instant::now();
                 if started < req.deadline {
-                    let mut diagnostics =
-                        libre::Diagnostics { reader_wait_us: Some(libre::micros(started - req.dispatched)), ..Default::default() };
+                    let mut diagnostics = Diagnostics { reader_wait_us: Some(micros(started - req.dispatched)), ..Default::default() };
                     let reply = poll(req.startup, &mut diagnostics)
                         .map(|data| {
                             let (time, place) = timeline.observation();
@@ -125,6 +137,7 @@ impl Feed {
             columns: BTreeMap::new(),
             refresh: None,
             accepted_refresh: None,
+            previous_zen_stamp: None,
             coverage: Coverage::default(),
         }
     }
@@ -160,19 +173,32 @@ impl Feed {
         self.refresh = sampled_at_unix_ms.or(self.refresh);
         frame.feeds[index] = FeedTime(time.run_ms, Some(time.at_unix_ms), self.refresh);
         let repeated = sampled_at_unix_ms.zip(self.accepted_refresh).is_some_and(|(now, last)| now <= last);
-        if fresh && !repeated {
-            self.accepted_refresh = sampled_at_unix_ms;
+        if fresh {
             readings.retain_mut(|r| {
                 if let Some(&col) = self.columns.get(&r.id)
                     && r.unit == catalog[col].unit
                 {
-                    r.label.clone_from(&catalog[col].label);
-                    frame.values[col] = r.value;
+                    if !repeated {
+                        r.label.clone_from(&catalog[col].label);
+                        frame.values[col] = r.value;
+                    }
                     true
                 } else {
                     false
                 }
             });
+            if self.name == ZEN
+                && let Some(diag) = &mut frame.zen_poll
+            {
+                diag.numeric = Some(readings.iter().any(|r| r.value.is_some()));
+                diag.refresh = diag
+                    .refresh_source
+                    .zip(sampled_at_unix_ms)
+                    .map(|(source, stamp)| Refresh::observe(&mut self.previous_zen_stamp, source, stamp));
+            }
+        }
+        if fresh && !repeated {
+            self.accepted_refresh = sampled_at_unix_ms;
         } else {
             readings.clear();
         }
@@ -217,7 +243,9 @@ impl Monitor {
         let mut feeds = Vec::new();
         if Companion::Zen.enabled(&settings) {
             let mut zen = ZenFile::new(&settings, true);
-            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |startup, _| zen.poll(startup)));
+            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |startup, diagnostics| {
+                zen.poll_measured(startup, diagnostics)
+            }));
         }
         if Companion::Libre.enabled(&settings) {
             feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |_, diagnostics| libre::poll(diagnostics)));
@@ -257,6 +285,7 @@ impl Monitor {
             values: vec![None; self.columns.len()],
             feed_steps: Vec::new(),
             lhm_poll: None,
+            zen_poll: None,
         }
     }
 
@@ -273,33 +302,31 @@ impl Monitor {
                 continue;
             }
             if let Some(requests) = &feed.requests {
-                let dispatch_at = (feed.name == LIBRE).then(|| chrono::Utc::now().timestamp_millis());
+                let dispatch_at = chrono::Utc::now().timestamp_millis();
                 let dispatched = Instant::now();
                 let request = Request { index, startup, deadline, dispatched, reply: send.clone() };
                 let (outcome, reason) = match requests.try_send(request) {
-                    Ok(()) => (libre::Outcome::CollectorDeadline, "no reader reply within the 500 ms deadline"),
-                    Err(mpsc::TrySendError::Full(_)) => (libre::Outcome::QueueFull, "reader queue full"),
-                    Err(mpsc::TrySendError::Disconnected(_)) => (libre::Outcome::ReaderDisconnected, "reader disconnected"),
+                    Ok(()) => (Outcome::CollectorDeadline, "no reader reply within the 500 ms deadline"),
+                    Err(mpsc::TrySendError::Full(_)) => (Outcome::QueueFull, "reader queue full"),
+                    Err(mpsc::TrySendError::Disconnected(_)) => (Outcome::ReaderDisconnected, "reader disconnected"),
                 };
                 no_reply[index] = Some(reason);
-                if dispatch_at.is_some() {
-                    frame.lhm_poll = Some(libre::Diagnostics {
+                if let Some(slot) = frame.poll_for(feed.name) {
+                    *slot = Some(Diagnostics {
                         outcome,
-                        dispatch_at_unix_ms: dispatch_at,
-                        dispatch_late_us: due.map(|tick| libre::micros(dispatched.saturating_duration_since(tick))),
+                        dispatch_at_unix_ms: Some(dispatch_at),
+                        dispatch_late_us: due.map(|tick| micros(dispatched.saturating_duration_since(tick))),
                         ..Default::default()
                     });
                 }
-            } else if feed.name == LIBRE && startup {
-                frame.lhm_poll = Some(libre::Diagnostics { outcome: libre::Outcome::ReaderUnavailable, ..Default::default() });
+            } else if startup && let Some(slot) = frame.poll_for(feed.name) {
+                *slot = Some(Diagnostics { outcome: Outcome::ReaderUnavailable, ..Default::default() });
             }
         }
         drop(send);
         let mut replies: Vec<_> = self.feeds.iter().map(|_| None).collect();
         while let Ok((index, reply, mut diagnostics)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            if self.feeds[index].name == LIBRE
-                && let Some(dispatch) = &mut frame.lhm_poll
-            {
+            if let Some(Some(dispatch)) = frame.poll_for(self.feeds[index].name) {
                 diagnostics.dispatch_at_unix_ms = dispatch.dispatch_at_unix_ms;
                 diagnostics.dispatch_late_us = dispatch.dispatch_late_us;
                 *dispatch = diagnostics;
@@ -358,27 +385,47 @@ mod tests {
     fn zen_repeats_reach_the_cadence_indicator_without_duplicating_numeric_samples() {
         let p = ProgressTracker::new();
         let first = chrono::Utc::now().timestamp_millis();
-        let mut snapshots = [(first, true), (first, true), (first - 1, true), (first, false), (first + 1, true)].into_iter();
-        let reader = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, _| {
+        let mut snapshots =
+            [(first, true), (first, true), (first - 2, true), (first - 1, true), (first, false), (first + 1, true), (first + 2, true)]
+                .into_iter();
+        let reader = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, diagnostics| {
             let (stamp, fresh) = snapshots.next().unwrap();
-            Ok(FeedData { fresh, ..data(Some(stamp), &[("a", Some(42.0))]) })
+            diagnostics.refresh_at_unix_ms = Some(stamp);
+            let timings_only_doc = stamp == first + 2;
+            diagnostics.refresh_source = Some(if timings_only_doc { RefreshSource::GeneratedAt } else { RefreshSource::SampledAt });
+            diagnostics.outcome = if fresh { Outcome::Ok } else { Outcome::Stale };
+            let value = (!timings_only_doc).then_some(42.0);
+            Ok(FeedData { fresh, ..data(Some(stamp), &[("a", value)]) })
         });
         let mut monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());
-        let mut record = || monitor.sample_due(&p, Instant::now()).values;
+        let mut discovery = true;
+        let mut record = |refresh, numeric| {
+            let row = monitor.sample_due(&p, Instant::now());
+            let diag = row.zen_poll.unwrap();
+            assert_eq!((diag.refresh, diag.numeric), (refresh, numeric));
+            assert!(diag.reader_wait_us.is_some() && diag.dispatch_at_unix_ms.is_some());
+            assert_eq!(diag.dispatch_late_us.is_none(), discovery);
+            discovery = false;
+            row.values
+        };
         let status = || {
             let view = p.hardware_view();
             let cadence = view.zen.cadence().unwrap();
             (view.zen.status(Instant::now()), cadence.new, cadence.repeated)
         };
-        assert_eq!(record(), [Some(42.0)]);
-        assert_eq!(record(), [None]); // Exact duplicate.
+        assert_eq!(record(Some(Refresh::First), Some(true)), [Some(42.0)]);
+        assert_eq!(record(Some(Refresh::Repeated), Some(true)), [None]);
         assert_eq!(status(), (FeedStatus::Receiving, 1, 1));
-        assert_eq!(record(), [None]); // Backwards clock.
+        assert_eq!(record(Some(Refresh::Backwards), Some(true)), [None]);
+        // The source advanced relative to the previous poll, but has not passed the last accepted value's clock.
+        assert_eq!(record(Some(Refresh::Advanced), Some(true)), [None]);
         assert_eq!(status(), (FeedStatus::Receiving, 1, 1));
-        assert_eq!(record(), [None]); // Stale source.
+        assert_eq!(record(None, None), [None]); // Stale source.
         assert_eq!(status(), (FeedStatus::Delayed, 1, 1));
-        assert_eq!(record(), [Some(42.0)]);
+        assert_eq!(record(Some(Refresh::Advanced), Some(true)), [Some(42.0)]);
         assert_eq!(status(), (FeedStatus::Receiving, 2, 1));
+        // A config-only export has its own clock; equal or larger numbers cannot be compared across timestamp kinds.
+        assert_eq!(record(Some(Refresh::First), Some(false)), [None]);
         assert_eq!(p.hardware.lock().unwrap().sensors[ZEN]["a"].observations, 2);
     }
 
@@ -391,7 +438,7 @@ mod tests {
             polls += 1;
             diagnostics.http_us = Some(polls);
             if polls == 2 {
-                diagnostics.outcome = libre::Outcome::ReadBody;
+                diagnostics.outcome = Outcome::ReadBody;
                 return Err("body read failed".into());
             }
             if polls == 3 {
@@ -403,7 +450,7 @@ mod tests {
         let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
         let tick = || Instant::now() - Duration::from_millis(3);
         let discovery = monitor.sample_due(&progress, tick()).lhm_poll.unwrap();
-        assert_eq!(discovery.outcome, libre::Outcome::Ok);
+        assert_eq!(discovery.outcome, Outcome::Ok);
         assert!(discovery.dispatch_at_unix_ms.is_some() && discovery.dispatch_late_us.is_none());
         assert!(discovery.reader_wait_us.is_some() && discovery.http_us.is_some() && discovery.parse_us.is_some());
         let failed = monitor.sample_due(&progress, tick());
@@ -415,7 +462,7 @@ mod tests {
         assert!(failed.dispatch_late_us.unwrap() >= 3000 && failed.reader_wait_us.is_some());
         assert_eq!(failed.http_us, Some(2));
         let late = monitor.sample_due(&progress, tick()).lhm_poll.unwrap();
-        assert_eq!(late.outcome, libre::Outcome::CollectorDeadline);
+        assert_eq!(late.outcome, Outcome::CollectorDeadline);
         assert!(late.reader_wait_us.is_none() && late.http_us.is_none() && late.parse_us.is_none());
         release.send(()).unwrap();
         assert!(monitor.sample_due(&progress, tick()).lhm_poll.is_none()); // Backoff after the second consecutive miss.
@@ -426,7 +473,7 @@ mod tests {
         let final_row = serde_json::to_value(monitor.sample_due(&progress, tick())).unwrap();
         assert!(final_row.get("lhm_poll").is_none());
         let older: Frame = serde_json::from_value(serde_json::json!({"feeds": [], "values": []})).unwrap();
-        assert!(older.lhm_poll.is_none());
+        assert!(older.lhm_poll.is_none() && older.zen_poll.is_none());
     }
 
     #[test]
@@ -502,9 +549,18 @@ mod tests {
         let polls = Arc::new(AtomicUsize::new(0));
         let worker_polls = Arc::clone(&polls);
         let mut responses = [Some(1.0), None, None, None, None, Some(2.0), None, Some(3.0)].into_iter();
-        let feed = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_, _| {
-            worker_polls.fetch_add(1, Ordering::Relaxed);
-            responses.next().unwrap().map(|value| data(None, &[("dimm", Some(value))])).ok_or("read failed".into())
+        let feed = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, move |_, diagnostics| {
+            let count = worker_polls.fetch_add(1, Ordering::Relaxed);
+            diagnostics.file_us = Some(87);
+            let Some(value) = responses.next().unwrap() else {
+                diagnostics.outcome = Outcome::OpenFile;
+                diagnostics.os_error = Some(32);
+                return Err("file was locked".into());
+            };
+            diagnostics.refresh_source = Some(RefreshSource::SampledAt);
+            diagnostics.refresh_at_unix_ms = Some(count as i64);
+            diagnostics.parse_us = Some(33);
+            Ok(data(Some(count as i64), &[("dimm", Some(value))]))
         });
         let mut monitor = Monitor::register(vec![feed], &progress, ThreadPriority::Normal, Integrations::default());
         let expected = [
@@ -522,9 +578,25 @@ mod tests {
             (7, None),
             (8, Some(3.0)), // The next isolated miss again costs one tick.
         ];
+        let mut previous_polls = 0;
         for (expected_polls, value) in expected {
-            assert_eq!(monitor.sample_due(&progress, Instant::now()).values, [value]);
+            let row = monitor.sample_due(&progress, Instant::now());
+            assert_eq!(row.values, [value]);
             assert_eq!(polls.load(Ordering::Relaxed), expected_polls);
+            if previous_polls == expected_polls {
+                assert!(row.zen_poll.is_none());
+            } else {
+                let diag = row.zen_poll.unwrap();
+                assert_eq!(diag.file_us, Some(87));
+                if value.is_some() {
+                    assert_eq!((diag.outcome, diag.parse_us), (Outcome::Ok, Some(33)));
+                    assert!(diag.os_error.is_none());
+                } else {
+                    assert_eq!((diag.outcome, diag.os_error), (Outcome::OpenFile, Some(32)));
+                    assert!(diag.parse_us.is_none() && diag.refresh_at_unix_ms.is_none() && diag.numeric.is_none());
+                }
+            }
+            previous_polls = expected_polls;
         }
     }
 
@@ -562,8 +634,14 @@ mod tests {
         assert_eq!(monitor.sources(), [ZEN]);
         assert!(monitor.feeds[0].requests.is_none());
         assert_eq!(monitor.discovery()[ZEN], "timings_only");
-        assert!(monitor.columns.is_empty() && monitor.sample_due(&p, Instant::now()).values.is_empty());
-        assert!(monitor.sample_due(&p, Instant::now()).feeds[0].1.is_none());
+        let first = monitor.sample_due(&p, Instant::now());
+        assert!(monitor.columns.is_empty() && first.values.is_empty());
+        let diag = first.zen_poll.unwrap();
+        assert_eq!((diag.outcome, diag.numeric, diag.refresh), (Outcome::Ok, Some(false), Some(Refresh::First)));
+        assert_eq!(diag.refresh_at_unix_ms, first.feeds[0].2);
+        assert!(diag.file_us.is_some() && diag.parse_us.is_some());
+        let next = monitor.sample_due(&p, Instant::now());
+        assert!(next.feeds[0].1.is_none() && next.zen_poll.is_none());
         let view = p.hardware_view();
         assert_eq!((view.timings, view.zen.status(Instant::now())), (FeedStatus::Captured, FeedStatus::Off));
     }
@@ -604,10 +682,19 @@ mod tests {
         let _ = release.send(());
         assert_eq!(monitor.columns.len(), 1);
         assert_eq!(monitor.discovery(), BTreeMap::from([(ZEN, "timeout"), (LIBRE, "registered"), ("absent", "unavailable")]));
-        for _ in 0..2 {
+        for start in [true, false] {
             let row = monitor.sample_due(&p, Instant::now());
             assert_eq!(row.values, [Some(41.0)]);
             assert!(row.feeds[0].1.is_none() && row.feeds[1].1.is_some());
+            assert_eq!(row.lhm_poll.unwrap().outcome, Outcome::Ok);
+            if start {
+                let diag = row.zen_poll.unwrap();
+                assert_eq!(diag.outcome, Outcome::CollectorDeadline);
+                assert!(diag.dispatch_at_unix_ms.is_some() && diag.dispatch_late_us.is_none());
+                assert!(diag.reader_wait_us.is_none() && diag.file_us.is_none());
+            } else {
+                assert!(row.zen_poll.is_none());
+            }
         }
     }
 

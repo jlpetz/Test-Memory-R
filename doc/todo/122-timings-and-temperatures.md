@@ -506,6 +506,12 @@ outcome in JSONL. Missing phases stay absent when the reader misses the collecto
 200 ms HTTP budget. Compare the stages at matching loads before choosing a different budget. Keep the recorder interval at
 2 s and account for the collector's separate 500 ms deadline. [Recording fields](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
 
+Each attempted ZenTimings read now carries the same dispatch and reader scheduling measurements in `zen_poll`, with file
+access and JSON processing timed separately. A failed file operation carries the Windows error code when available. For
+a supported snapshot TMR records the provider's `generated_at` and `readings.sampled_at` when available. Existing v143.791
+exports stamp these to whole seconds. Successive fresh timestamps can advance, repeat or go backwards. Counting skipped
+refreshes and recognising a provider restart still require ZenTimings to supply the proposed sequence and instance ID.
+
 The ZenTimings live indicator now tracks distinct and repeated export timestamps. Amber requires a full window of six observed
 advances. Four must exceed the requested export period by more than 25%, and at least two of those slow intervals must
 include a repeated stamp seen while TMR was polling on time. The rolling window also clears amber as the cadence recovers.

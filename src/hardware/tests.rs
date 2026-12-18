@@ -37,17 +37,18 @@ fn compare_tracks_each_dct_and_handles_old_results_and_clock_jitter() {
 fn freshness_and_export_privacy_follow_the_snapshot_sections() {
     let mut doc = am4();
     let now = "2026-11-05T10:00:30Z".parse().unwrap();
-    assert!(zen::sampled_at(&doc, now).is_ok());
-    assert!(zen::sampled_at(&doc, now + chrono::TimeDelta::milliseconds(1)).is_err());
-    assert!(zen::sampled_at(&doc, now - chrono::TimeDelta::seconds(31)).is_err());
+    let sampled = |doc: &Value, now| zen::sampled_at(doc, now, &mut poll::Diagnostics::default());
+    assert!(sampled(&doc, now).is_ok());
+    assert!(sampled(&doc, now + chrono::TimeDelta::milliseconds(1)).is_err());
+    assert!(sampled(&doc, now - chrono::TimeDelta::seconds(31)).is_err());
     doc["readings"]["stale"] = json!(true);
-    assert!(zen::sampled_at(&doc, now).is_err());
+    assert!(sampled(&doc, now).is_err());
     doc.as_object_mut().unwrap().remove("readings");
     doc["generated_at"] = json!("2026-11-05T10:00:29Z");
     doc["app"] = json!({"auto_refresh":true});
-    assert!(zen::sampled_at(&doc, now).is_ok());
+    assert!(sampled(&doc, now).is_ok());
     doc["schema_version"] = json!("2");
-    assert!(zen::sampled_at(&doc, now).is_err());
+    assert!(sampled(&doc, now).is_err());
     assert!(zen::shareable(&doc));
     doc["static"] = json!({"spd":[{"info":{"ModuleSerialNumber":"0123"}}]});
     assert!(!zen::shareable(&doc));
@@ -123,14 +124,26 @@ fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_
         std::fs::write(&path, bytes).unwrap();
     };
     doc["readings"]["sampled_at"] = json!((now - chrono::TimeDelta::seconds(2)).to_rfc3339());
+    doc["generated_at"] = json!(now.to_rfc3339());
     doc["readings"]["dimm"] = json!([{"module_index":0,"slot":"A1","dimm_temp_c":32.25}]);
     write(&doc);
-    let first = file.poll(true).unwrap();
+    let mut success = poll::Diagnostics::default();
+    let first = file.poll_measured(true, &mut success).unwrap();
+    assert_eq!(success.outcome, poll::Outcome::Ok);
+    assert!(success.file_us.is_some() && success.parse_us.is_some() && success.os_error.is_none());
+    assert_eq!(success.refresh_source, Some(poll::RefreshSource::SampledAt));
+    assert_eq!(success.refresh_at_unix_ms, first.sampled_at_unix_ms);
+    assert_eq!(success.generated_at_unix_ms, Some(now.timestamp_millis()));
+    assert_eq!(success.generated_at_unix_ms.unwrap() - success.refresh_at_unix_ms.unwrap(), 2000);
     assert!(first.fresh);
     assert_eq!(first.timings.unwrap().1["config"]["timings"]["per_dct"][0]["timings"]["CL"], 14);
     assert_eq!(file.poll(false).unwrap().sampled_at_unix_ms, first.sampled_at_unix_ms);
     let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-    assert_eq!(file.poll(false).err().unwrap(), "open snapshot failed (Win32 32)");
+    let mut locked = poll::Diagnostics::default();
+    assert_eq!(file.poll_measured(false, &mut locked).err().unwrap(), "open snapshot failed (Win32 32)");
+    assert_eq!((locked.outcome, locked.os_error), (poll::Outcome::OpenFile, Some(32)));
+    assert!(locked.file_us.is_some() && locked.parse_us.is_none() && locked.refresh_at_unix_ms.is_none());
+    assert!(locked.generated_at_unix_ms.is_none());
     drop(lock);
     doc["readings"]["sampled_at"] = json!(now.to_rfc3339());
     doc["config"]["timings"]["per_dct"][0]["timings"]["CL"] = json!(16);
@@ -144,6 +157,57 @@ fn live_file_replacement_is_followed_and_only_a_fresh_startup_snapshot_supplies_
     assert!(!stale.fresh && stale.timings.is_none());
     assert_eq!(stale.readings[0].id, "dimm/0/dimm_temp_c");
     assert_eq!(stale.sampled_at_unix_ms, next.sampled_at_unix_ms);
+}
+
+#[test]
+fn zen_diagnostics_time_decoding_and_report_the_source_selected_during_discovery() {
+    let dir = crate::results::TempDir::new("zen-discovery-diagnostics");
+    let path = PathBuf::from(dir.file("snapshot.json"));
+    let missing = PathBuf::from(dir.file("absent.json"));
+    let fresh = PathBuf::from(dir.file("timings.json"));
+    let settings = Integrations { zen_file: Some(path.clone()), ..Default::default() };
+    let mut file = ZenFile::new(&settings, false);
+    std::fs::write(&path, "{").unwrap();
+    let mut invalid = poll::Diagnostics::default();
+    assert!(file.poll_measured(false, &mut invalid).is_err());
+    assert_eq!(invalid.outcome, poll::Outcome::Parse);
+    assert!(invalid.file_us.is_some() && invalid.parse_us.is_some() && invalid.os_error.is_none());
+    std::fs::write(&path, "{}").unwrap();
+    let mut unsupported = poll::Diagnostics::default();
+    assert!(file.poll_measured(true, &mut unsupported).is_err());
+    assert_eq!(unsupported.outcome, poll::Outcome::Validate);
+    assert!(unsupported.parse_us.is_some() && unsupported.refresh_at_unix_ms.is_none());
+
+    let mut doc = am4();
+    let now = Utc::now();
+    doc["readings"]["sampled_at"] = json!(now.to_rfc3339());
+    let generated = now + chrono::TimeDelta::milliseconds(157);
+    doc["generated_at"] = json!(generated.to_rfc3339());
+    doc["readings"]["stale"] = json!(true);
+    std::fs::write(&path, doc.to_string()).unwrap();
+    file.paths.push(missing.clone());
+    let mut fallback = poll::Diagnostics::default();
+    let stale = file.poll_measured(true, &mut fallback).unwrap();
+    assert!(!stale.fresh);
+    assert_eq!(file.paths.as_slice(), std::slice::from_ref(&path));
+    assert_eq!((fallback.outcome, fallback.os_error), (poll::Outcome::Stale, None));
+    assert_eq!(fallback.refresh_at_unix_ms, Some(now.timestamp_millis()));
+    assert_eq!(fallback.refresh_source, Some(poll::RefreshSource::SampledAt));
+    assert_eq!(fallback.generated_at_unix_ms, Some(generated.timestamp_millis()));
+
+    doc.as_object_mut().unwrap().remove("readings");
+    doc["generated_at"] = json!(now.to_rfc3339());
+    doc["app"] = json!({"auto_refresh": true});
+    std::fs::write(&fresh, doc.to_string()).unwrap();
+    file.paths = vec![path, missing, fresh.clone()];
+    let mut measured = poll::Diagnostics { reader_wait_us: Some(65), ..Default::default() };
+    let selected = file.poll_measured(true, &mut measured).unwrap();
+    assert!(selected.fresh && selected.timings.is_some() && selected.readings.is_empty());
+    assert_eq!(file.paths, [fresh]);
+    assert_eq!(measured.refresh_source, Some(poll::RefreshSource::GeneratedAt));
+    assert_eq!(measured.refresh_at_unix_ms, Some(now.timestamp_millis()));
+    assert_eq!(measured.generated_at_unix_ms, measured.refresh_at_unix_ms);
+    assert_eq!((measured.outcome, measured.os_error, measured.reader_wait_us), (poll::Outcome::Ok, None, Some(65)));
 }
 
 #[test]

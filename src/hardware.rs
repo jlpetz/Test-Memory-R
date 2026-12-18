@@ -2,6 +2,7 @@
 mod collector;
 mod integrations;
 mod libre;
+mod poll;
 mod temperatures;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ pub(crate) mod zen;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use chrono::Utc;
 pub(crate) use collector::{Column, Frame, Monitor};
@@ -203,6 +205,11 @@ struct ZenFile {
     explicit: bool,
 }
 
+enum ZenCandidate {
+    Fresh(FeedData),
+    Stale(FeedData, PollError),
+}
+
 impl ZenFile {
     fn new(settings: &Integrations, report: bool) -> Self {
         Self {
@@ -215,76 +222,112 @@ impl ZenFile {
     }
 
     fn poll(&mut self, startup: bool) -> Result<FeedData, PollError> {
+        self.poll_measured(startup, &mut poll::Diagnostics::default())
+    }
+
+    fn poll_measured(&mut self, startup: bool, diagnostics: &mut poll::Diagnostics) -> Result<FeedData, PollError> {
         let mut reason = PollError::Borrowed("file unavailable");
         let mut stale = None;
         for (index, path) in self.paths.iter().enumerate() {
-            let mut doc = match zen::read(path) {
-                Ok(doc) => doc,
+            // Discovery may probe several locations. Keep phase totals for the entire poll, and provenance for the selected file.
+            diagnostics.outcome = poll::Outcome::OpenFile;
+            diagnostics.os_error = None;
+            diagnostics.generated_at_unix_ms = None;
+            diagnostics.refresh_at_unix_ms = None;
+            diagnostics.refresh_source = None;
+            let start = Instant::now();
+            let bytes = zen::read(path, diagnostics);
+            *diagnostics.file_us.get_or_insert(0) += poll::micros(start.elapsed());
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
                 Err(e) => {
                     reason = e;
                     continue;
                 }
             };
-            let sampled = match zen::sampled_at(&doc, Utc::now()) {
-                Ok(time) => time,
-                Err(e) => {
-                    reason = e.into();
-                    if stale.is_none() && doc["schema"] == "zentimings.snapshot" && doc["schema_version"] == "1.0" {
-                        stale = Some((index, FeedData {
-                            readings: if startup && self.sensors { zen::readings(&doc) } else { Vec::new() },
-                            sampled_at_unix_ms: zen::refresh_time(&doc).map(|t| t.timestamp_millis()),
-                            fresh: false,
-                            timings: None,
-                        }));
-                    }
-                    continue;
+            let start = Instant::now();
+            let candidate = self.parse_candidate(&bytes, startup, stale.is_none(), diagnostics);
+            *diagnostics.parse_us.get_or_insert(0) += poll::micros(start.elapsed());
+            match candidate {
+                Ok(ZenCandidate::Fresh(data)) => {
+                    self.select(index);
+                    return Ok(data);
                 }
-            };
-            if self.paths.len() > 1 {
-                let selected = self.paths.swap_remove(index);
-                self.paths = vec![selected];
+                Ok(ZenCandidate::Stale(data, e)) => {
+                    reason = e;
+                    stale = Some((index, data, diagnostics.outcome, diagnostics.refresh_source, diagnostics.generated_at_unix_ms));
+                }
+                Err(e) => reason = e,
             }
-            let readings = if self.sensors { zen::readings(&doc) } else { Vec::new() };
-            let timings = if startup && self.timings {
-                match zen::timing_line(&doc) {
-                    Ok(text) if zen::shareable(&doc) => {
-                        if !self.sensors
-                            && let Some(fields) = doc.get_mut("readings").and_then(serde_json::Value::as_object_mut)
-                        {
-                            fields.retain(|key, _| matches!(key.as_str(), "sampled_at" | "stale"));
-                        }
-                        Some((text, doc))
-                    }
-                    Ok(_) => {
-                        if self.report {
-                            log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: use Live Snapshot with serial numbers and raw dumps omitted");
-                        }
-                        None
-                    }
-                    Err(e) => {
-                        if self.report {
-                            log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: {e}");
-                        }
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            return Ok(FeedData { readings, sampled_at_unix_ms: Some(sampled), fresh: true, timings });
         }
         if startup && self.report && self.explicit {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
-        stale
-            .map(|(index, data)| {
-                // Keep the identity of a catalog discovered in a readable but stale export when several default paths exist.
-                if self.paths.len() > 1 {
-                    let selected = self.paths.swap_remove(index);
-                    self.paths = vec![selected];
+        let (index, data, outcome, source, generated_at) = stale.ok_or(reason)?;
+        self.select(index);
+        diagnostics.outcome = outcome;
+        diagnostics.os_error = None;
+        diagnostics.generated_at_unix_ms = generated_at;
+        diagnostics.refresh_at_unix_ms = data.sampled_at_unix_ms;
+        diagnostics.refresh_source = source;
+        Ok(data)
+    }
+
+    fn select(&mut self, index: usize) {
+        if self.paths.len() > 1 {
+            let selected = self.paths.swap_remove(index);
+            self.paths = vec![selected];
+        }
+    }
+
+    fn parse_candidate(
+        &self, bytes: &[u8], startup: bool, keep_stale: bool, diagnostics: &mut poll::Diagnostics,
+    ) -> Result<ZenCandidate, PollError> {
+        diagnostics.outcome = poll::Outcome::Parse;
+        let mut doc = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .map_err(|e| format!("invalid JSON at line {}, column {}", e.line(), e.column()))?;
+        let sampled = match zen::sampled_at(&doc, Utc::now(), diagnostics) {
+            Ok(sampled) => sampled,
+            Err(reason) if keep_stale && zen::supported(&doc) => {
+                return Ok(ZenCandidate::Stale(
+                    FeedData {
+                        readings: if startup && self.sensors { zen::readings(&doc) } else { Vec::new() },
+                        sampled_at_unix_ms: diagnostics.refresh_at_unix_ms,
+                        fresh: false,
+                        timings: None,
+                    },
+                    reason.into(),
+                ));
+            }
+            Err(reason) => return Err(reason.into()),
+        };
+        let readings = if self.sensors { zen::readings(&doc) } else { Vec::new() };
+        let timings = if startup && self.timings {
+            match zen::timing_line(&doc) {
+                Ok(text) if zen::shareable(&doc) => {
+                    if !self.sensors
+                        && let Some(fields) = doc.get_mut("readings").and_then(serde_json::Value::as_object_mut)
+                    {
+                        fields.retain(|key, _| matches!(key.as_str(), "sampled_at" | "stale"));
+                    }
+                    Some((text, doc))
                 }
-                data
-            })
-            .ok_or(reason)
+                Ok(_) => {
+                    if self.report {
+                        log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: use Live Snapshot with serial numbers and raw dumps omitted");
+                    }
+                    None
+                }
+                Err(e) => {
+                    if self.report {
+                        log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings: {e}");
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok(ZenCandidate::Fresh(FeedData { readings, sampled_at_unix_ms: Some(sampled), fresh: true, timings }))
     }
 }

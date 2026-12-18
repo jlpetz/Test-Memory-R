@@ -11,6 +11,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::HSTRING;
 
+use super::poll::{Diagnostics, Outcome, RefreshSource};
 use super::{MAX_INPUT, PollError, Reading, label};
 use crate::run_context::RunDifference;
 
@@ -25,9 +26,10 @@ pub(super) fn paths(selected: Option<&Path>) -> Vec<PathBuf> {
     std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings").join(NAME)).collect()
 }
 
-pub(super) fn read(path: &Path) -> Result<Value, PollError> {
-    fn io_error(stage: &str, error: std::io::Error) -> PollError {
-        match error.raw_os_error() {
+pub(super) fn read(path: &Path, diagnostics: &mut Diagnostics) -> Result<Vec<u8>, PollError> {
+    fn io_error(diagnostics: &mut Diagnostics, stage: &str, error: std::io::Error) -> PollError {
+        diagnostics.os_error = error.raw_os_error();
+        match diagnostics.os_error {
             Some(code) => format!("{stage} failed (Win32 {code})").into(),
             None => format!("{stage} failed ({})", error.kind()).into(),
         }
@@ -50,7 +52,7 @@ pub(super) fn read(path: &Path) -> Result<Value, PollError> {
         return Err("expected a local drive".into());
     }
     for parent in parents.into_iter().rev() {
-        let meta = parent.symlink_metadata().map_err(|e| io_error("read snapshot folder metadata", e))?;
+        let meta = parent.symlink_metadata().map_err(|e| io_error(diagnostics, "read snapshot folder metadata", e))?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err("snapshot folder is a reparse point".into());
         }
@@ -60,8 +62,8 @@ pub(super) fn read(path: &Path) -> Result<Value, PollError> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .security_qos_flags(SECURITY_IDENTIFICATION.0)
         .open(path)
-        .map_err(|e| io_error("open snapshot", e))?;
-    let meta = file.metadata().map_err(|e| io_error("read snapshot metadata", e))?;
+        .map_err(|e| io_error(diagnostics, "open snapshot", e))?;
+    let meta = file.metadata().map_err(|e| io_error(diagnostics, "read snapshot metadata", e))?;
     if !crate::atomic_file::on_local_disk(&file)
         || !meta.is_file()
         || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
@@ -69,35 +71,49 @@ pub(super) fn read(path: &Path) -> Result<Value, PollError> {
     {
         return Err("expected a regular file of at most 1 MiB".into());
     }
+    diagnostics.outcome = Outcome::ReadFile;
     let mut bytes = Vec::new();
-    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_error("read snapshot bytes", e))?;
+    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_error(diagnostics, "read snapshot bytes", e))?;
     if bytes.len() > MAX_INPUT {
         return Err("snapshot exceeds 1 MiB".into());
     }
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-        .map_err(|e| format!("invalid JSON at line {}, column {}", e.line(), e.column()).into())
+    Ok(bytes)
 }
 
-pub(super) fn refresh_time(doc: &Value) -> Option<DateTime<Utc>> {
-    let timestamp = if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
-        doc.get("generated_at")
-    } else {
-        doc.pointer("/readings/sampled_at")
-    };
-    Some(DateTime::parse_from_rfc3339(timestamp?.as_str()?).ok()?.to_utc())
+fn timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    Some(DateTime::parse_from_rfc3339(value?.as_str()?).ok()?.to_utc())
 }
 
-pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>) -> Result<i64, &'static str> {
-    if doc["schema"] != "zentimings.snapshot" || doc["schema_version"] != "1.0" {
+pub(super) fn supported(doc: &Value) -> bool {
+    doc["schema"] == "zentimings.snapshot" && doc["schema_version"] == "1.0"
+}
+
+pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>, diagnostics: &mut Diagnostics) -> Result<i64, &'static str> {
+    diagnostics.outcome = Outcome::Validate;
+    if !supported(doc) {
         return Err("unsupported ZenTimings snapshot schema");
     }
+    let generated = timestamp(doc.get("generated_at"));
+    diagnostics.generated_at_unix_ms = generated.map(|time| time.timestamp_millis());
+    let refresh = if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
+        generated.map(|time| (time, RefreshSource::GeneratedAt))
+    } else {
+        timestamp(doc.pointer("/readings/sampled_at")).map(|time| (time, RefreshSource::SampledAt))
+    };
+    if let Some((time, source)) = refresh {
+        diagnostics.refresh_at_unix_ms = Some(time.timestamp_millis());
+        diagnostics.refresh_source = Some(source);
+    }
     if doc.get("readings").is_some() && doc.pointer("/readings/stale").and_then(Value::as_bool) != Some(false) {
+        diagnostics.outcome = Outcome::Stale;
         return Err("missing or stale readings");
     }
-    let time = refresh_time(doc).ok_or("invalid sample timestamp")?;
+    let (time, _) = refresh.ok_or("invalid sample timestamp")?;
     if !(now - time).to_std().is_ok_and(|age| age <= MAX_AGE) {
+        diagnostics.outcome = Outcome::Stale;
         return Err("reading is stale or its timestamp is in the future");
     }
+    diagnostics.outcome = Outcome::Ok;
     Ok(time.timestamp_millis())
 }
 

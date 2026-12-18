@@ -2,51 +2,15 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::poll::{Diagnostics, Outcome, micros};
 use super::temperatures::{CpuTemperature, Temperature};
 use super::{FeedData, MAX_INPUT, PollError, Reading, label};
 
 pub(crate) const HTTP_BUDGET: Duration = Duration::from_millis(200);
 const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Outcome {
-    #[default]
-    Ok,
-    Connect,
-    WriteRequest,
-    ReadHeaders,
-    ReadBody,
-    Parse,
-    CollectorDeadline,
-    QueueFull,
-    ReaderDisconnected,
-    ReaderUnavailable,
-}
-
-/// Only the UTC dispatch anchor uses wall time. Each duration comes from the local monotonic clock.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(super) struct Diagnostics {
-    pub outcome: Outcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_at_unix_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_late_us: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reader_wait_us: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http_us: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parse_us: Option<u64>,
-}
-
-pub(super) fn micros(duration: Duration) -> u64 {
-    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
-}
 
 pub(super) fn feed() -> Option<FeedData> {
     poll(&mut Diagnostics::default()).ok()

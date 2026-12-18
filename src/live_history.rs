@@ -117,6 +117,14 @@ impl Header {
                     "dispatch_late_us":"scheduled tick to collector dispatch (omitted for discovery)",
                     "reader_wait_us":"dispatch to reader start","http_us":"HTTP connect, request and response transfer",
                     "parse_us":"JSON decoding and sensor extraction"},
+                "zen_poll":{"outcome":"ok, stale or the failure stage for this poll",
+                    "dispatch_at_unix_ms":"UTC milliseconds at dispatch","dispatch_late_us":"scheduled tick to dispatch (omitted for discovery)",
+                    "reader_wait_us":"dispatch to reader start","file_us":"snapshot path checks, open and read across candidates",
+                    "parse_us":"JSON decoding, validation and extraction across candidates","os_error":"Windows error code for a failed file operation",
+                    "refresh_at_unix_ms":"provider timestamp for the snapshot","refresh_source":"sampled_at or generated_at",
+                    "generated_at_unix_ms":"provider's top-level export timestamp when present",
+                    "refresh":"first, advanced, repeated or backwards compared with the previous fresh timestamp of the same kind",
+                    "numeric":"fresh export contains at least one numeric value for a registered sensor"},
                 "feed_steps":"feed (zero-based index in sources), cycle, step and name when the source observation differs from this row's progress",
                 "values":{"order":"sensors","item_type":"float64","nullable":true,"unit":"sensors[i].unit",
                     "null":"no new numeric reading for this sensor this tick"}
@@ -300,7 +308,7 @@ struct Options {
 }
 
 pub(crate) enum Event {
-    Progress(Box<Sample>, Frame),
+    Progress(Box<(Sample, Frame)>),
     Failure(crate::timeline::Failure),
     SamplerStopped,
 }
@@ -351,7 +359,7 @@ fn collect(
             frame.retain_step_changes(sample.cycle, sample.step, &sample.name);
             sample.window_closed = closed.is_some_and(|flag| flag.load(Ordering::Relaxed));
             sample.ended = stopping;
-            let event = Event::Progress(Box::new(sample), frame);
+            let event = Event::Progress(Box::new((sample, frame)));
             if stopping {
                 let _ = tx.send(event);
                 return;
@@ -489,7 +497,8 @@ impl Recorder {
             let mut ended = false;
             for event in received {
                 match event {
-                    Event::Progress(sample, frame) => {
+                    Event::Progress(row) => {
+                        let (sample, frame) = *row;
                         if sample.ended {
                             for summary in tracker.timeline.summaries() {
                                 recording.detail(&id, "failed_check_summary", summary)?;
@@ -649,7 +658,8 @@ mod tests {
             assert!(Instant::now() < deadline, "sampling blocked on the writer");
             thread::sleep(Duration::from_millis(1));
         }
-        let Event::Progress(last, _) = received.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected progress") };
+        let Event::Progress(row) = received.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("expected progress") };
+        let (last, _) = *row;
         assert!(last.ended && last.seq >= 2);
         worker.join().unwrap();
     }
@@ -671,14 +681,23 @@ mod tests {
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
         let without_poll = serde_json::to_value(sample.row(&Frame::default())).unwrap();
         assert!(without_poll.get("lhm_poll").is_none());
+        assert!(without_poll.get("zen_poll").is_none());
         let poll = serde_json::json!({"outcome":"ok", "dispatch_at_unix_ms":1750000000000_i64,
             "dispatch_late_us":135, "reader_wait_us":94, "http_us":2351, "parse_us":399});
-        let frame: Frame = serde_json::from_value(serde_json::json!({"lhm_poll":poll})).unwrap();
+        let zen = serde_json::json!({"outcome":"ok", "dispatch_at_unix_ms":1750000000000_i64,
+            "dispatch_late_us":42, "reader_wait_us":150, "file_us":200, "parse_us":315,
+            "refresh_at_unix_ms":1749999998500_i64, "refresh_source":"sampled_at", "generated_at_unix_ms":1749999999050_i64,
+            "refresh":"repeated", "numeric":true});
+        let frame: Frame = serde_json::from_value(serde_json::json!({"lhm_poll":poll,"zen_poll":zen})).unwrap();
         let sample = serde_json::to_value(sample.row(&frame)).unwrap();
         let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
         assert_eq!(keys(&header.fields), keys(&sample));
         assert_eq!(sample["lhm_poll"], poll);
         assert_eq!(keys(&header.fields["lhm_poll"]), keys(&poll));
+        assert_eq!(sample["zen_poll"], zen);
+        let mut zen_fields = keys(&zen);
+        zen_fields.insert("os_error".into());
+        assert_eq!(keys(&header.fields["zen_poll"]), zen_fields);
         assert_eq!(keys(&header.fields["resources"]), keys(&sample["resources"]));
         assert_eq!(header.fields["resources"]["available_bytes"], "bytes");
         assert_eq!(header.fields["recent_bytes_per_sec"], "bytes/s");
@@ -693,7 +712,7 @@ mod tests {
         let worker =
             thread::spawn(move || collect("run", &tracker, Some(&AtomicBool::new(true)), stopped, Some(samples), Monitor::default()));
         let next = || match received.recv_timeout(Duration::from_secs(10)).unwrap() {
-            Event::Progress(s, _) => s,
+            Event::Progress(row) => row.0,
             _ => panic!("expected progress"),
         };
         let close = next();
