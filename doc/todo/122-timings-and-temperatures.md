@@ -685,10 +685,10 @@ temporary changes through an existing loopback listener to upstream's open unatt
 [HTTP sensor operations](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L285-L328)
 
 The [WinForms draft PR](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2695) adds session-only
-startup options and opt-in loopback access to the sampling interval. A possible follow-up would list hardware
-categories and explicitly enable or disable a set of category keys, with `all` applying to every category.
-Changing the set opens or closes hardware groups and changes the sensor tree. A launcher should establish that
-set before TMR fixes its recording columns.
+startup options and a single `--allow-web-config` opt-in on the loopback server. It exposes the sampling interval
+and the enabled state of all ten hardware categories. A client can enable or disable named categories or `ALL`
+between runs. TMR should request its categories and wait for the expected numeric readings before fixing the
+recording columns.
 
 The v0.9.6 Windows Forms app already serves cached sensor values over HTTP. Its listener, CPU/RAM selection and hardware
 update interval come from saved preferences. Its entry point accepts no command-line options for them. TMR reads
