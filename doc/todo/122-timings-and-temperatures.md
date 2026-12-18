@@ -420,6 +420,38 @@ CPU voltage readings again stayed at 1.55 V. All four runs passed and the record
 Across the four suites each mapped DIMM had 471 simultaneous numeric observations across the two providers. For both
 A1 and B1 the median temperature difference was 0.00 °C in each suite and the greatest absolute difference was 0.25 °C.
 
+### Diagnosing the longest LHM gaps on the 8600G
+
+The 13.947 s performance gap and 14.130 s stability gap each contained three HTTP header failures and three recorder
+ticks skipped by TMR's retry delay. In the stability run, LHM's update sequence advanced from 1164 to 1175 in 13.890 s
+of provider time. In performance it advanced from 869 to 883 in 14.240 s. TMR dispatched all six requests, each reader
+started within 78 µs, and ZenTimings answered on every tick in both windows. All six failures took 205–215 ms
+against the 200 ms socket budget. In each gap Windows reported socket timeout 10060 for the first failure. Across both
+full runs, logs confirmed 49 timeouts out of 62 HTTP failures. For the other 13, the recording supplies the failure stage
+and elapsed time. No poll hit the shared 500 ms collector deadline in either gap.
+
+We repeated three 30-second stability steps with 12 pinned workers, a 12 GiB target, seed 122 and TMR polling both
+feeds every two seconds. With high-priority workers and LHM at Normal, its three temperature columns were filled on 70/90
+eligible ticks at 200 ms (70/87 HTTP attempts) and 83/90 at 400 ms (83/89 attempts). The longer budget admitted 17
+successful responses over 200 ms. Both budgets still produced an eight-second gap. Two further 200 ms runs changed
+one priority at a time. Normal TMR workers yielded 44/44 eligible ticks and High workers with LHM at Above Normal
+yielded 45/45. These two runs averaged 55.76 and 55.78 GiB/s against 55.80–55.87 GiB/s in the two High/Normal
+controls. The provider's sequence still advanced more slowly in the Above Normal run, so delivery and hardware
+refresh cadence should be measured separately.
+
+TMR now gives LHM a 400 ms HTTP budget inside the shared 500 ms deadline. When a registered LHM feed times out
+reading headers or a body, the next attempt stays on the normal tick for the first three consecutive misses.
+Continued failure backs off to the existing cap. The optional `lhm_poll.timed_out` records a confirmed timeout even
+when the log suppresses the repeated message. Discovery still freezes the catalog and the collector drops late replies.
+
+Using the 400 ms build with the previous retry schedule and LHM at Above Normal, all 153 eligible ticks in the
+full high performance plan contained the CPU die and both DIMM temperatures. The longest gap was 2.038 s and the
+successful HTTP p95 was 36.83 ms. Petz007 then lost WinRM contact during the full stability plan. Its result and the
+separate retry-policy hardware check still need verification. The build, paired recordings and logs are in the
+private `petz007/lhm-reliability` campaign archive. [User guidance](../../dist/docs/connected-apps.md#keeping-temperatures-current-under-cpu-load)
+
+### Measuring collection cost
+
 The explicit `test=Sleep` step kept the normal recorder running while one worker slept for 30 s. With both providers
 already running, six trials in forward and reverse order measured process counters over the middle 26 s. TMR consumed
 zero measurable CPU ticks with feeds and recording off. Reading the two feeds with recording off or on cost one

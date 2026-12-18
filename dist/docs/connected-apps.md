@@ -135,6 +135,18 @@ CPU time ranged from 0.30–1.20% of one logical CPU for LibreHardwareMonitor an
 
 The throughput runs used 6 GiB and one normal-priority worker on each physical core. With recording on, mean throughput
 was 0.23% below the feeds-off mean. The two recorded runs differed by 0.38%, so this test could not resolve a slowdown
-that small. Delivery under saturation is a separate measurement. In longer runs on the same CPU, both feeds returned
-all 286 medium-load polls. With all twelve logical CPUs running high-priority workers, LHM missed 62 of 283 requests
-with the tested 200 ms HTTP budget.
+that small.
+
+### Keeping temperatures current under CPU load
+
+On the same system, both feeds answered all 286 medium-load polls. With high-priority workers on all twelve logical
+CPUs, LHM took longer to serve its sensor tree. In matched short runs with LHM at its normal process priority, TMR
+captured CPU and both DIMM temperatures on **70/90 scheduled ticks at a 200 ms HTTP budget** and **83/90 at 400 ms**.
+TMR can now spend up to 400 ms receiving a response. The default recording interval is still two seconds.
+
+If the `lhm_poll` entries in your recording show repeated response timeouts while all logical CPUs are busy, try
+`priority=normal` for the TMR workers. That delivered **44/44** complete temperature samples at 200 ms in the short
+test. To keep workers at High, we also tried **Above normal** for the LibreHardwareMonitor process in Windows Task
+Manager. It delivered **45/45** at 200 ms in the short test and **153/153** at 400 ms in the full performance plan.
+Priority affects when the provider can serve a request. Each sensor still follows its own hardware update cadence.
+[Reading poll diagnostics](guide.md#memory-timings-temperatures-and-voltages)
