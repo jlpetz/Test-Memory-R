@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "log",
  "test-memory-r-cli",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "chrono",
  "ctrlc",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-engine"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-gui"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "chrono",
  "log",
