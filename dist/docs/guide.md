@@ -512,7 +512,9 @@ The saved run log records the first failure and the next successful read. `RUST_
 The first ZenTimings reading stays current for up to 30 seconds from its source timestamp. After two different timestamps,
 TMR allows three intervals at the slower of the observed export rate and polling rate, capped at 30 seconds. LHM expires
 after three TMR polls without a usable response. A failed read turns the live indicator red immediately. When you stop or finish a
-run, the feed dots keep their final colours. Hover to see whether the last reading was fresh, unavailable or stale.
+run, the feed dots keep their final colours. An amber `ZT-S` means the last readings were usable and the observed exports had
+been consistently slower than the expected interval. Hover for the observed timing and counts of new and repeated timestamps.
+When ZenTimings live readings are enabled, the header stores the requested export spacing in `zen_expected_period_ms`.
 
 `feeds` has one entry per source in header order. Its three numbers are TMR's elapsed and UTC milliseconds when it read that
 source, then the source's last known refresh in UTC milliseconds. If the read fails, the first two are `null`. A fresh read

@@ -79,12 +79,12 @@ During a run the dots report its actual recording and feed status. Hover for det
 |---|---|
 | `Rec` | A solid blue dot means recording is enabled for the next run or the file is opening. A hollow grey ring means off. The dot turns green while the JSONL writer is active and red if writing fails. |
 | `ZT-T` | Green before the run means a fresh timing snapshot is ready. During the run it means timings were captured. Hover for the data rate and primary timings. |
-| `ZT-S` | Green means ZenTimings supplied live readings. If it turns red, check auto refresh and whether the selected file is updating. |
+| `ZT-S` | Green means live readings are arriving. Amber means they are still usable but the observed export interval consistently exceeds your target. Hover to see timing and repeat counts. If it turns red, check Auto Refresh and the selected file. |
 | `LHM` | Green means the local server returned usable sensors. If it turns red, check the browser URL above and the readings in LHM itself. |
 
-A dotted feed circle means waiting for discovery. A red feed dot means missing or delayed data. At Stop or completion, **ZT-S** and **LHM**
-keep their status at the end of the run. Green means readings were fresh then, red means they were unavailable or stale, and a disabled
-feed stays hollow. Hover for the reason. You can toggle **Rec** for the next run and still inspect both final feed indicators.
+A dotted feed circle means waiting for discovery. A red feed dot means readings are unavailable or stale. A disabled feed
+stays hollow. At Stop or completion, **ZT-S** and **LHM** keep their final status and tooltip, including an amber **ZT-S**.
+You can toggle **Rec** for the next run and still inspect both final feed indicators.
 
 Allow the companions to populate before starting the suite. TMR fixes sensor columns at startup. A registered sensor can drop out
 and return to its original column. A newly connected app or newly discovered sensor can join the next run. **Menu → Demo** shows
@@ -97,6 +97,11 @@ ZenTimings settings at two seconds, the next refresh can arrive just before the 
 8600G, changing only the write minimum from two seconds to one doubled the number of files published during a matched run.
 LHM’s **Options → Update Interval** defaults to one second. The timing of brief voltage excursions depends on when the
 companion actually samples them. [ZenTimings export timing](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L122-L159) · [LHM interval](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L362-L397)
+
+**Expected ZenTimings export interval** tells TMR how often you want a new live snapshot. It defaults to the TMR interval.
+If you deliberately export every four seconds and record every two, select **4 seconds** here. This setting changes the
+status indicator only. ZenTimings controls its export rate. Occasional repeats are normal when the clocks drift.
+An amber dot keeps showing temperatures. Compare the observed interval and target in its tooltip before adjusting ZenTimings.
 
 The GUI shows the current CPU core average, hottest core and DIMM temperatures where available. With only die, CCD or package
 readings it names the measurement. These live values also work with recording off. To examine temperatures and voltages

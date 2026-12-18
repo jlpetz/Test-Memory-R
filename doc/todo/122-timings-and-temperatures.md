@@ -313,8 +313,8 @@ follow usable data. Two distinct ZenTimings timestamps establish its observed ex
 intervals at the slower of export and polling, capped at 30 seconds from the provider timestamp. The first reading uses the
 30-second bound. LHM has no provider clock and expires after three TMR intervals. A failed read clears the display immediately.
 With live history off, the GUI can still show CPU and DIMM temperatures. At Stop or completion the live feed dots retain their
-status at suite end. Fresh feeds stay green, unavailable or stale feeds stay red, and disabled feeds stay hollow. The tooltip
-describes that final observation. Time spent in cleanup or viewing the result does not age a finished reading.
+status at suite end. Fresh feeds stay green or amber according to their observed cadence, unavailable or stale feeds stay red,
+and disabled feeds stay hollow. The tooltip describes that final observation. Time spent viewing the result does not age it.
 On Start and Run again, an enabled feed last seen as unavailable or delayed stays red through setup. The first discovery
 result for the new suite takes over. Each run starts with fresh timings and temperature readings.
 The in-memory demo supplies simulated readings.
@@ -494,10 +494,16 @@ outcome in JSONL. Missing phases stay absent when the reader misses the collecto
 200 ms HTTP budget. Compare the stages at matching loads before choosing a different budget. Keep the recorder interval at
 2 s and account for the collector's separate 500 ms deadline. [Recording fields](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages)
 
-For ZenTimings, count new and repeated source timestamps and report observed publication spacing, TMR poll spacing
-and age of the last sample. An amber feed indicator could flag a sustained miss of a requested freshness target
-while readings remain usable. Polling more often than the requested export rate naturally produces repeats.
-Keep stale or unavailable readings distinct. ZT-T completes once per run and has no ongoing cadence target.
+The ZenTimings live indicator now tracks distinct and repeated export timestamps. Amber requires a full window of six observed
+advances. Four must exceed the requested export period by more than 25%, and at least two of those slow intervals must
+include a repeated stamp seen while TMR was polling on time. The rolling window also clears amber as the cadence recovers.
+A failed read resets that evidence. The header stores the requested export period, which defaults to the recorder interval.
+ZT-T captures timings once. LHM supplies no hardware refresh timestamp. [Interpreting the dots](../../dist/docs/connected-apps.md#check-a-run)
+
+Replaying the saved Petz007 12-thread high-priority pair at a 2 s target, the old ZenTimings export minimum produced amber
+at sample 13 (24.089 s), on 35 of 47 successful polls. With the 1 s write minimum, all 47 reads had new stamps and remained
+green. Selecting a 4 s target kept the original capture green too. These are retrospective classifications of the archived
+timestamps in the workspace's `../baselines/2026-12-18-flight-recorder/petz007/load-comparison/` recordings.
 
 ## Companion setup and calibration planned for 0.1.4
 

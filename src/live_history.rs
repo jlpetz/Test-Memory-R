@@ -61,6 +61,8 @@ struct Header {
     sample_period_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lhm_http_budget_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zen_expected_period_ms: Option<u64>,
     #[serde(default)]
     run_stem: String,
     #[serde(default)]
@@ -92,6 +94,8 @@ impl Header {
             run_id: id.into(),
             sample_period_ms: settings.period().as_millis() as u64,
             lhm_http_budget_ms: Companion::Libre.enabled(settings).then_some(LHM_HTTP_BUDGET.as_millis() as u64),
+            zen_expected_period_ms: (settings.auto_detect && settings.zen_sensors)
+                .then(|| settings.zen_expected_period().as_millis() as u64),
             run_stem: stem,
             source: if gui { "gui" } else { "cli" }.into(),
             history_only,
@@ -655,9 +659,14 @@ mod tests {
         use std::collections::BTreeSet;
         let header = Header::new("run", "test".into(), false, false, &Integrations::default());
         assert_eq!(header.lhm_http_budget_ms, Some(LHM_HTTP_BUDGET.as_millis() as u64));
-        let settings = Integrations { auto_detect: false, ..Integrations::default() };
+        assert_eq!(header.zen_expected_period_ms, Some(header.sample_period_ms));
+        let mut settings = Integrations { zen_expected_seconds: Some(4), ..Integrations::default() };
+        let custom = Header::new("run", "test".into(), false, false, &settings);
+        assert_eq!((custom.zen_expected_period_ms, custom.sample_period_ms), (Some(4000), 2000));
+        settings.auto_detect = false;
         let disabled = serde_json::to_value(Header::new("run", "test".into(), false, false, &settings)).unwrap();
         assert!(disabled.get("lhm_http_budget_ms").is_none());
+        assert!(disabled.get("zen_expected_period_ms").is_none());
         let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
         let without_poll = serde_json::to_value(sample.row(&Frame::default())).unwrap();

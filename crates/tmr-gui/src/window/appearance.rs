@@ -21,6 +21,7 @@ const COLOURS: &[(&str, P)] = &[
     ("text_secondary", P::ColourMutedText),
     ("error", P::ColourError),
     ("critical", P::ColourCritical),
+    ("warning", P::ColourWarning),
     ("success", P::ColourSuccess),
     ("neutral", P::ColourNeutral),
     ("on_status", P::ColourOnStatus),

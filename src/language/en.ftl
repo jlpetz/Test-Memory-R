@@ -96,6 +96,7 @@ ColourMainText = Primary text
 ColourMutedText = Secondary text
 ColourError = Errors
 ColourCritical = Failure and Stop
+ColourWarning = Feed cadence warning
 ColourSuccess = Success
 ColourNeutral = Neutral status
 ColourOnStatus = Status text
@@ -138,6 +139,13 @@ LibreSensors = LibreHardwareMonitor · live temperatures and voltages
 SnapshotFile = ZenTimings snapshot file
 AutomaticPath = Use standard locations
 IntegrationInterval = TMR sensor and live history interval
+ZenExpectedInterval = Expected ZenTimings export interval
+MatchTmrInterval = Match TMR interval
+FeedSlowCadence = Readings are usable. ZenTimings snapshots are arriving more slowly than expected. Check Auto Refresh and the Live Snapshot write interval.
+FeedLastSlowCadence = Readings were usable when the run ended. ZenTimings snapshots were arriving more slowly than expected.
+ZenCadence = Target { $target } · Observed timestamp spacing (median) { $observed }
+    Last poll spacing { $poll } · Sample age at last read { $age }
+    New timestamps { $new } · Repeated timestamps { $repeated }
 IntegrationHelp = These settings apply to GUI and CLI runs. Leave each live source running and set its refresh interval in that app. You can close ZenTimings after capture when using it for timings alone.
 FeedPreview = Preview before the run. Recording starts with the suite when live history is enabled.
 FeedWaiting = Waiting for discovery.

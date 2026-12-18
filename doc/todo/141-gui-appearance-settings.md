@@ -14,7 +14,7 @@ All four Settings tabs share a panel that follows the main window as it resizes.
 
 General text and formatted tables share an installed font family and base size (14 DIPs). Headings and captions scale from it. The Log, plain-text reports and timer share a monospaced family. Log and report text default to 12 DIPs and the timer to 20. Windows DirectWrite enumerates installed fonts and identifies fixed-width families on a background thread when Appearance first opens. The interface falls back to Segoe UI Variable and Segoe UI. Monospaced text falls back to Cascadia Mono and Consolas.
 
-Each theme has 26 colour roles. The display mode beside the skin picker in Appearance applies to the window, colour editor and preview together. As Windows follows changes to the system app colour mode. Choose Light or Dark to edit that palette with the colour picker, opacity and hex input.
+Each theme has 27 colour roles, including amber for a warning. The display mode beside the skin picker in Appearance applies to the window, colour editor and preview together. As Windows follows changes to the system app colour mode. Choose Light or Dark to edit that palette with the colour picker, opacity and hex input.
 
 The native title bar takes the window background and primary text colours. Both tab bars use the surrounding surface. The accent colours the selected tab underline, slider thumb and range, selected radio, active toggle and dropdown selection. Control backgrounds also apply to buttons and inputs. Choosing either TMR default skin restores the WinUI brushes and the Windows caption. Windows supplies the caption buttons, keyboard focus cues and disabled states. WinUI still chooses the text colour for native tab names, radio and toggle labels, and dropdown list items.
 

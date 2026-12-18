@@ -15,6 +15,7 @@
 //! |                   | the chart's stage lines and their labels                             |
 //! | `error`           | error bullets, a non-zero error count, the chart's error marks       |
 //! | `critical`        | the "Failed" badge fill, the Stop button                             |
+//! | `warning`         | the live feed missed its target cadence                              |
 //! | `success`         | the "Passed" badge fill                                              |
 //! | `neutral`         | the other badges' fill: Ready, Stopping, Interrupted, Not run        |
 //! | `on_status`       | badge text, the Stop button's text                                   |
@@ -48,6 +49,7 @@ pub struct Palette {
     pub text_secondary: Color,
     pub error: Color,
     pub critical: Color,
+    pub warning: Color,
     pub success: Color,
     pub neutral: Color,
     pub on_status: Color,
@@ -83,6 +85,7 @@ pub const KEYS: &[(&str, Field)] = &[
     ("text_secondary", |p| &mut p.text_secondary),
     ("error", |p| &mut p.error),
     ("critical", |p| &mut p.critical),
+    ("warning", |p| &mut p.warning),
     ("success", |p| &mut p.success),
     ("neutral", |p| &mut p.neutral),
     ("on_status", |p| &mut p.on_status),
@@ -121,7 +124,8 @@ impl Palette {
         text_secondary: argb(0xC5, 0xFF, 0xFF, 0xFF),     // TextFillColorSecondary
         error: rgb(0xFF, 0x00, 0x00),                     // egui error_fg_color
         critical: rgb(0xFF, 0x99, 0xA4),                  // SystemFillColorCritical
-        success: rgb(0x6C, 0xCB, 0x5F),                   // SystemFillColorSuccess
+        warning: rgb(0xFF, 0xB9, 0x00),
+        success: rgb(0x6C, 0xCB, 0x5F), // SystemFillColorSuccess
         neutral: rgb(0x9D, 0x9D, 0x9D),
         on_status: rgb(0x00, 0x00, 0x00), // TextOnAccentFillColorPrimary
         accent: rgb(0x39, 0x87, 0xE5),
@@ -152,6 +156,7 @@ impl Palette {
         text_secondary: argb(0x9E, 0x00, 0x00, 0x00),
         error: rgb(0xFF, 0x00, 0x00),
         critical: rgb(0xC4, 0x2B, 0x1C),
+        warning: rgb(0x9D, 0x5D, 0x00),
         success: rgb(0x0F, 0x7B, 0x0F),
         neutral: rgb(0x6E, 0x6E, 0x6E),
         on_status: rgb(0xFF, 0xFF, 0xFF),
@@ -347,13 +352,14 @@ pub fn parse_colour(text: &str) -> Option<Color> {
 
 /// What each key colours, for the example file (same order as `KEYS`).
 #[cfg(test)]
-const ABOUT: [&str; 26] = [
+const ABOUT: [&str; 27] = [
     "window and title bar background, transparent for the Windows backdrop",
     "button and input background",
     "most text: title, table cells, error lines, card titles, CPU name",
     "info line, table headings, empty-state lines, chart axis labels, the chart's stage lines and labels",
     "error bullets, a non-zero error count, the chart's error marks",
     "the 'Failed' badge fill, the Stop button",
+    "a usable live feed with slower than expected updates",
     "the 'Passed' badge fill",
     "the other badges' fill: 'Ready', 'Stopping', 'Interrupted', 'Not run'",
     "badge text, the Stop button's text",

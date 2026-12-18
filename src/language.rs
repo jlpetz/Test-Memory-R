@@ -140,6 +140,7 @@ phrases! {
     ColourMutedText,
     ColourError,
     ColourCritical,
+    ColourWarning,
     ColourSuccess,
     ColourNeutral,
     ColourOnStatus,
@@ -181,15 +182,19 @@ phrases! {
     SnapshotFile,
     AutomaticPath,
     IntegrationInterval,
+    ZenExpectedInterval,
+    MatchTmrInterval,
     IntegrationHelp,
     FeedPreview,
     FeedWaiting,
     FeedReady,
     FeedCaptured,
     FeedReceiving,
+    FeedSlowCadence,
     FeedUnavailable,
     FeedDelayed,
     FeedLastReceiving,
+    FeedLastSlowCadence,
     FeedLastUnavailable,
     FeedLastDelayed,
     HistoryOpening,
@@ -439,6 +444,20 @@ impl Language {
         let mut args = FluentArgs::new();
         args.set("folder", folder);
         self.message("AdminQuestion", args)
+    }
+    pub fn zen_cadence(self, feed: &crate::hardware::LiveFeed) -> Option<String> {
+        let cadence = feed.cadence()?;
+        let seconds = |duration: Option<std::time::Duration>| {
+            duration.map_or_else(|| "—".to_owned(), |value| format!("{:.1} s", value.as_secs_f64()))
+        };
+        let mut args = FluentArgs::new();
+        args.set("target", seconds(Some(cadence.target)));
+        args.set("observed", seconds(cadence.observed_spacing()));
+        args.set("poll", seconds(cadence.poll_spacing));
+        args.set("age", seconds(Some(cadence.last_age)));
+        args.set("new", cadence.new.to_string());
+        args.set("repeated", cadence.repeated.to_string());
+        Some(self.message("ZenCadence", args))
     }
     pub fn memory_estimate(self, estimate: &crate::frontend::preflight::MemoryEstimate) -> String {
         let gib = |bytes| {

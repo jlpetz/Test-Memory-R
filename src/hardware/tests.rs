@@ -241,6 +241,64 @@ fn a_live_zen_feed_expires_after_three_observed_intervals_or_the_snapshot_age_li
 }
 
 #[test]
+fn zen_cadence_distinguishes_a_slow_export_from_a_slower_requested_target() {
+    use std::time::{Duration, Instant};
+
+    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":41}]}}));
+    let settings = Integrations::default();
+    for (expected, state) in [(None, FeedStatus::SlowCadence), (Some(4), FeedStatus::Receiving)] {
+        let mut view = HardwareView::waiting(&Integrations { zen_expected_seconds: expected, ..settings.clone() });
+        for tick in 0..=12 {
+            let poll_ms = tick * 2000;
+            let stamp = poll_ms / 4000 * 4000;
+            // The collector removes duplicate numeric values before handing a successful repeat to the live status.
+            let values = if tick % 2 == 0 { readings.as_slice() } else { &[] };
+            view.zen.receive(Companion::Zen, values, Some(stamp), poll_ms + 400);
+            if tick < 12 {
+                assert_eq!(view.zen.status(Instant::now()), FeedStatus::Receiving);
+            }
+        }
+        let now = Instant::now();
+        assert_eq!(view.zen.status(now), state);
+        assert_eq!(view.zen.temperatures(now), ["ZT DIMM A2 41.0 °C"]);
+        assert_eq!(view.at_end(now).zen.status(now + Duration::from_secs(30)), state);
+        assert_eq!(view.zen.status(now + Duration::from_secs(13)), FeedStatus::Delayed);
+        let cadence = view.zen.cadence().unwrap();
+        assert_eq!((cadence.new, cadence.repeated), (7, 6));
+        assert_eq!(cadence.observed_spacing(), Some(Duration::from_secs(4)));
+        assert_eq!(cadence.poll_spacing, Some(Duration::from_secs(2)));
+        assert_eq!(cadence.last_age, Duration::from_millis(400));
+        for stamp in (26_000..=32_000).step_by(2000) {
+            view.zen.receive(Companion::Zen, &readings, Some(stamp), stamp + 400);
+        }
+        assert_eq!(view.zen.status(now), FeedStatus::Receiving, "on-time publications recover");
+    }
+}
+
+#[test]
+fn zen_cadence_excludes_late_polls_and_requires_multiple_advances() {
+    use std::time::Instant;
+
+    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"dimm_temp_c":42}]}}));
+    let mut view = HardwareView::waiting(&Integrations::default());
+    for stamp in (0..=48_000).step_by(6000) {
+        // The producer publishes every two seconds. TMR repeats a poll after 200 ms, then misses the next two exports.
+        view.zen.receive(Companion::Zen, &readings, Some(stamp), stamp);
+        view.zen.receive(Companion::Zen, &[], Some(stamp), stamp + 200);
+    }
+    assert_eq!(view.zen.status(Instant::now()), FeedStatus::Receiving);
+    view.zen.missing(FeedStatus::Unavailable);
+    assert!(view.zen.cadence().unwrap().observed_spacing().is_none());
+    for tick in 0..=8 {
+        view.zen.receive(Companion::Zen, &readings, Some(50_000), 50_000 + tick * 2000);
+    }
+    assert!(view.zen.cadence().unwrap().observed_spacing().is_none());
+    assert_ne!(view.zen.status(Instant::now()), FeedStatus::SlowCadence);
+    view.libre.receive(Companion::Libre, &readings, None, 0);
+    assert!(view.libre.cadence().is_none(), "LHM publishes no sensor refresh timestamp");
+}
+
+#[test]
 fn cpu_display_prefers_reported_core_metrics_and_uses_only_current_core_temperatures_as_a_fallback() {
     let summary = |labels: &[(u32, &str, Option<f64>)]| {
         let nodes: Vec<_> = labels

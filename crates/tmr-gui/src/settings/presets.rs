@@ -135,6 +135,7 @@ type ColourPair = (&'static str, u32, u32);
 const STATUS: &[ColourPair] = &[
     ("error",     0xA62037, 0xFF8995),
     ("critical",  0xA33241, 0xF5979E),
+    ("warning",   0x905500, 0xF4BD60),
     ("success",   0x19663D, 0x73CE91),
     ("neutral",   0x515C69, 0xA9ACBA),
     ("on_status", 0xFFFFFF, 0x17141C),

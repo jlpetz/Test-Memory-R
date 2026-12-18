@@ -191,13 +191,13 @@ impl Feed {
         }
         if !fresh || !repeated {
             cache.update(poll.source, &poll.readings);
-            let source = if self.name == ZEN { Companion::Zen } else { Companion::Libre };
-            let live = cache.view.live_mut(source);
-            if fresh {
-                live.receive(source, &poll.readings, sampled_at_unix_ms, time.at_unix_ms);
-            } else {
-                live.missing(FeedStatus::Delayed);
-            }
+        }
+        let source = if self.name == ZEN { Companion::Zen } else { Companion::Libre };
+        let live = cache.view.live_mut(source);
+        if fresh {
+            live.receive(source, &poll.readings, sampled_at_unix_ms, time.at_unix_ms);
+        } else {
+            live.missing(FeedStatus::Delayed);
         }
     }
 }
@@ -352,6 +352,34 @@ mod tests {
     fn data(clock: Option<i64>, values: &[(&str, Option<f64>)]) -> FeedData {
         let readings = values.iter().map(|(id, v)| Reading::new((*id).into(), "DIMM".into(), "°C", *v)).collect();
         FeedData { readings, sampled_at_unix_ms: clock, fresh: true, timings: None }
+    }
+
+    #[test]
+    fn zen_repeats_reach_the_cadence_indicator_without_duplicating_numeric_samples() {
+        let p = ProgressTracker::new();
+        let first = chrono::Utc::now().timestamp_millis();
+        let mut snapshots = [(first, true), (first, true), (first - 1, true), (first, false), (first + 1, true)].into_iter();
+        let reader = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, _| {
+            let (stamp, fresh) = snapshots.next().unwrap();
+            Ok(FeedData { fresh, ..data(Some(stamp), &[("a", Some(42.0))]) })
+        });
+        let mut monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());
+        let mut record = || monitor.sample_due(&p, Instant::now()).values;
+        let status = || {
+            let view = p.hardware_view();
+            let cadence = view.zen.cadence().unwrap();
+            (view.zen.status(Instant::now()), cadence.new, cadence.repeated)
+        };
+        assert_eq!(record(), [Some(42.0)]);
+        assert_eq!(record(), [None]); // Exact duplicate.
+        assert_eq!(status(), (FeedStatus::Receiving, 1, 1));
+        assert_eq!(record(), [None]); // Backwards clock.
+        assert_eq!(status(), (FeedStatus::Receiving, 1, 1));
+        assert_eq!(record(), [None]); // Stale source.
+        assert_eq!(status(), (FeedStatus::Delayed, 1, 1));
+        assert_eq!(record(), [Some(42.0)]);
+        assert_eq!(status(), (FeedStatus::Receiving, 2, 1));
+        assert_eq!(p.hardware.lock().unwrap().sensors[ZEN]["a"].observations, 2);
     }
 
     #[test]

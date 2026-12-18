@@ -96,6 +96,7 @@ ColourMainText = Testo principale
 ColourMutedText = Testo secondario
 ColourError = Errori
 ColourCritical = Errore e arresto
+ColourWarning = Avviso sulla frequenza degli aggiornamenti
 ColourSuccess = Esito positivo
 ColourNeutral = Stato neutro
 ColourOnStatus = Testo dello stato
@@ -138,6 +139,13 @@ LibreSensors = LibreHardwareMonitor · temperature e tensioni in tempo reale
 SnapshotFile = File snapshot di ZenTimings
 AutomaticPath = Usa i percorsi predefiniti
 IntegrationInterval = Intervallo dei sensori e della cronologia di TMR
+ZenExpectedInterval = Intervallo di esportazione previsto per ZenTimings
+MatchTmrInterval = Usa l’intervallo di TMR
+FeedSlowCadence = Le letture sono utilizzabili. Le istantanee di ZenTimings arrivano più lentamente del previsto. Verifica Auto Refresh e l’intervallo di scrittura di Live Snapshot.
+FeedLastSlowCadence = Alla fine della prova le letture erano utilizzabili e le istantanee di ZenTimings arrivavano più lentamente del previsto.
+ZenCadence = Obiettivo { $target } · Intervallo osservato tra le marche temporali (mediana) { $observed }
+    Intervallo tra le ultime due letture { $poll } · Età del campione all’ultima lettura { $age }
+    Marche temporali nuove { $new } · Ripetute { $repeated }
 IntegrationHelp = Le impostazioni valgono per la GUI e la CLI. Lascia aperte le applicazioni che forniscono letture e imposta in ciascuna il relativo intervallo di aggiornamento. Se usi ZenTimings solo per i timing, puoi chiuderlo dopo l’acquisizione.
 FeedPreview = Anteprima prima del test. Se la cronologia è attiva, la registrazione inizia con il test.
 FeedWaiting = In attesa del rilevamento.

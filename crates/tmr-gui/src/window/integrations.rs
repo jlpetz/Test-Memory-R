@@ -12,6 +12,7 @@ pub(crate) enum Edit {
     Zen(bool),
     Libre(bool),
     Interval(Option<usize>),
+    ZenExpected(Option<usize>),
     Browse,
     Chosen(Result<Vec<PathBuf>, String>),
     AutomaticPath,
@@ -136,6 +137,15 @@ impl Window {
             Edit::Timings(on) => next.zen_timings = on,
             Edit::Zen(on) => next.zen_sensors = on,
             Edit::Libre(on) => next.libre_sensors = on,
+            Edit::ZenExpected(Some(i)) if current.zen_sensors => {
+                next.zen_expected_seconds = if i == 0 {
+                    None
+                } else {
+                    let Some(&seconds) = Integrations::ZEN_EXPECTED_INTERVALS.get(i - 1) else { return };
+                    Some(seconds)
+                };
+            }
+            Edit::ZenExpected(_) => return,
             _ if !Companion::Zen.enabled(current) => return,
             Edit::Browse => {
                 let title = self.tr(P::SnapshotFile);
@@ -197,6 +207,12 @@ impl Window {
             if matches!(state, FeedStatus::Ready | FeedStatus::Captured) && !view.timing_line.is_empty() {
                 tip.push('\n');
                 tip.push_str(&view.timing_line);
+            }
+            if name == P::ZenSensors
+                && let Some(cadence) = self.language.zen_cadence(&view.zen)
+            {
+                tip.push('\n');
+                tip.push_str(&cadence);
             }
             tip.push_str(&format!("\n{scope}"));
             if editable {
@@ -262,6 +278,7 @@ fn feed_dot(state: FeedStatus, finished: bool, palette: &Palette) -> (Dot, Color
         FeedStatus::Unavailable => (Dot::Fault, palette.error, if finished { P::FeedLastUnavailable } else { P::FeedUnavailable }),
         FeedStatus::Delayed => (Dot::Fault, palette.error, if finished { P::FeedLastDelayed } else { P::FeedDelayed }),
         FeedStatus::Receiving => (Dot::Solid, palette.success, if finished { P::FeedLastReceiving } else { P::FeedReceiving }),
+        FeedStatus::SlowCadence => (Dot::Solid, palette.warning, if finished { P::FeedLastSlowCadence } else { P::FeedSlowCadence }),
         FeedStatus::Ready => (Dot::Solid, palette.success, P::FeedReady),
         FeedStatus::Captured => (Dot::Solid, palette.success, P::FeedCaptured),
     }
@@ -297,6 +314,22 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         .is_enabled(editable)
         .items_source(Integrations::INTERVALS.map(|s| format!("{s} s")))
         .selected_index(Integrations::INTERVALS.iter().position(|s| *s == settings.sample_seconds).unwrap_or(1));
+    let expected_edit = edit.clone();
+    let expected = ComboBox::new()
+        .automation_name(tr(P::ZenExpectedInterval))
+        .is_enabled(enabled && settings.zen_sensors)
+        .items_source(
+            std::iter::once(tr(P::MatchTmrInterval).to_owned())
+                .chain(Integrations::ZEN_EXPECTED_INTERVALS.map(|s| format!("{s} s")))
+                .collect::<Vec<_>>(),
+        )
+        .selected_index(
+            settings
+                .zen_expected_seconds
+                .and_then(|seconds| Integrations::ZEN_EXPECTED_INTERVALS.iter().position(|s| *s == seconds))
+                .map_or(0, |i| i + 1),
+        )
+        .on_selection_changed(move |i| expected_edit.call(Edit::ZenExpected(i)));
     let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
         s.text().text(tr(P::IntegrationHelp)).text_wrapping(TextWrapping::Wrap),
         toggle(P::AutoDetect, settings.auto_detect, editable, Edit::Detect),
@@ -309,6 +342,8 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         s.native_surface(period.on_selection_changed(move |i| {
             edit.call(Edit::Interval(i));
         })),
+        s.text().text(tr(P::ZenExpectedInterval)).text_wrapping(TextWrapping::Wrap),
+        s.native_surface(expected),
     ));
     ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls).into()
 }
@@ -342,6 +377,7 @@ mod tests {
         let p = &Palette::LIGHT;
         for (state, mark, color, live, ended) in [
             (FeedStatus::Receiving, Dot::Solid, p.success, P::FeedReceiving, P::FeedLastReceiving),
+            (FeedStatus::SlowCadence, Dot::Solid, p.warning, P::FeedSlowCadence, P::FeedLastSlowCadence),
             (FeedStatus::Unavailable, Dot::Fault, p.error, P::FeedUnavailable, P::FeedLastUnavailable),
             (FeedStatus::Delayed, Dot::Fault, p.error, P::FeedDelayed, P::FeedLastDelayed),
             (FeedStatus::Off, Dot::Hollow, p.text_secondary, P::NotifyOff, P::NotifyOff),

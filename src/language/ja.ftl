@@ -96,6 +96,7 @@ ColourMainText = メインテキスト
 ColourMutedText = 補助テキスト
 ColourError = エラー
 ColourCritical = 失敗と停止
+ColourWarning = 更新間隔の警告
 ColourSuccess = 成功
 ColourNeutral = 通常の状態
 ColourOnStatus = 状態の文字
@@ -138,6 +139,13 @@ LibreSensors = LibreHardwareMonitor · 温度と電圧の継続取得
 SnapshotFile = ZenTimings のスナップショットファイル
 AutomaticPath = 標準の場所を検索
 IntegrationInterval = TMR のセンサー取得・履歴記録間隔
+ZenExpectedInterval = ZenTimings に期待するエクスポート間隔
+MatchTmrInterval = TMR の間隔に合わせる
+FeedSlowCadence = 読み取り値は使用できます。ZenTimings のスナップショットの更新が想定より遅くなっています。Auto Refresh と Live Snapshot の書き込み間隔を確認してください。
+FeedLastSlowCadence = 実行終了時、読み取り値は使用できましたが、ZenTimings のスナップショットの更新は想定より遅くなっていました。
+ZenCadence = 目標 { $target } · 観測したタイムスタンプの間隔（中央値）{ $observed }
+    直近のポーリング間隔 { $poll } · 最終読み取り時のサンプル経過時間 { $age }
+    新しいタイムスタンプ { $new } · 同一タイムスタンプの再読 { $repeated }
 IntegrationHelp = この設定は GUI と CLI に適用されます。継続して読み取るアプリは起動したままにし、更新間隔は各アプリで設定してください。タイミングだけを取得する場合は、取得後に ZenTimings を終了できます。
 FeedPreview = 開始前のプレビューです。履歴が有効な場合、テスト開始時に記録を始めます。
 FeedWaiting = 検出待ちです。

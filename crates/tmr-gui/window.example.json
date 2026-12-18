@@ -26,7 +26,8 @@
     "zen_sensors": true,
     "libre_sensors": true,
     "zen_file": null,
-    "sample_seconds": 2
+    "sample_seconds": 2,
+    "zen_expected_seconds": null
   },
   "check_updates_on_open": true,
   "chart": true,
@@ -62,6 +63,7 @@
       "text_secondary": "info line, table headings, empty-state lines, chart axis labels, the chart's stage lines and labels",
       "error": "error bullets, a non-zero error count, the chart's error marks",
       "critical": "the 'Failed' badge fill, the Stop button",
+      "warning": "a usable live feed with slower than expected updates",
       "success": "the 'Passed' badge fill",
       "neutral": "the other badges' fill: 'Ready', 'Stopping', 'Interrupted', 'Not run'",
       "on_status": "badge text, the Stop button's text",
@@ -90,6 +92,7 @@
       "text_secondary": "#C5FFFFFF",
       "error": "#FF0000",
       "critical": "#FF99A4",
+      "warning": "#FFB900",
       "success": "#6CCB5F",
       "neutral": "#9D9D9D",
       "on_status": "#000000",
@@ -118,6 +121,7 @@
       "text_secondary": "#9E000000",
       "error": "#FF0000",
       "critical": "#C42B1C",
+      "warning": "#9D5D00",
       "success": "#0F7B0F",
       "neutral": "#6E6E6E",
       "on_status": "#FFFFFF",

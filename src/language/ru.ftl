@@ -96,6 +96,7 @@ ColourMainText = Основной текст
 ColourMutedText = Второстепенный текст
 ColourError = Ошибки
 ColourCritical = Сбой и остановка
+ColourWarning = Предупреждение о частоте обновления
 ColourSuccess = Успех
 ColourNeutral = Нейтральное состояние
 ColourOnStatus = Текст состояния
@@ -138,6 +139,13 @@ LibreSensors = LibreHardwareMonitor · температуры и напряже�
 SnapshotFile = Файл снимка ZenTimings
 AutomaticPath = Искать в стандартных папках
 IntegrationInterval = Интервал опроса датчиков и записи истории TMR
+ZenExpectedInterval = Ожидаемый интервал экспорта ZenTimings
+MatchTmrInterval = Использовать интервал TMR
+FeedSlowCadence = Показания пригодны для использования. Снимки ZenTimings поступают реже, чем ожидалось. Проверьте Auto Refresh и интервал записи Live Snapshot.
+FeedLastSlowCadence = К концу запуска показания были пригодны для использования, а снимки ZenTimings поступали реже, чем ожидалось.
+ZenCadence = Целевой интервал { $target } · Медиана интервалов между метками времени { $observed }
+    Последний интервал опроса { $poll } · Возраст данных при последнем чтении { $age }
+    Новых меток { $new } · Повторных чтений той же метки { $repeated }
 IntegrationHelp = Эти настройки действуют в графическом интерфейсе и командной строке. Оставьте источники показаний запущенными и задайте интервал обновления в каждом приложении. Если ZenTimings нужен только для таймингов, его можно закрыть после их сохранения.
 FeedPreview = Предварительный просмотр. Если история включена, запись начнётся с тестом.
 FeedWaiting = Ожидание обнаружения.

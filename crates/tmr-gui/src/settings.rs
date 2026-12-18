@@ -734,7 +734,7 @@ mod tests {
              \"colours: #RRGGBB or #AARRGGBB (alpha first). Leave a key out to inherit its theme or Windows brush.\"\n  ],\n  \
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
-             \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2\n  }},\n  \
+             \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
              \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \"custom_slots\": {{}},\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
@@ -1114,11 +1114,18 @@ mod tests {
         assert!(!first.integrations.zen_sensors);
         let mut second = first.clone();
         second.set_live_history(false).unwrap();
-        first.save_integrations(Integrations { zen_timings: false, ..first.integrations.clone() }).unwrap();
+        first.save_integrations(Integrations { zen_timings: false, zen_expected_seconds: Some(4), ..first.integrations.clone() }).unwrap();
         second.save_integrations(Integrations { sample_seconds: 5, auto_detect: false, ..second.integrations.clone() }).unwrap();
         first.chart = false;
         first.save().unwrap();
-        let both = Integrations { auto_detect: false, zen_timings: false, zen_sensors: false, sample_seconds: 5, ..Default::default() };
+        let both = Integrations {
+            auto_detect: false,
+            zen_timings: false,
+            zen_sensors: false,
+            sample_seconds: 5,
+            zen_expected_seconds: Some(4),
+            ..Default::default()
+        };
         assert_eq!(Integrations::saved(), both);
         assert_eq!(Settings::load().0.integrations, both);
         let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -16,16 +17,26 @@ pub struct Integrations {
     pub libre_sensors: bool,
     pub zen_file: Option<PathBuf>,
     pub sample_seconds: u64,
+    pub zen_expected_seconds: Option<u64>,
 }
 
 impl Default for Integrations {
     fn default() -> Self {
-        Self { auto_detect: true, zen_timings: true, zen_sensors: true, libre_sensors: true, zen_file: None, sample_seconds: 2 }
+        Self {
+            auto_detect: true,
+            zen_timings: true,
+            zen_sensors: true,
+            libre_sensors: true,
+            zen_file: None,
+            sample_seconds: 2,
+            zen_expected_seconds: None,
+        }
     }
 }
 
 impl Integrations {
     pub const INTERVALS: [u64; 4] = [1, 2, 5, 10];
+    pub const ZEN_EXPECTED_INTERVALS: [u64; 8] = [1, 2, 3, 4, 5, 10, 15, 30];
 
     pub fn parse(value: &Value, problems: &mut Vec<String>) -> Self {
         let mut settings = Self::default();
@@ -54,6 +65,13 @@ impl Integrations {
                 problems.push("integrations.sample_seconds must be 1, 2, 5 or 10".into());
             }
         }
+        if let Some(value) = fields.get("zen_expected_seconds").filter(|v| !v.is_null()) {
+            if let Some(seconds) = value.as_u64().filter(|n| Self::ZEN_EXPECTED_INTERVALS.contains(n)) {
+                settings.zen_expected_seconds = Some(seconds);
+            } else {
+                problems.push("integrations.zen_expected_seconds must be null or 1, 2, 3, 4, 5, 10, 15 or 30".into());
+            }
+        }
         if let Some(value) = fields.get("zen_file").filter(|v| !v.is_null()) {
             if let Some(path) = value.as_str().filter(|s| !s.is_empty()) {
                 settings.zen_file = Some(path.into());
@@ -78,6 +96,10 @@ impl Integrations {
     pub fn period(&self) -> Duration {
         Duration::from_secs(self.sample_seconds)
     }
+
+    pub(crate) fn zen_expected_period(&self) -> Duration {
+        Duration::from_secs(self.zen_expected_seconds.unwrap_or(self.sample_seconds))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,6 +111,7 @@ pub enum FeedStatus {
     Ready,
     Captured,
     Receiving,
+    SlowCadence,
     Delayed,
 }
 
@@ -102,6 +125,91 @@ pub enum HistoryStatus {
     Failed,
 }
 
+/// Six advances smooth over ZenTimings' whole-second timestamps and isolated missed writes.
+const CADENCE_WINDOW: usize = 6;
+
+#[derive(Clone, Copy, Debug)]
+struct Spacing {
+    duration: Duration,
+    /// A repeat between these advances helps distinguish a slow export from TMR skipping snapshots.
+    saw_repeat_on_time: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ZenCadence {
+    pub(crate) target: Duration,
+    pub(crate) new: u64,
+    pub(crate) repeated: u64,
+    pub(crate) last_age: Duration,
+    pub(crate) poll_spacing: Option<Duration>,
+    previous_poll: Option<i64>,
+    recent: VecDeque<Spacing>,
+    tracking: bool,
+    saw_repeat: bool,
+    missed_poll: bool,
+}
+
+impl ZenCadence {
+    fn reset_window(&mut self) {
+        self.previous_poll = None;
+        self.poll_spacing = None;
+        self.recent.clear();
+        self.tracking = false;
+        self.saw_repeat = false;
+        self.missed_poll = false;
+    }
+
+    fn observe(&mut self, clock: i64, previous_clock: Option<i64>, observed_ms: i64, poll_period: Duration) {
+        self.last_age = Duration::from_millis(observed_ms.saturating_sub(clock).max(0) as u64);
+        self.poll_spacing = self
+            .previous_poll
+            .replace(observed_ms)
+            .and_then(|previous| u64::try_from(observed_ms.saturating_sub(previous)).ok().map(Duration::from_millis));
+        if self.poll_spacing.is_some_and(|delta| delta > poll_period + poll_period / 4) {
+            self.missed_poll = true;
+        }
+        if previous_clock == Some(clock) {
+            self.repeated += 1;
+            self.saw_repeat = true;
+            return;
+        }
+        self.new += 1;
+        if self.tracking
+            && let Some(previous) = previous_clock
+        {
+            if self.recent.len() == CADENCE_WINDOW {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(Spacing {
+                duration: Duration::from_millis(clock.saturating_sub(previous) as u64),
+                saw_repeat_on_time: self.saw_repeat && !self.missed_poll,
+            });
+        }
+        self.tracking = true;
+        self.saw_repeat = false;
+        self.missed_poll = false;
+    }
+
+    pub(crate) fn observed_spacing(&self) -> Option<Duration> {
+        let count = self.recent.len();
+        if count == 0 {
+            return None;
+        }
+        let mut sorted = [Duration::ZERO; CADENCE_WINDOW];
+        for (slot, spacing) in sorted.iter_mut().zip(&self.recent) {
+            *slot = spacing.duration;
+        }
+        sorted[..count].sort_unstable();
+        Some((sorted[(count - 1) / 2] + sorted[count / 2]) / 2)
+    }
+
+    fn slow(&self) -> bool {
+        let limit = self.target + self.target / 4;
+        let slow = self.recent.iter().filter(|s| s.duration > limit);
+        self.recent.len() == CADENCE_WINDOW && slow.clone().count() >= 4 && slow.filter(|s| s.saw_repeat_on_time).count() >= 2
+    }
+}
+
 /// A live feed holds its last usable observation through an ordinary gap between provider refreshes.
 #[derive(Debug, Clone, Default)]
 pub struct LiveFeed {
@@ -109,6 +217,7 @@ pub struct LiveFeed {
     grace: Duration,
     poll_period: Duration,
     last_refresh: Option<i64>,
+    cadence: Option<ZenCadence>,
     expires: Option<Instant>,
     temperatures: Vec<String>,
 }
@@ -123,7 +232,11 @@ impl LiveFeed {
     }
 
     pub fn temperatures(&self, now: Instant) -> &[String] {
-        if self.status(now) == FeedStatus::Receiving { &self.temperatures } else { &[] }
+        if matches!(self.status(now), FeedStatus::Receiving | FeedStatus::SlowCadence) { &self.temperatures } else { &[] }
+    }
+
+    pub(crate) fn cadence(&self) -> Option<&ZenCadence> {
+        self.cadence.as_ref().filter(|cadence| cadence.new > 0)
     }
 
     pub(super) fn missing(&mut self, state: FeedStatus) {
@@ -131,6 +244,9 @@ impl LiveFeed {
             self.state = state;
             self.temperatures.clear();
             self.expires = None;
+            if let Some(cadence) = &mut self.cadence {
+                cadence.reset_window();
+            }
         }
     }
 
@@ -139,24 +255,37 @@ impl LiveFeed {
             return;
         }
         let mut age_ms = 0;
+        let numeric = readings.iter().any(|r| r.value.is_some());
         if let Some(clock) = refresh {
             // Zen publishes its observation clock, but omits its file interval. Learn it from successive new snapshots.
-            if let Some(last) = self.last_refresh {
-                if clock <= last {
-                    return;
+            if self.last_refresh.is_some_and(|last| clock < last) {
+                if let Some(cadence) = &mut self.cadence {
+                    cadence.reset_window();
                 }
+                return;
+            }
+            let repeated = self.last_refresh == Some(clock);
+            if let Some(cadence) = &mut self.cadence
+                && ((!repeated && numeric) || (repeated && cadence.tracking))
+            {
+                cadence.observe(clock, self.last_refresh, observed_ms, self.poll_period);
+            }
+            if repeated {
+                return;
+            }
+            if let Some(last) = self.last_refresh {
                 let interval = Duration::from_millis(clock.saturating_sub(last) as u64).max(self.poll_period);
                 self.grace = (interval * 3).min(super::zen::MAX_AGE);
             }
             self.last_refresh = Some(clock);
             age_ms = observed_ms.saturating_sub(clock).max(0) as u64;
         }
-        if readings.iter().all(|r| r.value.is_none()) {
+        if !numeric {
             self.missing(FeedStatus::Unavailable);
             return;
         }
         self.expires = Some(Instant::now() + self.grace.saturating_sub(Duration::from_millis(age_ms)));
-        self.state = FeedStatus::Receiving;
+        self.state = if self.cadence.as_ref().is_some_and(ZenCadence::slow) { FeedStatus::SlowCadence } else { FeedStatus::Receiving };
         self.temperatures = temperatures::summary(source, readings);
     }
 }
@@ -191,6 +320,7 @@ impl HardwareView {
                 state: state(settings.zen_sensors),
                 grace: super::zen::MAX_AGE,
                 poll_period: settings.period(),
+                cadence: Some(ZenCadence { target: settings.zen_expected_period(), ..Default::default() }),
                 ..Default::default()
             },
             libre: LiveFeed { state: state(settings.libre_sensors), grace: settings.period() * 3, ..Default::default() },
