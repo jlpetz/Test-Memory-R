@@ -65,6 +65,7 @@ USAGE:
   tmr --ram-latency                   # Run DRAM latency tests (6 tests)
   tmr --cache-latency                 # Run full cache hierarchy latency tests (12 tests)
   tmr test=Spd-*                      # Run tests matching pattern (glob wildcards)
+  tmr test=Sleep                      # Keep the recorder running with sleeping workers for 30 seconds per suite cycle
   tmr test=Mem-Mirror*,Lat-L3-*       # Run multiple patterns (comma-separated)
   tmr config=x.cfg --startup-debug    # Print the memory and test plan; allocate no test memory, run nothing
   tmr --version                       # Show version information
