@@ -18,16 +18,27 @@ the four DIMMs disappear during otherwise successful startup.
    An ordinary upper-page read left page 1 selected. A new provider on that simulated bus reported `Other`.
    Setting only the simulated page back to 0 restored DDR4 detection.
 
-The simulated result makes a retained upper SPD page the leading explanation on the 5700X. The actual selected page and
-the operation that last changed it on the physical machine remain unknown. A separate PawnIO consumer reported similar
-behaviour with BlackSharp 1.0.4. The LHM transport tested here lacks the optional receive-byte interface used in
+The simulated result pointed to a retained upper SPD page on the 5700X. A separate PawnIO consumer reported similar
+behaviour with BlackSharp 1.0.4. The original LHM transport lacks the optional receive-byte interface used in
 BlackSharp's page recovery. [Upstream report](https://github.com/Blacktempel/BlackSharp.Hardware/issues/1) · [Page recovery](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Access/MemorySMBusAccess.cs#L656-L689) · [LHM transport](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/KernelDriver/PawnIo/Memory/PawnIoMemorySMBusTransport.cs#L15)
 
-## Next observation
+## Physical reproduction and provider fix
 
-At the next naturally occurring cold start, capture the first successful provider discovery and the page selections
-its ordinary reads make. Compare those with the first subsequent failure on the same hardware. Keep provider versions,
-controller, addresses, lock outcomes and elapsed time alongside both traces. This is a provider investigation. The
-evidence does not establish that increasing TMR's startup timeout would recover these DIMMs.
+LHM commit `5c07fa9` implements `IMemorySMBusReceiveByteTransport` in the PawnIO adapter. This lets BlackSharp
+issue a commandless SMBus receive-byte operation and distinguish a missing acknowledgement from a timeout.
+BlackSharp 1.0.0 already knows how to check the upper-page manufacturing signature, select page 0 and verify its header.
+
+On the same boot of the signed-out 5700X, the original adapter again exposed zero slots for 61 updates. With the
+fix, the read at 0x30 succeeded on controller 0. BlackSharp recognized the upper-page signature and the page-status
+read at 0x36 returned `DeviceMissing`. Its ordinary page-0 selection succeeded, the next read at 0x36 acknowledged
+and the lower header identified DDR4. The provider discovered four slots in 3.693 s. All four DIMM temperatures were
+numeric at 3.700 s and at the two later observations through update 61. The provider still marked the overall scan
+incomplete. Controller 1 timed out during enumeration.
+
+The successful provider subsequently selected page 0 then page 1 four times while reading SPD. The last successful
+selector was 0x37 (page 1). The next launch with the original adapter again failed header identification on all four
+addresses and exposed zero DIMM temperatures through update 61. On the same boot, the uninstrumented WinForms package
+with the fix exposed all four temperatures at 13.816 s on its normal loopback feed and on the next two refreshes.
+The private hardware baseline holds the chronological traces, receipts and regression replay under `dimm-page-recovery/`.
 
 [TMR hardware capture history](122-timings-and-temperatures.md#hardware-captures-before-the-preview)

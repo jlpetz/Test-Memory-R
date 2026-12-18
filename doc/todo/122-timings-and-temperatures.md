@@ -397,13 +397,13 @@ the existing PawnIO driver reproduced the omission after over 20 minutes idle, w
 reported four DDR4 sticks. BlackSharp returned `slots=0, type=Other, complete=False` during memory discovery. Only the
 total and virtual memory nodes existed on the following 61 updates. This places the observed failure before DIMM objects
 or temperature channels are created. A second trace showed both controllers opened and four addresses returned
-unrecognised SPD headers. A retained upper SPD page reproduces the failure off-host. Confirming the selected page on
-hardware is the next observation. [DDR4 discovery investigation](147-lhm-ddr4-dimm-discovery.md)
+unrecognised SPD headers. A later hardware trace confirmed that SPD page 1 was still selected. Adding receive-byte
+support to LHM's PawnIO transport let BlackSharp recover page 0 and expose all four temperatures on the same boot.
+[DDR4 discovery investigation](147-lhm-ddr4-dimm-discovery.md)
 
 At this revision LHM asks BlackSharp to discover DIMMs when it creates the memory group. Polling updates existing nodes.
 The preceding implementation retried when it found no SPD accessor. That older condition would not cover a detected DIMM
-with no temperature reading. Investigate incomplete discovery in the provider and retain the raw provider trace in the
-private baseline. [LHM memory group](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L31-L51) · [Earlier retry condition](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/9e2d677cefff5c614ecc38da88fbc447eb478e2a/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L97-L174) · [BlackSharp discovery](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L245-L258)
+with no temperature reading. [LHM memory group](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L31-L51) · [Earlier retry condition](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/9e2d677cefff5c614ecc38da88fbc447eb478e2a/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L97-L174) · [BlackSharp discovery](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L245-L258)
 
 The remaining hardware checks cover both providers together, DDR4 and a controlled timing change.
 
