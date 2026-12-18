@@ -334,23 +334,6 @@ if ($ProductionRoot) {
             if (Find $element::NameProperty 'Menu' $type::Button $candidate) { return $candidate }
         }
     }
-    if ($PlanBuilder) {
-        if (!(Find $element::AutomationIdProperty 'tmr-plan-builder')) { Click (Id 'tmr-run-setup') }
-        Click (Id 'tmr-plan-builder')
-        Click (Named 'Add size sweep' $type::Button)
-        Click (Named 'bandwidth-by-size' $type::Button)
-        Click (Named 'Duplicate' $type::Button)
-        Click (Named 'Remove' $type::Button)
-        Click (Named 'Use in Run' $type::Button)
-        $null = Wait-For 'a portable plan selected for Start' {
-            $params = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Edit))
-            foreach ($box in $params) {
-                if ($box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -like '*experiment-*.tmrplan.json*') { return $true }
-            }
-        }
-        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-        return
-    }
     function Choose-MainMenu($label) {
         Click (Named 'Menu' $type::Button)
         $item = Wait-For "main menu item '$label'" {
@@ -743,12 +726,16 @@ public static class TmrFixtureDialog {
                 }
             }
             $buttonId = '1'
-        } elseif ($path) {
+        }
+        if ($path) {
             $field = Wait-For 'the file name edit' {
                 $nameHost = Find $element::AutomationIdProperty 'FileNameControlHost' $null $dialog
                 if ($nameHost) {
                     $edit = Find $element::ControlTypeProperty $type::Edit $null $nameHost
                     if ($edit) { return $edit }
+                    # Server can expose the native filename Edit as a Pane with its Win32 control ID.
+                    $edit = Find $element::AutomationIdProperty '1001' $null $nameHost
+                    if ($edit -and $edit.Current.NativeWindowHandle -and $edit.Current.ClassName -eq 'Edit') { return $edit }
                 }
                 foreach ($entry in $dialog.FindAll($scope, (Condition $element::AutomationIdProperty '1148'))) {
                     if ($entry.Current.ClassName -eq 'Edit' -and $entry.Current.NativeWindowHandle) { return $entry }
@@ -784,6 +771,54 @@ public static class TmrFixtureDialog {
             return
         }
         $null = Wait-For 'the picker to release the fixture window' { [TmrFixtureDialog]::IsWindowEnabled($owner) }
+    }
+    if ($PlanBuilder) {
+        if (!(Find $element::AutomationIdProperty 'tmr-plan-builder')) { Click (Id 'tmr-run-setup') }
+        Click (Id 'tmr-plan-builder')
+        if ((Named 'Start' $type::Button).Current.IsEnabled) { throw 'Start can launch the previous plan while editing.' }
+        $label = (Id 'tmr-plan-overrides-label').Current.BoundingRectangle
+        $inputBox = (Id 'tmr-plan-overrides').Current.BoundingRectangle
+        if ($inputBox.IsEmpty -or $label.IsEmpty -or [Math]::Abs($label.Left - $inputBox.Left) -gt 4 -or $inputBox.Top -lt $label.Bottom - 1) {
+            throw "Run overrides label ($label) and input ($inputBox) should line up vertically."
+        }
+        Select-ComboItem (Named 'Memory allocation' $type::ComboBox) 'Each block pass'
+        Click (Named 'Add size sweep' $type::Button)
+        if (!(Id 'tmr-plan-all-charts').Current.HelpText.StartsWith('Selected.')) { throw 'All charts should start selected.' }
+        Click (Named 'Bandwidth by size' $type::Button)
+        $null = Wait-For 'All charts to clear after choosing a chart' {
+            $all = Find $element::AutomationIdProperty 'tmr-plan-all-charts'
+            $all -and !$all.Current.HelpText.StartsWith('Selected.')
+        }
+        Click (Id 'tmr-plan-all-charts')
+        $null = Wait-For 'All charts to become selected again' {
+            $all = Find $element::AutomationIdProperty 'tmr-plan-all-charts'
+            $all -and $all.Current.HelpText.StartsWith('Selected.')
+        }
+        Click (Named 'Duplicate' $type::Button)
+        Click (Named 'Remove' $type::Button)
+        $saveLabel = 'Save' + [char]0x2026
+        Open-FixtureFile 'builder-test' -trigger (Named $saveLabel $type::Button) -SaveSuggested
+        $saved = (Text-Matching '^Saved .+builder-test\.tmrplan\.json$').Current.Name.Substring(6)
+        $recipe = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json
+        if ($recipe.run.allocation -cne 'per_plan') { throw 'The saved allocation should be per block pass.' }
+        $label = (Named 'Block label' $type::Edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $label.SetValue('Trial only')
+        Click (Named 'Use in Run setup' $type::Button)
+        $snapshotName = Wait-For 'a portable plan selected for Start' {
+            $params = $window.FindAll($scope, (Condition $element::ControlTypeProperty $type::Edit))
+            foreach ($box in $params) {
+                $argsText = $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+                if ($argsText -match 'experiment-[a-f0-9]+\.tmrplan\.json') { return $Matches[0] }
+            }
+        }
+        $snapshot = Join-Path (Split-Path -Parent $saved) "configs\$snapshotName"
+        $applied = Get-Content -LiteralPath $snapshot -Raw | ConvertFrom-Json
+        if ($applied.blocks[0].label -cne 'Trial only') { throw 'Run setup should use the edited draft.' }
+        $recipe = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json
+        if ($recipe.blocks[0].label -ceq 'Trial only') { throw 'Applying a snapshot overwrote the named plan.' }
+        if (!(Named 'Start' $type::Button).Current.IsEnabled) { throw 'Start should be available after applying the plan.' }
+        $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        return
     }
     function Read-ChartClipboard {
         # UI Automation runs in MTA; Windows clipboard access needs an STA thread.

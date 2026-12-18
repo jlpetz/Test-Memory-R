@@ -342,7 +342,7 @@ impl Window {
             dialogs::save(
                 context,
                 self.tr(P::SaveTheme),
-                self.tr(P::ThemeFiles),
+                (self.tr(P::ThemeFiles), "json"),
                 format!("tmr-{}.theme.json", if self.settings.skin == Skin::Custom { "custom-1" } else { self.settings.skin.id() }),
                 move |path| theme_file::export(path, &snapshot),
                 complete,

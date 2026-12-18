@@ -1091,11 +1091,11 @@ impl Component for Window {
             }
             Message::ExitDemo => {}
             Message::Feed(batch) => self.take(*batch, context),
-            Message::Start if self.model.status == Status::Ready && self.can_edit() => {
+            Message::Start if self.model.status == Status::Ready && self.can_edit() && !self.showing_plan_builder() => {
                 self.start(context, true);
             }
             Message::Start => {}
-            Message::RunAgain if self.model.session_over() && self.can_edit() => {
+            Message::RunAgain if self.model.session_over() && self.can_edit() && !self.showing_plan_builder() => {
                 self.start(context, true);
             }
             Message::RunAgain => {}
@@ -2177,12 +2177,14 @@ impl Window {
                     p.stop_button(button, self.tr(P::Stop)).on_click(context.callback(|()| Message::Stop))
                 }
             }
-            Status::Ready => p.button(button, self.tr(P::Start), ButtonStyle::Accent).on_click(context.callback(|()| Message::Start)),
+            Status::Ready => p
+                .button_when(button, self.tr(P::Start), ButtonStyle::Accent, !self.showing_plan_builder())
+                .on_click(context.callback(|()| Message::Start)),
             Status::Running => p.stop_button(button, self.tr(P::Stop)).on_click(context.callback(|()| Message::Stop)),
             Status::Stopping => p.button_when(button, self.tr(P::Stopping), ButtonStyle::Default, false),
-            _ if self.model.session_over() => {
-                p.button(button, self.tr(P::RunAgain), ButtonStyle::Accent).on_click(context.callback(|()| Message::RunAgain))
-            }
+            _ if self.model.session_over() => p
+                .button_when(button, self.tr(P::RunAgain), ButtonStyle::Accent, !self.showing_plan_builder())
+                .on_click(context.callback(|()| Message::RunAgain)),
             _ => p.button_when(button, self.tr(P::Finishing), ButtonStyle::Default, false),
         };
         button.into()
@@ -2206,10 +2208,14 @@ impl Window {
             .into()
     }
 
+    fn showing_plan_builder(&self) -> bool {
+        self.tab == Tab::Run && self.plan_builder.open && self.config_open && self.can_edit()
+    }
+
     /// The tab chosen, below the tabs
     fn tab_view(&self, row: i32, context: &mut ViewContext<Self>) -> View {
         match self.tab {
-            Tab::Run if self.plan_builder.open && self.config_open && self.can_edit() => self.plan_editor(row, context),
+            Tab::Run if self.showing_plan_builder() => self.plan_editor(row, context),
             // Browsing back from the chart to a step keeps the same list and browse button mounted, including under dashboard chrome.
             Tab::Run if self.output_views().summary.chart && self.display_model().opened.is_some() => self.results(row, context),
             Tab::Run if (self.history.is_some() || self.live_results_expanded()) && !self.display_model().errors.is_empty() => Grid::new()

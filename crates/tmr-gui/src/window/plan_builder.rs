@@ -1,9 +1,15 @@
-//! A portable experiment is edited in memory. Only Use or Export writes a complete validated manifest.
+//! Save writes the editable plan. Use in Run setup takes a separate snapshot of the draft.
 use tmr::manifest::{Allocation, Block, Chart, Manifest, PlanDefinition, Report as PlanReport, Sweep};
 
 use super::*;
 
-const VIEWS: [&str; 5] = ["latency-by-size", "bandwidth-by-size", "latency-by-step", "bandwidth-by-step", "turnaround"];
+const VIEWS: [(&str, &str); 5] = [
+    ("latency-by-size", "Latency by size"),
+    ("bandwidth-by-size", "Bandwidth by size"),
+    ("latency-by-step", "Latency by step"),
+    ("bandwidth-by-step", "Bandwidth by step"),
+    ("turnaround", "Turnaround"),
+];
 const METHODS: [&str; 7] =
     ["dependent-read-latency", "sequential-read", "random-read", "sequential-write", "random-write", "sequential-copy", "random-copy"];
 
@@ -61,10 +67,10 @@ pub(crate) enum Edit {
     Save,
     Extract,
     Extracted(Result<Option<PathBuf>, String>),
-    Export,
-    Exported(u64, Result<Option<PathBuf>, String>),
+    SaveAs,
+    SavedAs(u64, Result<Option<PathBuf>, String>),
     Use,
-    Allocation,
+    Allocation(Allocation),
     Select(String),
     Move(isize),
     Remove,
@@ -81,7 +87,7 @@ impl Builder {
     }
     fn validate(&self) -> Result<(), String> {
         if !self.invalid.is_empty() {
-            return Err("Finish editing the highlighted input before using or exporting this experiment.".into());
+            return Err("Finish editing the highlighted input before saving or using this plan.".into());
         }
         self.draft.validate()
     }
@@ -107,12 +113,8 @@ impl Builder {
         match edit {
             Edit::Preset(name) => self.selection = Some(self.draft.add_preset(name)?),
             Edit::Sweep => self.selection = Some(self.draft.add_plan("Working-set sweep".into(), PlanDefinition::Sweep(Sweep::default()))),
-            Edit::Allocation => {
-                self.draft.run.allocation = match self.draft.run.allocation {
-                    Allocation::Once => Allocation::PerPlan,
-                    Allocation::PerPlan => Allocation::Once,
-                }
-            }
+            Edit::Allocation(mode) if self.draft.run.allocation == mode => return Ok(()),
+            Edit::Allocation(mode) => self.draft.run.allocation = mode,
             Edit::Select(id) => {
                 self.selection = Some(id);
                 return Ok(());
@@ -148,6 +150,7 @@ impl Builder {
                 }
                 self.selection = self.draft.blocks.get(i).or_else(|| self.draft.blocks.last()).map(|b| b.id.clone());
             }
+            Edit::AutomaticCharts if self.draft.report.is_none() => return Ok(()),
             Edit::AutomaticCharts => self.draft.report = None,
             Edit::Chart(view, index) => {
                 let id = self.draft.blocks[selected()?].id.clone();
@@ -293,7 +296,6 @@ impl Window {
             match self.plan_builder.snapshot() {
                 Ok(path) => {
                     self.plan_builder.open = false;
-                    self.plan_builder.dirty = false;
                     self.model.set_config(&path);
                     self.refresh_cpus(context, true);
                 }
@@ -323,8 +325,8 @@ impl Window {
                 let import = !matches!(edit, Edit::Pick(false));
                 builder.replacing = false;
                 let ask = Open {
-                    title: if import { "Import plan manifest" } else { "Add a TMR or TM5 plan" },
-                    filter: if import { ("TMR plan manifest", "*.json") } else { ("TMR or TM5 config", "*.json;*.cfg") },
+                    title: if import { "Open experiment plan" } else { "Add a TMR or TM5 config" },
+                    filter: if import { ("TMR experiment plans", "*.tmrplan.json") } else { ("TMR or TM5 config", "*.json;*.cfg") },
                     folder: tmr::home::configs(),
                     multiple: false,
                 };
@@ -354,7 +356,7 @@ impl Window {
                     dialogs::save(
                         context,
                         "Extract embedded TMR config",
-                        "TMR v2 configuration",
+                        ("TMR v2 configuration", "json"),
                         "embedded.json".into(),
                         move |path| {
                             let mut bytes = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
@@ -379,23 +381,29 @@ impl Window {
                 builder.notice = format!("Saved {}", path.display());
                 Ok(())
             }),
-            Edit::Export | Edit::Save => match builder.validate() {
+            Edit::SaveAs | Edit::Save => match builder.validate() {
                 Err(e) => Err(e),
                 Ok(()) => {
                     let recipe = builder.draft.clone();
                     let revision = builder.revision;
+                    let name = builder
+                        .source
+                        .as_deref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("experiment.tmrplan.json");
                     dialogs::save(
                         context,
-                        "Export plan manifest",
-                        "TMR plan manifest",
-                        "experiment.tmrplan.json".into(),
+                        "Save experiment plan",
+                        ("TMR experiment plan", "tmrplan.json"),
+                        name.into(),
                         move |path| recipe.save(path),
-                        move |path| Message::PlanBuilder(Edit::Exported(revision, path)),
+                        move |path| Message::PlanBuilder(Edit::SavedAs(revision, path)),
                     );
                     return;
                 }
             },
-            Edit::Exported(revision, path) => path.map(|path| {
+            Edit::SavedAs(revision, path) => path.map(|path| {
                 if let Some(path) = path {
                     if builder.revision == revision {
                         builder.dirty = false;
@@ -413,60 +421,156 @@ impl Window {
 
     pub(super) fn plan_editor(&self, row: i32, context: &ViewContext<Self>) -> View {
         let b = &self.plan_builder;
-        let s = self.style();
-        let line =
-            |items: Vec<View>| StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children(items);
-        let button = |text: &str, action: fn() -> Edit| -> View {
-            s.button(Button::new(), text, ButtonStyle::Default).on_click(context.callback(move |()| Message::PlanBuilder(action()))).into()
+        let p = self.style();
+        let width = self.width - 2. * p.appearance.outer_margin;
+        let scale = p.appearance.ui_size / 14.;
+        let spacing = p.appearance.item_spacing;
+        let opening = action(p, context, "Open…", ButtonStyle::Default, || Edit::Pick(true)).tooltip("Open a saved experiment plan.");
+        let mut files = vec![card_title("Plan builder".into(), p).vertical_alignment(VerticalAlignment::Center).into(), opening.into()];
+        let save = if b.source.is_some() { "Save" } else { "Save…" };
+        files.push(action(p, context, save, ButtonStyle::Default, || Edit::Save).into());
+        if b.source.is_some() {
+            files.push(action(p, context, "Save as…", ButtonStyle::Default, || Edit::SaveAs).into());
+        }
+        let source = b.source.as_deref().and_then(|p| p.file_name()).and_then(|name| name.to_str()).unwrap_or("New plan");
+        let filename = p
+            .text()
+            .text(if b.dirty { format!("{source} *") } else { source.into() })
+            .foreground(brush(p.text_secondary))
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .grid_column(1)
+            .vertical_alignment(VerticalAlignment::Center);
+        let filename = if let Some(path) = &b.source { filename.tooltip(path.display().to_string()) } else { filename.into() };
+        let use_plan = action(p, context, "Use in Run setup", ButtonStyle::Accent, || Edit::Use)
+            .tooltip("Select a snapshot of this plan for the next run. Start it from Run setup.");
+        let back = action(p, context, "Back", ButtonStyle::Default, || Edit::Close).tooltip("Return to Run setup and keep this draft.");
+        let files = line(p, files);
+        let run_actions = line(p, (use_plan, back));
+        let narrow = width < (if b.source.is_some() { 540. } else { 460. }) * scale + 6. * spacing;
+        let toolbar = if narrow {
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .rows([GridLength::Auto, GridLength::Auto])
+                .row_spacing(spacing)
+                .column_spacing(spacing)
+                .children((files, filename, run_actions.grid_row(1).grid_column_span(2).horizontal_alignment(HorizontalAlignment::Right)))
+        } else {
+            Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(spacing).children((
+                files,
+                filename,
+                run_actions.grid_column(2),
+            ))
         };
-        let field = |name: &str, value: String, id: Field, width: f64| -> View {
-            let invalid = b.invalid.get(&b.field_key(id));
-            let input = s
-                .field(TextBox::new())
-                .width(width)
-                .text(invalid.cloned().unwrap_or(value))
-                .automation_name(name)
-                .on_text_changed(context.callback(move |t: std::rc::Rc<str>| Message::PlanBuilder(Edit::Text(id, t.to_string()))));
-            let title = s.text().text(name);
-            StackPanel::new()
-                .children((if invalid.is_some() { title.foreground(brush(s.error)) } else { title }, s.native_surface(input)))
-                .into()
-        };
-        let mut rows: Vec<View> = vec![
-            line(vec![
-                s.text().text("Plan builder").vertical_alignment(VerticalAlignment::Center).into(),
-                button("Import…", || Edit::Pick(true)),
-                button("Save", || Edit::Save),
-                button("Export…", || Edit::Export),
-                button("Use in Run", || Edit::Use),
-                button("Back", || Edit::Close),
-            ])
-            .into(),
-        ];
+        let mut head = vec![keyed("toolbar", toolbar)];
         if b.replacing {
-            rows.push(
-                line(vec![
-                    s.text().text("Replace unsaved changes?").into(),
-                    button("Replace and import…", || Edit::Replace),
-                    button("Keep editing", || Edit::CancelReplace),
-                ])
-                .into(),
+            let replace = line(
+                p,
+                (
+                    action(p, context, "Replace and open…", ButtonStyle::Default, || Edit::Replace),
+                    action(p, context, "Keep editing", ButtonStyle::Default, || Edit::CancelReplace),
+                ),
             );
+            head.push(keyed(
+                "replace",
+                StackPanel::new()
+                    .spacing(spacing)
+                    .orientation(if narrow { Orientation::Vertical } else { Orientation::Horizontal })
+                    .children((p.text().text("Replace unsaved changes?").vertical_alignment(VerticalAlignment::Center), replace)),
+            ));
         }
         if !b.notice.is_empty() {
-            rows.push(s.text().text(&b.notice).text_wrapping(TextWrapping::Wrap).into());
+            head.push(keyed("notice", p.text().text(&b.notice).text_wrapping(TextWrapping::Wrap)));
         }
-        rows.push(
-            line(vec![
-                field("Experiment", b.draft.name.clone(), Field::Name, 220.),
-                field("Cycles", b.draft.run.cycles.to_string(), Field::Cycles, 64.),
-                button(if b.draft.run.allocation == Allocation::Once { "Allocation · once" } else { "Allocation · per plan" }, || {
-                    Edit::Allocation
-                }),
-            ])
-            .into(),
-        );
-        rows.push(field("Run overrides (e.g. memory=2GiB-target cpus=4)", settings_text(&b.draft.run.settings), Field::RunSettings, 460.));
+        let details = card(0, p, card_title("Plan details".into(), p), b.plan_details(p, context));
+        // Leave room for the scroll bar, card outline and the skin's padding when arranging the block editor.
+        let card_width = width - 18. - 2. * p.appearance.group_spacing;
+        let blocks = card(0, p, card_title("Plan blocks".into(), p), b.plan_blocks(p, context, card_width));
+        let report = card(0, p, card_title("Report charts".into(), p), b.report_charts(p, context));
+        let body = ScrollViewer::new()
+            .grid_row(1)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(StackPanel::new().spacing(p.appearance.group_spacing).children((details, blocks, report)));
+        Grid::new()
+            .grid_row(row)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .row_spacing(p.appearance.group_spacing)
+            .children((StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(head), body))
+            .into()
+    }
+}
+
+fn line(p: Style<'_>, items: impl IntoViews) -> StackPanel {
+    StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children(items)
+}
+
+fn action(p: Style<'_>, context: &ViewContext<Window>, label: &str, style: ButtonStyle, edit: impl Fn() -> Edit + 'static) -> Button {
+    p.button(Button::new(), label, style).on_click(context.callback(move |()| Message::PlanBuilder(edit())))
+}
+
+fn choice_style(selected: bool) -> ButtonStyle {
+    if selected { ButtonStyle::Accent } else { ButtonStyle::Default }
+}
+
+impl Builder {
+    fn field(&self, p: Style<'_>, context: &ViewContext<Window>, label: &str, value: String, id: Field, width: f64) -> View {
+        let invalid = self.invalid.get(&self.field_key(id));
+        let mut title = p.text().text(label).text_wrapping(TextWrapping::Wrap);
+        let mut input = p
+            .field(TextBox::new())
+            .width(width)
+            .text(invalid.cloned().unwrap_or(value))
+            .automation_name(label)
+            .on_text_changed(context.callback(move |t: std::rc::Rc<str>| Message::PlanBuilder(Edit::Text(id, t.to_string()))));
+        match id {
+            Field::RunSettings => {
+                title = title.automation_id("tmr-plan-overrides-label");
+                input = input.automation_id("tmr-plan-overrides").placeholder_text("e.g. memory=2GiB-target cpus=4");
+            }
+            Field::SweepSettings => input = input.placeholder_text("e.g. memory=1GiB-target cpus=1"),
+            _ => {}
+        }
+        if invalid.is_some() {
+            title = title.foreground(brush(p.error));
+        }
+        StackPanel::new()
+            .width(width)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .children((title, p.native_surface(input)))
+            .into()
+    }
+
+    fn plan_details(&self, p: Style<'_>, context: &ViewContext<Window>) -> StackPanel {
+        let run = &self.draft.run;
+        let allocation = run.allocation;
+        let picker = ComboBox::new()
+            .automation_name("Memory allocation")
+            .items_source(["Once per run", "Each block pass"])
+            .selected_index(usize::from(run.allocation == Allocation::PerPlan))
+            .on_selection_changed(context.callback(move |index| {
+                Message::PlanBuilder(Edit::Allocation(match index {
+                    Some(0) => Allocation::Once,
+                    Some(1) => Allocation::PerPlan,
+                    _ => allocation,
+                }))
+            }));
+        let allocation = StackPanel::new()
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .children((p.text().text("Memory allocation"), p.native_surface(picker)));
+        StackPanel::new().spacing(p.appearance.item_spacing).children((
+            line(
+                p,
+                (
+                    self.field(p, context, "Plan name", self.draft.name.clone(), Field::Name, 220.),
+                    self.field(p, context, "Cycles", run.cycles.to_string(), Field::Cycles, 64.),
+                    allocation,
+                ),
+            ),
+            self.field(p, context, "Run overrides", settings_text(&run.settings), Field::RunSettings, 460.),
+        ))
+    }
+
+    fn plan_blocks(&self, p: Style<'_>, context: &ViewContext<Window>, width: f64) -> StackPanel {
         let add = context.callback(|key: Key| {
             Message::PlanBuilder(
                 tmr::frontend::plan_names()
@@ -475,123 +579,165 @@ impl Window {
                     .map_or(Edit::Open, |(_, name)| Edit::Preset(name)),
             )
         });
-        rows.push(
-            line(vec![
-                s.button(Button::new(), "Add preset ▾", ButtonStyle::Default)
-                    .menu(Menu::new(tmr::frontend::plan_names().enumerate().map(|(i, name)| MenuItem::item(i as u64, name)), add))
-                    .into(),
-                button("Add config…", || Edit::Pick(false)),
-                button("Add size sweep", || Edit::Sweep),
-            ])
-            .into(),
+        let commands = line(
+            p,
+            (
+                p.button(Button::new(), "Add preset ▾", ButtonStyle::Default)
+                    .menu(Menu::new(tmr::frontend::plan_names().enumerate().map(|(i, name)| MenuItem::item(i as u64, name)), add)),
+                action(p, context, "Add config…", ButtonStyle::Default, || Edit::Pick(false)),
+                action(p, context, "Add size sweep", ButtonStyle::Default, || Edit::Sweep),
+            ),
         );
-        for (i, Block { id, label, passes, .. }) in b.draft.blocks.iter().enumerate() {
-            let id = id.clone();
-            rows.push(
-                s.button(
-                    Button::new(),
-                    format!("{}  {}  ·  ×{passes}", i + 1, label),
-                    if b.selection.as_ref() == Some(&id) { ButtonStyle::Accent } else { ButtonStyle::Default },
-                )
-                .on_click(context.callback(move |()| Message::PlanBuilder(Edit::Select(id.clone()))))
+        let blocks = self.draft.blocks.iter().enumerate().map(|(i, Block { id, label, passes, .. })| {
+            let selected = self.selection.as_ref() == Some(id);
+            let block_id = id.clone();
+            let button = action(p, context, &format!("{}  {label}  ·  ×{passes}", i + 1), choice_style(selected), move || {
+                Edit::Select(block_id.clone())
+            })
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .automation_help_text(if selected { "Selected block." } else { "Select this block to edit it." })
+            .horizontal_content_alignment(HorizontalAlignment::Left);
+            keyed(id.as_str(), button)
+        });
+        let order = StackPanel::new().spacing(p.appearance.item_spacing / 2.).keyed_children(blocks);
+        let card = StackPanel::new().spacing(p.appearance.item_spacing);
+        let Some(i) = self.selected() else { return card.children((commands,)) };
+        let contents: View = if width < 920. * (p.appearance.ui_size / 14.).max(1.) {
+            StackPanel::new().spacing(p.appearance.group_spacing).children((order, self.block_editor(p, context, i, width))).into()
+        } else {
+            let editor = self.block_editor(p, context, i, width - 220. - p.appearance.group_spacing);
+            Grid::new()
+                .columns([GridLength::Pixel(220.), GridLength::STAR])
+                .column_spacing(p.appearance.group_spacing)
+                .children((order, editor.grid_column(1)))
+                .into()
+        };
+        card.children((commands, contents))
+    }
+
+    fn block_editor(&self, p: Style<'_>, context: &ViewContext<Window>, i: usize, width: f64) -> StackPanel {
+        let block = &self.draft.blocks[i];
+        let up = action(p, context, "↑", ButtonStyle::Default, || Edit::Move(-1))
+            .automation_name("Move block up")
+            .is_enabled(i > 0)
+            .tooltip("Move block up");
+        let down = action(p, context, "↓", ButtonStyle::Default, || Edit::Move(1))
+            .automation_name("Move block down")
+            .is_enabled(i + 1 < self.draft.blocks.len())
+            .tooltip("Move block down");
+        let actions = line(
+            p,
+            (
+                up,
+                down,
+                action(p, context, "Duplicate", ButtonStyle::Default, || Edit::Duplicate),
+                action(p, context, "Remove", ButtonStyle::Default, || Edit::Remove),
+            ),
+        )
+        .vertical_alignment(VerticalAlignment::Bottom);
+        let fields = line(
+            p,
+            (
+                self.field(p, context, "Block label", block.label.clone(), Field::Label, 180.),
+                self.field(p, context, "Passes", block.passes.to_string(), Field::Passes, 58.),
+            ),
+        );
+        let needed = 238. + 260. * p.appearance.ui_size / 14. + 5. * p.appearance.item_spacing;
+        let mut controls = vec![
+            StackPanel::new()
+                .spacing(p.appearance.item_spacing)
+                .orientation(if width < needed { Orientation::Vertical } else { Orientation::Horizontal })
+                .children((fields, actions))
                 .into(),
-            );
-        }
-        if let Some(i) = b.selected() {
-            let block = &b.draft.blocks[i];
-            rows.push(
-                line(vec![
-                    field("Block label", block.label.clone(), Field::Label, 230.),
-                    field("Passes", block.passes.to_string(), Field::Passes, 64.),
-                    button("↑", || Edit::Move(-1)),
-                    button("↓", || Edit::Move(1)),
-                    button("Duplicate", || Edit::Duplicate),
-                    button("Remove", || Edit::Remove),
-                ])
-                .into(),
-            );
-            if let PlanDefinition::Sweep(sweep) = &b.draft.plans[&block.plan] {
-                rows.push(field(
-                    "Sweep overrides (e.g. memory=1GiB-target cpus=1)",
-                    settings_text(&sweep.resources),
-                    Field::SweepSettings,
-                    460.,
-                ));
-                rows.push(
-                    line(vec![
-                        field("Minimum / worker", sweep.min_per_worker.clone(), Field::Min, 110.),
-                        field("Maximum / worker", sweep.max_per_worker.clone(), Field::Max, 110.),
-                        field("Points / doubling", sweep.points_per_doubling.to_string(), Field::Density, 100.),
-                        field("Seconds / point", sweep.sample_seconds.to_string(), Field::Seconds, 100.),
-                        field("Repeats", sweep.repeats.to_string(), Field::Repeats, 64.),
-                        field("Latency workers", sweep.measuring_threads.to_string(), Field::Threads, 96.),
-                    ])
+        ];
+        match &self.draft.plans[&block.plan] {
+            PlanDefinition::Config { .. } => {
+                controls.push(action(p, context, "Extract embedded config…", ButtonStyle::Default, || Edit::Extract).into());
+            }
+            PlanDefinition::Sweep(sweep) => {
+                controls.push(self.field(p, context, "Sweep overrides", settings_text(&sweep.resources), Field::SweepSettings, 460.));
+                controls.push(
+                    line(
+                        p,
+                        (
+                            self.field(p, context, "Minimum / worker", sweep.min_per_worker.clone(), Field::Min, 114.),
+                            self.field(p, context, "Maximum / worker", sweep.max_per_worker.clone(), Field::Max, 114.),
+                            self.field(p, context, "Points / doubling", sweep.points_per_doubling.to_string(), Field::Density, 108.),
+                        ),
+                    )
                     .into(),
                 );
-                for metrics in METHODS.chunks(4) {
-                    rows.push(
-                        line(
-                            metrics
-                                .iter()
-                                .map(|&metric| {
-                                    s.button(
-                                        Button::new(),
-                                        metric,
-                                        if sweep.metrics.iter().any(|m| m == metric) { ButtonStyle::Accent } else { ButtonStyle::Default },
-                                    )
-                                    .on_click(context.callback(move |()| Message::PlanBuilder(Edit::Metric(metric))))
-                                    .into()
-                                })
-                                .collect(),
-                        )
-                        .into(),
-                    );
-                }
-            }
-            if let PlanDefinition::Config { .. } = &b.draft.plans[&block.plan] {
-                rows.push(button("Extract embedded config…", || Edit::Extract));
-            }
-            let status = match &b.draft.report {
-                None => "Plan report · all measured charts",
-                Some(report) if report.charts.is_empty() => "Plan report · no charts selected",
-                Some(_) => "Plan report · selected charts",
-            };
-            rows.push(
-                line(vec![
-                    s.text().text(status).vertical_alignment(VerticalAlignment::Center).into(),
-                    button("Use all charts", || Edit::AutomaticCharts),
-                ])
-                .into(),
-            );
-            rows.push(s.text().text("Include this block in").into());
-            let mut buttons: Vec<View> = Vec::new();
-            for view in VIEWS {
-                let panels =
-                    b.draft.report.iter().flat_map(|r| r.charts.iter().enumerate()).filter(|(_, c)| c.view == view).collect::<Vec<_>>();
-                let mut chart_button = |index, label: String, selected: bool| {
-                    buttons.push(
-                        s.button(Button::new(), label, if selected { ButtonStyle::Accent } else { ButtonStyle::Default })
-                            .on_click(context.callback(move |()| Message::PlanBuilder(Edit::Chart(view, index))))
-                            .into(),
-                    );
-                };
-                if panels.is_empty() {
-                    chart_button(None, view.into(), false);
-                }
-                for (position, &(index, chart)) in panels.iter().enumerate() {
-                    let label = if panels.len() > 1 { format!("{view} ({})", position + 1) } else { view.into() };
-                    chart_button(Some(index), label, chart.blocks.contains(&block.id));
-                }
-            }
-            let mut controls = buttons.into_iter();
-            while controls.len() > 0 {
-                rows.push(line(controls.by_ref().take(3).collect()).into());
+                controls.push(
+                    line(
+                        p,
+                        (
+                            self.field(p, context, "Seconds / point", sweep.sample_seconds.to_string(), Field::Seconds, 110.),
+                            self.field(p, context, "Repeats", sweep.repeats.to_string(), Field::Repeats, 64.),
+                            self.field(p, context, "Latency workers", sweep.measuring_threads.to_string(), Field::Threads, 110.),
+                        ),
+                    )
+                    .into(),
+                );
+                controls.push(p.text().text("Measurements").into());
+                let metrics = METHODS.map(|metric| {
+                    let selected = sweep.metrics.iter().any(|m| m == metric);
+                    action(p, context, metric, choice_style(selected), move || Edit::Metric(metric))
+                        .automation_help_text(if selected { "Selected for this sweep." } else { "Include this measurement in the sweep." })
+                        .into()
+                });
+                controls.push(wrapping_choices(p, Vec::from(metrics), 158.).into());
             }
         }
-        ScrollViewer::new()
-            .grid_row(row)
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(StackPanel::new().spacing(s.appearance.group_spacing).children(rows))
-            .into()
+        StackPanel::new().spacing(p.appearance.item_spacing).children(controls)
     }
+
+    fn report_charts(&self, p: Style<'_>, context: &ViewContext<Window>) -> StackPanel {
+        let automatic = self.draft.report.is_none();
+        let all = action(p, context, "All charts", choice_style(automatic), || Edit::AutomaticCharts)
+            .automation_id("tmr-plan-all-charts")
+            .automation_help_text(if automatic {
+                "Selected. Show every chart the plan measures."
+            } else {
+                "Show every chart the plan measures."
+            })
+            .tooltip("Use all measured charts from all blocks. This clears individual chart selections.");
+        let mut choices = vec![all.into()];
+        let hint = if let Some(i) = self.selected() {
+            let block = &self.draft.blocks[i];
+            for (view, name) in VIEWS {
+                let panels: Vec<_> =
+                    self.draft.report.iter().flat_map(|r| r.charts.iter().enumerate()).filter(|(_, c)| c.view == view).collect();
+                let chart_choice = |label: &str, index, selected| {
+                    action(p, context, label, choice_style(selected), move || Edit::Chart(view, index))
+                        .automation_help_text(if selected { "Selected for this block." } else { "Add this block to the chart." })
+                        .into()
+                };
+                if panels.is_empty() {
+                    choices.push(chart_choice(name, None, false));
+                }
+                for (position, &(index, chart)) in panels.iter().enumerate() {
+                    let label = if panels.len() > 1 { format!("{name} ({})", position + 1) } else { name.into() };
+                    let selected = chart.blocks.contains(&block.id);
+                    choices.push(chart_choice(&label, Some(index), selected));
+                }
+            }
+            format!("All charts uses every block. Choose individual charts for block {} · {}.", i + 1, block.label)
+        } else {
+            "All charts uses every block. Add a block to select individual charts.".into()
+        };
+        StackPanel::new().spacing(p.appearance.item_spacing).children((
+            p.text().text(hint).foreground(brush(p.text_secondary)).text_wrapping(TextWrapping::Wrap),
+            wrapping_choices(p, choices, 148.),
+        ))
+    }
+}
+
+fn wrapping_choices(p: Style<'_>, choices: Vec<View>, width: f64) -> VariableSizedWrapGrid {
+    let spacing = p.appearance.item_spacing;
+    let choices: Vec<View> =
+        choices.into_iter().map(|v| Border::new().margin(Thickness::new(0., 0., spacing, spacing)).content(v).into()).collect();
+    VariableSizedWrapGrid::new()
+        .orientation(Orientation::Horizontal)
+        .item_width(width * p.appearance.ui_size / 14. + spacing)
+        .children(choices)
 }

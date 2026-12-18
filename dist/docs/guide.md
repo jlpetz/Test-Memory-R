@@ -485,6 +485,8 @@ Stopping after a probe saves the measurements so far and leaves the stored calib
 `--no-save` skips the curve and profile save. The diagnostic `--calibrate-curve` checks shared L3 reach separately.
 
 Open **System → Run calibration** for the calibration a run used, or **Open calibration curve…** for another capture.
+The picker starts in this TMR home's `results` folder. You can browse to a `.calibration.json` from another machine.
+Profiles saved before curve recording contain the chosen tier sizes and latencies. Run a new cache calibration to capture the individual probes.
 With a curve open, choose **Compare curve…** to overlay a second capture. A and B keep their own colour, tier markers
 and probe selector. Select a phase to compare the same measurement and sharing arrangement at each capture's actual sizes.
 For a phase captured on only one system, that curve appears by itself. **Remove B** returns to the first capture.
@@ -796,7 +798,7 @@ those set how many cores load, which the report shows.
 
 ## Configurations
 
-**Run setup → Plan builder** combines embedded plans and measured working-set sweeps. Use **Export** to share a single `.tmrplan.json` and **Import** to edit it on another machine. See [Experiments with multiple plans and working-set sweeps](plan-manifests.md).
+**Run setup → Plan builder** combines embedded plans and measured working-set sweeps. **Save…** writes a portable `.tmrplan.json` to share. **Open…** reopens it for editing. **Use in Run setup** selects the current experiment for the next run. See [Experiments with multiple plans and working-set sweeps](plan-manifests.md).
 
 `config=` loads either a TM5 `.cfg` or a TMR `.json` file. A relative path is looked for in the
 current folder, then in TMR's `configs\` folder. Put the configs you use there and run them by

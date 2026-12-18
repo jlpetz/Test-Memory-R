@@ -59,7 +59,7 @@ pub(crate) fn open(context: &ComponentContext<Window>, ask: Open, map: impl FnOn
 }
 
 pub(crate) fn save(
-    context: &ComponentContext<Window>, title: &'static str, filter_label: &'static str, suggested_name: String,
+    context: &ComponentContext<Window>, title: &'static str, filter: (&'static str, &'static str), suggested_name: String,
     write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
     map: impl FnOnce(Result<Option<PathBuf>, String>) -> Message + Copy + Send + 'static,
 ) {
@@ -68,9 +68,9 @@ pub(crate) fn save(
         move |owner, state| {
             let picker = SaveFilePicker::new()
                 .title(title)
-                .filter_extensions(filter_label, ["json"])
+                .filter_extensions(filter.0, [filter.1])
                 .suggested_name(suggested_name)
-                .default_extension("json")
+                .default_extension(filter.1)
                 .overwrite_prompt(true);
             // Desktop fixtures accept the suggested filename. Keep it in their disposable home even if Explorer remembers a real folder.
             #[cfg(test)]
