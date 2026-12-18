@@ -1,4 +1,7 @@
-use tmr::frontend::preflight::{CpuInventory, CpuPreview, CpuSettings, MemoryEstimate, MemoryRequest, SetupSettings};
+use std::sync::Arc;
+
+use tmr::frontend::preflight::{CpuInventory, CpuPreview, CpuSettings, MemoryEstimate, MemoryRequest, SetupFile, SetupSettings};
+use tmr::manifest::Manifest;
 
 use super::configuration::{edit, setting};
 use super::*;
@@ -21,8 +24,6 @@ pub(crate) enum SliderKind {
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Input {
     file: Option<String>,
-    filter: Option<String>,
-    width: Option<String>,
     method: Option<String>,
     priority: Option<String>,
 }
@@ -32,31 +33,43 @@ impl Input {
         let arg = |key| setting(args, key).map(str::to_owned);
         Self {
             file: arg("config"),
-            filter: tmr::session::test_filter(args).map(str::to_owned),
-            width: arg("width"),
             method: arg("topology").filter(|s| s != "auto"),
             priority: arg("core-priority").filter(|s| s != "equal"),
         }
     }
 
-    fn read(self, args: &[String]) -> Result<Source, String> {
-        let settings = match self.file {
-            Some(path) => SetupSettings::from_file_with_args(&path, args).map_err(|e| format!("Run settings from {path}: {e}"))?,
-            None => SetupSettings::default(),
-        };
-        let topology = if self.method.is_some() || self.priority.is_some() {
-            Some(CpuInventory::detect(self.method.as_deref().unwrap_or("auto"), self.priority.as_deref().unwrap_or("equal"))?)
-        } else {
-            None
-        };
-        Ok(Source { settings, topology })
+    fn read(self, args: &[String], applied_draft: Option<Arc<Manifest>>) -> Source {
+        let mut source = Source::default();
+        if let Some(path) = self.file {
+            let input = SetupFile::read(&path, args);
+            source.manifest = input.manifest.map(|(path, recipe)| (path, Arc::new(recipe)));
+            if source.manifest.is_some() {
+                source.manifest_args = SetupFile::manifest_args(args);
+            }
+            source.settings = input.settings.map_err(|e| format!("Run settings from {path}: {e}"));
+        } else if let Some(recipe) = applied_draft {
+            source.manifest_args = SetupFile::manifest_args(args);
+            source.settings = SetupFile::preview_manifest(&recipe, args);
+        }
+        if self.method.is_some() || self.priority.is_some() {
+            source.topology = CpuInventory::detect(self.method.as_deref().unwrap_or("auto"), self.priority.as_deref().unwrap_or("equal"))
+                .map(|topology| Some(Arc::new(topology)));
+        }
+        source
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Source {
-    settings: SetupSettings,
-    topology: Option<CpuInventory>,
+    settings: Result<SetupSettings, String>,
+    topology: Result<Option<Arc<CpuInventory>>, String>,
+    manifest: Option<(PathBuf, Arc<Manifest>)>,
+    manifest_args: Vec<String>,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self { settings: Ok(SetupSettings::default()), topology: Ok(None), manifest: None, manifest_args: Vec::new() }
+    }
 }
 
 #[derive(Default)]
@@ -64,8 +77,12 @@ pub(super) struct Setup {
     pub(super) host: Option<CpuInventory>,
     pub(super) installed_bytes: Option<u64>,
     input: Input,
+    applied: Option<Arc<Manifest>>,
     pub(super) generation: u64,
-    pub(super) source: Option<Result<Source, String>>,
+    source: Option<Source>,
+    refreshing: bool,
+    file_read: bool,
+    requested_args: Vec<String>,
     settings: Option<CpuSettings>,
     memory: Option<Result<MemoryRequest, String>>,
     selected: Option<CpuPreview>,
@@ -74,8 +91,40 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    pub(super) fn receive(&mut self, source: Source) {
+        self.requested_args.clone_from(&source.manifest_args);
+        self.source = Some(source);
+        self.refreshing = false;
+        self.file_read = false;
+    }
+
+    pub(super) fn config_pending(&self) -> bool {
+        self.input.file.is_some() && self.file_read
+    }
+
+    pub(super) fn active_manifest(&self) -> Option<(Option<&std::path::Path>, &Manifest)> {
+        if let Some(recipe) = &self.applied {
+            return Some((None, recipe));
+        }
+        let (path, recipe) = self.source.as_ref()?.manifest.as_ref()?;
+        Some((Some(path.as_path()), recipe))
+    }
+
+    pub(super) fn manifest_for(&self, arg_file: Option<&str>) -> Option<&Manifest> {
+        if self.input.file.as_deref() == arg_file { self.active_manifest().map(|(_, recipe)| recipe) } else { None }
+    }
+
+    /// CPU and memory controls update immediately. A manifest also checks those overrides across its blocks, on the preview worker.
+    fn needs_manifest_preview(&self, args_key: &[String]) -> bool {
+        !self.file_read && self.active_manifest().is_some() && args_key != self.requested_args
+    }
+
     pub(super) fn manifest_preview(&self) -> Option<&[String]> {
-        self.source.as_ref()?.as_ref().ok().map(|s| s.settings.manifest_preview.as_slice()).filter(|lines| !lines.is_empty())
+        if self.refreshing {
+            return None;
+        }
+        let lines = &self.source.as_ref()?.settings.as_ref().ok()?.manifest_preview;
+        (!lines.is_empty()).then_some(lines)
     }
 
     pub(super) fn memory_estimate(&self, load: tmr::system_load::SystemLoad) -> Option<Result<MemoryEstimate, &str>> {
@@ -86,7 +135,7 @@ impl Setup {
     }
 
     fn inventory(&self) -> Option<&CpuInventory> {
-        self.source.as_ref().and_then(|r| r.as_ref().ok()).and_then(|s| s.topology.as_ref()).or(self.host.as_ref())
+        self.source.as_ref().and_then(|s| s.topology.as_ref().ok()?.as_deref()).or(self.host.as_ref())
     }
 
     fn update(&mut self, args: &[String]) {
@@ -95,9 +144,10 @@ impl Setup {
         self.selected = None;
         self.max_workers = None;
         self.problem = None;
-        let Some(source) = &self.source else { return };
-        self.memory = source.as_ref().ok().map(|s| s.settings.memory_request(args));
-        let settings = match source.as_ref().map_err(Clone::clone).and_then(|s| s.settings.cpu.with_args(args)) {
+        let Some(source) = self.source.as_ref().filter(|_| !self.file_read) else { return };
+        let file = source.settings.as_ref().and_then(|settings| source.topology.as_ref().map(|_| settings));
+        self.memory = file.ok().map(|s| s.memory_request(args));
+        let settings = match file.map_err(Clone::clone).and_then(|s| s.cpu.with_args(args)) {
             Ok(settings) => settings,
             Err(e) => {
                 self.problem = Some(e);
@@ -119,17 +169,35 @@ impl Setup {
 
 impl Window {
     pub(super) fn refresh_cpus(&mut self, context: &ComponentContext<Self>, reopen: bool) {
-        if (!self.config_open && self.tab != Tab::Plan) || self.demo.is_some() {
+        if self.demo.is_some() {
             return;
         }
         let args = args_of(&self.model.args);
         let input = Input::of(&args);
+        if tmr::session::has_plan_selector(&args) {
+            self.plan_builder.forget_run_draft();
+        }
+        let applied = self.plan_builder.applied_draft();
+        let editable = self.can_edit();
         let setup = &mut self.cpu_setup;
-        if input != setup.input || (reopen && (input.file.is_some() || setup.source.is_none())) {
+        let draft_changed = applied.as_ref().map(Arc::as_ptr) != setup.applied.as_ref().map(Arc::as_ptr);
+        let args_key = if input.file.is_some() || applied.is_some() { SetupFile::manifest_args(&args) } else { Vec::new() };
+        let read_source = draft_changed
+            || input != setup.input
+            || (reopen && editable && input.file.is_some())
+            || (setup.source.is_none() && !setup.refreshing);
+        let new_args = setup.needs_manifest_preview(&args_key);
+        if read_source || new_args {
+            if read_source {
+                setup.source = None;
+            }
             setup.input = input;
+            setup.applied = applied;
             setup.generation += 1;
-            setup.source = None;
-            if setup.input != Input::default() {
+            setup.refreshing = setup.input != Input::default() || setup.applied.is_some();
+            setup.file_read = setup.refreshing && read_source;
+            setup.requested_args = args_key;
+            if setup.refreshing {
                 let id = setup.generation;
                 context.spawn_background(move |_| {
                     std::thread::sleep(Duration::from_millis(300));
@@ -137,17 +205,30 @@ impl Window {
                 });
             }
         }
-        if setup.input == Input::default() && setup.source.is_none() {
-            setup.source = Some(Ok(Source::default()));
+        if !setup.refreshing && setup.source.is_none() {
+            setup.receive(Source::default());
         }
         setup.update(&args);
     }
 
     pub(super) fn read_cpu_source(&self, id: u64, context: &ComponentContext<Self>) {
-        if self.cpu_setup.generation == id && (self.config_open || self.tab == Tab::Plan) && self.can_edit() {
+        if self.cpu_setup.generation == id && self.demo.is_none() {
             let input = self.cpu_setup.input.clone();
             let args = args_of(&self.model.args);
-            context.spawn_background(move |_| Message::CpuSource(id, Box::new(input.read(&args))));
+            if !self.cpu_setup.file_read
+                && let Some(source) = &self.cpu_setup.source
+                && let Some((path, recipe)) = source.manifest.clone()
+            {
+                let topology = source.topology.clone();
+                context.spawn_background(move |_| {
+                    let settings = SetupFile::preview_manifest(&recipe, &args);
+                    let manifest_args = SetupFile::manifest_args(&args);
+                    Message::CpuSource(id, Box::new(Source { settings, manifest: Some((path, recipe)), manifest_args, topology }))
+                });
+                return;
+            }
+            let draft = self.cpu_setup.applied.clone();
+            context.spawn_background(move |_| Message::CpuSource(id, Box::new(input.read(&args, draft))));
         }
     }
 }
@@ -300,10 +381,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn applied_draft_previews_its_own_recipe_without_a_file() {
+        let args = args_of("cycles=3");
+        let mut first = Manifest::new("First window".into());
+        first.add_preset("quick").unwrap();
+        let first = Arc::new(first);
+        let preview = Input::of(&args).read(&args, Some(Arc::clone(&first)));
+        assert!(preview.manifest.is_none());
+        let mut setup = Setup { applied: Some(Arc::clone(&first)), ..Default::default() };
+        setup.receive(preview);
+        assert!(setup.active_manifest().unwrap().0.is_none());
+        assert!(std::ptr::eq(setup.manifest_for(None).unwrap(), first.as_ref()));
+        assert!(setup.manifest_for(Some("other.json")).is_none());
+        assert!(setup.manifest_preview().unwrap()[0].contains("First window · 3 outer cycle(s)"));
+    }
+
+    #[test]
+    fn cached_experiment_rechecks_cycle_and_resource_overrides_without_rereading_the_file() {
+        let mut recipe = Manifest::new("Overridden resources".into());
+        for workers in ["1", "2"] {
+            let mut sweep = tmr::manifest::Sweep::default();
+            sweep.resources.insert("cpus".into(), workers.into());
+            recipe.add_plan(format!("{workers} workers"), tmr::manifest::PlanDefinition::Sweep(sweep));
+        }
+        let recipe = Arc::new(recipe);
+        let mut setup = Setup { input: Input { file: Some("desk.json".into()), ..Default::default() }, ..Default::default() };
+        let preview = |args: &[String]| Source {
+            settings: SetupFile::preview_manifest(&recipe, args),
+            manifest: Some(("desk.json".into(), Arc::clone(&recipe))),
+            manifest_args: SetupFile::manifest_args(args),
+            ..Default::default()
+        };
+        setup.receive(preview(&[]));
+        setup.update(&[]);
+        assert!(setup.problem.as_deref().unwrap().contains("cpus"));
+        for (raw, headline) in [
+            ("cpus=2 cycles=3 duration=42", Some("3 outer cycle(s) · 42 s run limit")),
+            ("cpus=2 cycles=nonsense", None),
+            ("cpus=2", Some("1 outer cycle(s)")),
+            ("", None),
+        ] {
+            let args = args_of(raw);
+            assert!(setup.needs_manifest_preview(&SetupFile::manifest_args(&args)));
+            setup.receive(preview(&args));
+            setup.update(&args);
+            if let Some(expected) = headline {
+                assert!(setup.problem.is_none());
+                assert!(setup.manifest_preview().unwrap()[0].contains(expected));
+            } else {
+                assert!(setup.problem.is_some());
+                assert!(setup.manifest_preview().is_none());
+            }
+            let mut unrelated = args;
+            unrelated.push("--startup-debug".into());
+            assert!(!setup.needs_manifest_preview(&SetupFile::manifest_args(&unrelated)));
+        }
+    }
+
+    #[test]
     fn showing_an_inherited_share_preserves_it_and_dragging_overrides_only_cpus() {
         let mut source = Source::default();
-        source.settings.cpu = CpuSettings::default().with_args(&["cpus=51%".into()]).unwrap();
-        let mut setup = Setup { source: Some(Ok(source)), ..Default::default() };
+        source.settings.as_mut().unwrap().cpu = CpuSettings::default().with_args(&["cpus=51%".into()]).unwrap();
+        let mut setup = Setup { source: Some(source), ..Default::default() };
         let typed = r#""config=C:\My plans\TM5.cfg" skip-cores=2-4 cycles=5"#;
         let mut text = typed.to_owned();
         setup.update(&args_of(&text));

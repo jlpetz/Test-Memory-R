@@ -58,6 +58,20 @@ pub(crate) fn open(context: &ComponentContext<Window>, ask: Open, map: impl FnOn
     pick(context, move |owner, state| ask.show(owner, state), map);
 }
 
+/// The Shell completes a bare name with the first extension, but checks an already typed suffix against its last component.
+fn save_dialog_name<'a, 'b>(name: &'a str, extension: &'b str) -> (&'a str, Option<&'b str>) {
+    let Some((_, last)) = extension.rsplit_once('.') else { return (name, None) };
+    let suffix = format!(".{extension}");
+    let mut stem = name;
+    while let Some(end) = stem.len().checked_sub(suffix.len()) {
+        if end == 0 || !stem.get(end..).is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix)) {
+            break;
+        }
+        stem = &stem[..end];
+    }
+    (stem, Some(last))
+}
+
 pub(crate) fn save(
     context: &ComponentContext<Window>, title: &'static str, filter: (&'static str, &'static str), suggested_name: String,
     write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
@@ -66,10 +80,11 @@ pub(crate) fn save(
     pick(
         context,
         move |owner, state| {
+            let (name, last) = save_dialog_name(&suggested_name, filter.1);
             let picker = SaveFilePicker::new()
                 .title(title)
-                .filter_extensions(filter.0, [filter.1])
-                .suggested_name(suggested_name)
+                .filter_extensions(filter.0, std::iter::once(filter.1).chain(last))
+                .suggested_name(name)
                 .default_extension(filter.1)
                 .overwrite_prompt(true);
             // Desktop fixtures accept the suggested filename. Keep it in their disposable home even if Explorer remembers a real folder.
@@ -211,5 +226,23 @@ fn shell_open_here(path: &Path) -> Result<(), String> {
     match result.0 as isize {
         code if code > 32 => Ok(()),
         code => Err(format!("Windows couldn't open {} (ShellExecute error {code})", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_picker_suggests_the_base_of_a_compound_suffix_and_accepts_explicit_json() {
+        for (name, stem) in [
+            ("experiment", "experiment"),
+            ("tuning.v2.tmrplan.json", "tuning.v2"),
+            ("Δ.TMRPLAN.JSON.tmrplan.json", "Δ"),
+            ("old.json", "old.json"),
+        ] {
+            assert_eq!(save_dialog_name(name, "tmrplan.json"), (stem, Some("json")));
+        }
+        assert_eq!(save_dialog_name("tmr-custom.theme.json", "json"), ("tmr-custom.theme.json", None));
     }
 }

@@ -377,6 +377,11 @@ desktops.
 
 The [plan guide](../../dist/docs/plan-manifests.md) and [portable example](../../dist/configs/cold-warm.tmrplan.json)
 cover the single-file v1 manifest, the GUI editor, chart selection, and shared versus per-plan worker allocations.
+Run setup opens a saved experiment by name. The builder’s **Use in Run setup** selects the original file for a saved,
+unedited plan and holds a new or edited draft entirely in that window’s memory for **Start**. Selecting another file or
+preset replaces the active selection. **Save** or **Save as…** keeps the editable plan for another launch. With result
+recording enabled, the saved result retains the recipe used for that run, including a run from an in-memory draft.
+
 Calibration saves its measured probes even with the recorder disabled. A later run records the ID of the calibration
 it actually used. A controlled stop retains the probes completed before the stop.
 

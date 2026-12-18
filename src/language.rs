@@ -49,6 +49,7 @@ phrases! {
     RunAgain,
     LoadConfig,
     LoadConfigTitle,
+    ConfigFileTypes,
     MenuButton,
     Choose,
     ThisRun,

@@ -94,10 +94,10 @@ impl MemoryMode {
 
 /// Decode the effective CLI units, including TM5's unsuffixed MB convention, with the engine's own parser.
 /// Leave an inherited config or an invalid command-line edit untouched until the user chooses an explicit override.
-fn memory_value(args: &[String]) -> Option<(MemoryMode, f64)> {
+fn memory_value(args: &[String], has_draft: bool) -> Option<(MemoryMode, f64)> {
     use MemoryMode::*;
     let Some(spec) = setting(args, "memory") else {
-        if setting(args, "config").is_some() {
+        if has_draft || setting(args, "config").is_some() {
             return None;
         }
         return Some((AvailablePercent, if args.iter().any(|a| a == "--quick-test") { 60. } else { 10. }));
@@ -114,26 +114,34 @@ fn memory_value(args: &[String]) -> Option<(MemoryMode, f64)> {
     })
 }
 
-fn summary(text: &str) -> String {
-    let args = args_of(text);
-    let config = setting(&args, "config");
+fn summary(args: &[String], manifest: Option<&tmr::manifest::Manifest>) -> String {
+    let config = setting(args, "config");
     let mut parts = Vec::new();
-    if let Some(file) = config {
+    if let Some(recipe) = manifest {
+        parts.push(recipe.name.clone());
+        if config.is_none() {
+            parts.push("Unsaved plan".into());
+        }
+        let cycles = setting(args, "cycles").map_or_else(|| recipe.run.cycles.to_string(), str::to_owned);
+        parts.push(format!("cycles={cycles}"));
+    } else if let Some(file) = config {
         parts.push(std::path::Path::new(file).file_name().map_or_else(|| file.to_owned(), |s| s.to_string_lossy().into_owned()));
     }
-    if let Some(plan) = setting(&args, "plan") {
+    if let Some(plan) = setting(args, "plan") {
         parts.push(format!("Plan {plan}"));
     } else if args.iter().any(|a| a == "--quick-test") {
         parts.push("Quick test".into());
     } else if let Some(mode) = args.iter().find(|a| matches!(a.as_str(), "--ram-latency" | "--cache-latency")) {
         parts.push(mode.trim_start_matches('-').into());
-    } else if config.is_none() && setting(&args, "test").is_none() {
+    } else if manifest.is_none() && config.is_none() && setting(args, "test").is_none() {
         parts.push("Plan stability".into());
     }
     for key in ["test", "memory", "cputype", "cpus", "skip-cores", "cycles", "duration", "errors"] {
-        if let Some(value) = setting(&args, key) {
+        if let Some(value) = setting(args, key)
+            && !(key == "cycles" && manifest.is_some())
+        {
             let part = if key == "memory" {
-                memory_value(&args).map(|(mode, n)| match mode {
+                memory_value(args, manifest.is_some()).map(|(mode, n)| match mode {
                     MemoryMode::AvailablePercent | MemoryMode::AvailableGiB => format!("reserve {n}{} available", mode.unit()),
                     MemoryMode::TotalPercent | MemoryMode::TotalGiB => format!("reserve {n}{} of total", mode.unit()),
                     MemoryMode::TargetPercent => format!("target {n}% total"),
@@ -156,6 +164,10 @@ impl Window {
     }
 
     pub(super) fn apply_preset(&mut self, key: &'static str, value: &str) {
+        if key == "plan" && self.plan_builder.applied_draft().is_some() {
+            self.plan_builder.forget_run_draft();
+            self.next_plan_selected = true;
+        }
         if let Some(value) = self.cpu_setup.preset_value(key, value) {
             self.model.args = edit(&self.model.args, key, Some(&value));
         } else {
@@ -164,13 +176,13 @@ impl Window {
     }
 
     pub(super) fn memory_mode(&mut self, mode: Option<MemoryMode>) {
-        let old = memory_value(&args_of(&self.model.args));
+        let old = memory_value(&args_of(&self.model.args), self.plan_builder.applied_draft().is_some());
         let spec = mode.map(|m| m.choice(old));
         self.model.args = edit(&self.model.args, "memory", spec.as_deref());
     }
 
     pub(super) fn memory_amount(&mut self, mode: MemoryMode, n: f64) -> bool {
-        if let Some((active, old)) = memory_value(&args_of(&self.model.args))
+        if let Some((active, old)) = memory_value(&args_of(&self.model.args), self.plan_builder.applied_draft().is_some())
             && active == mode
             && old != n
             && n.is_finite()
@@ -195,19 +207,35 @@ impl Window {
     }
 
     pub(super) fn config_caption(&self) -> View {
+        let mut selected_file = None;
         let text = if self.demo.is_some() {
             format!("{} · {}: 3 · {}: 1", self.tr(P::Simulated), self.tr(P::Steps), self.tr(P::Cycles))
         } else {
-            let caption = summary(self.model.started_args.as_deref().unwrap_or(&self.model.args));
-            if self.model.session_over() { format!("{} · {caption}", self.tr(P::LastRun)) } else { caption }
+            let next = self.model.session_over()
+                && (self.next_plan_selected || self.model.started_args.as_ref().is_some_and(|started| started != &self.model.args));
+            let text = if next { &self.model.args } else { self.model.started_args.as_ref().unwrap_or(&self.model.args) };
+            let args = args_of(text);
+            let config = setting(&args, "config");
+            let manifest = self.cpu_setup.manifest_for(config);
+            if manifest.is_some() {
+                selected_file = config.map(str::to_owned);
+            }
+            let caption = summary(&args, manifest);
+            if self.model.session_over() {
+                format!("{} · {caption}", self.tr(if next { P::NextRun } else { P::LastRun }))
+            } else {
+                caption
+            }
         };
+        let tip = selected_file.map_or_else(|| text.clone(), |file| format!("{text}\n{file}"));
         self.style()
             .text()
             .text(&text)
+            .automation_id("tmr-run-config-caption")
             .text_trimming(TextTrimming::CharacterEllipsis)
             .vertical_alignment(VerticalAlignment::Center)
             .grid_column(1)
-            .tooltip(text)
+            .tooltip(tip)
     }
 
     pub(super) fn config_panel(&self, context: &ViewContext<Self>) -> View {
@@ -217,8 +245,17 @@ impl Window {
         let args = args_of(&self.model.args);
         let s = self.style();
         let takes = self.can_edit();
+        let active = self.cpu_setup.active_manifest();
+        let pending = self.cpu_setup.config_pending();
+        let builder_help = match active {
+            Some((_, recipe)) => format!("Active experiment: {}. Open Plan builder to edit it.", recipe.name),
+            None if pending => "Reading the selected config…".to_owned(),
+            None => "Build an experiment plan.".to_owned(),
+        };
         let plan_name = setting(&args, "plan").unwrap_or_else(|| {
-            if setting(&args, "config").is_some() {
+            if self.plan_builder.applied_draft().is_some() {
+                "unsaved"
+            } else if setting(&args, "config").is_some() {
                 "from file"
             } else if args.iter().any(|a| a == "--quick-test") {
                 "quick"
@@ -235,14 +272,23 @@ impl Window {
                 &tmr::frontend::plan_names().collect::<Vec<_>>(),
             ),
             s.button_when(Button::new(), self.tr(P::LoadConfig), ButtonStyle::Default, takes)
-                .on_click(context.callback(|()| Message::LoadConfig)),
-            s.button_when(Button::new(), "Plan builder…", ButtonStyle::Default, takes)
-                .automation_id("tmr-plan-builder")
-                .on_click(context.callback(|()| Message::PlanBuilder(plan_builder::Edit::Open))),
+                .automation_id("tmr-load-config")
+                .on_click(context.callback(|()| Message::LoadConfig))
+                .tooltip(self.tr(P::ConfigFileTypes)),
+            s.button_when(
+                Button::new(),
+                if active.is_some() { "✓ Plan builder…" } else { "Plan builder…" },
+                if active.is_some() { ButtonStyle::Accent } else { ButtonStyle::Default },
+                takes && !pending,
+            )
+            .automation_id("tmr-plan-builder")
+            .automation_help_text(&builder_help)
+            .on_click(context.callback(|()| Message::PlanBuilder(plan_builder::Edit::Open)))
+            .tooltip(builder_help),
             self.preset_menu(context, "cycles", preset("cycles", self.tr(P::Cycles)), &["1", "3", "5", "10"]),
             self.preset_menu(context, "errors", preset("errors", self.tr(P::Errors)), &["log", "halt", "halt:10", "halt:100"]),
         ));
-        let current = memory_value(&args);
+        let current = memory_value(&args, self.plan_builder.applied_draft().is_some());
         let caption = current.map_or_else(
             || format!("{} · {}", self.tr(P::Memory), setting(&args, "memory").unwrap_or(self.tr(P::UseRunDefault))),
             |(mode, _)| self.tr(mode.label()).to_owned(),
@@ -341,11 +387,24 @@ mod tests {
     #[test]
     fn presets_keep_advanced_options_and_display_the_actual_memory_meaning() {
         let text = r#""config=C:\My plans\overnight.cfg" memory=50% test=Mem-* cycles=3 seed=9"#;
-        assert_eq!(summary(text), "overnight.cfg · test=Mem-* · reserve 50% available · cycles=3");
+        assert_eq!(summary(&args_of(text), None), "overnight.cfg · test=Mem-* · reserve 50% available · cycles=3");
         assert_eq!(edit(text, "cycles", Some("10")), r#""config=C:\My plans\overnight.cfg" memory=50% test=Mem-* seed=9 cycles=10"#);
         let plan = edit(text, "plan", Some("quick"));
-        assert_eq!(summary(&plan), "Plan quick · test=Mem-* · reserve 50% available · cycles=3");
-        assert_eq!(summary(&edit(&plan, "memory", Some("50%-target"))), "Plan quick · test=Mem-* · target 50% total · cycles=3");
+        assert_eq!(summary(&args_of(&plan), None), "Plan quick · test=Mem-* · reserve 50% available · cycles=3");
+        assert_eq!(
+            summary(&args_of(&edit(&plan, "memory", Some("50%-target"))), None),
+            "Plan quick · test=Mem-* · target 50% total · cycles=3"
+        );
+    }
+
+    #[test]
+    fn manifest_caption_shows_the_plan_name_and_effective_cycles() {
+        let mut recipe = tmr::manifest::Manifest::new("Cache tuning".into());
+        recipe.run.cycles = 7;
+        let text = "config=experiment-c9064dfa3973fa2a.tmrplan.json";
+        assert_eq!(summary(&args_of(text), Some(&recipe)), "Cache tuning · cycles=7");
+        assert_eq!(summary(&args_of(&edit(text, "cycles", Some("3"))), Some(&recipe)), "Cache tuning · cycles=3");
+        assert_eq!(summary(&args_of("memory=8GiB-target"), Some(&recipe)), "Cache tuning · Unsaved plan · cycles=7 · target 8 GiB");
     }
 
     #[test]
@@ -362,18 +421,19 @@ mod tests {
             ("20%-from-total", TotalPercent, 20.),
             ("1000MB-from-available", AvailableGiB, 1e9 / (1u64 << 30) as f64),
         ] {
-            let read = |value| memory_value(&[format!("memory={value}")]);
+            let read = |value| memory_value(&[format!("memory={value}")], false);
             assert_eq!(read(spec), Some((mode, n)), "{spec}");
             assert_eq!(read(&mode.spec(n)), Some((mode, n)), "{spec}");
         }
         let inherited = r#""config=C:\My plans\overnight.cfg" cpus=4"#;
-        assert_eq!(memory_value(&args_of(inherited)), None);
+        assert_eq!(memory_value(&args_of(inherited), false), None);
+        assert_eq!(memory_value(&[], true), None);
         let explicit = edit(inherited, "memory", Some(&TargetGiB.choice(None)));
-        assert_eq!(memory_value(&args_of(&explicit)), Some((TargetGiB, 8.)));
+        assert_eq!(memory_value(&args_of(&explicit), false), Some((TargetGiB, 8.)));
         assert_eq!(edit(&explicit, "memory", None), inherited);
         assert_eq!(TotalGiB.choice(Some((TargetGiB, 1.5))), "1.5GiB-from-total");
         assert_eq!(TargetPercent.choice(Some((TotalPercent, 12.5))), "12.5%-target");
-        assert_eq!(memory_value(&[String::from("memory=typing")]), None);
+        assert_eq!(memory_value(&[String::from("memory=typing")], false), None);
     }
 
     #[test]

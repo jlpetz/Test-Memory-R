@@ -1,4 +1,6 @@
-//! Save writes the editable plan. Use in Run setup takes a separate snapshot of the draft.
+//! A saved plan runs by name. Each window keeps its applied unsaved plan separately from the editable draft.
+use std::path::Path;
+
 use tmr::manifest::{Allocation, Block, Chart, Manifest, PlanDefinition, Report as PlanReport, Sweep};
 
 use super::*;
@@ -19,8 +21,10 @@ pub(super) struct Builder {
     selection: Option<String>,
     dirty: bool,
     revision: u64,
-    replacing: bool,
+    replacing: Option<Replacement>,
     source: Option<PathBuf>,
+    editing_run_draft: bool,
+    applied: Option<Arc<Manifest>>,
     notice: String,
     invalid: std::collections::HashMap<(Option<String>, Field), String>,
 }
@@ -32,12 +36,19 @@ impl Default for Builder {
             selection: None,
             dirty: false,
             revision: 0,
-            replacing: false,
+            replacing: None,
             source: None,
+            editing_run_draft: false,
+            applied: None,
             notice: String::new(),
             invalid: Default::default(),
         }
     }
+}
+
+enum Replacement {
+    Picker,
+    RunPlan(Option<PathBuf>),
 }
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -82,6 +93,38 @@ pub(crate) enum Edit {
 }
 
 impl Builder {
+    fn load(&mut self, source: Option<&Path>, recipe: Manifest) {
+        self.selection = recipe.blocks.first().map(|b| b.id.clone());
+        self.draft = recipe;
+        self.editing_run_draft = source.is_none();
+        self.source = source.map(Path::to_owned);
+        self.dirty = false;
+        self.invalid.clear();
+        self.replacing = None;
+        self.notice.clear();
+        self.revision += 1;
+    }
+
+    fn open_for_run(&mut self, active: Option<(Option<&Path>, &Manifest)>) {
+        self.open = true;
+        self.replacing = None;
+        let Some((path, recipe)) = active else { return };
+        if self.editing_run_draft && path.is_none() {
+            return;
+        }
+        if self.dirty {
+            if path.is_none() || self.source.as_deref() != path {
+                self.replacing = Some(Replacement::RunPlan(path.map(Path::to_owned)));
+            }
+        } else {
+            let selection = self.selection.clone().filter(|_| self.source.as_deref() == path);
+            self.load(path, recipe.clone());
+            if let Some(id) = selection.filter(|id| self.draft.blocks.iter().any(|b| &b.id == id)) {
+                self.selection = Some(id);
+            }
+        }
+    }
+
     fn field_key(&self, field: Field) -> (Option<String>, Field) {
         (if matches!(field, Field::Name | Field::Cycles | Field::RunSettings) { None } else { self.selection.clone() }, field)
     }
@@ -91,20 +134,37 @@ impl Builder {
         }
         self.draft.validate()
     }
-    fn snapshot(&self) -> Result<PathBuf, String> {
-        use std::hash::{DefaultHasher, Hasher};
+    fn use_for_run(&mut self) -> Result<Option<PathBuf>, String> {
         self.validate()?;
-        let folder = tmr::home::configs();
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let bytes = serde_json::to_vec(&self.draft).map_err(|e| e.to_string())?;
-        let mut fingerprint = DefaultHasher::new();
-        fingerprint.write(&bytes);
-        let path = folder.join(format!("experiment-{:016x}.tmrplan.json", fingerprint.finish()));
-        self.draft.save(&path)?;
-        Ok(path)
+        if !self.dirty
+            && let Some(source) = self.source.clone()
+        {
+            self.forget_run_draft();
+            return Ok(Some(source));
+        }
+        self.applied = Some(Arc::new(self.draft.clone()));
+        self.editing_run_draft = true;
+        Ok(None)
+    }
+
+    pub(super) fn applied_draft(&self) -> Option<Arc<Manifest>> {
+        self.applied.clone()
+    }
+
+    pub(super) fn forget_run_draft(&mut self) {
+        self.applied = None;
+        self.editing_run_draft = false;
     }
     fn selected(&self) -> Option<usize> {
         self.draft.blocks.iter().position(|b| Some(&b.id) == self.selection.as_ref())
+    }
+
+    fn saved_as(&mut self, revision: u64, path: PathBuf) {
+        self.notice = format!("Saved {}", path.display());
+        if self.revision == revision {
+            self.source = Some(path);
+            self.dirty = false;
+        }
     }
 
     fn apply(&mut self, edit: Edit) -> Result<(), String> {
@@ -243,6 +303,105 @@ fn settings_text(settings: &std::collections::BTreeMap<String, String>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_the_selected_experiment_preserves_unrelated_unsaved_changes() {
+        let source = Path::new("desktop.tmrplan.json");
+        let other = Path::new("other.tmrplan.json");
+        let mut recipe = Manifest::new("Desktop trials".into());
+        let block = recipe.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
+        let mut b = Builder::default();
+        b.open_for_run(Some((Some(source), &recipe)));
+        assert_eq!(b.source.as_deref(), Some(source));
+        assert_eq!(b.selection.as_ref(), Some(&block));
+        b.apply(Edit::Text(Field::Name, "Unsaved".into())).unwrap();
+        assert_eq!(b.use_for_run().unwrap(), None);
+        let applied = b.applied_draft().unwrap();
+        b.open_for_run(Some((None, &applied)));
+        assert_eq!(b.source.as_deref(), Some(source));
+        assert_eq!(b.draft.name, "Unsaved");
+        assert!(b.dirty && b.replacing.is_none());
+        b.open_for_run(Some((Some(other), &recipe)));
+        assert!(matches!(&b.replacing, Some(Replacement::RunPlan(Some(path))) if path == other));
+        assert_eq!(b.draft.name, "Unsaved");
+        b.open_for_run(None);
+        assert!(b.replacing.is_none());
+
+        b.load(Some(other), recipe.clone());
+        b.apply(Edit::Text(Field::Name, "Unrelated edit".into())).unwrap();
+        b.open_for_run(Some((None, &applied)));
+        assert!(matches!(b.replacing, Some(Replacement::RunPlan(None))));
+        assert_eq!(b.draft.name, "Unrelated edit");
+        b.load(None, (*applied).clone());
+        assert_eq!(b.draft.name, "Unsaved");
+        assert!(b.source.is_none());
+        recipe.name = "Changed on disk".into();
+        b.open_for_run(Some((Some(other), &recipe)));
+        assert_eq!(b.source.as_deref(), Some(other));
+        assert_eq!(b.draft.name, "Changed on disk");
+    }
+
+    #[test]
+    fn save_as_forks_the_named_experiment_without_retargeting_run_setup() {
+        let a = Path::new("selected.json");
+        let b = Path::new("edited.tmrplan.json");
+        let mut selected = Manifest::new("Selected".into());
+        selected.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
+        let mut editor = Builder::default();
+        editor.open_for_run(Some((Some(a), &selected)));
+        editor.apply(Edit::Text(Field::Name, "Fork".into())).unwrap();
+        editor.saved_as(editor.revision, b.to_owned());
+        assert_eq!(editor.source.as_deref(), Some(b));
+        editor.open_for_run(Some((Some(a), &selected)));
+        assert_eq!(editor.source.as_deref(), Some(a));
+        assert_eq!(editor.draft.name, "Selected");
+
+        editor.saved_as(editor.revision, b.to_owned());
+        editor.apply(Edit::Text(Field::Name, "Unsaved fork".into())).unwrap();
+        editor.open_for_run(Some((Some(a), &selected)));
+        assert!(matches!(&editor.replacing, Some(Replacement::RunPlan(Some(path))) if path == a));
+        assert_eq!(editor.source.as_deref(), Some(b));
+        assert_eq!(editor.draft.name, "Unsaved fork");
+    }
+
+    #[test]
+    fn named_sources_and_window_local_drafts_keep_their_applied_cycles() {
+        let home = tmr::test_support::test_home();
+        let named = home.join("original.tmrplan.json");
+        let mut recipe = Manifest::new("Desktop trials".into());
+        recipe.add_plan("Sweep".into(), PlanDefinition::Sweep(Sweep::default()));
+        recipe.save(&named).unwrap();
+        let mut a = Builder::default();
+        a.load(Some(&named), recipe);
+        assert_eq!(a.use_for_run().unwrap().as_deref(), Some(named.as_path()));
+        a.apply(Edit::Text(Field::Cycles, "5".into())).unwrap();
+        assert_eq!(a.use_for_run().unwrap(), None);
+
+        let mut b = Builder::default();
+        b.apply(Edit::Sweep).unwrap();
+        b.apply(Edit::Text(Field::Cycles, "9".into())).unwrap();
+        assert_eq!(b.use_for_run().unwrap(), None);
+        assert_eq!(a.applied_draft().unwrap().run.cycles, 5);
+        assert_eq!(b.applied_draft().unwrap().run.cycles, 9);
+        assert_eq!(Manifest::open(&named).unwrap().run.cycles, 1);
+        for folder in [tmr::home::configs(), home.join(tmr::settings_file::FOLDER)] {
+            if folder.exists() {
+                let temporary_plan = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().ends_with(".tmrplan.json");
+                assert!(!folder.read_dir().unwrap().map(Result::unwrap).any(temporary_plan));
+            }
+        }
+
+        a.apply(Edit::Text(Field::Cycles, "7".into())).unwrap();
+        a.draft.save(&named).unwrap();
+        a.saved_as(a.revision, named.clone());
+        assert_eq!(a.applied_draft().unwrap().run.cycles, 5);
+        assert_eq!(Manifest::open(&named).unwrap().run.cycles, 7);
+        assert_eq!(a.use_for_run().unwrap().as_deref(), Some(named.as_path()));
+        assert!(a.applied_draft().is_none());
+        b.forget_run_draft();
+        assert!(b.applied_draft().is_none());
+    }
+
     #[test]
     fn imported_duplicate_panels_can_be_edited_separately_and_empty_selection_persists() {
         let mut b = Builder::default();
@@ -292,11 +451,18 @@ impl Window {
         if !self.can_edit() {
             return;
         }
+        let saving_active = self.cpu_setup.active_manifest().and_then(|(path, _)| path).is_some_and(|active| match &edit {
+            Edit::Save => self.plan_builder.source.as_deref() == Some(active),
+            Edit::SavedAs(_, Ok(Some(path))) => active == path.as_path(),
+            _ => false,
+        });
         if matches!(edit, Edit::Use) {
-            match self.plan_builder.snapshot() {
+            match self.plan_builder.use_for_run() {
                 Ok(path) => {
                     self.plan_builder.open = false;
-                    self.model.set_config(&path);
+                    self.next_plan_selected = true;
+                    self.model.select_plan_file(path.as_deref());
+                    self.plan_builder.replacing = None;
                     self.refresh_cpus(context, true);
                 }
                 Err(error) => self.plan_builder.notice = error,
@@ -306,24 +472,36 @@ impl Window {
         let builder = &mut self.plan_builder;
         let result = match edit {
             Edit::Open => {
-                builder.open = true;
+                if !self.cpu_setup.config_pending() {
+                    builder.open_for_run(self.cpu_setup.active_manifest());
+                }
                 return;
             }
             Edit::Close => {
                 builder.open = false;
+                builder.replacing = None;
                 return;
             }
             Edit::Pick(true) if builder.dirty => {
-                builder.replacing = true;
+                builder.replacing = Some(Replacement::Picker);
                 return;
             }
             Edit::CancelReplace => {
-                builder.replacing = false;
+                builder.replacing = None;
+                return;
+            }
+            Edit::Replace if matches!(builder.replacing, Some(Replacement::RunPlan(_))) => {
+                if let Some(Replacement::RunPlan(target)) = builder.replacing.take()
+                    && let Some((path, recipe)) = self.cpu_setup.active_manifest()
+                    && path == target.as_deref()
+                {
+                    builder.load(path, recipe.clone());
+                }
                 return;
             }
             Edit::Pick(_) | Edit::Replace => {
                 let import = !matches!(edit, Edit::Pick(false));
-                builder.replacing = false;
+                builder.replacing = None;
                 let ask = Open {
                     title: if import { "Open experiment plan" } else { "Add a TMR or TM5 config" },
                     filter: if import { ("TMR experiment plans", "*.tmrplan.json") } else { ("TMR or TM5 config", "*.json;*.cfg") },
@@ -337,17 +515,13 @@ impl Window {
                 let Some(path) = paths.first() else { return Ok(()) };
                 if import {
                     let recipe = Manifest::open(path)?;
-                    builder.selection = recipe.blocks.first().map(|b| b.id.clone());
-                    builder.draft = recipe;
-                    builder.source = Some(path.clone());
-                    builder.dirty = false;
-                    builder.invalid.clear();
+                    builder.load(Some(path), recipe);
                 } else {
                     builder.selection = Some(builder.draft.add_config(path)?);
                     builder.dirty = true;
+                    builder.revision += 1;
+                    builder.notice.clear();
                 }
-                builder.revision += 1;
-                builder.notice.clear();
                 Ok(())
             }),
             Edit::Extract => match builder.selected().and_then(|i| builder.draft.plans.get(&builder.draft.blocks[i].plan)) {
@@ -405,17 +579,16 @@ impl Window {
             },
             Edit::SavedAs(revision, path) => path.map(|path| {
                 if let Some(path) = path {
-                    if builder.revision == revision {
-                        builder.dirty = false;
-                        builder.source = Some(path.clone());
-                    }
-                    builder.notice = format!("Saved {}", path.display());
+                    builder.saved_as(revision, path);
                 }
             }),
             other => builder.apply(other),
         };
         if let Err(e) = result {
             self.plan_builder.notice = e;
+        } else if saving_active {
+            self.next_plan_selected = true;
+            self.refresh_cpus(context, true);
         }
     }
 
@@ -442,7 +615,7 @@ impl Window {
             .vertical_alignment(VerticalAlignment::Center);
         let filename = if let Some(path) = &b.source { filename.tooltip(path.display().to_string()) } else { filename.into() };
         let use_plan = action(p, context, "Use in Run setup", ButtonStyle::Accent, || Edit::Use)
-            .tooltip("Select a snapshot of this plan for the next run. Start it from Run setup.");
+            .tooltip(if b.source.is_some() && !b.dirty { "Select the saved file for Start." } else { "Apply this draft to Run setup." });
         let back = action(p, context, "Back", ButtonStyle::Default, || Edit::Close).tooltip("Return to Run setup and keep this draft.");
         let files = line(p, files);
         let run_actions = line(p, (use_plan, back));
@@ -462,11 +635,19 @@ impl Window {
             ))
         };
         let mut head = vec![keyed("toolbar", toolbar)];
-        if b.replacing {
+        if let Some(replacement) = &b.replacing {
+            let (prompt, confirm) = match replacement {
+                Replacement::Picker => ("Replace unsaved changes?".to_owned(), "Replace and open…"),
+                Replacement::RunPlan(Some(path)) => (
+                    format!("Replace unsaved changes with {}?", path.file_name().unwrap_or_default().to_string_lossy()),
+                    "Use selected plan",
+                ),
+                Replacement::RunPlan(None) => ("Replace unsaved changes with the plan selected for this run?".into(), "Use selected plan"),
+            };
             let replace = line(
                 p,
                 (
-                    action(p, context, "Replace and open…", ButtonStyle::Default, || Edit::Replace),
+                    action(p, context, confirm, ButtonStyle::Default, || Edit::Replace),
                     action(p, context, "Keep editing", ButtonStyle::Default, || Edit::CancelReplace),
                 ),
             );
@@ -475,7 +656,10 @@ impl Window {
                 StackPanel::new()
                     .spacing(spacing)
                     .orientation(if narrow { Orientation::Vertical } else { Orientation::Horizontal })
-                    .children((p.text().text("Replace unsaved changes?").vertical_alignment(VerticalAlignment::Center), replace)),
+                    .children((
+                        p.text().text(prompt).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+                        replace,
+                    )),
             ));
         }
         if !b.notice.is_empty() {
@@ -485,7 +669,7 @@ impl Window {
         // Leave room for the scroll bar, card outline and the skin's padding when arranging the block editor.
         let card_width = width - 18. - 2. * p.appearance.group_spacing;
         let blocks = card(0, p, card_title("Plan blocks".into(), p), b.plan_blocks(p, context, card_width));
-        let report = card(0, p, card_title("Report charts".into(), p), b.report_charts(p, context));
+        let report = card(0, p, card_title("Report charts".into(), p), b.report_charts(p, context, card_width));
         let body = ScrollViewer::new()
             .grid_row(1)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -691,9 +875,11 @@ impl Builder {
         StackPanel::new().spacing(p.appearance.item_spacing).children(controls)
     }
 
-    fn report_charts(&self, p: Style<'_>, context: &ViewContext<Window>) -> StackPanel {
+    fn report_charts(&self, p: Style<'_>, context: &ViewContext<Window>, width: f64) -> StackPanel {
         let automatic = self.draft.report.is_none();
         let all = action(p, context, "All charts", choice_style(automatic), || Edit::AutomaticCharts)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Stretch)
             .automation_id("tmr-plan-all-charts")
             .automation_help_text(if automatic {
                 "Selected. Show every chart the plan measures."
@@ -709,6 +895,8 @@ impl Builder {
                     self.draft.report.iter().flat_map(|r| r.charts.iter().enumerate()).filter(|(_, c)| c.view == view).collect();
                 let chart_choice = |label: &str, index, selected| {
                     action(p, context, label, choice_style(selected), move || Edit::Chart(view, index))
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .vertical_alignment(VerticalAlignment::Stretch)
                         .automation_help_text(if selected { "Selected for this block." } else { "Add this block to the chart." })
                         .into()
                 };
@@ -727,9 +915,29 @@ impl Builder {
         };
         StackPanel::new().spacing(p.appearance.item_spacing).children((
             p.text().text(hint).foreground(brush(p.text_secondary)).text_wrapping(TextWrapping::Wrap),
-            wrapping_choices(p, choices, 148.),
+            report_choices(p, choices, width),
         ))
     }
+}
+
+fn report_choices(p: Style<'_>, choices: Vec<View>, width: f64) -> Grid {
+    let spacing = p.appearance.item_spacing;
+    let button_width = (152. * p.appearance.ui_size / 14.).min(width).max(1.);
+    let columns = (((width + spacing) / (button_width + spacing)).floor() as usize).clamp(1, choices.len());
+    let rows = choices.len().div_ceil(columns);
+    let cells: Vec<View> = choices
+        .into_iter()
+        .enumerate()
+        .map(|(i, button)| Border::new().grid_column((i % columns) as i32).grid_row((i / columns) as i32).content(button).into())
+        .collect();
+    // Each row fits its tallest caption, including numbered panels in an imported plan.
+    Grid::new()
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .columns(vec![GridLength::Pixel(button_width); columns])
+        .rows(vec![GridLength::Auto; rows])
+        .column_spacing(spacing)
+        .row_spacing(spacing)
+        .children(cells)
 }
 
 fn wrapping_choices(p: Style<'_>, choices: Vec<View>, width: f64) -> VariableSizedWrapGrid {

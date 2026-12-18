@@ -665,13 +665,15 @@ impl Model {
         args_text(&args)
     }
 
-    /// A config chosen in the Open dialog (TODO 109): `config=<path>` in the parameters box, in place of the one there
-    pub fn set_config(&mut self, path: &Path) {
+    /// Replace the plan selector while keeping run overrides. A window-local draft has no command-line filename.
+    pub fn select_plan_file(&mut self, path: Option<&Path>) {
         let mut args: Vec<String> = args_of(&self.args)
             .into_iter()
             .filter(|arg| !arg.starts_with("config=") && !arg.starts_with("plan=") && arg != "--quick-test")
             .collect();
-        args.push(format!("config={}", path.display()));
+        if let Some(path) = path {
+            args.push(format!("config={}", path.display()));
+        }
         self.args = args_text(&args);
     }
 
@@ -2688,10 +2690,12 @@ mod tests {
     #[test]
     fn a_config_chosen_takes_the_place_of_the_one_there() {
         let mut m = model();
-        m.set_config(Path::new(r"C:\TMR\configs\anta777.cfg"));
+        m.select_plan_file(Some(Path::new(r"C:\TMR\configs\anta777.cfg")));
         assert_eq!(m.args, r"memory=50% cycles=2 config=C:\TMR\configs\anta777.cfg");
-        m.set_config(Path::new(r"C:\My configs\x.cfg"));
+        m.select_plan_file(Some(Path::new(r"C:\My configs\x.cfg")));
         assert_eq!(m.args, r#"memory=50% cycles=2 "config=C:\My configs\x.cfg""#, "the one chosen last, in place of the first");
+        m.select_plan_file(None);
+        assert_eq!(m.args, "memory=50% cycles=2");
         assert!(m.takes_parameters(), "before Start");
         m.start();
         assert!(!m.takes_parameters(), "while the session runs");

@@ -1,10 +1,25 @@
 # Experiments with multiple plans and working-set sweeps
 
-Use **Run setup → Plan builder** to combine a stability plan, performance tests and size sweeps in execution order. **Open…** opens a complete experiment. **Add config…** embeds an individual TMR v2 JSON or TM5 config. **Add preset** embeds the ordered tests from the current build. Select a block to rename, move, duplicate or remove it. A duplicate gets an independent definition. Imported blocks may intentionally reference the same definition.
+To run an existing file, choose **Run setup → Load file…**, select a saved experiment, individual TMR config or TM5 config, then press **Start**.
+When an experiment is selected, **Plan builder** is highlighted and the setup caption shows its name and effective cycle count.
+The command-line box shows the selected file path.
 
-**Save…** writes your first portable `.tmrplan.json` file. Once it has a filename, **Save** updates that file and **Save as…** lets you choose a new one. The file includes the definitions, order, repeats and chart selections. **Extract embedded config…** saves an individual plan as ordinary v2 JSON.
+To edit a saved experiment, choose **Run setup → Plan builder → Open…**. A new experiment can combine stability plans,
+performance tests and size sweeps in execution order. **Add config…** embeds an individual TMR v2 JSON or TM5 config.
+**Add preset** embeds the ordered tests from the current build. Select a block to rename, move, duplicate or remove it.
+A duplicate gets an independent definition. Imported blocks may intentionally reference the same definition.
 
-**Use in Run setup** selects a separate snapshot under the TMR home's `configs` directory for the next run. It replaces the selected plan. Existing explicit Run setup parameters such as `memory=` and `cpus=` still apply. Press **Start** when ready. You can try edits this way and decide later whether to save them to your named file. **Back** keeps the draft in memory and returns to the previous setup.
+**Save…** writes your first portable `.tmrplan.json` file. **Save** updates the file you opened or last saved.
+**Save as…** lets you choose a new file and continue editing it. The file includes the definitions, order, repeats and chart selections.
+**Extract embedded config…** saves an individual plan as ordinary v2 JSON.
+
+Choose **Use in Run setup**, then **Start**, to run the plan you are editing. When the named file has no unsaved changes,
+TMR selects that file directly. For a new plan or unsaved edits, TMR holds a copy in that window’s memory until you close
+the window or select another plan. Choose **Save…**, **Save** or **Save as…** in the builder to keep a file for the next launch.
+If you edit and save the plan after applying a draft, choose **Use in Run setup** again to apply those edits.
+
+**Back** returns to the current setup and keeps the draft in the builder. Choosing another file or a built-in preset in Run setup
+selects it for **Start**. Existing Run setup overrides such as `memory=`, `cpus=` and `cycles=` still apply.
 
 The installer places the worked example in the `examples` folder beside `tmr.exe`. From that folder, with `tmr` on your path, run
 
@@ -18,7 +33,9 @@ The example takes a read-latency sweep, runs stability steps, repeats the sweep 
 
 ## Manifest v1
 
-Use the `.tmrplan.json` suffix for an experiment. TMR recognises the document by its `format` and `version` fields. You can rename or move the recipe after a run. The saved result contains the recipe, the visits and their measured data.
+Use the `.tmrplan.json` suffix for an experiment. TMR recognises the document by its `format` and `version` fields.
+With result recording enabled, the saved result contains the recipe used for that run, the visits and their measured data.
+This also covers a run started from an in-memory draft. You can rename or move a saved plan after the run.
 
 | JSON field | Meaning |
 | --- | --- |

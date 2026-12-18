@@ -1,6 +1,24 @@
+use std::path::PathBuf;
+
 use super::*;
 use crate::cache::CacheInfo;
 use crate::runner::TestDefinition;
+
+/// The run loader and editor recognise the same document, even when it has an ordinary JSON filename.
+pub(crate) fn selected_manifest(path: &str) -> Result<Option<(PathBuf, Manifest)>, String> {
+    let path = crate::home::config_path(path)?;
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cfg")) {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !is_manifest(&bytes) {
+        return Ok(None);
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    manifest.validate()?;
+    let absolute = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some((absolute, manifest)))
+}
 
 pub(crate) struct BlockPlan {
     pub id: String,
@@ -114,20 +132,15 @@ impl Resolved {
         ranges
     }
     pub fn open(path: &str, args: &[String]) -> Result<Option<Self>, String> {
-        let path = crate::home::config_path(path)?;
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cfg")) {
-            return Ok(None);
-        }
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if !is_manifest(&bytes) {
-            return Ok(None);
-        }
-        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_recipe(manifest, args).map(Some)
+        selected_manifest(path)?.map(|(_, recipe)| Self::from_validated_recipe(recipe, args)).transpose()
     }
 
     pub fn from_recipe(recipe: Manifest, args: &[String]) -> Result<Self, String> {
         recipe.validate()?;
+        Self::from_validated_recipe(recipe, args)
+    }
+
+    pub(crate) fn from_validated_recipe(recipe: Manifest, args: &[String]) -> Result<Self, String> {
         let defaults = recipe
             .blocks
             .iter()

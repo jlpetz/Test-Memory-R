@@ -137,7 +137,8 @@ The Memory report's 4 KB column says which kind a run took.
 
 - **Double-click TMR** (or its Start menu entry) for its window. The header and **System** tab
   show the CPU, caches, RAM and DIMMs before you press Start. Open **Run setup** for the plan,
-  cycles, error action, CPU and memory controls, **Load config…** and the command-line box. Choose a memory
+  cycles, error action, CPU and memory controls, **Load file…** and the command-line box. The picker accepts
+  experiment plans (`.tmrplan.json`), individual TMR configs (`.json`) and TM5 configs (`.cfg`). Choose a memory
   mode to reserve from available RAM, reserve from installed RAM, or target an allocation directly. Each takes
   a percentage or a size in GiB. Drag the slider, or focus it and use the arrow keys. GiB sliders span zero to installed
   capacity in 0.25 GiB steps. The command-line box accepts exact sizes, including fractions between slider steps.
@@ -798,7 +799,13 @@ those set how many cores load, which the report shows.
 
 ## Configurations
 
-**Run setup → Plan builder** combines embedded plans and measured working-set sweeps. **Save…** writes a portable `.tmrplan.json` to share. **Open…** reopens it for editing. **Use in Run setup** selects the current experiment for the next run. See [Experiments with multiple plans and working-set sweeps](plan-manifests.md).
+To run a saved plan, choose **Run setup → Load file…**, select the file, then press **Start**. For an experiment plan,
+the setup caption shows its name and cycle count, and **Plan builder** is highlighted.
+
+To edit an experiment, choose **Plan builder → Open…**, then **Use in Run setup → Start**. A saved plan with no pending
+edits runs from its original file. A new plan or unsaved edits run from a copy held in that window’s memory.
+Use **Save…** or **Save as…** to keep a plan for the next launch. Choosing a different file or preset in Run setup
+replaces the current selection. [Experiments with multiple plans and working-set sweeps](plan-manifests.md)
 
 `config=` loads either a TM5 `.cfg` or a TMR `.json` file. A relative path is looked for in the
 current folder, then in TMR's `configs\` folder. Put the configs you use there and run them by

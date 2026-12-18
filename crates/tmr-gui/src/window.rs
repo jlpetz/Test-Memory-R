@@ -95,7 +95,7 @@ pub(crate) enum Message {
     MemoryAmount(configuration::MemoryMode, Option<f64>),
     Host(Box<tmr::frontend::preflight::Host>),
     ReadCpuSource(u64),
-    CpuSource(u64, Box<Result<cpus::Source, String>>),
+    CpuSource(u64, Box<cpus::Source>),
     CpuSlider(cpus::SliderKind, usize),
     LoadSample(tmr::system_load::SystemMonitor, tmr::system_load::SystemLoad),
     Meters(Option<usize>),
@@ -249,6 +249,8 @@ pub(crate) struct Window {
     previous: Option<recovery::Observation>,
     start_after_recovery_check: bool,
     config_open: bool,
+    /// Selecting or saving the next plan can replace the recipe without changing its config= argument.
+    next_plan_selected: bool,
     plan_builder: plan_builder::Builder,
     compare_files_open: bool,
     live_results_layout: LiveResultsLayout,
@@ -454,11 +456,12 @@ impl Window {
         tmr::session::cancel_pending_power();
         self.clear_output_view();
         self.model.prepare_run(self.feeds_awaiting_discovery());
-        if save_parameters {
+        if save_parameters && self.plan_builder.applied_draft().is_none() {
             self.settings.parameters = Some(self.model.saved_parameters());
             self.save_settings();
         }
         self.start_after_recovery_check = false;
+        self.next_plan_selected = false;
         self.integration_preview.feeds_edited = false;
         self.integration_preview.recorder_edited = false;
         self.config_open = false;
@@ -484,8 +487,9 @@ impl Window {
         if self.settings.keep_serials && !args.iter().any(|arg| arg == "--serials") {
             args.push("--serials".to_string());
         }
+        let applied = self.plan_builder.applied_draft();
         let session = std::thread::Builder::new().name("tmr-engine".to_string()).spawn(move || {
-            let result = tmr::session::run_with_notification_gate(args, fe, gate).map_err(|e| {
+            let result = tmr::session::run_with_applied_plan(args, fe, Some(gate), applied).map_err(|e| {
                 // In the log file, as the CLI has it; the window shows it as the session's end
                 log::error!(target: tmr::logfile::FILE_ONLY_TARGET, "{e}");
                 e.to_string()
@@ -849,6 +853,7 @@ impl Component for Window {
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             config_open: false,
+            next_plan_selected: false,
             plan_builder: Default::default(),
             compare_files_open: false,
             live_results_layout: LiveResultsLayout::Dashboard,
@@ -1015,7 +1020,7 @@ impl Component for Window {
                 self.output.summary.chart = false;
                 self.output.steps_hidden = false;
                 self.tab = Tab::Run;
-                self.refresh_cpus(context, true);
+                self.refresh_cpus(context, self.config_open && self.can_edit());
             }
             Message::Preset(key, value) if self.can_edit() => {
                 self.apply_preset(key, &value);
@@ -1033,7 +1038,7 @@ impl Component for Window {
             }
             Message::ReadCpuSource(id) => self.read_cpu_source(id, context),
             Message::CpuSource(id, result) if id == self.cpu_setup.generation => {
-                self.cpu_setup.source = Some(*result);
+                self.cpu_setup.receive(*result);
                 self.refresh_cpus(context, false);
             }
             Message::CpuSource(..) => {}
@@ -1218,7 +1223,7 @@ impl Component for Window {
             Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
                     title: self.tr(P::LoadConfigTitle),
-                    filter: ("TMR and TM5 configs", "*.cfg;*.json"),
+                    filter: (self.tr(P::ConfigFileTypes), "*.cfg;*.json"),
                     folder: tmr::home::configs(),
                     multiple: false,
                 };
@@ -1229,7 +1234,9 @@ impl Component for Window {
                 if let Some(path) = paths.first()
                     && self.can_edit()
                 {
-                    self.model.set_config(path);
+                    self.plan_builder.forget_run_draft();
+                    self.next_plan_selected = true;
+                    self.model.select_plan_file(Some(path));
                     self.refresh_cpus(context, true);
                 }
             }

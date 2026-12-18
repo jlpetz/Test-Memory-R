@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub use resolve::Resolved;
+pub(crate) use resolve::selected_manifest;
 use serde::{Deserialize, Serialize};
 pub use sweep::Sweep;
 
@@ -307,35 +308,16 @@ impl Manifest {
 fn validate_settings(settings: &BTreeMap<String, String>) -> Result<(), String> {
     let mut args = Vec::new();
     for (key, value) in settings {
-        if !matches!(
-            key.as_str(),
-            "memory"
-                | "cpus"
-                | "cputype"
-                | "skip-cores"
-                | "cpu-stride"
-                | "minpage"
-                | "maxpage"
-                | "hugechunk"
-                | "largechunk"
-                | "largefloor"
-                | "blkroundtarget"
-                | "blkround"
-                | "priority"
-                | "width"
-                | "seal"
-                | "seal-width"
-                | "errors"
-                | "record"
-                | "seed"
-                | "live"
-                | "live-keep"
-        ) {
+        if key != "seed" && !setup_setting(key) {
             return Err(format!("unsupported manifest setting {key:?}"));
         }
         args.push(format!("{key}={value}"));
     }
     crate::params::parse_and_validate_args(&args).map(|_| ())
+}
+
+pub(crate) fn setup_setting(key: &str) -> bool {
+    resources::ALLOCATION_KEYS.contains(&key) || matches!(key, "width" | "seal" | "seal-width" | "errors" | "record" | "live" | "live-keep")
 }
 
 pub(crate) fn export(args: &[String]) -> Result<String, String> {
