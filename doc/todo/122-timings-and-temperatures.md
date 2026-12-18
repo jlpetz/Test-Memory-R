@@ -467,14 +467,26 @@ the next run. The retry during this run covers sources that registered columns a
 [Suite startup](../../src/runner.rs) · [Discovery](../../src/hardware/collector.rs) · [Writer](../../src/live_history.rs)
 
 For scripted capture, propose run-only overrides for source selection, the live file path and the polling interval.
-An opt-in readiness timeout would let the caller specify which inputs a particular recording needs. Probe until a
-fresh shareable timings snapshot and usable readings from each requested live source are available, as applicable.
-Then freeze the columns, write the header and first sample, and have the writer acknowledge success. Emit one
-machine-readable ready event with the run ID, recording path, effective interval and registered sources before
-starting the first cycle. A timings-only request can succeed without sensors. A recording with optional sources can
-use the current best-effort behaviour. Expiry, cancellation or writer failure should identify the missing condition
-and end a required capture before that cycle. Capturing allocation and calibration themselves would require an
-earlier recorder start and separately identified setup samples.
+For a required capture, propose a cancellable wait with a caller-specified timeout **before memory allocation or
+calibration**. Check the inputs named for this run. ZT-T needs one fresh, shareable snapshot of the applied timings.
+ZT-S needs a fresh numeric reading and an advancing publication timestamp to establish that the export is live.
+LHM needs numeric values from the requested sensors. For Petz007 that could mean CPU and both DIMM temperatures.
+Other machines can request different sensors. LHM reports cached values without a hardware refresh timestamp.
+Report the missing input on timeout and exit before allocating memory. Optional feeds retain best-effort discovery.
+
+Carry accepted timings and the discovered sensors forward. Recheck live inputs if setup took time, freeze the
+columns and have the writer acknowledge the header and first sample before the first workload cycle. Report the
+run ID, recording path, effective interval and registered sources in one machine-readable ready event. A writer
+failure ends a required capture before the cycle. Recording allocation and calibration would also require distinct
+setup samples.
+
+For the LHM timeout investigation, measure each TMR poll's scheduled time, reader start, HTTP completion and
+parse completion, including successful polls and the stage of each failure. Compare fixed I/O budgets under matched
+load with the same 2 s recorder interval and enough room inside the collector's separate 500 ms deadline.
+For ZenTimings, count new and repeated source timestamps and report observed publication spacing, TMR poll spacing
+and age of the last sample. An amber feed indicator could flag a sustained miss of a requested freshness target
+while readings remain usable. Polling more often than the requested export rate naturally produces repeats.
+Keep stale or unavailable readings distinct. ZT-T completes once per run and has no ongoing cadence target.
 
 ## Companion setup and calibration planned for 0.1.4
 
@@ -671,6 +683,12 @@ temporary changes through an existing loopback listener to upstream's open unatt
 [Posted request](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/1035#issuecomment-7826918672) ·
 [WinForms entry point](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Program.cs#L18-L35) ·
 [HTTP sensor operations](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Utilities/HttpServer.cs#L285-L328)
+
+The [WinForms draft PR](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2695) adds session-only
+startup options and opt-in loopback access to the sampling interval. A possible follow-up would list hardware
+categories and explicitly enable or disable a set of category keys, with `all` applying to every category.
+Changing the set opens or closes hardware groups and changes the sensor tree. A launcher should establish that
+set before TMR fixes its recording columns.
 
 The v0.9.6 Windows Forms app already serves cached sensor values over HTTP. Its listener, CPU/RAM selection and hardware
 update interval come from saved preferences. Its entry point accepts no command-line options for them. TMR reads
