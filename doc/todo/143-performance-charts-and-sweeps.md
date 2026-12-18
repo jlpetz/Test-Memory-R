@@ -183,6 +183,41 @@ or unit mismatch visible and compute a numeric difference only for compatible me
    run time on the 5700X and 8600G. Decide with the owner whether random *tier* tests earn a place in default Performance.
    The dense sweep remains opt-in.
 
+## Proposed calibration display and saved mixed plans (stages 4–5)
+
+On the broad curve, label the working sets calibration actually selected for L1, L2, L3, DRAM and FullDRAM.
+Place a cache marker at its measured refinement coordinates even when it falls between broad probes. Give nominal
+cache capacity a separate guide. The 8600G capture chose L3 at 12.0 MiB and 9.3 ns on a part with 16 MiB nominal L3.
+Make every measured point inspectable by pointer, touch and keyboard. Show size per worker, median ns, phase and
+available spread. Keep tier labels visible before inspection and check them at minimum window width.
+
+For new captures, retain P5 and P95 alongside P50 for each probe repeat. The one-thread calibration already
+calculates these percentiles over timed batches of dependent reads. It currently keeps the median and P95/P5 ratio.
+Show the measured P5–P95 latency range on selection. Where a refinement combines several repeats, identify the
+individual repeat ranges and the range of repeat medians separately. Existing logs can supply the printed spread
+and, for refinement, the printed repeat medians. Draw whiskers only for endpoints the capture supplies.
+[Probe statistics](../../src/calibration.rs) · [Calibration passes](../test_parameters.md)
+
+Let **Run setup → Save plan…** write a reusable, versioned JSON config with ordered, named blocks. A plan might
+run one stability pass, the Performance preset, a read-latency size sweep and a sequential Read/Write/Copy size sweep.
+Give each block a stable ID so the same sweep can run before and after stability and retain both sets of points.
+Keep block passes, repeats per sweep size and repetitions of the whole plan distinct in the expanded Plan view.
+Show the order, effective sizes and estimated sweep time before Start. Both frontends should use the same resolver
+with the existing GUI **Load config…** and CLI `tmr config=tuning.json` entry points.
+
+Keep chart selection optional. Default **Final summary → As chart → All** to the views supported by the measured
+blocks. Let a saved plan name preferred plots and their source blocks. Two plots can read the same measurements.
+Each execution writes its own results JSON with the resolved plan, block and method IDs, actual conditions and
+completed measurements. Reopening or comparing the result must work without the original recipe. Preserve the run's
+error policy and verdict across blocks. On a stop or halt, distinguish partial blocks from blocks never started.
+
+Today's native JSON already orders and repeats individual test IDs with `test_sequence` and `cycle_order`.
+The performance summary and charts skip named `config=` runs because a custom entry can reuse a built-in test name.
+Have the new resolver identify chartable methods and record their measured extents. Retain existing behaviour for
+older configs without that information. Check GUI save → CLI load, two instances of the same sweep with different
+IDs, a stop during the first sweep, and reopening the result with the recipe moved.
+[Current config](../../src/config.rs) · [Performance summary](../../src/reporting/perf.rs) · [Chart extraction](../../src/reporting/perf/charts.rs)
+
 ## Bandwidth bar colours and layout
 
 Single-run bandwidth uses distinct skin colours for Read, Write and Copy across all tiers. In a multi-run comparison
