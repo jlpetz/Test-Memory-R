@@ -714,7 +714,9 @@ capture. A second invocation normally brings the existing window forward.
 ### Maintainer discussion
 
 The questions were posted together in GitHub Ideas after the four dual-provider workload runs and the matched collection-cost trials.
-The draft below records the original proposal. [Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) · [Implementation PR](https://github.com/irusanov/ZenTimings/pull/123) · [Review and TMR follow-up](148-zentimings-upstream-integration.md)
+The draft below records the original proposal. Its side-by-side viewer was an optional ZenTimings feature idea.
+TMR already compares the embedded timings in its own result files. The revised discussion asks how to recognise
+incompatible changes to the exported fields. [Published discussion](https://github.com/irusanov/ZenTimings/discussions/122) · [Implementation PR](https://github.com/irusanov/ZenTimings/pull/123) · [Current draft for review](148-zentimings-upstream-integration.md#draft-for-owner-review)
 
 > Hi Ivan, I maintain Test Memory R, an open-source Windows memory stability tester. Thanks to you and b1zya for Live Snapshot.
 > On a Ryzen 8600G we recorded both channels' timings and both DIMMs' temperatures from v143.791. We'd like to line
@@ -906,9 +908,12 @@ update interval come from saved preferences. Its entry point accepts no command-
   verified coverage of the controller generations and fields it claims. The existing LibreHardwareMonitor reader can operate on Intel
   independently.
 - **The access exists.** PawnIO's official signed modules (namazso/PawnIO.Modules, LGPL-2.1) include `IntelMCHBAR` (the memory
-  controller's registers), `IntelMSR`, `IntelPCHThermal`, `SmbusI801` and `SmbusPIIX4` (the DIMMs' sensors) and `AMDFamily17`. A small
-  overlay, SolidSnake1765/rtss-overlay-preset (no licence, so not to copy; October 2026), reads Intel 6th-14th gen running timings with
-  `IntelMCHBAR`, decoded from Intel's public datasheets (vol. 2: 337345, 636761, 767626).
+  controller's registers), `IntelMSR`, `IntelPCHThermal`, `SmbusI801` and `SmbusPIIX4` (the DIMMs' sensors) and `AMDFamily17`.
+  SolidSnake1765's RTSS C# exporter reads Intel 6th–14th generation running timings through `IntelMCHBAR`, using Intel's
+  public register descriptions (datasheets 337345, 636761 and 767626, volume 2). Its MIT licence covers `src/Exporter`.
+  Code reuse requires keeping the copyright and permission notices. The Alder/Raptor Lake path returns the first usable
+  channel. Exporting all populated channels requires a change to that path and verification on physical hardware.
+  [RTSS decoder](https://github.com/SolidSnake1765/rtss-overlay-preset/blob/75382e56c188d46100fe05062f23775d386c3b5a/src/Exporter/MemoryTimings.cs#L360-L394) · [Exporter licence and scope](https://github.com/SolidSnake1765/rtss-overlay-preset/blob/75382e56c188d46100fe05062f23775d386c3b5a/LICENSE)
 - **Existing readers to try first.** CPU ZeeZ already has an unattended Windows report, NWinfo exports primary timings and Roch Viewer
   decodes timings on recent Intel sockets. Their coverage and export gaps are in the [provider decision](#provider-decision-and-alternatives-2026-12-03).
   Validate candidates against the same physical Intel desktop. The VM exposes no memory controller, and layouts vary by generation.

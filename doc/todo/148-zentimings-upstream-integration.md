@@ -105,15 +105,26 @@ batch, its UTC completion time in milliseconds, a refresh sequence and a process
 a sample, count skipped updates and recognise a restart. Reporting the effective interval would also help when
 the GUI needs a faster cadence. Which interface would best serve your other consumers?
 
-- **Local duplex named pipe** is our preference. One launch switch enables it. Timings, live configuration and
-  cached reads use the same connection without reserving a TCP port. The provider owns message framing, access and
-  cleanup on disconnect. Would same-account access by default, with an explicit read/write grant for a second
-  local automation account, fit how you want to support desktop and WinRM sessions? [Draft implementation](https://github.com/irusanov/ZenTimings/pull/123)
-- **Loopback HTTP** supports the same requests and makes it easy to inspect replies from a browser or script,
-  as with LibreHardwareMonitor. It adds a listener and port, and the server must decide who can change settings.
+- **A local duplex named pipe** is our preference for one Windows client reading about every two seconds. One
+  connection carries the commands and cached JSON, with a four-byte length per message and no TCP port or HTTP
+  headers. Closing it releases the client's temporary settings. Our PowerShell test uses .NET's
+  `NamedPipeClientStream` with a helper to write the length and read a complete reply. Would same-account access
+  by default, with an explicit read/write grant for a second local account, suit your users?
+  [Draft implementation and protocol](https://github.com/jlpetz/ZenTimings/blob/6c83189b3922f320a8635a1a532d97f3897ca5d4/SNAPSHOT_PIPE.md)
+- **Loopback HTTP** would let someone open a readings URL in a browser or use `curl` or PowerShell's
+  `Invoke-RestMethod` directly. On .NET Framework, `HttpListener` uses Windows HTTP.sys to handle the protocol.
+  ZenTimings could serve the same cached JSON over a persistent connection. HTTP adds headers and request routing.
+  The app also needs a loopback port, a policy for who may change settings, and a way to release an abandoned
+  configuration. Would that easier access for other tools justify the extra work for ZenTimings?
+  [Windows HttpListener](https://learn.microsoft.com/en-us/dotnet/api/system.net.httplistener?view=netframework-4.7.2)
 - **Shared memory** lets many local readers copy the latest sample independently. It needs a versioned layout,
   a way to copy a complete update and a control channel for per-run requests. A bounded ring would add value for
   consumers who need every intervening sample. For ours, counting missed refreshes is sufficient.
+
+We tried the same cached 1,964-byte JSON reply over both transports on one Windows machine. With one persistent
+client polling every two seconds, the median of 12 round trips per transport was **0.057 ms by pipe** and
+**0.360 ms via HTTP**. The test excluded hardware reads, JSON generation and startup. For our use, the pipe's
+Windows account permissions and automatic cleanup on disconnect matter more than that timing difference.
 
 Would adding that refresh metadata to today's file be a useful first step? How should a portable client discover
 an existing endpoint or a user-selected file? A one-shot stdout export would also suit timings-only scripts.
@@ -147,10 +158,18 @@ quantity (e.g. corrected Tdie) would help consumers.
 [Bundled CPU-temperature method](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2254-L2297) ·
 [CPU temperature proposal](https://github.com/irusanov/ZenTimings/pull/109)
 
-**Where do applied Intel timings fit?** We need the timings actually applied by the controller on each channel.
-Would you consider an Intel contribution to ZenTimings, prefer a sibling project, or point us to another tool?
-Which controller generation and hardware captures would make that practical?
+**Would you accept a read-only contribution adapting an existing Intel timing decoder?** SolidSnake1765's
+MIT-licensed C# exporter reads Intel memory-controller timing registers through PawnIO. CPU ZeeZ has a separate
+open-source decoder. The C# exporter's Alder/Raptor Lake path returns the first usable channel. One possible first
+PR would adapt that code with attribution, report each populated channel separately and validate it on one LGA1700
+DDR5 configuration. Would that belong in ZenStates-Core with the results exposed through ZenTimings, or would you
+prefer a sibling project? Which register captures and independent timing readouts would you want for review?
+[C# timing decoder](https://github.com/SolidSnake1765/rtss-overlay-preset/blob/75382e56c188d46100fe05062f23775d386c3b5a/src/Exporter/MemoryTimings.cs#L360-L394) ·
+[Exporter licence](https://github.com/SolidSnake1765/rtss-overlay-preset/blob/75382e56c188d46100fe05062f23775d386c3b5a/LICENSE) ·
+[CPU ZeeZ Intel decoder](https://github.com/joaoregis/cpuzeez/blob/v1.1.0/src/chipset/intel.rs#L193-L207)
 
-Finally, would opening two saved JSON snapshots and highlighting per-channel differences fit your plans for
-ZenTimings? Can readers rely on a schema-version change for renamed or removed fields? We credit ZenTimings
-as the source in TMR. Is there wording or a link you prefer?
+**How should consumers interpret `schema_version`?** TMR compares applied timings saved in two TMR results by
+channel and field name. Can readers ignore additional fields within a compatible version, and expect a version
+change if an existing field is renamed, removed, or changes units or meaning?
+
+We credit ZenTimings as the source in TMR. Is there wording or a link you prefer?
