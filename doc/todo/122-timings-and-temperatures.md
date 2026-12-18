@@ -603,11 +603,11 @@ master switch is off or all inputs are disabled, there are no readers to wait fo
 can get a column in the next run. A registered provider can resume in the same columns after a missed poll.
 [Preview and feed selection](../../src/hardware/integrations.rs) · [Suite startup](../../src/runner.rs) · [Discovery](../../src/hardware/collector.rs) · [Standalone calibration](../../src/live_history.rs)
 
-**Proposed startup settings for review.** Keep best-effort discovery as the default. Its bounded read gives a healthy
+**Agreed feed-wait behaviour (pending implementation).** Keep best-effort discovery as the default. Its bounded read gives a healthy
 provider time to register before TMR freezes the recording columns. Add three settings under **Integrations**, shared by
 the GUI and CLI. A scripted run could override them alongside source selection, the live file path and the polling interval.
 
-| Setting | Proposed behaviour |
+| Setting | Behaviour |
 |---|---|
 | Wait for enabled feeds before starting | Off by default. When on, check just the enabled ZT-T, ZT-S and LHM inputs under **Auto-detect companions**. Skip the wait when that set is empty. |
 | Maximum wait (seconds) | Proposed default 30 s once waiting is enabled, editable for slower exports. All inputs share the same deadline. Start as soon as they are ready. |
@@ -641,7 +641,7 @@ A live source that was ready and later drops out follows the ordinary retry rule
 it received. Even with **Rec** off, the collector can display temperatures and accumulate extrema for saved results. **Rec**
 controls the time series in the flight-recorder JSONL. With **Rec** on and no companions, TMR can still record run progress.
 
-**What would count as a recording having started?** Today the writer opens the file asynchronously. **Rec** turns green after
+**Separate decision for jobs that require a recording.** Today the writer opens the file asynchronously. **Rec** turns green after
 the header write succeeds, and the workload can already be running when a write error surfaces. For a future script that
 explicitly requires a recording, the proposed acknowledgement would wait for successful writes of the header and first sample
 before its first workload step. A failure would identify the file and stop that required capture. Acknowledgement covers
