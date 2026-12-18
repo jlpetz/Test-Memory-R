@@ -19,7 +19,7 @@ A clean extraction exposed the selected network category at 1,000 ms. Changing t
 loopback took effect in that session. Two reads of sequence 2 returned the same completion time. Sequence 3 completed
 1,003 ms later. On graceful exit, the listener closed and the 19 saved settings checked retained their original values.
 
-The DDR4 lab ZIP uses that WinForms executable and the provider library from `5c07fa9`. Its SHA-256 is
+The default package for all lab deployments and tests uses that WinForms executable and the provider library from `5c07fa9`. Its SHA-256 is
 `4357fbdeef5a4f3acb8c8cbf9ab04eb363e50a709a797004ceb09b45bdf591e7`. On the 5700X the original, fixed and
 original library launches found zero, four and zero DIMMs on the same boot. The packaged fix then exposed all four
 temperatures on three consecutive web refreshes. [DDR4 investigation](147-lhm-ddr4-dimm-discovery.md)
