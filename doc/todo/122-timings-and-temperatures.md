@@ -409,7 +409,27 @@ At this revision LHM asks BlackSharp to discover DIMMs when it creates the memor
 The preceding implementation retried when it found no SPD accessor. That older condition would not cover a detected DIMM
 with no temperature reading. [LHM memory group](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L31-L51) · [Earlier retry condition](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/9e2d677cefff5c614ecc38da88fbc447eb478e2a/LibreHardwareMonitorLib/Hardware/Memory/MemoryGroup.cs#L97-L174) · [BlackSharp discovery](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L245-L258)
 
-The remaining hardware checks cover both providers together, DDR4 and a controlled timing change.
+With both providers running on the 8600G, full performance and stability cycles at medium and high load captured
+startup timings and 20 sensor columns. Both readers succeeded on all 286 medium-load workload polls. At high load,
+LHM succeeded on 119 of 146 attempts in performance and 102 of 137 in stability. Of the 62 failures, 54 occurred
+while reading HTTP headers and eight while reading the body. The 95th percentile of successful HTTP durations
+reached 174 and 181 ms respectively against the 200 ms budget. ZenTimings had eight file-open failures across
+the two high runs. All eight reported Windows error 2 (file not found) and recovered at the next poll. These are
+observed errors from this campaign. The earlier two 18 s gaps have no recorded Windows error code. The two LHM
+CPU voltage readings again stayed at 1.55 V. All four runs passed and the recorder sequences stayed continuous.
+Across the four suites each mapped DIMM had 471 simultaneous numeric observations across the two providers. For both
+A1 and B1 the median temperature difference was 0.00 °C in each suite and the greatest absolute difference was 0.25 °C.
+
+The explicit `test=Sleep` step kept the normal recorder running while one worker slept for 30 s. With both providers
+already running, six trials in forward and reverse order measured process counters over the middle 26 s. TMR consumed
+zero measurable CPU ticks with feeds and recording off. Reading the two feeds with recording off or on cost one
+15.625 ms Windows accounting tick in each trial (0.060% of one logical CPU). Recording added roughly 16 KiB of
+logical writes. In a separate matched comparison, six workers ran Mem-MovingInv at normal priority over 6 GiB for
+30 s. Mean throughput across two trials was 63.96 GiB/s with feeds off, 64.09 with feeds on and 63.81 with recording
+also on. The 0.23% difference between recording and feeds off was smaller than the 0.38% spread between recorded repeats.
+
+The following procedure reproduces the single- and dual-provider checks. The controlled timing change and
+timings-only plus LHM recording remain outstanding.
 
 1. To reproduce the **LHM-only** reference on the 8600G, run LibreHardwareMonitor with ZenTimings closed. In TMR enable
    **LHM**, turn off **ZT-T** and **ZT-S**, and use **Record live history** and **Keep a separate history for each run**.
@@ -440,8 +460,9 @@ hardware check, a private `TMR_HOME` kept the run settings separate from the int
 
 For a fully unattended run, start the CLI under the automation account. An on-demand, noninteractive scheduled task
 can own the process when it must outlive the remote connection. The capture above used a ZenTimings instance that
-was already exporting in a signed-in session. Starting the companion and its hardware access with no desktop login
-needs a separate check.
+was already exporting in a signed-in session. For the later dual-provider capture, WinRM cold-started stock
+ZenTimings v143.791 in session 0 with a private copy of its export settings. The export advanced after 3.6 s.
+The fixed LHM build supplied CPU and both DIMM readings after 15.1 s. Both launches used existing hardware drivers.
 
 The 8600G lab script also started a closed LHM Windows Forms `0.9.7-pre795` directly in session 0 under an already-elevated
 WinRM account. A verified portable copy used the saved loopback settings and existing drivers, with CPU and RAM enabled by
