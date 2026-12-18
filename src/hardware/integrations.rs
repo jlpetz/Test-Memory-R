@@ -384,7 +384,7 @@ impl Companion {
             Self::Zen => ZenFile::new(settings, false).poll(true).ok(),
             Self::Libre => libre::feed(),
         };
-        if start.elapsed() > super::collector::DEADLINE {
+        if start.elapsed() > super::collector::READER_BUDGET {
             view.unavailable(self);
             return view;
         }

@@ -142,7 +142,8 @@ that small.
 On the same system, both feeds answered all 286 medium-load polls. With high-priority workers on all twelve logical
 CPUs, LHM took longer to serve its sensor tree. In matched short runs with LHM at its normal process priority, TMR
 captured CPU and both DIMM temperatures on **70/90 scheduled ticks at a 200 ms HTTP budget** and **83/90 at 400 ms**.
-TMR can now spend up to 400 ms receiving a response. The default recording interval is still two seconds.
+During a run, TMR gives a registered LHM feed up to 800 ms for HTTP and 900 ms for the reader to finish.
+Discovery allows 400 ms for HTTP and 500 ms overall. The default recording interval is two seconds.
 
 If the `lhm_poll` entries in your recording show repeated response timeouts while all logical CPUs are busy, try
 `priority=normal` for the TMR workers. That delivered **44/44** complete temperature samples at 200 ms in the short

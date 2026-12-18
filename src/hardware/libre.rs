@@ -9,21 +9,22 @@ use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
 use super::temperatures::{CpuTemperature, Temperature};
 use super::{FeedData, MAX_INPUT, PollError, Reading, label};
 
-pub(crate) const HTTP_BUDGET: Duration = Duration::from_millis(400);
+pub(crate) const DISCOVERY_HTTP_BUDGET: Duration = Duration::from_millis(400);
+pub(crate) const RUN_HTTP_BUDGET: Duration = Duration::from_millis(800);
 const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
 
 pub(super) fn feed() -> Option<FeedData> {
-    poll(&mut Diagnostics::default()).ok()
+    poll(Instant::now() + DISCOVERY_HTTP_BUDGET, &mut Diagnostics::default()).ok()
 }
 
-pub(super) fn poll(diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
-    poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), HTTP_BUDGET, diagnostics)
+pub(super) fn poll(deadline: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
+    poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics)
 }
 
-fn poll_at(addr: SocketAddr, timeout: Duration, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
+pub(super) fn poll_at(addr: SocketAddr, deadline: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
     let started = Instant::now();
-    let response = read_response(addr, started + timeout, &mut diagnostics.outcome);
+    let response = read_response(addr, deadline, &mut diagnostics.outcome);
     let received = Instant::now();
     diagnostics.http_us = Some(micros(received - started));
     let (bytes, start) = response.map_err(|e| {
@@ -60,6 +61,8 @@ fn read_response(addr: SocketAddr, deadline: Instant, stage: &mut Outcome) -> io
         *stage = if body.is_some() { Outcome::ReadBody } else { Outcome::ReadHeaders };
         stream.set_read_timeout(Some(remaining(deadline)?))?;
         let n = stream.read(&mut chunk)?;
+        // A socket read can return data after its timeout when the reader resumes late.
+        remaining(deadline)?;
         if bytes.len() + n > MAX_INPUT + HEADERS {
             return Err(invalid("response exceeds size limit"));
         }
@@ -231,10 +234,21 @@ mod tests {
             }
         });
         let mut diagnostics = Diagnostics::default();
-        let result = poll_at(address, HTTP_BUDGET, &mut diagnostics);
+        let result = poll_at(address, Instant::now() + DISCOVERY_HTTP_BUDGET, &mut diagnostics);
         drop(done);
         server.join().unwrap();
         (result, diagnostics)
+    }
+
+    #[test]
+    fn reader_starting_after_its_http_deadline_does_not_open_a_connection() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut diag = Diagnostics::default();
+        assert!(poll_at(listener.local_addr().unwrap(), Instant::now(), &mut diag).is_err());
+        assert_eq!((diag.outcome, diag.timed_out), (Outcome::Connect, true));
+        assert!(diag.http_us.is_some() && diag.parse_us.is_none());
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     }
 
     #[test]

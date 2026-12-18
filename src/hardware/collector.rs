@@ -13,8 +13,8 @@ use crate::progress::ProgressTracker;
 use crate::runner::ThreadPriority;
 use crate::timeline::{Place, Stamp, Timeline};
 
-// Both readers get the same deadline. A blocked file read cannot hold up the HTTP reader, the tests or a subsequent tick.
-pub(super) const DEADLINE: Duration = Duration::from_millis(500);
+pub(crate) const READER_BUDGET: Duration = Duration::from_millis(500);
+pub(crate) const LHM_RUN_READER_BUDGET: Duration = Duration::from_millis(900);
 const MAX_RETRY_TICKS: u8 = 3;
 const LHM_RESPONSE_TIMEOUT_RETRIES: u8 = 3;
 // Even 2048 longest round-trip f64 strings leave space for progress and both clocks in a 64 KiB sample.
@@ -74,11 +74,17 @@ struct Reply {
 }
 
 struct Request {
-    index: usize,
     startup: bool,
+    capture_start: Instant,
     deadline: Instant,
     dispatched: Instant,
-    reply: mpsc::Sender<(usize, Result<Reply, PollError>, Diagnostics)>,
+    reply: mpsc::Sender<(Result<Reply, PollError>, Diagnostics)>,
+}
+
+impl Request {
+    fn lhm_http_deadline(&self) -> Instant {
+        self.capture_start + if self.startup { libre::DISCOVERY_HTTP_BUDGET } else { libre::RUN_HTTP_BUDGET }
+    }
 }
 
 struct Feed {
@@ -98,7 +104,7 @@ struct Feed {
 impl Feed {
     fn start(
         name: &'static str, timeline: Arc<Timeline>, priority: ThreadPriority,
-        mut poll: impl FnMut(bool, &mut Diagnostics) -> Result<FeedData, PollError> + Send + 'static,
+        mut poll: impl FnMut(&Request, &mut Diagnostics) -> Result<FeedData, PollError> + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
         let worker = thread::Builder::new().name(format!("tmr-{name}")).spawn(move || {
@@ -109,14 +115,14 @@ impl Feed {
                 let started = Instant::now();
                 if started < req.deadline {
                     let mut diagnostics = Diagnostics { reader_wait_us: Some(micros(started - req.dispatched)), ..Default::default() };
-                    let reply = poll(req.startup, &mut diagnostics)
+                    let reply = poll(&req, &mut diagnostics)
                         .map(|data| {
                             let (time, place) = timeline.observation();
                             Reply { time, place, data }
                         })
                         .map_err(|reason| format!("{reason} after {:.2} ms", started.elapsed().as_secs_f64() * 1000.0).into());
                     if Instant::now() <= req.deadline {
-                        let _ = req.reply.send((req.index, reply, diagnostics));
+                        let _ = req.reply.send((reply, diagnostics));
                     }
                 }
             }
@@ -257,12 +263,14 @@ impl Monitor {
         let mut feeds = Vec::new();
         if Companion::Zen.enabled(&settings) {
             let mut zen = ZenFile::new(&settings, true);
-            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |startup, diagnostics| {
-                zen.poll_measured(startup, diagnostics)
+            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
+                zen.poll_measured(req.startup, diagnostics)
             }));
         }
         if Companion::Libre.enabled(&settings) {
-            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |_, diagnostics| libre::poll(diagnostics)));
+            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |req, diagnostics| {
+                libre::poll(req.lhm_http_deadline(), diagnostics)
+            }));
         }
         Self::register(feeds, progress, priority, settings)
     }
@@ -309,10 +317,10 @@ impl Monitor {
 
     fn capture(&mut self, progress: &ProgressTracker, due: Option<Instant>) -> Frame {
         let startup = due.is_none();
-        let deadline = Instant::now() + DEADLINE;
-        let (send, receive) = mpsc::channel();
+        let capture_start = Instant::now();
         let mut frame = self.empty_frame();
-        // For each attempted read, keep the reason to report if the worker gives no reply for this tick.
+        let mut pending = Vec::with_capacity(self.feeds.len());
+        // Keep the failed dispatch or timeout reason until all readers have had an opportunity to answer.
         let mut no_reply = vec![None; self.feeds.len()];
         for (index, feed) in self.feeds.iter_mut().enumerate() {
             if feed.ticks_to_skip > 0 {
@@ -322,9 +330,15 @@ impl Monitor {
             if let Some(requests) = &feed.requests {
                 let dispatch_at = chrono::Utc::now().timestamp_millis();
                 let dispatched = Instant::now();
-                let request = Request { index, startup, deadline, dispatched, reply: send.clone() };
+                let extended = !startup && feed.name == LIBRE;
+                let deadline = capture_start + if extended { LHM_RUN_READER_BUDGET } else { READER_BUDGET };
+                let (reply, receive) = mpsc::channel();
+                let request = Request { startup, capture_start, deadline, dispatched, reply };
                 let (outcome, reason) = match requests.try_send(request) {
-                    Ok(()) => (Outcome::CollectorDeadline, "no reader reply within the 500 ms deadline"),
+                    Ok(()) => {
+                        pending.push((index, deadline, receive));
+                        (Outcome::CollectorDeadline, "no reader reply within its deadline")
+                    }
                     Err(mpsc::TrySendError::Full(_)) => (Outcome::QueueFull, "reader queue full"),
                     Err(mpsc::TrySendError::Disconnected(_)) => (Outcome::ReaderDisconnected, "reader disconnected"),
                 };
@@ -341,15 +355,17 @@ impl Monitor {
                 *slot = Some(Diagnostics { outcome: Outcome::ReaderUnavailable, ..Default::default() });
             }
         }
-        drop(send);
         let mut replies: Vec<_> = self.feeds.iter().map(|_| None).collect();
-        while let Ok((index, reply, mut diagnostics)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            if let Some(Some(dispatch)) = frame.poll_for(self.feeds[index].name) {
-                diagnostics.dispatch_at_unix_ms = dispatch.dispatch_at_unix_ms;
-                diagnostics.dispatch_late_us = dispatch.dispatch_late_us;
-                *dispatch = diagnostics;
+        // Dispatch all readers first. Each has its own tick-scoped reply and absolute cutoff, even if another reader blocks.
+        for (index, deadline, receive) in pending {
+            if let Ok((reply, mut diagnostics)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                if let Some(Some(dispatch)) = frame.poll_for(self.feeds[index].name) {
+                    diagnostics.dispatch_at_unix_ms = dispatch.dispatch_at_unix_ms;
+                    diagnostics.dispatch_late_us = dispatch.dispatch_late_us;
+                    *dispatch = diagnostics;
+                }
+                replies[index] = Some(reply);
             }
-            replies[index] = Some(reply);
         }
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
@@ -492,6 +508,66 @@ mod tests {
         assert!(final_row.get("lhm_poll").is_none());
         let older: Frame = serde_json::from_value(serde_json::json!({"feeds": [], "values": []})).unwrap();
         assert!(older.lhm_poll.is_none() && older.zen_poll.is_none());
+    }
+
+    #[test]
+    fn registered_lhm_can_finish_after_500_ms_without_extending_a_blocked_zen_read() {
+        use std::io::{Read, Write};
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for delay in [0, 620, 0] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                    assert!(request.len() < 1024);
+                }
+                assert!(request.starts_with(b"GET /data.json HTTP/1.0\r\n"));
+                thread::sleep(Duration::from_millis(delay));
+                let body =
+                    r#"{"Children":[{"SensorId":"/amdcpu/0/temperature/0","Text":"CPU Package","Type":"Temperature","RawValue":42}]}"#;
+                write!(socket, "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let progress = ProgressTracker::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        let zen = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, move |req, _| {
+            assert_eq!(req.deadline - req.capture_start, READER_BUDGET);
+            if !req.startup {
+                let _ = blocked.recv();
+            }
+            Ok(data(None, &[("zen", Some(40.0))]))
+        });
+        let lhm = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |req, diagnostics| {
+            let expected = if req.startup { (400, 500) } else { (800, 900) };
+            assert_eq!((req.lhm_http_deadline() - req.capture_start).as_millis(), expected.0);
+            assert_eq!((req.deadline - req.capture_start).as_millis(), expected.1);
+            libre::poll_at(address, req.lhm_http_deadline(), diagnostics)
+        });
+        let mut monitor = Monitor::register(vec![zen, lhm], &progress, ThreadPriority::Normal, Integrations::default());
+        assert_eq!(monitor.sample_due(&progress, Instant::now()).values, [Some(40.0), Some(42.0)]);
+        for delayed in [true, false] {
+            let start = Instant::now();
+            let row = monitor.sample_due(&progress, start);
+            assert_eq!(row.values, [None, Some(42.0)]);
+            assert_eq!(row.zen_poll.unwrap().outcome, Outcome::CollectorDeadline);
+            let lhm = row.lhm_poll.unwrap();
+            assert_eq!(lhm.outcome, Outcome::Ok);
+            if delayed {
+                assert!(lhm.http_us.unwrap() >= 600_000);
+            } else {
+                // A quick LHM reply leaves only the 500 ms Zen deadline outstanding.
+                assert!(start.elapsed() < Duration::from_millis(850));
+            }
+        }
+        drop(release);
+        server.join().unwrap();
     }
 
     #[test]
@@ -680,8 +756,8 @@ mod tests {
         use crate::results::Record;
 
         let progress = Arc::new(ProgressTracker::new());
-        let reader = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, |startup, diagnostics| {
-            assert!(startup);
+        let reader = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, |req, diagnostics| {
+            assert!(req.startup);
             diagnostics.outcome = Outcome::Stale;
             Ok(FeedData { fresh: false, ..data(Some(123), &[("dimm", Some(39.0))]) })
         });
@@ -830,12 +906,12 @@ mod tests {
             // The stamped run observes the same completed hardware update on discovery and on the final poll.
             let final_value = if stamped { 40.0 } else { 42.0 };
             let p = Arc::new(ProgressTracker::new());
-            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, move |startup, diagnostics| {
+            let reader = Feed::start(LIBRE, p.timeline.clone(), ThreadPriority::Normal, move |req, diagnostics| {
                 diagnostics.http_us = Some(35);
                 diagnostics.parse_us = Some(7);
                 diagnostics.provider_refresh =
                     stamped.then(|| ProviderRefresh { instance_id: INSTANCE.into(), sequence: 42, completed_at_unix_ms: COMPLETED });
-                Ok(data(None, &[("slot", Some(if startup { 40.0 } else { final_value }))]))
+                Ok(data(None, &[("slot", Some(if req.startup { 40.0 } else { final_value }))]))
             });
             let settings = Integrations { sample_seconds: 5, ..Default::default() };
             let monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, settings);

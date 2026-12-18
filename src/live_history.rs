@@ -12,7 +12,10 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
-use crate::hardware::{Column, Companion, Frame, HistoryStatus, Integrations, LHM_HTTP_BUDGET, Monitor};
+use crate::hardware::{
+    Column, Companion, Frame, HistoryStatus, Integrations, LHM_DISCOVERY_HTTP_BUDGET, LHM_RUN_HTTP_BUDGET, LHM_RUN_READER_BUDGET, Monitor,
+    READER_BUDGET,
+};
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
 const FORMAT: &str = "tmr.live";
@@ -62,6 +65,12 @@ struct Header {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lhm_http_budget_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_discovery_http_budget_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_run_reader_budget_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reader_budget_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     zen_expected_period_ms: Option<u64>,
     #[serde(default)]
     run_stem: String,
@@ -87,13 +96,17 @@ struct Header {
 
 impl Header {
     fn new(id: &str, stem: String, gui: bool, history_only: bool, settings: &Integrations) -> Self {
+        let lhm = Companion::Libre.enabled(settings);
         Self {
             kind: "header",
             format: FORMAT.into(),
             version: VERSION,
             run_id: id.into(),
             sample_period_ms: settings.period().as_millis() as u64,
-            lhm_http_budget_ms: Companion::Libre.enabled(settings).then_some(LHM_HTTP_BUDGET.as_millis() as u64),
+            lhm_http_budget_ms: lhm.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
+            lhm_discovery_http_budget_ms: lhm.then_some(LHM_DISCOVERY_HTTP_BUDGET.as_millis() as u64),
+            lhm_run_reader_budget_ms: lhm.then_some(LHM_RUN_READER_BUDGET.as_millis() as u64),
+            reader_budget_ms: (lhm || Companion::Zen.enabled(settings)).then_some(READER_BUDGET.as_millis() as u64),
             zen_expected_period_ms: (settings.auto_detect && settings.zen_sensors)
                 .then(|| settings.zen_expected_period().as_millis() as u64),
             run_stem: stem,
@@ -671,7 +684,14 @@ mod tests {
     fn header_describes_each_sample_field_and_resource_unit() {
         use std::collections::BTreeSet;
         let header = Header::new("run", "test".into(), false, false, &Integrations::default());
-        assert_eq!(header.lhm_http_budget_ms, Some(LHM_HTTP_BUDGET.as_millis() as u64));
+        assert_eq!((header.lhm_http_budget_ms, header.lhm_discovery_http_budget_ms), (Some(800), Some(400)));
+        assert_eq!((header.lhm_run_reader_budget_ms, header.reader_budget_ms), (Some(900), Some(500)));
+        let older: Header = serde_json::from_value(serde_json::json!({
+            "format": "tmr.live", "version": 3, "run_id": "old", "sample_period_ms": 2000, "lhm_http_budget_ms": 200
+        }))
+        .unwrap();
+        assert_eq!(older.lhm_http_budget_ms, Some(200));
+        assert_eq!((older.lhm_discovery_http_budget_ms, older.lhm_run_reader_budget_ms, older.reader_budget_ms), (None, None, None));
         assert_eq!(header.zen_expected_period_ms, Some(header.sample_period_ms));
         let mut settings = Integrations { zen_expected_seconds: Some(4), ..Integrations::default() };
         let custom = Header::new("run", "test".into(), false, false, &settings);
@@ -679,6 +699,9 @@ mod tests {
         settings.auto_detect = false;
         let disabled = serde_json::to_value(Header::new("run", "test".into(), false, false, &settings)).unwrap();
         assert!(disabled.get("lhm_http_budget_ms").is_none());
+        assert!(disabled.get("lhm_discovery_http_budget_ms").is_none());
+        assert!(disabled.get("lhm_run_reader_budget_ms").is_none());
+        assert!(disabled.get("reader_budget_ms").is_none());
         assert!(disabled.get("zen_expected_period_ms").is_none());
         let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));

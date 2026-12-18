@@ -514,6 +514,11 @@ TMR polls again on the next normal tick for the first three consecutive misses. 
 three intervals. A successful poll resets the count.
 The saved run log records the first failure and the next successful read. `RUST_LOG=debug` also records unsuccessful retries.
 
+Idle preview and startup discovery allow 400 ms for an LHM HTTP response and 500 ms for the reader to finish. Once LHM
+has registered, each scheduled tick allows 800 ms for its HTTP response and 900 ms for the complete reader result.
+These windows begin when the collector starts the poll, so a late reader has less time left. ZenTimings has its own 500 ms
+deadline. Both readers start together. The collector publishes the combined row as soon as they finish or their deadlines expire.
+
 The first ZenTimings reading stays current for up to 30 seconds from its source timestamp. After two different timestamps,
 TMR allows three intervals at the slower of the observed export rate and polling rate, capped at 30 seconds. LHM expires
 after three TMR polls without a usable response. A failed read turns the live indicator red immediately. When you stop or finish a
@@ -540,7 +545,10 @@ a monotonic clock. Older v3 recordings and ticks skipped during backoff omit the
 | `parse_us` | JSON decoding, validation and sensor extraction, including time spent before a failure. ZenTimings discovery sums these times across candidates. |
 
 Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
-its dispatch delay even when the reader supplies no timings. For LHM, compare `http_us` with `lhm_http_budget_ms` in the header.
+its dispatch delay even when the reader supplies no timings. The header records the LHM runtime limits in `lhm_http_budget_ms`
+and `lhm_run_reader_budget_ms`. Discovery uses `lhm_discovery_http_budget_ms` for HTTP and `reader_budget_ms` for the complete
+read. `reader_budget_ms` also applies to ZenTimings during the run. Sum `reader_wait_us` and `http_us` to see how much of the
+HTTP window the LHM reader used after dispatch. An older v3 header with only `lhm_http_budget_ms` used that limit for all LHM polls.
 LHM's `timed_out: true` marks a socket timeout or an expired HTTP deadline. `outcome` identifies the stage, such as
 `read_headers` or `read_body`. Other failures in those stages, including a rejected HTTP status or a truncated response,
 omit the flag.
