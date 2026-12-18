@@ -685,7 +685,8 @@ if ($ProductionRoot) {
                 $slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq $margin
         }
     }
-    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null, [switch]$SaveSuggested, [switch]$ConfirmOverwrite) {
+    function Open-FixtureFile($path, [switch]$CloseOwner, $trigger = $null, [switch]$SaveSuggested, [switch]$ConfirmOverwrite,
+        [string[]]$ExpectedTypes) {
         if ($ConfirmOverwrite -and !$SaveSuggested) { throw 'Overwrite confirmation requires an isolated test-home Save picker.' }
         if (-not ('TmrFixtureDialog' -as [type])) {
             Add-Type -TypeDefinition @'
@@ -696,6 +697,8 @@ public static class TmrFixtureDialog {
     public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     public static extern IntPtr SendEditMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+    public static extern IntPtr ReadCombo(IntPtr hwnd, uint message, IntPtr index, System.Text.StringBuilder text);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
@@ -717,6 +720,24 @@ public static class TmrFixtureDialog {
         $picker = [IntPtr]$dialog.Current.NativeWindowHandle
         $null = Wait-For 'the picker to be modal to the fixture window' {
             [TmrFixtureDialog]::GetWindow($picker, 4) -eq $owner -and ![TmrFixtureDialog]::IsWindowEnabled($owner)
+        }
+        if ($ExpectedTypes) {
+            $combo = Wait-For 'the native file-type combo' {
+                $control = Find $element::AutomationIdProperty '1136' $null $dialog  # cmb1 in the common dialog
+                if ($control -and $control.Current.NativeWindowHandle) { return [IntPtr]$control.Current.NativeWindowHandle }
+            }
+            # CB_GETCOUNT, CB_GETLBTEXTLEN and CB_GETLBTEXT read the options without opening a global popup.
+            $count = [TmrFixtureDialog]::ReadCombo($combo, 0x0146, [IntPtr]::Zero, $null).ToInt32()
+            $items = @(for ($i = 0; $i -lt $count; $i++) {
+                $length = [TmrFixtureDialog]::ReadCombo($combo, 0x0149, [IntPtr]$i, $null).ToInt32()
+                $name = [Text.StringBuilder]::new($length + 1)
+                [void][TmrFixtureDialog]::ReadCombo($combo, 0x0148, [IntPtr]$i, $name)
+                $name.ToString()
+            })
+            $selected = [TmrFixtureDialog]::ReadCombo($combo, 0x0147, [IntPtr]::Zero, $null).ToInt32()  # CB_GETCURSEL
+            if ($selected -ne 0 -or ($items -join '|') -cne ($ExpectedTypes -join '|')) {
+                throw "File-type choices [$($items -join ', ')] with selection $selected; expected [$($ExpectedTypes -join ', ')] with selection 0."
+            }
         }
         # On Server, UIA reports the native file picker buttons and edit as plain panes without Value or Invoke patterns.
         # Address the fixture's real Win32 controls directly to avoid sending keystrokes to another desktop window.
@@ -798,6 +819,11 @@ public static class TmrFixtureDialog {
         if (!(Find $element::AutomationIdProperty 'tmr-plan-builder')) { Click (Id 'tmr-run-setup') }
         Click (Id 'tmr-plan-builder')
         if ((Named 'Start' $type::Button).Current.IsEnabled) { throw 'Start can launch the previous plan while editing.' }
+        $planType = 'TMR plans (*.tmrplan.json)'
+        $loadTypes = 'All supported files', $planType, 'TMR configs (*.json)', 'TM5 configs (*.cfg)', 'All files'
+        Open-FixtureFile $null -trigger (Named ('Open' + [char]0x2026) $type::Button) -ExpectedTypes @($planType, 'All files')
+        Open-FixtureFile $null -trigger (Named ('Add config' + [char]0x2026) $type::Button) -ExpectedTypes @(
+            'All supported files', 'TMR configs (*.json)', 'TM5 configs (*.cfg)', 'All files')
         $label = (Id 'tmr-plan-overrides-label').Current.BoundingRectangle
         $inputBox = (Id 'tmr-plan-overrides').Current.BoundingRectangle
         if ($inputBox.IsEmpty -or $label.IsEmpty -or [Math]::Abs($label.Left - $inputBox.Left) -gt 4 -or $inputBox.Top -lt $label.Bottom - 1) {
@@ -930,7 +956,7 @@ public static class TmrFixtureDialog {
         $tm5 = Join-Path $folder 'legacy.cfg'
         [IO.File]::WriteAllLines($tm5, [string[]]@('[Main Section]', 'Test Sequence=1', '[Global Memory Setup]', '[Test1]', 'Function=SimpleTest'))
         foreach ($file in $saved, $native, $plain, $tm5) {
-            Open-FixtureFile $file -trigger (Id 'tmr-load-config')
+            Open-FixtureFile $file -trigger (Id 'tmr-load-config') -ExpectedTypes $loadTypes
             Assert-SetupFile $file ($file -eq $saved -or $file -eq $plain)
             if ((Id 'tmr-run-config-caption').Current.Name.Contains('Unsaved plan')) { throw 'Loading a file retained the unsaved plan caption.' }
         }

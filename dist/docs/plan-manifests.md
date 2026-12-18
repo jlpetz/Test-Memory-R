@@ -1,6 +1,8 @@
 # Experiments with multiple plans and working-set sweeps
 
 To run an existing file, choose **Run setup → Load file…**, select a saved experiment, individual TMR config or TM5 config, then press **Start**.
+The picker starts on **All supported files**. **TMR plans** narrows the list to `.tmrplan.json`, **TMR configs** shows all `.json`
+files (including plans), and **TM5 configs** shows `.cfg` files.
 When an experiment is selected, **Plan builder** is highlighted and the setup caption shows its name and effective cycle count.
 The command-line box shows the selected file path.
 

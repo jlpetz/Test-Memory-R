@@ -72,7 +72,7 @@ impl Window {
                 let ask = Open {
                     title: if slot == Slot::A { "Open calibration curve" } else { "Compare calibration curve" },
                     folder: tmr::home::results(),
-                    filter: ("TMR calibration curves", "*.calibration.json"),
+                    filters: vec![("TMR calibration curves", "*.calibration.json")],
                     multiple: false,
                 };
                 let generation = page.generation;

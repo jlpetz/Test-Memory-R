@@ -503,8 +503,16 @@ impl Window {
                 let import = !matches!(edit, Edit::Pick(false));
                 builder.replacing = None;
                 let ask = Open {
-                    title: if import { "Open experiment plan" } else { "Add a TMR or TM5 config" },
-                    filter: if import { ("TMR experiment plans", "*.tmrplan.json") } else { ("TMR or TM5 config", "*.json;*.cfg") },
+                    title: if import { self.language.text(P::OpenTmrPlanTitle) } else { "Add a TMR or TM5 config" },
+                    filters: if import {
+                        vec![(self.language.text(P::TmrPlansFilter), "*.tmrplan.json")]
+                    } else {
+                        vec![
+                            (self.language.text(P::AllSupportedFiles), "*.json;*.cfg"),
+                            (self.language.text(P::TmrConfigsFilter), "*.json"),
+                            (self.language.text(P::Tm5ConfigsFilter), "*.cfg"),
+                        ]
+                    },
                     folder: tmr::home::configs(),
                     multiple: false,
                 };
@@ -530,7 +538,7 @@ impl Window {
                     dialogs::save(
                         context,
                         "Extract embedded TMR config",
-                        ("TMR v2 configuration", "json"),
+                        (self.language.text(P::TmrConfigsFilter), "json"),
                         "embedded.json".into(),
                         move |path| {
                             let mut bytes = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
@@ -568,8 +576,8 @@ impl Window {
                         .unwrap_or("experiment.tmrplan.json");
                     dialogs::save(
                         context,
-                        "Save experiment plan",
-                        ("TMR experiment plan", "tmrplan.json"),
+                        self.language.text(P::SaveTmrPlanTitle),
+                        (self.language.text(P::TmrPlansFilter), "tmrplan.json"),
                         name.into(),
                         move |path| recipe.save(path),
                         move |path| Message::PlanBuilder(Edit::SavedAs(revision, path)),

@@ -351,7 +351,7 @@ impl Window {
         }
         let ask = Open {
             title: self.tr(P::LoadTheme),
-            filter: (self.tr(P::ThemeFiles), "*.json"),
+            filters: vec![(self.tr(P::ThemeFiles), "*.json")],
             folder: tmr::home::dir().join(tmr::settings_file::FOLDER),
             multiple: false,
         };

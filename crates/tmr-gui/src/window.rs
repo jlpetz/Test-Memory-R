@@ -734,7 +734,7 @@ impl Window {
                     } else {
                         "Sanitize: a run's results file or its log, either names the pair"
                     },
-                    filter: ("TMR results and logs", "*.json;*.log"),
+                    filters: vec![("TMR results and logs", "*.json;*.log")],
                     folder: tmr::home::results(),
                     multiple: false,
                 };
@@ -1223,7 +1223,12 @@ impl Component for Window {
             Message::LoadConfig if self.can_edit() => {
                 let ask = Open {
                     title: self.tr(P::LoadConfigTitle),
-                    filter: (self.tr(P::ConfigFileTypes), "*.cfg;*.json"),
+                    filters: vec![
+                        (self.tr(P::AllSupportedFiles), "*.json;*.cfg"),
+                        (self.tr(P::TmrPlansFilter), "*.tmrplan.json"),
+                        (self.tr(P::TmrConfigsFilter), "*.json"),
+                        (self.tr(P::Tm5ConfigsFilter), "*.cfg"),
+                    ],
                     folder: tmr::home::configs(),
                     multiple: false,
                 };
@@ -1243,7 +1248,7 @@ impl Component for Window {
             Message::ConfigChosen(Err(e)) => self.model.errors.push(format!("Load config: the Open dialog failed: {e}")),
             Message::Choose(slot) => {
                 let title = self.tr(if slot == Slot::Baseline { P::CompareBaseline } else { P::CompareOther });
-                let ask = Open { title, filter: RESULTS_FILES, folder: tmr::home::results(), multiple: false };
+                let ask = Open { title, filters: vec![RESULTS_FILES], folder: tmr::home::results(), multiple: false };
                 dialogs::open(context, ask, move |paths| Message::Chosen(slot, paths));
             }
             Message::Chosen(slot, Ok(paths)) => {
@@ -1254,8 +1259,12 @@ impl Component for Window {
             }
             Message::ToggleCompareFiles => self.compare_files_open = !self.compare_files_open,
             Message::ChooseFiles => {
-                let ask =
-                    Open { title: self.tr(P::CompareFilesTitle), filter: RESULTS_FILES, folder: tmr::home::results(), multiple: true };
+                let ask = Open {
+                    title: self.tr(P::CompareFilesTitle),
+                    filters: vec![RESULTS_FILES],
+                    folder: tmr::home::results(),
+                    multiple: true,
+                };
                 dialogs::open(context, ask, Message::ChosenFiles);
             }
             Message::ChosenFiles(Ok(files)) => {

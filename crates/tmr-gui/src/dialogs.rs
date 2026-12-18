@@ -22,7 +22,7 @@ use crate::window::{Message, Window};
 /// The filters, starting folder and selection mode for one TMR file dialog.
 pub struct Open {
     pub title: &'static str,
-    pub filter: (&'static str, &'static str),
+    pub filters: Vec<(&'static str, &'static str)>,
     pub folder: PathBuf,
     pub multiple: bool,
 }
@@ -135,7 +135,11 @@ fn pick<T: Send + 'static>(
 
 impl Open {
     fn show(self, owner: HWND, state: Arc<AtomicU8>) -> Paths {
-        let mut picker = OpenFilePicker::new().title(self.title).filter_patterns(self.filter.0, self.filter.1.split(';')).filter_all();
+        let mut picker = OpenFilePicker::new().title(self.title);
+        for (name, patterns) in self.filters {
+            picker = picker.filter_patterns(name, patterns.split(';'));
+        }
+        picker = picker.filter_all().initial_filter(0);
         // The folder is a preference. Leave the Shell's remembered location in place when access is denied or a share is offline.
         if self.folder.read_dir().and_then(|mut entries| entries.next().transpose()).is_ok() {
             picker = picker.folder(self.folder);
