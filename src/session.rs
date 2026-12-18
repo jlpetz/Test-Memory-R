@@ -178,7 +178,7 @@ pub fn has_plan_selector(args: &[String]) -> bool {
 }
 
 fn resolve_manifest(args: &[String], applied: Option<Arc<Manifest>>) -> Result<Option<Resolved>, String> {
-    if Command::parse(args).is_some() {
+    if Command::parse(args).is_some() || Command::named_later(args).is_some() {
         return Ok(None);
     }
     if let Some(config) = args.iter().rev().find_map(|a| a.strip_prefix("config=")) {
@@ -215,16 +215,24 @@ fn run_session(
     if let Some(command @ Command::ExportPlan(_)) = Command::parse(&args) {
         return Ok(SessionEnd::Command(command));
     }
+    if args.iter().skip(1).any(|a| a == "--live-size" || a.starts_with("--live-size=")) {
+        return Ok(SessionEnd::Stopped(Stopped::Invalid(
+            "Live history now records the whole run. Remove --live-size or use live=off.".into(),
+        )));
+    }
+
+    // Reject unknown flags before opening a config. A misspelling beside a missing file should still report the offending flag.
+    let unknown_flags: Vec<String> =
+        args.iter().filter(|arg| arg.starts_with('-') && !KNOWN_FLAGS.contains(&arg.as_str())).cloned().collect();
+    if !unknown_flags.is_empty() {
+        return Ok(SessionEnd::Stopped(Stopped::UnknownFlags(unknown_flags)));
+    }
+
     // A recipe may provide run settings but cannot execute commands or grant consent. Explicit invocation settings take precedence.
     let mut manifest = resolve_manifest(&args, applied)?;
     if let Some(m) = &manifest {
         let defaults = m.first_args(&args);
         args.extend(defaults);
-    }
-    if args.iter().skip(1).any(|a| a == "--live-size" || a.starts_with("--live-size=")) {
-        return Ok(SessionEnd::Stopped(Stopped::Invalid(
-            "Live history now records the whole run. Remove --live-size or use live=off.".into(),
-        )));
     }
 
     // core-priority= first: it decides how the topology is typed, which `--show-topology` and
@@ -275,20 +283,6 @@ fn run_session(
     }
     if let Some(cycles) = plan_param.and_then(|p| p.cycles) {
         default_cycles(&mut args, cycles);
-    }
-
-    // Validate that all -- flags are recognized before processing
-    // This catches typos and deprecated flags early with helpful error messages
-    let unknown_flags: Vec<String> = args
-        .iter()
-        .filter(|arg| arg.starts_with("--") || arg.starts_with("-"))
-        // Exactly: no flag takes a value (`--flag=value`), and a prefix let a typo through (`--quick-tests` ran the stability plan)
-        .filter(|arg| !KNOWN_FLAGS.contains(&arg.as_str()))
-        .cloned()
-        .collect();
-
-    if !unknown_flags.is_empty() {
-        return Ok(SessionEnd::Stopped(Stopped::UnknownFlags(unknown_flags)));
     }
 
     // Handle --ram-latency: DRAM latency characterization with TLB analysis
@@ -1257,6 +1251,10 @@ mod tests {
         for flag in ["--helpme", "--versions", "--quick-tests", "--no-serials"] {
             assert!(matches!(session(&["tmr", flag]), SessionEnd::Stopped(Stopped::UnknownFlags(f)) if f == [flag]), "{flag}");
         }
+        assert!(matches!(
+            session(&["tmr", "config=missing.tmrplan.json", "--helpme"]),
+            SessionEnd::Stopped(Stopped::UnknownFlags(f)) if f == ["--helpme"]
+        ));
         for line in [vec!["tmr", "--live-size=128"], vec!["tmr", "--live-size", "128"]] {
             assert!(matches!(session(&line), SessionEnd::Stopped(Stopped::Invalid(e)) if e.contains("live=off")));
         }
