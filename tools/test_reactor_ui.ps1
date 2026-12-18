@@ -9,6 +9,11 @@ $scope = [System.Windows.Automation.TreeScope]::Descendants
 $type = [System.Windows.Automation.ControlType]
 $dot = " $([char]0x00b7) "
 
+trap {
+    [Console]::Error.WriteLine($_.ScriptStackTrace)
+    break
+}
+
 function Wait-For($why, [scriptblock]$read) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -227,20 +232,41 @@ if ($ResultsFollow) {
     $null = Wait-For 'expanded run retains the latest step' { Last-StepVisible 179 }
     Wait-ResultFocus 'tmr-result-step-179'
     if (Find $element::AutomationIdProperty 'tmr-report-copy') { throw 'Focusing the list opened a report' }
+    # The dashboard can show just one row on a short desktop. Measure adjacent rows while the full list is open.
+    $pair = Wait-For 'two complete adjacent rows and their caption in expanded results' {
+        $previous = Visible-Step 178
+        $current = Visible-Step 179
+        if (!$previous -or !$current) { return }
+        $caption = Find $element::NameProperty 'Fixture step 180' $type::Text $current
+        if (!$caption -or $caption.Current.IsOffscreen) { return }
+        $box = (ResultsPresenter).Current.BoundingRectangle
+        $a = $previous.Current.BoundingRectangle
+        $b = $current.Current.BoundingRectangle
+        $height = $caption.Current.BoundingRectangle.Height
+        if ($a.Height -gt 0 -and $b.Height -gt 0 -and $height -gt 0 -and
+            [Math]::Min($a.Top, $b.Top) -ge $box.Top - 1 -and [Math]::Max($a.Bottom, $b.Bottom) -le $box.Bottom + 1) {
+            [pscustomobject]@{ Pitch = $b.Top - $a.Top; TextHeight = $height }
+        }
+    }
+    $rowPitch = $pair.Pitch
+    if ($rowPitch -lt $pair.TextHeight -or $rowPitch -ge 1.9 * $pair.TextHeight) {
+        throw "Expected compact chronological rows, with text height $($pair.TextHeight) and row pitch $rowPitch"
+    }
     Click (Id 'tmr-results-dashboard')
     $null = Wait-For 'dashboard retains the latest step' { Last-StepVisible 179 }
     $append.SetFocus()
     Click $append
     $null = Wait-For 'newer steps appended after the earlier rows' { Last-StepVisible 191 }
     Wait-ResultFocus 'fixture-results-append'
-    $before = (Visible-Step 190).Current.BoundingRectangle
-    $last = (Visible-Step 191).Current.BoundingRectangle
-    $caption = Text-Matching '^Fixture step 192$' (Visible-Step 191)
-    $rowPitch = $last.Top - $before.Top
-    $textHeight = $caption.Current.BoundingRectangle.Height
-    if ($rowPitch -lt $textHeight -or $rowPitch -ge 1.9 * $textHeight) {
-        throw "Expected compact chronological rows, with text height $textHeight and row pitch $rowPitch"
+    Click (Id 'tmr-expand-results')
+    $null = Id 'tmr-live-results-heading'
+    $null = Wait-For 'expanded result list follows the dashboard append' { Last-StepVisible 191 }
+    $null = Wait-For 'focus restored to a row of the expanded list' {
+        $focused = $element::FocusedElement
+        $focused.Current.ProcessId -eq $FixturePid -and $focused.Current.AutomationId -match '^tmr-result-step-\d+$'
     }
+    $append.SetFocus()
+    Wait-ResultFocus 'fixture-results-append'
     (ResultsScroll).SetScrollPercent(-1, 50)
     $anchor = Wait-For 'a complete visible step near the middle of the scrolled list' {
         if ([Math]::Abs((ResultsScroll).Current.VerticalScrollPercent - 50) -gt 1) { return }
@@ -269,6 +295,8 @@ if ($ResultsFollow) {
     $null = Wait-For 'follow resumes through another rollover' { Last-StepVisible 227 }
     Click (Visible-Step 226)
     $null = Text-Matching 'step 227 .*Fixture step 227'
+    Click (Id 'tmr-results-dashboard')
+    Wait-ResultFocus 'tmr-result-step-226'
     $expand = Id 'tmr-expand-results'
     $expand.SetFocus()
     Click $expand
@@ -524,8 +552,11 @@ if ($ProductionRoot) {
             # A chart or appearance change can replace a ComboBox before the native popup is laid out.
             $current = if ($id) { Find $element::AutomationIdProperty $id $type::ComboBox } else { Find $element::NameProperty $label $type::ComboBox }
             if (!$current -or $current.Current.IsOffscreen) { return }
-            $selection = $current.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-            $expand = $current.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+            $selected = $null
+            $expand = $null
+            if (!$current.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$selected) -or
+                !$current.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) { return }
+            $selection = $selected.Current.GetSelection()
             if ($selection.Count -eq 1 -and $selection[0].Current.Name -ceq $name) {
                 if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
                 return $true
@@ -542,12 +573,18 @@ if ($ProductionRoot) {
                 if ($visible.Count -eq 1) { $item = $visible[0] }
                 else {
                     $item = $visible | Where-Object {
-                        $owner = $_.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.SelectionContainer
-                        $owner -and [System.Windows.Automation.Automation]::Compare($owner, $current)
+                        $selectable = $null
+                        if ($_.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selectable)) {
+                            $owner = $selectable.Current.SelectionContainer
+                            $owner -and [System.Windows.Automation.Automation]::Compare($owner, $current)
+                        }
                     } | Select-Object -First 1
                 }
             }
-            if ($item) { $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+            $selectable = $null
+            if ($item -and $item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selectable)) {
+                $selectable.Select()
+            }
             # Next poll verifies that this particular combo has the requested value.
         }
     }
@@ -1057,6 +1094,10 @@ using System;
 using System.Runtime.InteropServices;
 public static class TmrFixtureLayout {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
@@ -1069,6 +1110,14 @@ public static class TmrFixtureLayout {
             Rect rect;
             if (!GetWindowRect(hwnd, out rect)) throw new InvalidOperationException("Could not measure the fixture frame");
             return rect;
+        } finally { SetThreadDpiAwarenessContext(old); }
+    }
+    public static Rect WorkArea(IntPtr hwnd) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            MonitorInfo info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref info)) throw new InvalidOperationException("Could not measure the fixture monitor");
+            return info.Work;
         } finally { SetThreadDpiAwarenessContext(old); }
     }
     public static void Move(IntPtr hwnd, int x, int y) {
@@ -1273,6 +1322,10 @@ public static class TmrFixtureLayout {
             foreach ($path in $Baseline, $Compared) {
                 if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Performance result: $path" }
             }
+            # UIA returns physical screen coordinates. Keep both test sizes fully on the fixture's own monitor.
+            $hwnd = [TmrFixtureLayout]::GetAncestor($hwnd, 2)
+            $work = [TmrFixtureLayout]::WorkArea($hwnd)
+            [TmrFixtureLayout]::Move($hwnd, $work.Left, $work.Top)
             $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
             $width = [Math]::Round(720 * $scale)
             $height = [Math]::Round(680 * $scale)
@@ -1282,22 +1335,55 @@ public static class TmrFixtureLayout {
                 [Math]::Abs($frame.Width - $width) -le 1 -and [Math]::Abs($frame.Height - $height) -le 1
             }
             Select-MainTab 'Compare'
+            function Get-ChartPanel($heading) {
+                $titleNode = Find $element::NameProperty $heading $type::Text
+                if (!$titleNode) { return }
+                # Every chart reuses its axis/row IDs. Start at this heading and locate their nearest common parent.
+                $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+                $parent = $walker.GetParent($titleNode)
+                while ($parent) {
+                    if (Find $element::AutomationIdProperty 'tmr-bar-row-0' $type::Button $parent) { return $parent }
+                    $parent = $walker.GetParent($parent)
+                }
+            }
+            function Show-ChartRow($row) {
+                if (!$row) { return $false }
+                $viewport = Scroll-Presenter $row
+                if (!$viewport) { return $false }
+                $area = $viewport.Current.BoundingRectangle
+                $box = $row.Current.BoundingRectangle
+                if (!$row.Current.IsOffscreen -and !$box.IsEmpty -and $area.Contains($box) -and (Client-Frame).Contains($box)) { return $true }
+                $bring = $null
+                if ($row.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$bring)) {
+                    $bring.ScrollIntoView()
+                } else {
+                    # These native row buttons are focusable. Focus brings them into their own ScrollView even without ScrollItemPattern.
+                    $row.SetFocus()
+                }
+                return $false
+            }
             function Assert-BarLayout([bool]$outside, [bool]$pair) {
-                $null = Wait-For "visible DRAM read bars, labels outside=$outside, paired=$pair" {
-                    $start = (Find $element::AutomationIdProperty 'tmr-bar-axis-start').Current.BoundingRectangle
-                    $end = (Find $element::AutomationIdProperty 'tmr-bar-axis-end').Current.BoundingRectangle
-                    $label = (Find $element::AutomationIdProperty 'tmr-bar-label-0').Current.BoundingRectangle
-                    $value = (Find $element::AutomationIdProperty 'tmr-bar-value-0').Current.BoundingRectangle
-                    $first = Find $element::AutomationIdProperty 'tmr-bar-row-0'
-                    if (!$first -or !$start -or !$end -or $end.Right -le $start.Left -or !$label -or !$value -or
-                        !(Client-Frame).Contains($first.Current.BoundingRectangle)) { return }
+                $geometry = @{}
+                try { $null = Wait-For "visible DRAM read bars, labels outside=$outside, paired=$pair" {
+                    $panel = Get-ChartPanel "DRAM${dot}sequential bandwidth"
+                    if (!$panel) { return }
+                    $first = Find $element::AutomationIdProperty 'tmr-bar-row-0' $type::Button $panel
+                    $second = if ($pair) { Find $element::AutomationIdProperty 'tmr-bar-row-1' $type::Button $panel }
+                    $start = (Find $element::AutomationIdProperty 'tmr-bar-axis-start' $type::Text $panel).Current.BoundingRectangle
+                    $end = (Find $element::AutomationIdProperty 'tmr-bar-axis-end' $type::Text $panel).Current.BoundingRectangle
+                    $label = (Find $element::AutomationIdProperty 'tmr-bar-label-0' $type::Text $panel).Current.BoundingRectangle
+                    $value = (Find $element::AutomationIdProperty 'tmr-bar-value-0' $type::Text $panel).Current.BoundingRectangle
+                    $geometry.last = "frame=$(Client-Frame) row=$($first.Current.BoundingRectangle) axis=($start) to ($end) label=$label value=$value"
+                    if (!(Show-ChartRow $first) -or ($pair -and !(Show-ChartRow $second)) -or !$start -or !$end -or
+                        $end.Right -le $start.Left -or !$label -or !$value) { return }
+                    # UIA can expose glyph ink or padded cells. The chart uses three DIPs of horizontal text padding per side.
+                    $inset = [Math]::Ceiling(3 * $scale) + 1
+                    if ($label.Width -le 0 -or $value.Width -le 0) { return }
                     if ($outside) {
-                        if ($label.Right -gt $start.Left + 1 -or $value.Left -lt $end.Right - 1) { return }
-                    } elseif ($label.Left -lt $start.Left - 1 -or $value.Right -gt $end.Right + 1) { return }
+                        if ($label.Right -gt $start.Left + $inset -or $value.Left -lt $end.Right - $inset) { return }
+                    } elseif ($label.Left -lt $start.Left - $inset -or $value.Right -gt $end.Right + $inset) { return }
                     if (!$pair) { return $first.Current.Name -match 'DRAM (Small|Full) . Read' }
-                    $second = Find $element::AutomationIdProperty 'tmr-bar-row-1'
-                    if (!$second -or !(Client-Frame).Contains($second.Current.BoundingRectangle) -or
-                        $first.Current.Name -notmatch '^A . DRAM (Small|Full) . Read' -or $second.Current.Name -notmatch '^B . DRAM (Small|Full) . Read') { return }
+                    if ($first.Current.Name -notmatch '^A . DRAM (Small|Full) . Read' -or $second.Current.Name -notmatch '^B . DRAM (Small|Full) . Read') { return }
                     # Use the full, unit-bearing accessible description to check the abbreviated visible columns on that same row.
                     $help = $second.Current.HelpText
                     if ($help -match 'vs Baseline ([-+][\d.]+) GiB/s \(([-+][\d.]+%)\)') {
@@ -1306,7 +1392,7 @@ public static class TmrFixtureLayout {
                         $bounds = $second.Current.BoundingRectangle
                         $last = $bounds.Left
                         foreach ($caption in $expected) {
-                            $nodes = $window.FindAll($scope, (Condition $element::NameProperty $caption))
+                            $nodes = $panel.FindAll($scope, (Condition $element::NameProperty $caption))
                             $cell = $nodes | Where-Object {
                                 $_.Current.ControlType -eq $type::Text -and !$_.Current.IsOffscreen -and
                                     $bounds.Contains($_.Current.BoundingRectangle)
@@ -1316,22 +1402,25 @@ public static class TmrFixtureLayout {
                         }
                     }
                     $true
-                }
+                } } catch { Write-Host $geometry.last; throw }
             }
             function Assert-LatencyColumns($clientWidth, $rowCount) {
                 $null = Wait-For "aligned DRAM percentile headings and values at client width $clientWidth" {
                     $frame = Client-Frame
                     if ([Math]::Abs($frame.Width - $clientWidth) -gt 1) { return }
-                    $title = (Find $element::NameProperty "DRAM${dot}latency" $type::Text).Current.BoundingRectangle
+                    $headingText = "DRAM${dot}latency"
+                    $panel = Get-ChartPanel $headingText
+                    if (!$panel) { return }
+                    $title = (Find $element::NameProperty $headingText $type::Text $panel).Current.BoundingRectangle
                     if (!$title -or $title.IsEmpty) { return }
-                    $first = Find $element::AutomationIdProperty 'tmr-bar-column-heading-0'
+                    $first = Find $element::AutomationIdProperty 'tmr-bar-column-heading-0' $type::Text $panel
                     # A P50-only DRAM capture can still have percentile headings in the Cache panel below it.
                     $hasColumns = $first -and $first.Current.BoundingRectangle.Top -lt $title.Bottom -and
                         $first.Current.BoundingRectangle.Bottom -gt $title.Top
                     $headings = @('P5', 'P95', 'P99', 'P50')
                     for ($index = 0; $index -lt $rowCount; $index++) {
-                        $row = Find $element::AutomationIdProperty "tmr-bar-row-$index"
-                        if (!$row -or $row.Current.IsOffscreen -or $row.Current.Name -notmatch 'DRAM') { return }
+                        $row = Find $element::AutomationIdProperty "tmr-bar-row-$index" $type::Button $panel
+                        if (!(Show-ChartRow $row) -or $row.Current.Name -notmatch 'DRAM') { return }
                         $bounds = $row.Current.BoundingRectangle
                         $help = $row.Current.HelpText
                         if (!$hasColumns) {
@@ -1340,12 +1429,12 @@ public static class TmrFixtureLayout {
                         }
                         $right = $bounds.Left
                         for ($col = 0; $col -lt $headings.Count; $col++) {
-                            $heading = Find $element::AutomationIdProperty "tmr-bar-column-heading-$col"
+                            $heading = Find $element::AutomationIdProperty "tmr-bar-column-heading-$col" $type::Text $panel
                             if (!$heading -or $heading.Current.Name -cne $headings[$col]) { return }
                             $h = $heading.Current.BoundingRectangle
                             if ($h.Top -ge $title.Bottom -or $h.Bottom -le $title.Top) { return }
-                            $cell = if ($col -eq 3) { Find $element::AutomationIdProperty "tmr-bar-value-$index" }
-                                else { Find $element::AutomationIdProperty "tmr-bar-column-$index-$col" }
+                            $cell = if ($col -eq 3) { Find $element::AutomationIdProperty "tmr-bar-value-$index" $type::Text $panel }
+                                else { Find $element::AutomationIdProperty "tmr-bar-column-$index-$col" $type::Text $panel }
                             if (!$cell -or $cell.Current.IsOffscreen) { return }
                             $b = $cell.Current.BoundingRectangle
                             if ($b.Width -le 0 -or !$bounds.Contains($b) -or !$frame.Contains($b) -or
@@ -1396,10 +1485,12 @@ public static class TmrFixtureLayout {
             $null = Id 'tmr-performance-metric'
             Assert-CompareHeading 1
             $null = Wait-For 'All metrics initially selected in the chart heading beside Copy' {
-                $combo = Find $element::AutomationIdProperty 'tmr-performance-metric'
+                $combo = Find $element::AutomationIdProperty 'tmr-performance-metric' $type::ComboBox
                 $copy = Find $element::AutomationIdProperty 'tmr-report-copy'
                 if (!$combo -or !$copy) { return $false }
-                $selection = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+                $selected = $null
+                if (!$combo.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$selected)) { return $false }
+                $selection = $selected.Current.GetSelection()
                 $a = $combo.Current.BoundingRectangle
                 $b = $copy.Current.BoundingRectangle
                 $selection.Count -eq 1 -and $selection[0].Current.Name -ceq 'All' -and
@@ -1469,7 +1560,10 @@ public static class TmrFixtureLayout {
                 Select-ComboItem (Id 'tmr-performance-metric') 'Latency'
                 $null = Text-Matching '^DRAM . Read P50$'
                 Assert-LatencyColumns $width 2
-                $wide = [Math]::Round(1200 * $scale)
+                $outer = [TmrFixtureLayout]::OuterBounds($hwnd)
+                $chrome = $outer.Right - $outer.Left - (Client-Frame).Width
+                $wide = [Math]::Min([Math]::Round(1200 * $scale), $work.Right - $work.Left - $chrome)
+                if ($wide -le $width + 100 * $scale) { throw "Monitor cannot exercise a wider layout: $width to $wide" }
                 [TmrFixtureLayout]::ResizeClient($hwnd, $wide, $height)
                 Assert-LatencyColumns $wide 2
                 [TmrFixtureLayout]::ResizeClient($hwnd, $width, $height)
@@ -1525,14 +1619,20 @@ public static class TmrFixtureLayout {
         function Assert-PanelBounds($at, $id = 'tmr-settings-layout') {
             $null = Wait-For "large centered $id with its Close button in view $at" {
                 $frame = Client-Frame
-                $surface = (Find $element::AutomationIdProperty $id).Current.BoundingRectangle
-                $close = (Find $element::AutomationIdProperty 'tmr-panel-close').Current
-                if (!$surface -or $surface.IsEmpty -or !$close -or $close.IsOffscreen -or !$close.IsEnabled) { return $false }
-                $horizontalOffset = [Math]::Abs(($frame.Right - $surface.Right) - ($surface.Left - $frame.Left))
-                $verticalOffset = [Math]::Abs(($frame.Bottom - $surface.Bottom) - ($surface.Top - $frame.Top))
-                $frame.Contains($surface) -and $surface.Contains($close.BoundingRectangle) -and
-                    $surface.Width -ge 0.8 * $frame.Width -and $surface.Height -ge 0.75 * $frame.Height -and
-                    $horizontalOffset -le 4 -and $verticalOffset -le 4
+                $panel = Find $element::AutomationIdProperty $id
+                if (!$panel) { return $false }
+                # The UIA group can include scrolled descendants outside the viewport. Its fixed heading and footer bound the visible page.
+                $title = (Find $element::NameProperty $panel.Current.Name $type::Text $panel).Current
+                $close = (Find $element::AutomationIdProperty 'tmr-panel-close' $type::Button $panel).Current
+                if (!$title -or $title.IsOffscreen -or !$close -or $close.IsOffscreen -or !$close.IsEnabled) { return $false }
+                $heading = $title.BoundingRectangle
+                $button = $close.BoundingRectangle
+                $tolerance = 6 * $scale
+                !$heading.IsEmpty -and !$button.IsEmpty -and $button.Width -gt 0 -and $button.Height -gt 0 -and
+                    $frame.Contains($heading) -and $frame.Contains($button) -and
+                    $button.Right - $heading.Left -ge 0.8 * $frame.Width -and $button.Bottom - $heading.Top -ge 0.75 * $frame.Height -and
+                    [Math]::Abs(($heading.Left - $frame.Left) - ($frame.Right - $button.Right)) -le $tolerance -and
+                    [Math]::Abs(($heading.Top - $frame.Top) - ($frame.Bottom - $button.Bottom)) -le $tolerance
             }
         }
         function Assert-SkinRow {
@@ -1547,12 +1647,17 @@ public static class TmrFixtureLayout {
                     $save.BoundingRectangle.Right - $skin.BoundingRectangle.Left -ge 0.7 * $frame.Width
             }
         }
+        # The normal launch size is 860 x 960 DIPs and can extend below a hosted desktop. Maximize to its actual work area.
+        $presenter = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+        $presenter.SetWindowVisualState('Maximized')
+        $null = Wait-For 'the maximized fixture' { $presenter.Current.WindowVisualState -eq 'Maximized' }
+        $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
         Choose-MainMenu 'Settings'
         $null = Wait-For 'keyboard focus on the Settings Close button' {
             (Find $element::AutomationIdProperty 'tmr-panel-close').Current.HasKeyboardFocus
         }
         Select-MainTab 'Appearance'
-        Assert-PanelBounds 'at the launch size'
+        Assert-PanelBounds 'at the maximized size'
         Assert-SkinRow
         Assert-Skin 'TMR default (spaced)' 8
         foreach ($skin in 'TMR default (narrow)', "PC $([char]0xB7) ASUS ROG", 'Dracula', 'Black', 'Custom 1') {
@@ -1560,9 +1665,10 @@ public static class TmrFixtureLayout {
             Assert-Skin $skin 8
         }
         $client = Client-Frame
-        $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
         $minWidth = [Math]::Round(720 * $scale)
         $minHeight = [Math]::Round(680 * $scale)
+        $presenter.SetWindowVisualState('Normal')
+        $null = Wait-For 'the resizable fixture' { $presenter.Current.WindowVisualState -eq 'Normal' }
         [TmrFixtureLayout]::ResizeClient($hwnd, $minWidth, $minHeight)
         $null = Wait-For 'the minimum client size while Settings is open' {
             $r = Client-Frame
@@ -1616,14 +1722,15 @@ public static class TmrFixtureLayout {
             $footer = (Find $element::AutomationIdProperty 'tmr-panel-close').Current
             !$title.IsOffscreen -and !$footer.IsOffscreen -and $title.BoundingRectangle -eq $titleBounds -and $footer.BoundingRectangle -eq $footerBounds
         }
-        # The Border's UIA group includes unclipped descendant extents when scrolled. Reset the editor before measuring it again.
+        # Return to the skin controls to check that the editor uses the available width again.
         $scroller.SetScrollPercent(-1, 0)
         foreach ($section in 'tmr-appearance-colours', 'tmr-appearance-fonts') {
             (Id $section).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
         }
-        [TmrFixtureLayout]::ResizeClient($hwnd, $client.Width, $client.Height)
-        $null = Wait-For 'the restored fixture size' { (Client-Frame).Size -eq $client.Size }
+        $presenter.SetWindowVisualState('Maximized')
+        $null = Wait-For 'the restored maximized size' { $presenter.Current.WindowVisualState -eq 'Maximized' -and (Client-Frame).Size -eq $client.Size }
         Assert-PanelBounds 'after resizing back'
+        Assert-SkinRow
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
         Choose-MainMenu 'About TMR'
