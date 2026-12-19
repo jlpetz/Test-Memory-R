@@ -32,10 +32,11 @@ impl<'a> Client<'a> {
 
     pub(super) fn request(&mut self, command: &[u8], max_reply: usize, deadline: Instant, stage: &mut Outcome) -> io::Result<Vec<u8>> {
         *stage = Outcome::Connect;
-        if self.connection.is_none() {
-            self.connection = Some(self.discover(deadline)?);
-        }
-        let result = self.connection.as_ref().unwrap().exchange(command, max_reply, deadline, stage);
+        let connection = match self.connection.as_ref() {
+            Some(existing) => existing,
+            None => self.connection.insert(self.discover(deadline)?),
+        };
+        let result = connection.exchange(command, max_reply, deadline, stage);
         if result.is_err() {
             // A timed-out exchange can leave a partial frame or a late reply. The collector decides when to reconnect.
             self.connection = None;
@@ -80,6 +81,7 @@ impl<'a> Client<'a> {
         let path = HSTRING::from(&name);
         loop {
             let ms = remaining_ms(deadline)?;
+            // SAFETY: path owns the terminated local pipe name for the duration of this synchronous wait.
             if !unsafe { WaitNamedPipeW(&path, ms) }.as_bool() {
                 let error = io::Error::last_os_error();
                 return Err(if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT.0 as i32) { ErrorKind::TimedOut.into() } else { error });
@@ -113,6 +115,7 @@ enum Transfer<'a> {
 
 impl Connection {
     fn open(name: &str, expected_pid: u32, executables: &[&str]) -> io::Result<Self> {
+        // SAFETY: the name lives through CreateFileW, and its successful return transfers one new handle to OwnedHandle.
         // Identification SQOS lets an elevated client read from a less privileged provider without lending it impersonation rights.
         let file = unsafe {
             OwnedHandle::from_raw_handle(
@@ -129,6 +132,7 @@ impl Connection {
             )
         };
         let mut pid = 0;
+        // SAFETY: file owns the pipe handle and pid is writable until the query returns.
         unsafe { GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut pid)? };
         if pid != expected_pid {
             return Err(io::Error::new(ErrorKind::PermissionDenied, "the pipe is owned by another process"));
@@ -139,6 +143,7 @@ impl Connection {
         if !executables.iter().any(|name| image.eq_ignore_ascii_case(name)) {
             return Err(io::Error::new(ErrorKind::PermissionDenied, "unexpected pipe server executable"));
         }
+        // SAFETY: CreateEventW uses no borrowed inputs and transfers its new valid handle to exactly one owner on success.
         let event = unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None)?.0) };
         Ok(Self { file, event })
     }
@@ -179,7 +184,8 @@ impl Connection {
         let file = HANDLE(self.file.as_raw_handle());
         let mut op = OVERLAPPED { hEvent: HANDLE(self.event.as_raw_handle()), ..Default::default() };
         let mut count = 0;
-        // The slice, OVERLAPPED and event outlive completion, including on a timeout or a race with cancellation.
+        // SAFETY: the slice and stack OVERLAPPED stay at these addresses until completion or the cancellation drain below.
+        // The Connection owns the pipe and event throughout and the caller serializes exchanges on this connection.
         let result = unsafe {
             match buffer {
                 Transfer::Read(bytes) => ReadFile(file, Some(bytes), None, Some(&mut op)),
@@ -187,16 +193,18 @@ impl Connection {
             }
         };
         match result {
+            // SAFETY: the transfer completed synchronously on this file and OVERLAPPED; count is valid output storage.
             Ok(()) => unsafe { GetOverlappedResult(file, &op, &mut count, false)? },
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 let completed = remaining_ms(deadline).and_then(|ms| {
+                    // SAFETY: this is the pending operation on the same pipe; its buffer, event and output remain live while waiting.
                     unsafe { GetOverlappedResultEx(file, &op, &mut count, ms, false) }.map_err(|e| {
                         let error = io::Error::from(e);
                         if error.raw_os_error() == Some(WAIT_TIMEOUT.0 as i32) { ErrorKind::TimedOut.into() } else { error }
                     })
                 });
                 if let Err(error) = completed {
-                    // CancelIoEx requests cancellation but does not wait for it. Drain before returning either borrowed address to Rust.
+                    // SAFETY: cancel only this operation and drain it before releasing its borrowed buffer, event or OVERLAPPED.
                     unsafe {
                         let _ = CancelIoEx(file, Some(&op));
                         let _ = GetOverlappedResult(file, &op, &mut count, true);
@@ -228,6 +236,7 @@ pub(super) mod tests {
 
     pub(in crate::hardware) fn listen(prefix: &str) -> (String, File) {
         let path = format!(r"\\.\pipe\{prefix}.{}", std::process::id());
+        // SAFETY: the name remains valid throughout creation. This test owns the new synchronous server handle on success.
         let server = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(&path),
@@ -241,10 +250,12 @@ pub(super) mod tests {
             )
         };
         assert!(!server.is_invalid(), "{}", io::Error::last_os_error());
+        // SAFETY: ownership of the newly created, validated server handle transfers to File once.
         (path, unsafe { File::from_raw_handle(server.0) })
     }
 
     pub(in crate::hardware) fn accept(server: &File) {
+        // SAFETY: server owns a synchronous listening pipe; no OVERLAPPED is required, and the handle stays live.
         if let Err(e) = unsafe { ConnectNamedPipe(HANDLE(server.as_raw_handle()), None) } {
             assert_eq!(e.code(), ERROR_PIPE_CONNECTED.to_hresult());
         }
@@ -280,6 +291,7 @@ pub(super) mod tests {
         let worker = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
             drop(preview);
+            // SAFETY: server still owns this connected server-side handle and has no outstanding transfers.
             unsafe { DisconnectNamedPipe(HANDLE(server.as_raw_handle())) }.unwrap();
             accept(&server);
             let mut timings = [0; 11];
