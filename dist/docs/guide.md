@@ -595,7 +595,7 @@ a monotonic clock. Older v3 recordings and ticks skipped during backoff omit the
 | `reader_wait_us` | From dispatch until the reader thread starts the request. |
 | `file_us` (ZenTimings) | Checking the snapshot path, opening the file and reading its contents. Discovery sums the time spent on all candidate paths. |
 | `http_us` (LHM) | From starting the loopback connection through receiving the response body, or until the HTTP operation fails. |
-| `pipe_us` (LHM) | Time spent on the named-pipe request and reply, including connection or reconnection when needed. |
+| `pipe_us` (ZenTimings or LHM) | Time spent on named-pipe requests and replies, including connection or reconnection. ZenTimings discovery can include more than one command. |
 | `parse_us` | JSON decoding, validation and sensor extraction, including time spent before a failure. ZenTimings discovery sums these times across candidates. |
 
 Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
@@ -627,6 +627,13 @@ export with no readings section. These are provider clocks, with the precision s
 `advanced`, `repeated` or `backwards` relative to the last fresh observation. Switching clock sources starts a new comparison.
 The recorder's `seq` counts TMR samples. ZenTimings snapshot schema 1.0 supplies no provider sequence or instance ID to count missed publications
 or confirm a provider restart.
+
+The private ZenTimings 1.1 snapshot format supplies the hardware pass's `instance_id`, `sequence` and
+`completed_at_unix_ms` under `zen_poll.provider_refresh` in TMR's JSONL. Here `refresh_source` is `completed_at`.
+The provider increments the sequence once per completed hardware pass. Re-reading one sequence leaves numeric
+columns empty for that tick. `refresh_skipped` counts intervening passes when the sequence advances by more than one.
+A changed instance ID marks the observation as `restarted`. The capture header identifies the selected `zen_transport`,
+and a pipe reply can include the effective refresh cadence as `provider_interval_ms`.
 
 Results include the observed minimum, maximum and count for each sensor, even with `live=off`. Each extreme carries its
 observation time, its active cycle and step, and the number of readings from that sensor in that step. The row's cycle and

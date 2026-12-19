@@ -6,7 +6,7 @@ turns green when TMR has written the JSONL header. [Recording locations, retenti
 
 Add **ZenTimings** to capture the memory timings actually applied on AMD, or **LibreHardwareMonitor** for live CPU and DIMM
 temperatures on AMD and Intel. You can use either app or both. Install and start each one yourself. Each companion manages the
-driver and privileges its hardware needs. TMR reads the file or local web feed as your usual account.
+driver and privileges its hardware needs. TMR can read a file, a loopback web feed or a supported local pipe as your usual account.
 
 ## Starting companions with Windows elevation
 
@@ -46,9 +46,11 @@ These minimums come from the tagged source and releases. Which sensors produce a
 2. Open **File → Live snapshot file…**, enable the live file and choose **JSON**. Select **Timings, all channels** for startup
    capture. For live readings, also select the power table and DIMM voltage and temperature sections. Save the settings.
    [ZenTimings menus](https://github.com/irusanov/ZenTimings/blob/v140.665/WPF/MainWindow.xaml#L48-L63) · [Export options](https://github.com/irusanov/ZenTimings/blob/v141.706/WPF/Windows/ExportDialog.xaml.cs#L82-L105)
-3. In TMR, open **Menu → Settings → Integrations**. Enable the ZenTimings inputs you want. TMR looks for
-   `ZenTimings\live_snapshot_device_config.json` under TMR home, `%ProgramFiles%`, `%LOCALAPPDATA%` and `%ProgramData%`.
-   For a portable copy or another filename, use **Choose…** beside **ZenTimings snapshot file** and select the live `.json` file.
+3. In TMR, open **Menu → Settings → Integrations** and enable the ZenTimings inputs you want. File discovery checks
+   the directory of a running ZenTimings copy, followed by `ZenTimings` under TMR home, `%ProgramFiles%`,
+   `%LOCALAPPDATA%` and `%ProgramData%`. TMR reads `settings_export.xml` to find the selected JSON directory and filename.
+   Without a settings file it checks `live_snapshot_device_config.json`. If multiple running copies have different exports,
+   or you want to use a manual snapshot, select the file with **Choose…**.
 4. Before **Start**, hover over `ZT-T` to check that TMR sees fresh timings. If you only want timings, turn off the ZenTimings
    live input and close ZenTimings once the tooltip says the run captured them. For temperatures and voltages, keep it refreshing.
 
@@ -57,6 +59,26 @@ For a single timings capture in ZenTimings v143.791, you can also use **File →
 run while the snapshot is fresh (up to 30 seconds old at discovery). TMR saves the timings once. With the live file enabled,
 ZenTimings includes all its selected sections each time it writes, even when TMR only uses the live sensors after startup.
 [ZenTimings manual export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Windows/ExportDialog.xaml.cs#L293-L335)
+
+### One-time timings and optional live readings over a pipe
+
+With a pipe-capable ZenTimings build, start `ZenTimings.exe --snapshot-pipe`. The private integration build also
+accepts `--live-snapshot=off` to suppress a saved file export for this launch. For live readings, enable **Advanced Mode**.
+In **Settings → Integrations → ZenTimings connection** select **Local named pipe**, or pass `zen-transport=named-pipe`
+for one run. **ZenTimings snapshot file** is the default.
+
+- For timings with LHM temperatures, enable **ZenTimings · timings at run start** and **LibreHardwareMonitor · live
+  temperatures and voltages**. Leave **ZenTimings · live temperatures and voltages** off. TMR requests the applied timings
+  once for the recording header. Only LHM supplies live sensor rows.
+- For live ZenTimings temperatures or voltages, enable **ZenTimings · live temperatures and voltages**. TMR requests the live groups for the
+  session. ZenTimings returns its effective refresh interval and releases the request when the session ends. For unattended
+  capture, enable **Wait for enabled feeds** so a newly started provider has time to finish its first hardware refresh.
+- For a standalone JSON file from the same private build, run `ZenTimings.exe --export-timings timings.json`.
+  Use `--export-timings -` with redirected stdout for a script. The file can be selected as the timings input in TMR.
+
+The pipe defaults to the account running ZenTimings. To grant a second local automation account access, add
+`--snapshot-pipe-reader=<SID>` when starting ZenTimings. Older builds continue to work with the file setup above.
+[ZenTimings interface proposal](https://github.com/irusanov/ZenTimings/discussions/122)
 
 ## Set up LibreHardwareMonitor on AMD or Intel
 

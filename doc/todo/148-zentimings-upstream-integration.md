@@ -30,7 +30,36 @@ explicit SID grant still needs a hardware check.
 
 The private lab kit holds the verified Windows .NET Framework 4.7.2 ZIP with SHA-256
 `81c6830fd94ddf910b702d42c06803ab70df4f2ac0c48842b4d358f2aba72242`. Its hardware client was a script.
-The TMR application still uses the file reader.
+That test predates TMR's ZenTimings pipe client.
+
+## Private integration build and review order (19 December)
+
+The private WPF ZIP is built from `6004ef06e482` with the same ZenStates-Core DLL as the initial pipe package.
+SHA-256 is `496b1d61c8ef0f68e524c0baf90826454ee617562ff108f1423fe39b9733d803`. The local ZenTimings
+branch `codex/zen-148-review` has the identical Git tree, with one commit per review item on top of PR #123.
+No new changes were sent upstream. Intel remains a question for the maintainer.
+
+| Local review commit | Discussion item | What can be reviewed |
+|---|---|---|
+| `4c018f4` | §3 · refresh stamp | One completed-pass timestamp, sequence and instance ID shared by the JSON file and the pipe. |
+| `c43a698` | §1 · per-launch controls | `--live-snapshot=off` suppresses a saved-on file exporter while the pipe is running. |
+| `a601c61` | §7 · CPU temperature | The core supplies one requested CPU die reading per refresh. Exporters share that reading, including null when unavailable. |
+| `c5f37b5` | §6 · DDR4 decoding | Raw fields stay available alongside their GUI labels, RZQ values and known nominal resistances. |
+| `5b9b0b7` | §5 · one-shot command | Export shareable timings to a file or stdout and exit. Usage failures, recovery and settings migration preserve the saved preferences. |
+| `cd6e584` | §4 · sensor discovery | Stable channel IDs, units, labels and JSON pointers. Clients can inspect a completed pass without enabling acquisition. Includes custom file discovery documentation. |
+| `c4c06be` | DDR4 teardown follow-up | On a shutdown wait timeout, leave the driver available to a still-running SPD worker. |
+| `28d8e03` | §9 · compatibility | Document additive fields, breaking schema changes and attribution. |
+
+**DDR4 page recovery.** ZenStates-Core's PawnIO reader already selects and verifies the lower page at startup and attempts
+to restore it after upper-page reads. The temperature reader addresses the TSOD separately. A controller replay ran the
+actual reader/decoder through 12 cases including an initially selected upper page, an interrupted read and immediate
+reopen. A separate teardown fixture reproduced the six-second WPF race before the guard and passed after it. No core
+page-selector patch was required. On archived 5700X data, the packaged decoder returned 40 Ω for ProcODT code 56 and
+240/7 Ω for RttNom code 7. [Pinned core reader](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Hardware/DRAM/DDR4/Spd/Ddr4SpdReader.cs)
+
+The private TMR branch `codex/zen-recorder-integration` supports `zen-transport=file|named-pipe`. A run can capture
+the timings once and use LHM alone for live temperatures, or subscribe to ZenTimings live sensors. Both preserve
+the provider's completed-batch metadata when available. [Connection settings](../../dist/docs/connected-apps.md#one-time-timings-and-optional-live-readings-over-a-pipe)
 
 ## Acceptance on the TMR side
 
