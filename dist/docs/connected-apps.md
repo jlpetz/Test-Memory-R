@@ -74,9 +74,10 @@ ZenTimings includes all its selected sections each time it writes, even when TMR
 
 ### Use a local named pipe with the lab build
 
-In a Windows Forms build that supports it, select **Options → Local named pipe**, or launch with `--named-pipe` to
-enable the listener for that process. Enable the hardware categories you want LHM to collect. HTTP and the pipe each
-have their own switch, so you can use the pipe with the Remote Web Server off.
+In a Windows Forms build that supports it, select **Options → Local named pipe** to save a preference. For an
+unattended launch, use `--named-pipe=on --web-server=off` for the pipe alone, or `--web-server=on --named-pipe=off`
+for HTTP alone. Each switch overrides its own saved preference for this process. A bare switch means `on`. Omitting
+a switch uses its saved GUI setting. Enable the hardware categories you want LHM to collect.
 
 In TMR, select **Settings → Integrations → LibreHardwareMonitor connection → Local named pipe**. For a single run,
 use `lhm-transport=named-pipe` or `lhm-transport=http`. HTTP is the default for existing installations. TMR checks
@@ -100,7 +101,7 @@ During a run the dots report its actual recording and feed status. Hover for det
 | `Rec` | A solid blue dot means recording is enabled for the next run or the file is opening. A hollow grey ring means off. The dot turns green while the JSONL writer is active and red if writing fails. |
 | `ZT-T` | Green before the run means a fresh timing snapshot is ready. During the run it means timings were captured. Hover for the data rate and primary timings. |
 | `ZT-S` | Green means live readings are arriving. Amber means they are still usable but the observed export interval consistently exceeds your target. Hover to see timing and repeat counts. If it turns red, check Auto Refresh and the selected file. |
-| `LHM` | Green means the local server returned usable sensors. If it turns red, check the browser URL above and the readings in LHM itself. |
+| `LHM` | Green means the selected connection returned usable sensors. If it turns red, check the readings in LHM and that its selected listener is enabled. For HTTP, you can also check the browser URL above. |
 
 A dotted feed circle means waiting for discovery. A red feed dot means readings are unavailable or stale. A disabled feed
 stays hollow. At Stop or completion, **ZT-S** and **LHM** keep their final status and tooltip, including an amber **ZT-S**.
@@ -208,3 +209,27 @@ temperature samples and averaged **55.90 GiB/s**. **High** workers with the **Li
 successful HTTP reads finished within 253 ms. In the second they finished within 47 ms. Each sensor follows its own
 hardware update cadence. Where LHM supplies a refresh timestamp, the recording includes it so you can check the age.
 [Reading poll diagnostics](guide.md#memory-timings-temperatures-and-voltages)
+
+### HTTP and named pipe under full CPU load
+
+We repeated the same three stability steps twice per transport on a Ryzen 5 8600G and a Ryzen 7 5700X. TMR ran
+High-priority workers on every logical CPU with a 12 GiB target and polled every second. LHM ran at Normal and
+refreshed every second. Both listener preferences were saved on. Each launch enabled just the selected transport,
+and each run checked the actual listener states before and after measurement.
+
+| System | Listener | Polls with CPU and every DIMM / attempts | Median / 95th percentile exchange | Longest gap between complete readings |
+|---|---|---:|---:|---:|
+| 8600G, two DIMMs | HTTP | 182/182 | 69 / 198 ms | 1.38 s |
+| 8600G, two DIMMs | Named pipe | 182/182 | 5 / 236 ms | 1.51 s |
+| 5700X, four DIMMs | HTTP | 186/186 | 86 / 417 ms | 1.52 s |
+| 5700X, four DIMMs | Named pipe | 185/186 | 11 / 410 ms | 2.04 s |
+
+The pipe usually answered sooner. On the 5700X it once took longer than the 800 ms budget to get the first reply
+bytes. On the 8600G, both HTTP runs also had a final-seal recorder row with no attempted poll. The table counts
+attempts and reports exchange times for successful replies. Keep the **Above normal** worker default when sensor
+delivery matters with all CPUs occupied.
+
+In the one-worker Sleep runs with two-second polling, named pipe reduced median LHM private memory by about
+0.9 MiB on both machines. LHM used 0.36% of one logical CPU with either transport on the 5700X, and 0.96% with
+HTTP versus 1.11% with pipe on the 8600G. TMR used 0.06–0.09% of one logical CPU. These short windows showed
+no consistent CPU saving.
