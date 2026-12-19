@@ -339,15 +339,14 @@ impl Monitor {
                 ZenTransport::File => {
                     // The readiness loop reports the last failure once at the shared deadline. Suppress per-attempt warnings.
                     let mut zen = ZenFile::new(settings, !waiting);
-                    let candidates = zen.paths.clone();
                     Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
                         let discover = req.phase == PollPhase::Discovery;
-                        let data = zen.poll_measured(discover, diagnostics)?;
-                        if waiting && discover && !data.fresh && candidates.len() > 1 {
-                            // A newly launched provider can start writing a different candidate from the stale file selected by this probe.
-                            zen.paths.clone_from(&candidates);
+                        let data = zen.poll_measured(discover, diagnostics);
+                        if waiting && discover && !zen.explicit && !data.as_ref().is_ok_and(|data| data.fresh) {
+                            // A newly launched portable provider can introduce a new location while the user is waiting before allocation.
+                            zen.paths.clear();
                         }
-                        Ok(data)
+                        data
                     })
                 }
                 ZenTransport::NamedPipe => {

@@ -1,23 +1,17 @@
 //! A persistent local request/reply connection for companions using a little-endian u32 byte count in both directions.
 use std::io::{self, ErrorKind};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_NO_MORE_FILES, ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_DATA, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
     SECURITY_SQOS_PRESENT, WriteFile,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
-use windows::Win32::System::Threading::{
-    CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
-use windows::core::{HSTRING, PWSTR};
+use windows::Win32::System::Threading::CreateEventW;
+use windows::core::HSTRING;
 
 use super::poll::Outcome;
 
@@ -52,43 +46,30 @@ impl<'a> Client<'a> {
     fn discover(&self, deadline: Instant) -> io::Result<Connection> {
         remaining_ms(deadline)?;
         // The snapshot is only taken on (re)connect; a healthy poll uses the already verified handle.
-        let processes = unsafe { OwnedHandle::from_raw_handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?.0) };
-        let snapshot = HANDLE(processes.as_raw_handle());
-        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        unsafe { Process32FirstW(snapshot, &mut entry)? };
         let mut connection = None;
         let mut listeners = 0;
         let mut error = io::Error::new(ErrorKind::NotFound, "no companion with its local named pipe enabled");
-        loop {
+        super::process::visit_named(self.executables, |pid| {
             remaining_ms(deadline)?;
-            let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            let image = String::from_utf16_lossy(&entry.szExeFile[..end]);
-            if self.executables.iter().any(|name| name.eq_ignore_ascii_case(&image)) {
-                let name = format!(r"\\.\pipe\{}.{}", self.prefix, entry.th32ProcessID);
-                match Connection::open(&name, entry.th32ProcessID, self.executables) {
-                    Ok(found) => {
+            let name = format!(r"\\.\pipe\{}.{pid}", self.prefix);
+            match Connection::open(&name, pid, self.executables) {
+                Ok(found) => {
+                    listeners += 1;
+                    connection = Some(found);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) || e.kind() == ErrorKind::PermissionDenied {
                         listeners += 1;
-                        connection = Some(found);
                     }
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => {
-                        if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) || e.kind() == ErrorKind::PermissionDenied {
-                            listeners += 1;
-                        }
-                        error = e;
-                    }
-                }
-                if listeners > 1 {
-                    return Err(io::Error::new(ErrorKind::AlreadyExists, "multiple companion instances have local named pipes enabled"));
+                    error = e;
                 }
             }
-            if let Err(e) = unsafe { Process32NextW(snapshot, &mut entry) } {
-                if e.code() != ERROR_NO_MORE_FILES.to_hresult() {
-                    return Err(e.into());
-                }
-                break;
+            if listeners > 1 {
+                return Err(io::Error::new(ErrorKind::AlreadyExists, "multiple companion instances have local named pipes enabled"));
             }
-        }
+            Ok(())
+        })?;
         connection.ok_or(error)
     }
 }
@@ -134,12 +115,8 @@ impl Connection {
             return Err(io::Error::new(ErrorKind::PermissionDenied, "the pipe is owned by another process"));
         }
         // Check the server image again after connecting, in case the PID was recycled after discovery.
-        let process = unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?.0) };
-        let mut image = vec![0u16; 32768];
-        let mut len = image.len() as u32;
-        unsafe { QueryFullProcessImageNameW(HANDLE(process.as_raw_handle()), PROCESS_NAME_WIN32, PWSTR(image.as_mut_ptr()), &mut len)? };
-        let path = String::from_utf16_lossy(&image[..len as usize]);
-        let image = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let path = super::process::image_path(pid)?;
+        let image = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         if !executables.iter().any(|name| image.eq_ignore_ascii_case(name)) {
             return Err(io::Error::new(ErrorKind::PermissionDenied, "unexpected pipe server executable"));
         }

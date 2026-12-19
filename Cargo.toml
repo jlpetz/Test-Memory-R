@@ -56,6 +56,7 @@ targets = []
 fluent-bundle = "0.16"
 unic-langid = { version = "0.9", features = ["likelysubtags"] }
 windows = { workspace = true, features = [
+    "Win32_Data_Xml_XmlLite", # Read ZenTimings' saved Live Snapshot path without external entity resolution
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Media_Audio", # Notification chimes in TMR's application audio session (TODO 130)

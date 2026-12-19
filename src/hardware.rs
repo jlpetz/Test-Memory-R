@@ -4,10 +4,12 @@ mod integrations;
 mod libre;
 mod pipe;
 mod poll;
+mod process;
 mod temperatures;
 #[cfg(test)]
 mod tests;
 pub(crate) mod zen;
+mod zen_discovery;
 mod zen_pipe;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,7 +218,7 @@ enum ZenCandidate {
 impl ZenFile {
     fn new(settings: &Integrations, report: bool) -> Self {
         Self {
-            paths: zen::paths(settings.zen_file.as_deref()),
+            paths: settings.zen_file.clone().into_iter().collect(),
             timings: settings.zen_timings,
             sensors: settings.zen_sensors,
             explicit: settings.zen_file.is_some(),
@@ -230,6 +232,14 @@ impl ZenFile {
     }
 
     fn poll_measured(&mut self, startup: bool, diagnostics: &mut poll::Diagnostics) -> Result<FeedData, PollError> {
+        if self.paths.is_empty() {
+            // Discovery may read local files or ask the OS for process paths; only this bounded reader does that work.
+            let start = Instant::now();
+            diagnostics.outcome = poll::Outcome::OpenFile;
+            let paths = zen_discovery::paths();
+            diagnostics.file_us = Some(poll::micros(start.elapsed()));
+            self.paths = paths?;
+        }
         let mut reason = PollError::Borrowed("file unavailable");
         let mut stale = None;
         for (index, path) in self.paths.iter().enumerate() {

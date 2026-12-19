@@ -1,0 +1,278 @@
+//! Resolve ZenTimings' file export once when the reader starts. An explicit selection bypasses automatic discovery.
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Data::Xml::XmlLite::{
+    CreateXmlReader, CreateXmlReaderInputWithEncodingCodePage, DtdProcessing_Prohibit, IXmlReader, XmlNodeType_CDATA, XmlNodeType_Element,
+    XmlNodeType_EndElement, XmlNodeType_None, XmlNodeType_Text, XmlNodeType_Whitespace, XmlReaderProperty_DtdProcessing,
+    XmlReaderProperty_MaxElementDepth, XmlReaderProperty_XmlResolver,
+};
+use windows::Win32::Foundation::S_FALSE;
+use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::{Interface, PCWSTR};
+
+use super::poll::Diagnostics;
+use super::{PollError, process, zen};
+
+const BASE_NAME: &str = "live_snapshot_device_config";
+const SETTINGS_NAME: &str = "settings_export.xml";
+const MAX_SETTINGS: usize = 64 * 1024;
+
+pub(super) fn paths() -> Result<Vec<PathBuf>, PollError> {
+    let mut running = Vec::new();
+    let _ = process::visit_named(&["ZenTimings.exe"], |pid| {
+        if let Ok(image) = process::image_path(pid)
+            && image.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ZenTimings.exe"))
+            && let Some(dir) = image.parent()
+        {
+            add_unique(&mut running, dir);
+        }
+        Ok(())
+    });
+    let dirs = ["ProgramFiles", "LOCALAPPDATA", "ProgramData"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
+    candidates(&running, std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings")))
+}
+
+fn add_unique(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
+    // An export directory can use non-ASCII characters and either separator. Preserve the original spelling for the actual file open.
+    let wide = |p: &Path| p.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).collect::<Vec<_>>();
+    let key = wide(path);
+    if paths.iter().any(|p| unsafe { CompareStringOrdinal(&wide(p), &key, true) == CSTR_EQUAL }) {
+        return false;
+    }
+    paths.push(path.to_owned());
+    true
+}
+
+fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Result<Vec<PathBuf>, PollError> {
+    let mut visited = Vec::new();
+    let mut paths = Vec::new();
+    for (dir, active) in running.iter().cloned().map(|d| (d, true)).chain(known.map(|d| (d, false))) {
+        if !add_unique(&mut visited, &dir) {
+            continue;
+        }
+        let mut diag = Diagnostics::default();
+        let path = match zen::read_local(&dir.join(SETTINGS_NAME), "xml", MAX_SETTINGS, &mut diag) {
+            Ok(bytes) => configured_path(&dir, &bytes),
+            // The conventional name also works with older exports and when a companion has yet to start in a known directory.
+            Err(_) if matches!(diag.os_error, Some(2 | 3)) => Some(dir.join(format!("{BASE_NAME}.json"))),
+            Err(_) => None,
+        };
+        if let Some(path) = path {
+            add_unique(&mut paths, &path);
+            if active && paths.len() > 1 {
+                return Err(
+                    "multiple running ZenTimings installations export to different paths; choose the snapshot file in Integrations".into(),
+                );
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Err(
+            "no enabled local ZenTimings JSON Live Snapshot found; check the export format or choose the snapshot file in Integrations"
+                .into(),
+        );
+    }
+    Ok(paths)
+}
+
+fn configured_path(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    // Zen writes UTF-8 XML, including older versions whose StringWriter incorrectly declared UTF-16. Input is bounded before parsing.
+    let stream = unsafe { SHCreateMemStream(Some(bytes)) }?;
+    // SAFETY: XmlLite takes references to the owned stream and input. They live through the last read and carry no file or base URI.
+    let input = unsafe { CreateXmlReaderInputWithEncodingCodePage(&stream, None, 65001, false, PCWSTR::null()) }.ok()?;
+    let mut object = std::ptr::null_mut();
+    unsafe { CreateXmlReader(&IXmlReader::IID, &mut object, None) }.ok()?;
+    let reader = unsafe { IXmlReader::from_raw(object) };
+    unsafe {
+        reader.SetProperty(XmlReaderProperty_DtdProcessing.0 as u32, Some(DtdProcessing_Prohibit.0 as isize)).ok()?;
+        reader.SetProperty(XmlReaderProperty_XmlResolver.0 as u32, None).ok()?;
+        reader.SetProperty(XmlReaderProperty_MaxElementDepth.0 as u32, Some(16)).ok()?;
+        reader.SetInput(&input).ok()?;
+    }
+    let names = ["LiveSnapshotEnabled", "LiveSnapshotFormat", "LiveSnapshotDirectory", "LiveSnapshotFileName"];
+    let mut fields: [Option<String>; 4] = Default::default();
+    let mut current = None;
+    loop {
+        let mut kind = XmlNodeType_None;
+        let result = unsafe { reader.Read(Some(&mut kind)) };
+        if result == S_FALSE {
+            break;
+        }
+        result.ok().ok()?;
+        let depth = unsafe { reader.GetDepth() }.ok()?;
+        if kind == XmlNodeType_Element {
+            if current.is_some() {
+                return None;
+            }
+            if depth > 1 {
+                continue;
+            }
+            let name = xml_text(&reader, true)?;
+            if depth == 0 && name != "ExportSettings" {
+                return None;
+            }
+            if depth == 1
+                && let Some(index) = names.iter().position(|&n| n == name)
+            {
+                if fields[index].replace(String::new()).is_some() {
+                    return None;
+                }
+                current = (!unsafe { reader.IsEmptyElement() }.as_bool()).then_some(index);
+            }
+        } else if kind == XmlNodeType_EndElement {
+            current = None;
+        } else if let Some(i) = current
+            && [XmlNodeType_Text, XmlNodeType_CDATA, XmlNodeType_Whitespace].contains(&kind)
+        {
+            fields[i].as_mut()?.push_str(&xml_text(&reader, false)?);
+        }
+    }
+    let [enabled, format, directory, name] = fields;
+    if !matches!(enabled.as_deref().map(str::trim), Some("true" | "1")) || format.as_deref().is_some_and(|s| s.trim() != "Json") {
+        return None;
+    }
+    let dir = directory.as_deref().filter(|d| !d.trim().is_empty()).map_or(dir, Path::new);
+    if !zen::local_path(dir) {
+        return None;
+    }
+    let base = clean_basename(name.as_deref().unwrap_or_default());
+    Some(dir.join(format!("{base}.json")))
+}
+
+fn xml_text(reader: &IXmlReader, name: bool) -> Option<String> {
+    let mut text = PCWSTR::null();
+    let mut len = 0;
+    // SAFETY: XmlLite owns this string until the next Read. Copy it before advancing; an empty value need not have a pointer.
+    unsafe {
+        if name { reader.GetQualifiedName(&mut text, Some(&mut len)) } else { reader.GetValue(&mut text, Some(&mut len)) }.ok()?;
+        if len == 0 {
+            return Some(String::new());
+        }
+        String::from_utf16(std::slice::from_raw_parts(text.0, len as usize)).ok()
+    }
+}
+
+/// Match LiveSnapshot.CleanFileName, including its 100 UTF-16 code unit limit and device-name fallback.
+fn clean_basename(value: &str) -> String {
+    let mut base = value.trim();
+    if let Some((stem, extension)) = base.rsplit_once('.')
+        && ["json", "txt", "html"].iter().any(|ext| extension.eq_ignore_ascii_case(ext))
+    {
+        base = stem;
+    }
+    let clean = base.chars().filter(|&c| c >= ' ' && !r#"<>:"/\|?*"#.contains(c)).collect::<String>();
+    let clean = clean.trim_matches([' ', '.']);
+    let mut units = 0;
+    let clean: String = clean
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 100
+        })
+        .collect();
+    let clean = clean.trim_matches([' ', '.']);
+    let first = clean.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    if clean.is_empty()
+        || matches!(first.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+        || first.strip_prefix("COM").or_else(|| first.strip_prefix("LPT")).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    {
+        BASE_NAME.into()
+    } else {
+        clean.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(dir: &Path, xml: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(SETTINGS_NAME), xml).unwrap();
+    }
+
+    #[test]
+    fn settings_xml_follows_zen_filename_and_decodes_xml_without_expanding_external_entities() {
+        let dir = Path::new(r"C:\ZenTimings");
+        let parse = |fragment: &str, declaration: &str| {
+            configured_path(dir, format!("{declaration}<ExportSettings>{fragment}</ExportSettings>").as_bytes())
+        };
+        let enabled = "<LiveSnapshotEnabled>true</LiveSnapshotEnabled>";
+        assert_eq!(parse(enabled, r#"<?xml version="1.0" encoding="utf-16"?>"#), Some(dir.join(format!("{BASE_NAME}.json"))));
+        let fields = format!(
+            "{enabled}<LiveSnapshotFormat>Json</LiveSnapshotFormat><LiveSnapshotDirectory>C:\\logs &amp; data</LiveSnapshotDirectory><LiveSnapshotFileName>....ca&lt;p*t ure &amp; 天.TXT</LiveSnapshotFileName>"
+        );
+        assert_eq!(parse(&fields, ""), Some(PathBuf::from(r"C:\logs & data\capt ure & 天.json")));
+        assert_eq!(clean_basename(" NUL.txt "), BASE_NAME);
+        assert_eq!(clean_basename("LPT1.other"), BASE_NAME);
+        assert_eq!(clean_basename(&"🟢".repeat(51)), "🟢".repeat(50));
+        assert!(parse(enabled, r#"<!DOCTYPE ExportSettings [<!ENTITY hidden "hidden">]>"#).is_none());
+        assert!(parse(enabled, r#"<!DOCTYPE ExportSettings SYSTEM "file:///C:/missing.dtd">"#).is_none());
+        for field in [
+            "<LiveSnapshotFormat>Text</LiveSnapshotFormat>",
+            "<LiveSnapshotFormat>Html</LiveSnapshotFormat>",
+            "<LiveSnapshotEnabled>true</LiveSnapshotEnabled>",
+            "<LiveSnapshotDirectory>C:\\exports\\..\\other</LiveSnapshotDirectory>",
+            "<LiveSnapshotDirectory>relative</LiveSnapshotDirectory>",
+            r"<LiveSnapshotDirectory>\\remote\share</LiveSnapshotDirectory>",
+            "<LiveSnapshotDirectory>C:\\file:stream</LiveSnapshotDirectory>",
+            "<LiveSnapshotFileName><nested>fake</nested></LiveSnapshotFileName>",
+            "<broken",
+        ] {
+            assert!(parse(&format!("{enabled}{field}"), "").is_none(), "{field}");
+        }
+        assert!(parse("<LiveSnapshotEnabled>false</LiveSnapshotEnabled>", "").is_none());
+        assert!(parse("", "").is_none());
+    }
+
+    #[test]
+    fn multiple_portable_installations_require_the_same_export_and_known_directories_are_deduplicated() {
+        let temp = crate::results::TempDir::new("zenportable");
+        let a = PathBuf::from(temp.file("portable A"));
+        let b = PathBuf::from(temp.file("portable B"));
+        let legacy = PathBuf::from(temp.file("legacy"));
+        let output = PathBuf::from(temp.file("exports"));
+        let xml = format!(
+            "<ExportSettings><LiveSnapshotEnabled>true</LiveSnapshotEnabled><LiveSnapshotDirectory>{}</LiveSnapshotDirectory><LiveSnapshotFileName>per system</LiveSnapshotFileName></ExportSettings>",
+            output.display()
+        );
+        settings(&a, &xml);
+        settings(&b, &xml);
+        let mut spellings = Vec::new();
+        assert!(add_unique(&mut spellings, Path::new(r"C:\Télémétrie\enregistrements")));
+        assert!(!add_unique(&mut spellings, Path::new("c:/TÉLÉMÉTRIE/enregistrements")));
+        let running = [a.clone(), b.clone()];
+        let fallback = legacy.join(format!("{BASE_NAME}.json"));
+        assert_eq!(candidates(&running, [a.clone(), legacy.clone(), legacy.clone()].into_iter()).unwrap(), [
+            output.join("per system.json"),
+            fallback.clone()
+        ]);
+        settings(&b, &xml.replace("per system", "another output"));
+        assert!(candidates(&running, std::iter::empty()).unwrap_err().contains("choose the snapshot file"));
+        settings(&b, "<ExportSettings><LiveSnapshotEnabled>false</LiveSnapshotEnabled></ExportSettings>");
+        assert_eq!(candidates(&running, std::iter::once(legacy.clone())).unwrap(), [output.join("per system.json"), fallback.clone()]);
+        settings(&a, &"x".repeat(MAX_SETTINGS + 1));
+        assert_eq!(candidates(&running, std::iter::once(legacy)).unwrap(), [fallback]);
+    }
+
+    #[test]
+    fn windows_process_discovery_opens_the_matching_image_and_an_explicit_file_skips_automatic_resolution() {
+        let path = std::env::current_exe().unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let mut found = false;
+        process::visit_named(&[name], |pid| {
+            if pid == std::process::id() {
+                assert_eq!(process::image_path(pid)?.file_name(), path.file_name());
+                found = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(found);
+        let path = PathBuf::from(r"C:\my snapshots\chosen.json");
+        let reader = super::super::ZenFile::new(&super::super::Integrations { zen_file: Some(path.clone()), ..Default::default() }, false);
+        assert_eq!(reader.paths, [path]);
+    }
+}

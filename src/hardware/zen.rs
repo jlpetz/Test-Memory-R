@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Component, Path, Prefix};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -15,17 +15,21 @@ use super::poll::{Diagnostics, Outcome, ProviderRefresh, RefreshSource};
 use super::{MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
 use crate::run_context::RunDifference;
 
-const NAME: &str = "live_snapshot_device_config.json";
-
-pub(super) fn paths(selected: Option<&Path>) -> Vec<PathBuf> {
-    if let Some(path) = selected {
-        return vec![path.to_owned()];
-    }
-    let dirs = ["ProgramFiles", "LOCALAPPDATA", "ProgramData"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
-    std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings").join(NAME)).collect()
+pub(super) fn read(path: &Path, diagnostics: &mut Diagnostics) -> Result<Vec<u8>, PollError> {
+    read_local(path, "json", MAX_INPUT, diagnostics)
 }
 
-pub(super) fn read(path: &Path, diagnostics: &mut Diagnostics) -> Result<Vec<u8>, PollError> {
+pub(super) fn local_path(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && !path.components().any(|component| match component {
+            Component::ParentDir => true,
+            Component::Normal(name) => name.to_string_lossy().contains(':'),
+            _ => false,
+        })
+}
+
+pub(super) fn read_local(path: &Path, extension: &str, max: usize, diagnostics: &mut Diagnostics) -> Result<Vec<u8>, PollError> {
     fn io_error(diagnostics: &mut Diagnostics, stage: &str, error: std::io::Error) -> PollError {
         diagnostics.os_error = error.raw_os_error();
         match diagnostics.os_error {
@@ -33,16 +37,8 @@ pub(super) fn read(path: &Path, diagnostics: &mut Diagnostics) -> Result<Vec<u8>
             None => format!("{stage} failed ({})", error.kind()).into(),
         }
     }
-    if !path.is_absolute()
-        || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
-        || path.components().any(|c| match c {
-            Component::ParentDir => true,
-            Component::Normal(name) => name.to_string_lossy().contains(':'),
-            _ => false,
-        })
-        || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
-    {
-        return Err("expected an absolute local .json file".into());
+    if !local_path(path) || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
+        return Err(format!("expected an absolute local .{extension} file").into());
     }
     let parents: Vec<_> = path.ancestors().skip(1).collect();
     let root = parents.last().ok_or("expected a local drive")?;
@@ -66,15 +62,15 @@ pub(super) fn read(path: &Path, diagnostics: &mut Diagnostics) -> Result<Vec<u8>
     if !crate::atomic_file::on_local_disk(&file)
         || !meta.is_file()
         || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        || meta.len() > MAX_INPUT as u64
+        || meta.len() > max as u64
     {
-        return Err("expected a regular file of at most 1 MiB".into());
+        return Err(format!("expected a regular file of at most {max} bytes").into());
     }
     diagnostics.outcome = Outcome::ReadFile;
     let mut bytes = Vec::new();
-    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_error(diagnostics, "read snapshot bytes", e))?;
-    if bytes.len() > MAX_INPUT {
-        return Err("snapshot exceeds 1 MiB".into());
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_error(diagnostics, "read snapshot bytes", e))?;
+    if bytes.len() > max {
+        return Err(format!("file exceeds {max} bytes").into());
     }
     Ok(bytes)
 }
