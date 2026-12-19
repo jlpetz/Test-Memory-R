@@ -77,6 +77,34 @@ fn zen_preserves_per_module_rails_and_spd_temperatures() {
     assert_eq!(by_id["power_table/vddcr_soc_v"].2, Some(1.2153));
 }
 
+#[test]
+fn file_snapshot_uses_its_native_batch_stamp_and_registers_cpu_die_temperature() {
+    let now = Utc::now();
+    let completed = (now - chrono::TimeDelta::milliseconds(53)).timestamp_millis();
+    let stamp = json!({"instance_id":"d563f583-cbba-4cf4-8b41-80d8327ae77f", "sequence":4, "completed_at_unix_ms":completed});
+    let mut doc = am4();
+    doc["schema_version"] = json!("1.1");
+    doc["refresh"] = stamp;
+    doc["readings"]["cpu_tdie_c"] = json!(39.75);
+    doc["readings"]["dimm"] = json!([{"module_index":0,"slot":"A2","id":"dimm/spd-51","vdd_mv":1350,"dimm_temp_c":42.5}]);
+    let file = ZenFile::new(&Integrations::default(), false);
+    let mut diag = poll::Diagnostics::default();
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let ZenCandidate::Fresh(data) = file.parse_candidate(&bytes, true, true, &mut diag).unwrap() else { panic!("expected a fresh batch") };
+    assert_eq!(diag.provider_refresh.unwrap().sequence, 4);
+    assert_eq!(diag.refresh_source, Some(poll::RefreshSource::CompletedAt));
+    assert_eq!(data.sampled_at_unix_ms, Some(completed));
+    assert_eq!(data.timings.unwrap().1["schema_version"], "1.1");
+    assert_eq!(temperatures::summary(Companion::Zen, &data.readings), ["CPU Tctl/Tdie 39.8 °C", "ZT DIMM A2 42.5 °C"]);
+    let ids: BTreeMap<_, _> = data.readings.iter().map(|r| (r.id.as_str(), (r.unit, r.value))).collect();
+    assert_eq!(ids["cpu/tdie"], ("°C", Some(39.75)));
+    assert_eq!(ids["dimm/spd-51/vdd_mv"], ("V", Some(1.35)));
+    doc["refresh"]["sequence"] = json!(0);
+    // Invalid metadata cannot be replaced by a recent serialization clock.
+    doc["readings"]["sampled_at"] = json!(now.to_rfc3339());
+    assert!(zen::sampled_at(&doc, now, &mut poll::Diagnostics::default()).is_err());
+}
+
 fn source_tree() -> Vec<Reading> {
     let node = |id: &str, kind, name, value: Value| json!({"SensorId":id,"Type":kind,"Text":name,"RawValue":value});
     let mut sensors: Vec<_> =

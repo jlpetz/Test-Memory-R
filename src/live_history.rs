@@ -14,7 +14,7 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLA
 
 use crate::hardware::{
     Column, Companion, Frame, HistoryStatus, Integrations, LHM_DISCOVERY_HTTP_BUDGET, LHM_RUN_HTTP_BUDGET, LHM_RUN_READER_BUDGET,
-    LhmTransport, Monitor, READER_BUDGET,
+    LhmTransport, Monitor, READER_BUDGET, ZenTransport,
 };
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
@@ -78,6 +78,8 @@ struct Header {
     reader_budget_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zen_expected_period_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zen_transport: Option<ZenTransport>,
     #[serde(default)]
     run_stem: String,
     #[serde(default)]
@@ -102,6 +104,20 @@ struct Header {
 
 impl Header {
     fn new(id: &str, stem: String, gui: bool, history_only: bool, settings: &Integrations) -> Self {
+        let zen_fields = serde_json::json!({"outcome":"ok, stale or the failure stage for this poll",
+            "dispatch_at_unix_ms":"UTC milliseconds at dispatch","dispatch_late_us":"scheduled tick to dispatch (omitted for discovery)",
+            "reader_wait_us":"dispatch to reader start","file_us":"snapshot path checks, open and read across candidates",
+            "parse_us":"JSON decoding, validation and extraction across candidates","os_error":"Windows error code for the failed operation",
+            "pipe_us":"total named-pipe exchange time including connect, configuration and snapshot requests",
+            "timed_out":"true on a named-pipe I/O timeout",
+            "provider_refresh":{"instance_id":"ZenTimings process instance GUID","sequence":"completed hardware update number in that instance",
+                        "completed_at_unix_ms":"UTC milliseconds when that hardware update finished"},
+            "provider_interval_ms":"provider's effective live hardware timer interval","provider_error":"error returned by ZenTimings",
+            "refresh_skipped":"number of intervening completed updates since the last accepted batch of this instance, when positive",
+            "refresh_at_unix_ms":"provider timestamp for the snapshot","refresh_source":"sampled_at, generated_at or completed_at",
+            "generated_at_unix_ms":"provider's top-level export timestamp when present",
+            "refresh":"first, advanced, repeated, backwards or restarted; native sequences are scoped to the process instance",
+            "numeric":"fresh export contains at least one numeric value for a registered sensor"});
         let lhm = Companion::Libre.enabled(settings);
         let transport = lhm.then_some(settings.lhm_transport);
         let http = transport == Some(LhmTransport::Http);
@@ -113,6 +129,7 @@ impl Header {
             run_id: id.into(),
             sample_period_ms: settings.period().as_millis() as u64,
             lhm_transport: transport,
+            zen_transport: Companion::Zen.enabled(settings).then_some(settings.zen_transport),
             lhm_http_budget_ms: http.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
             lhm_discovery_http_budget_ms: http.then_some(LHM_DISCOVERY_HTTP_BUDGET.as_millis() as u64),
             lhm_pipe_budget_ms: pipe.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
@@ -147,14 +164,7 @@ impl Header {
                     "parse_us":"JSON decoding and sensor extraction",
                     "provider_refresh":{"instance_id":"LHM process instance GUID","sequence":"completed hardware update number within that instance",
                         "completed_at_unix_ms":"UTC milliseconds when that hardware update finished"}},
-                "zen_poll":{"outcome":"ok, stale or the failure stage for this poll",
-                    "dispatch_at_unix_ms":"UTC milliseconds at dispatch","dispatch_late_us":"scheduled tick to dispatch (omitted for discovery)",
-                    "reader_wait_us":"dispatch to reader start","file_us":"snapshot path checks, open and read across candidates",
-                    "parse_us":"JSON decoding, validation and extraction across candidates","os_error":"Windows error code for a failed file operation",
-                    "refresh_at_unix_ms":"provider timestamp for the snapshot","refresh_source":"sampled_at or generated_at",
-                    "generated_at_unix_ms":"provider's top-level export timestamp when present",
-                    "refresh":"first, advanced, repeated or backwards compared with the previous fresh timestamp of the same kind",
-                    "numeric":"fresh export contains at least one numeric value for a registered sensor"},
+                "zen_poll":zen_fields,
                 "feed_steps":"feed (zero-based index in sources), cycle, step and name when the source observation differs from this row's progress",
                 "values":{"order":"sensors","item_type":"float64","nullable":true,"unit":"sensors[i].unit",
                     "null":"no new numeric reading for this sensor this tick"}
@@ -690,7 +700,14 @@ impl Recorder {
             } else if arg.split_once('=').is_some_and(|(key, _)| {
                 matches!(
                     key,
-                    "live" | "live-keep" | "record" | "wait-for-feeds" | "feed-wait-seconds" | "fail-on-timeout" | "lhm-transport"
+                    "live"
+                        | "live-keep"
+                        | "record"
+                        | "wait-for-feeds"
+                        | "feed-wait-seconds"
+                        | "fail-on-timeout"
+                        | "lhm-transport"
+                        | "zen-transport"
                 )
             }) {
                 options.push(arg.clone());
@@ -1020,16 +1037,20 @@ mod tests {
         .unwrap();
         assert_eq!(older.lhm_http_budget_ms, Some(200));
         assert_eq!(older.lhm_transport, None);
+        assert_eq!(older.zen_transport, None);
+        assert_eq!(header.zen_transport, Some(ZenTransport::File));
         assert_eq!((older.lhm_discovery_http_budget_ms, older.lhm_run_reader_budget_ms, older.reader_budget_ms), (None, None, None));
         assert_eq!(header.zen_expected_period_ms, Some(header.sample_period_ms));
         let mut settings = Integrations { zen_expected_seconds: Some(4), ..Integrations::default() };
         settings.lhm_transport = LhmTransport::NamedPipe;
+        settings.zen_transport = ZenTransport::NamedPipe;
         let custom = Header::new("run", "test".into(), false, false, &settings);
         assert_eq!(
             (custom.lhm_transport, custom.lhm_http_budget_ms, custom.lhm_pipe_budget_ms),
             (Some(LhmTransport::NamedPipe), None, Some(800))
         );
         assert_eq!((custom.zen_expected_period_ms, custom.sample_period_ms), (Some(4000), 2000));
+        assert_eq!(custom.zen_transport, Some(ZenTransport::NamedPipe));
         settings.auto_detect = false;
         let disabled = serde_json::to_value(Header::new("run", "test".into(), false, false, &settings)).unwrap();
         assert!(disabled.get("lhm_http_budget_ms").is_none());
@@ -1037,6 +1058,7 @@ mod tests {
         assert!(disabled.get("lhm_run_reader_budget_ms").is_none());
         assert!(disabled.get("reader_budget_ms").is_none());
         assert!(disabled.get("zen_expected_period_ms").is_none());
+        assert!(disabled.get("zen_transport").is_none());
         let load = crate::system_load::SystemLoad { cpu_percent: Some(20), memory: Some((123, 456)) };
         let sample = Sample::capture("run", 1, &tracker("Read").snapshot().unwrap(), Some((42, load)));
         let without_poll = serde_json::to_value(sample.row(&Frame::default())).unwrap();
@@ -1061,7 +1083,10 @@ mod tests {
         assert_eq!(keys(&header.fields["lhm_poll"]["provider_refresh"]), keys(&poll["provider_refresh"]));
         assert_eq!(sample["zen_poll"], zen);
         let mut zen_fields = keys(&zen);
-        zen_fields.insert("os_error".into());
+        zen_fields.extend(
+            ["os_error", "pipe_us", "timed_out", "provider_refresh", "provider_interval_ms", "provider_error", "refresh_skipped"]
+                .map(String::from),
+        );
         assert_eq!(keys(&header.fields["zen_poll"]), zen_fields);
         assert_eq!(keys(&header.fields["resources"]), keys(&sample["resources"]));
         assert_eq!(header.fields["resources"]["available_bytes"], "bytes");

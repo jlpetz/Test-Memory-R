@@ -8,6 +8,7 @@ mod temperatures;
 #[cfg(test)]
 mod tests;
 pub(crate) mod zen;
+mod zen_pipe;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -223,6 +224,7 @@ impl ZenFile {
         }
     }
 
+    #[cfg(test)]
     fn poll(&mut self, startup: bool) -> Result<FeedData, PollError> {
         self.poll_measured(startup, &mut poll::Diagnostics::default())
     }
@@ -237,6 +239,7 @@ impl ZenFile {
             diagnostics.generated_at_unix_ms = None;
             diagnostics.refresh_at_unix_ms = None;
             diagnostics.refresh_source = None;
+            diagnostics.provider_refresh = None;
             let start = Instant::now();
             let bytes = zen::read(path, diagnostics);
             *diagnostics.file_us.get_or_insert(0) += poll::micros(start.elapsed());
@@ -257,7 +260,14 @@ impl ZenFile {
                 }
                 Ok(ZenCandidate::Stale(data, e)) => {
                     reason = e;
-                    stale = Some((index, data, diagnostics.outcome, diagnostics.refresh_source, diagnostics.generated_at_unix_ms));
+                    stale = Some((
+                        index,
+                        data,
+                        diagnostics.outcome,
+                        diagnostics.refresh_source,
+                        diagnostics.generated_at_unix_ms,
+                        diagnostics.provider_refresh.take(),
+                    ));
                 }
                 Err(e) => reason = e,
             }
@@ -265,13 +275,14 @@ impl ZenFile {
         if startup && self.report && self.explicit {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
-        let (index, data, outcome, source, generated_at) = stale.ok_or(reason)?;
+        let (index, data, outcome, source, generated_at, refresh) = stale.ok_or(reason)?;
         self.select(index);
         diagnostics.outcome = outcome;
         diagnostics.os_error = None;
         diagnostics.generated_at_unix_ms = generated_at;
         diagnostics.refresh_at_unix_ms = data.sampled_at_unix_ms;
         diagnostics.refresh_source = source;
+        diagnostics.provider_refresh = refresh;
         Ok(data)
     }
 

@@ -29,6 +29,7 @@ pub(super) enum Outcome {
 pub(super) enum RefreshSource {
     SampledAt,
     GeneratedAt,
+    CompletedAt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +39,7 @@ pub(super) enum Refresh {
     Advanced,
     Repeated,
     Backwards,
+    Restarted,
 }
 
 impl Refresh {
@@ -54,12 +56,38 @@ impl Refresh {
     }
 }
 
-/// A completed LibreHardwareMonitor WinForms hardware update. Sequence numbers are scoped to the provider instance.
-#[derive(Debug, Serialize, Deserialize)]
+/// A completed companion hardware update. Sequence numbers are scoped to the provider instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ProviderRefresh {
     pub instance_id: String,
     pub sequence: i64,
     pub completed_at_unix_ms: i64,
+}
+
+impl ProviderRefresh {
+    pub(super) fn change_since(&self, previous: Option<&Self>) -> Refresh {
+        let Some(previous) = previous else { return Refresh::First };
+        if previous.instance_id != self.instance_id {
+            return Refresh::Restarted;
+        }
+        match self.sequence.cmp(&previous.sequence) {
+            Ordering::Equal => Refresh::Repeated,
+            Ordering::Less => Refresh::Backwards,
+            Ordering::Greater => Refresh::Advanced,
+        }
+    }
+
+    pub(super) fn checked(instance: &str, sequence: i64, completed_at_unix_ms: i64) -> Option<Self> {
+        // DateTimeOffset.ToUnixTimeMilliseconds covers years 0001 through 9999.
+        const UNIX_MS: std::ops::RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
+        if windows::core::GUID::try_from(instance).ok()? == windows::core::GUID::zeroed()
+            || sequence < 1
+            || !UNIX_MS.contains(&completed_at_unix_ms)
+        {
+            return None;
+        }
+        Some(Self { instance_id: instance.to_ascii_lowercase(), sequence, completed_at_unix_ms })
+    }
 }
 
 /// All durations use TMR's monotonic clock. Dispatch and provider timestamps are UTC milliseconds.
@@ -80,6 +108,12 @@ pub(super) struct Diagnostics {
     pub timed_out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_refresh: Option<ProviderRefresh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_interval_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_skipped: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

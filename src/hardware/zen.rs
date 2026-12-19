@@ -11,7 +11,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::HSTRING;
 
-use super::poll::{Diagnostics, Outcome, RefreshSource};
+use super::poll::{Diagnostics, Outcome, ProviderRefresh, RefreshSource};
 use super::{MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
 use crate::run_context::RunDifference;
 
@@ -84,7 +84,11 @@ fn timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
 }
 
 pub(super) fn supported(doc: &Value) -> bool {
-    doc["schema"] == "zentimings.snapshot" && doc["schema_version"] == "1.0"
+    doc["schema"] == "zentimings.snapshot" && matches!(doc["schema_version"].as_str(), Some("1.0" | "1.1"))
+}
+
+pub(super) fn refresh(value: &Value) -> Option<ProviderRefresh> {
+    ProviderRefresh::checked(value["instance_id"].as_str()?, value["sequence"].as_i64()?, value["completed_at_unix_ms"].as_i64()?)
 }
 
 pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>, diagnostics: &mut Diagnostics) -> Result<i64, &'static str> {
@@ -94,7 +98,12 @@ pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>, diagnostics: &mut Diag
     }
     let generated = timestamp(doc.get("generated_at"));
     diagnostics.generated_at_unix_ms = generated.map(|time| time.timestamp_millis());
-    let refresh = if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
+    if let Some(stamp) = doc.get("refresh") {
+        diagnostics.provider_refresh = Some(refresh(stamp).ok_or("invalid ZenTimings hardware refresh metadata")?);
+    }
+    let refresh = if let Some(stamp) = &diagnostics.provider_refresh {
+        DateTime::from_timestamp_millis(stamp.completed_at_unix_ms).map(|time| (time, RefreshSource::CompletedAt))
+    } else if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
         generated.map(|time| (time, RefreshSource::GeneratedAt))
     } else {
         timestamp(doc.pointer("/readings/sampled_at")).map(|time| (time, RefreshSource::SampledAt))
@@ -163,6 +172,11 @@ pub(super) fn shareable(doc: &Value) -> bool {
 
 pub(super) fn readings(doc: &Value) -> Vec<Reading> {
     let mut out = Vec::new();
+    if let Some(raw) = doc.pointer("/readings/cpu_tdie_c") {
+        let mut reading = Reading::new("cpu/tdie".into(), "CPU (Tctl/Tdie)".into(), "°C", raw.as_f64());
+        reading.temperature = Some(super::temperatures::Temperature::Cpu(0, super::temperatures::CpuTemperature::Die("Tctl/Tdie")));
+        out.push(reading);
+    }
     if let Some(power) = doc.pointer("/readings/power_table").and_then(Value::as_object) {
         for (key, raw) in power {
             if key.ends_with("_v") && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
@@ -172,6 +186,14 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
     }
     for dimm in doc.pointer("/readings/dimm").and_then(Value::as_array).into_iter().flatten() {
         let Some(index) = dimm["module_index"].as_u64() else { continue };
+        // Schema 1.1 uses the SPD address for stable identity when the export order changes. Older files have only a module index.
+        let id = dimm["id"]
+            .as_str()
+            .filter(|id| {
+                id.strip_prefix("dimm/spd-").is_some_and(|address| address.len() == 2 && address.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| format!("dimm/{index}"));
         let slot = dimm["slot"].as_str().map(label).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#{index}"));
         for (key, name, unit, scale) in [
             ("dimm_temp_c", "DIMM", "°C", 1.0),
@@ -182,8 +204,7 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
             ("vpp_mv", "VPP", "V", 0.001),
         ] {
             if let Some(raw) = dimm.get(key) {
-                let mut reading =
-                    Reading::new(format!("dimm/{index}/{key}"), format!("{slot} {name}"), unit, raw.as_f64().map(|v| v * scale));
+                let mut reading = Reading::new(format!("{id}/{key}"), format!("{slot} {name}"), unit, raw.as_f64().map(|v| v * scale));
                 if matches!(key, "dimm_temp_c" | "spd_hub_temp_c") {
                     reading.temperature =
                         Some(super::temperatures::Temperature::Dimm { index, label: slot.clone(), spd_hub: key == "spd_hub_temp_c" });

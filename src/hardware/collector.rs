@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::poll::{Diagnostics, Outcome, Refresh, RefreshSource, micros};
+use super::poll::{Diagnostics, Outcome, ProviderRefresh, Refresh, RefreshSource, micros};
 use super::{
-    Companion, Coverage, FeedData, FeedStatus, HardwareView, Integrations, LIBRE, Poll, PollError, ZEN, ZenFile, libre, remove_ambiguous,
+    Companion, Coverage, FeedData, FeedStatus, HardwareView, Integrations, LIBRE, Poll, PollError, ZEN, ZenFile, ZenTransport, libre,
+    remove_ambiguous, zen_pipe,
 };
 use crate::progress::ProgressTracker;
 use crate::runner::ThreadPriority;
@@ -90,6 +91,7 @@ enum PollPhase {
 
 struct Request {
     phase: PollPhase,
+    live_needed: bool,
     capture_start: Instant,
     deadline: Instant,
     dispatched: Instant,
@@ -116,6 +118,7 @@ struct Feed {
     accepted_refresh: Option<i64>,
     // Clock comparison includes fresh backwards observations even though numeric de-duplication keeps its high-water mark.
     previous_zen_stamp: Option<(RefreshSource, i64)>,
+    accepted_batch: Option<ProviderRefresh>,
     coverage: Coverage,
 }
 
@@ -169,6 +172,7 @@ impl Feed {
             refresh: None,
             accepted_refresh: None,
             previous_zen_stamp: None,
+            accepted_batch: None,
             coverage: Coverage::default(),
         }
     }
@@ -223,8 +227,35 @@ impl Feed {
         }
         self.refresh = sampled_at_unix_ms.or(self.refresh);
         frame.feeds[index] = FeedTime(time.run_ms, Some(time.at_unix_ms), self.refresh);
-        let repeated = sampled_at_unix_ms.zip(self.accepted_refresh).is_some_and(|(now, last)| now <= last);
+        let mut repeated = sampled_at_unix_ms.zip(self.accepted_refresh).is_some_and(|(now, last)| now <= last);
         if fresh {
+            if self.name == ZEN
+                && let Some(diag) = &mut frame.zen_poll
+            {
+                if let Some(batch) = &diag.provider_refresh {
+                    let change = batch.change_since(self.accepted_batch.as_ref());
+                    repeated = matches!(change, Refresh::Repeated | Refresh::Backwards);
+                    if change == Refresh::Advanced
+                        && let Some(last) = &self.accepted_batch
+                    {
+                        let skipped = batch.sequence - last.sequence - 1;
+                        diag.refresh_skipped = (skipped > 0).then_some(skipped);
+                    }
+                    if !repeated {
+                        self.accepted_batch = Some(batch.clone());
+                    }
+                    self.previous_zen_stamp = None;
+                    diag.refresh = Some(change);
+                } else {
+                    if self.accepted_batch.take().is_some() {
+                        repeated = false;
+                    }
+                    diag.refresh = diag
+                        .refresh_source
+                        .zip(sampled_at_unix_ms)
+                        .map(|(source, stamp)| Refresh::observe(&mut self.previous_zen_stamp, source, stamp));
+                }
+            }
             readings.retain_mut(|r| {
                 if let Some(&col) = self.columns.get(&r.id)
                     && r.unit == catalog[col].unit
@@ -242,10 +273,6 @@ impl Feed {
                 && let Some(diag) = &mut frame.zen_poll
             {
                 diag.numeric = Some(readings.iter().any(|r| r.value.is_some()));
-                diag.refresh = diag
-                    .refresh_source
-                    .zip(sampled_at_unix_ms)
-                    .map(|(source, stamp)| Refresh::observe(&mut self.previous_zen_stamp, source, stamp));
             }
         }
         if fresh && !repeated {
@@ -272,7 +299,13 @@ impl Feed {
         let source = if self.name == ZEN { Companion::Zen } else { Companion::Libre };
         let live = cache.view.live_mut(source);
         if fresh {
-            live.receive(source, &poll.readings, sampled_at_unix_ms, time.at_unix_ms);
+            live.receive_batch(
+                source,
+                &poll.readings,
+                sampled_at_unix_ms,
+                time.at_unix_ms,
+                frame.zen_poll.as_ref().filter(|_| self.name == ZEN).and_then(|p| p.provider_refresh.as_ref()),
+            );
         } else {
             live.missing(if startup { FeedStatus::Unavailable } else { FeedStatus::Delayed });
         }
@@ -302,18 +335,29 @@ impl Monitor {
     fn start_feeds(progress: &ProgressTracker, priority: ThreadPriority, settings: &Integrations, waiting: bool) -> Vec<Feed> {
         let mut feeds = Vec::new();
         if Companion::Zen.enabled(settings) {
-            // The readiness loop reports the last failure once at the shared deadline. Suppress per-attempt warnings.
-            let mut zen = ZenFile::new(settings, !waiting);
-            let candidates = zen.paths.clone();
-            feeds.push(Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
-                let discover = req.phase == PollPhase::Discovery;
-                let data = zen.poll_measured(discover, diagnostics)?;
-                if waiting && discover && !data.fresh && candidates.len() > 1 {
-                    // Newly launched providers can start writing a different candidate from the stale file selected by this probe.
-                    zen.paths.clone_from(&candidates);
+            let feed = match settings.zen_transport {
+                ZenTransport::File => {
+                    // The readiness loop reports the last failure once at the shared deadline. Suppress per-attempt warnings.
+                    let mut zen = ZenFile::new(settings, !waiting);
+                    let candidates = zen.paths.clone();
+                    Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
+                        let discover = req.phase == PollPhase::Discovery;
+                        let data = zen.poll_measured(discover, diagnostics)?;
+                        if waiting && discover && !data.fresh && candidates.len() > 1 {
+                            // A newly launched provider can start writing a different candidate from the stale file selected by this probe.
+                            zen.paths.clone_from(&candidates);
+                        }
+                        Ok(data)
+                    })
                 }
-                Ok(data)
-            }));
+                ZenTransport::NamedPipe => {
+                    let mut zen = zen_pipe::Reader::new(settings);
+                    Feed::start(ZEN, progress.timeline.clone(), priority, move |req, diagnostics| {
+                        zen.poll(req.phase == PollPhase::Discovery, req.live_needed, false, req.deadline, diagnostics)
+                    })
+                }
+            };
+            feeds.push(feed);
         }
         if Companion::Libre.enabled(settings) {
             let mut reader = libre::Reader::new(settings.lhm_transport);
@@ -364,7 +408,9 @@ impl Monitor {
         }
     }
 
-    fn poll_readers(&mut self, phase: PollPhase, wait_deadline: Option<Instant>, mut include: impl FnMut(usize) -> bool) -> ReadBatch {
+    fn poll_readers(
+        &mut self, phase: PollPhase, wait_deadline: Option<Instant>, mut live_needed: impl FnMut(usize) -> Option<bool>,
+    ) -> ReadBatch {
         let due = match phase {
             PollPhase::Runtime(due) => Some(due),
             _ => None,
@@ -375,9 +421,7 @@ impl Monitor {
         // Keep the failed dispatch or timeout reason until all readers have had an opportunity to answer.
         let mut no_reply = vec![None; self.feeds.len()];
         for (index, feed) in self.feeds.iter_mut().enumerate() {
-            if !include(index) {
-                continue;
-            }
+            let Some(live_needed) = live_needed(index) else { continue };
             if feed.ticks_to_skip > 0 {
                 feed.ticks_to_skip -= 1;
                 continue;
@@ -389,7 +433,7 @@ impl Monitor {
                 let cutoff = capture_start + if extended { LHM_RUN_READER_BUDGET } else { READER_BUDGET };
                 let deadline = wait_deadline.map_or(cutoff, |end| end.min(cutoff));
                 let (reply, receive) = mpsc::channel();
-                let request = Request { phase, capture_start, deadline, dispatched, reply };
+                let request = Request { phase, live_needed, capture_start, deadline, dispatched, reply };
                 let (outcome, reason) = match requests.try_send(request) {
                     Ok(()) => {
                         pending.push((index, deadline, receive));
@@ -430,7 +474,7 @@ impl Monitor {
 
     fn capture(&mut self, progress: &ProgressTracker, phase: PollPhase) -> Frame {
         let startup = phase == PollPhase::Discovery;
-        let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(phase, None, |_| true);
+        let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(phase, None, |_| Some(true));
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
             if let Some(Ok(reply)) = reply {
@@ -473,6 +517,37 @@ mod tests {
     fn data(clock: Option<i64>, values: &[(&str, Option<f64>)]) -> FeedData {
         let readings = values.iter().map(|(id, v)| Reading::new((*id).into(), "DIMM".into(), "°C", *v)).collect();
         FeedData { readings, sampled_at_unix_ms: clock, fresh: true, timings: None }
+    }
+
+    #[test]
+    fn zen_sequence_distinguishes_repeats_skips_and_process_restarts_even_on_the_same_millisecond() {
+        let p = ProgressTracker::new();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut batches = [("a", 10, 40.), ("a", 10, 41.), ("a", 13, 42.), ("a", 12, 43.), ("b", 1, 44.)].into_iter();
+        let reader = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, diag| {
+            let (id, seq, temp) = batches.next().unwrap();
+            diag.provider_refresh = Some(ProviderRefresh { instance_id: id.into(), sequence: seq, completed_at_unix_ms: now });
+            diag.refresh_source = Some(RefreshSource::CompletedAt);
+            Ok(data(Some(now), &[("cpu_tdie_c", Some(temp))]))
+        });
+        let mut monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());
+        for (change, skipped, value) in [
+            (Refresh::First, None, Some(40.)),
+            (Refresh::Repeated, None, None),
+            (Refresh::Advanced, Some(2), Some(42.)),
+            (Refresh::Backwards, None, None),
+            (Refresh::Restarted, None, Some(44.)),
+        ] {
+            let frame = monitor.sample_due(&p, Instant::now());
+            assert_eq!(frame.values, [value]);
+            let diag = frame.zen_poll.unwrap();
+            assert_eq!(diag.refresh, Some(change));
+            assert_eq!(diag.refresh_skipped, skipped);
+        }
+        let cache = p.hardware.lock().unwrap();
+        let summary = &cache.sensors[ZEN]["cpu_tdie_c"];
+        assert_eq!((summary.min.value, summary.max.value, summary.observations), (40., 44., 3));
+        assert_eq!(cache.view.zen.status(Instant::now()), FeedStatus::Receiving);
     }
 
     #[test]
@@ -576,6 +651,7 @@ mod tests {
         let reader_start = capture_start + Duration::from_millis(150);
         let mut req = Request {
             phase: PollPhase::Discovery,
+            live_needed: true,
             capture_start,
             dispatched: capture_start,
             deadline: capture_start + READER_BUDGET,

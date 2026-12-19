@@ -3,7 +3,6 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use windows::core::GUID;
 
 use super::pipe::Client;
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
@@ -189,15 +188,7 @@ fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics) -> Result<Vec<Reading>
 }
 
 fn provider_refresh(value: &Value) -> Option<ProviderRefresh> {
-    // DateTimeOffset.ToUnixTimeMilliseconds covers years 0001 through 9999, including times before the Unix epoch.
-    const UNIX_MS: std::ops::RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
-    let instance_id = value["InstanceId"].as_str()?;
-    let sequence = value["Sequence"].as_i64()?;
-    let completed_at_unix_ms = value["CompletedAtUnixMs"].as_i64()?;
-    if GUID::try_from(instance_id).ok()? == GUID::zeroed() || sequence < 1 || !UNIX_MS.contains(&completed_at_unix_ms) {
-        return None;
-    }
-    Some(ProviderRefresh { instance_id: instance_id.to_owned(), sequence, completed_at_unix_ms })
+    ProviderRefresh::checked(value["InstanceId"].as_str()?, value["Sequence"].as_i64()?, value["CompletedAtUnixMs"].as_i64()?)
 }
 
 fn visit(node: &Value, out: &mut Vec<Reading>) {

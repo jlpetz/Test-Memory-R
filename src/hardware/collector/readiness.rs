@@ -40,7 +40,11 @@ impl Readiness {
                 return;
             }
         };
-        self.reason = (!reply.data.fresh).then_some("stale snapshot".into());
+        self.reason = diagnostics
+            .provider_error
+            .as_ref()
+            .map(|error| format!("ZenTimings: {error}").into())
+            .or_else(|| (!reply.data.fresh).then_some("stale snapshot".into()));
         if self.timings && self.snapshot.is_none() && reply.data.fresh {
             self.snapshot = reply.data.timings.take();
         }
@@ -95,7 +99,7 @@ impl Monitor {
         if !self.has_live_readers() {
             return Ok(());
         }
-        let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(PollPhase::BeforeWorkload, None, |_| true);
+        let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(PollPhase::BeforeWorkload, None, |_| Some(true));
         let mut missing = Vec::new();
         // Samples obtained during setup establish connectivity. Only the last boundary observation contributes to saved run statistics.
         progress.hardware.lock().unwrap_or_else(PoisonError::into_inner).sensors.clear();
@@ -111,6 +115,7 @@ impl Monitor {
             }
             feed.coverage = Coverage::default();
             feed.accepted_refresh = None;
+            feed.accepted_batch = None;
             let reply = reply.unwrap_or_else(|| Err(no_reply[index].unwrap_or("reader unavailable").into()));
             let reason: PollError = match reply {
                 Ok(mut reply) => {
@@ -177,8 +182,9 @@ impl Monitor {
                 return Err("Cancelled while waiting for enabled feeds".into());
             }
             let attempt = Instant::now();
-            let ReadBatch { mut frame, replies, no_reply } =
-                self.poll_readers(PollPhase::Discovery, Some(deadline), |i| states[i].pending());
+            let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(PollPhase::Discovery, Some(deadline), |i| {
+                states[i].pending().then_some(states[i].live && states[i].sample.is_none())
+            });
             for (i, (state, reply)) in states.iter_mut().zip(replies).enumerate() {
                 if state.pending() {
                     let diagnostic = frame.poll_for(self.feeds[i].name).and_then(Option::take).unwrap_or_default();

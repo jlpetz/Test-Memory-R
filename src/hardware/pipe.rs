@@ -32,6 +32,10 @@ impl<'a> Client<'a> {
         Self { prefix, executables, connection: None }
     }
 
+    pub(super) fn connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
     pub(super) fn request(&mut self, command: &[u8], max_reply: usize, deadline: Instant, stage: &mut Outcome) -> io::Result<Vec<u8>> {
         *stage = Outcome::Connect;
         if self.connection.is_none() {
@@ -215,7 +219,7 @@ impl Connection {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::time::Duration;
@@ -226,7 +230,7 @@ mod tests {
 
     use super::*;
 
-    fn listen(prefix: &str) -> (String, File) {
+    pub(in crate::hardware) fn listen(prefix: &str) -> (String, File) {
         let path = format!(r"\\.\pipe\{prefix}.{}", std::process::id());
         let server = unsafe {
             CreateNamedPipeW(
@@ -244,7 +248,7 @@ mod tests {
         (path, unsafe { File::from_raw_handle(server.0) })
     }
 
-    fn accept(server: &File) {
+    pub(in crate::hardware) fn accept(server: &File) {
         if let Err(e) = unsafe { ConnectNamedPipe(HANDLE(server.as_raw_handle()), None) } {
             assert_eq!(e.code(), ERROR_PIPE_CONNECTED.to_hresult());
         }
@@ -257,7 +261,7 @@ mod tests {
         assert_eq!(&request[4..], b"LATEST");
     }
 
-    fn exe() -> String {
+    pub(in crate::hardware) fn exe() -> String {
         std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_string()
     }
 

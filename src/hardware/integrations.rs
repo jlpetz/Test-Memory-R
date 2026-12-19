@@ -6,7 +6,8 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FeedData, Reading, ZenFile, libre, temperatures};
+use super::poll::{Diagnostics, ProviderRefresh, Refresh};
+use super::{FeedData, Reading, ZenFile, libre, temperatures, zen_pipe};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -290,6 +291,7 @@ pub struct LiveFeed {
     grace: Duration,
     poll_period: Duration,
     last_refresh: Option<i64>,
+    last_batch: Option<ProviderRefresh>,
     cadence: Option<ZenCadence>,
     expires: Option<Instant>,
     temperatures: Vec<String>,
@@ -323,9 +325,36 @@ impl LiveFeed {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn receive(&mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64) {
+        self.receive_batch(source, readings, refresh, observed_ms, None)
+    }
+
+    pub(super) fn receive_batch(
+        &mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64, batch: Option<&ProviderRefresh>,
+    ) {
         if self.state == FeedStatus::Off {
             return;
+        }
+        if let Some(batch) = batch {
+            match batch.change_since(self.last_batch.as_ref()) {
+                Refresh::Backwards => return,
+                Refresh::Repeated => {}
+                change => {
+                    if change == Refresh::Restarted || self.last_refresh.zip(refresh).is_some_and(|(old, new)| new <= old) {
+                        self.last_refresh = None;
+                        if let Some(cadence) = &mut self.cadence {
+                            cadence.reset_window();
+                        }
+                    }
+                    self.last_batch = Some(batch.clone());
+                }
+            }
+        } else if self.last_batch.take().is_some() {
+            self.last_refresh = None;
+            if let Some(cadence) = &mut self.cadence {
+                cadence.reset_window();
+            }
         }
         let mut age_ms = 0;
         let numeric = readings.iter().any(|r| r.value.is_some());
@@ -453,8 +482,12 @@ impl Companion {
             return HardwareView::waiting(settings);
         }
         let start = Instant::now();
+        let mut diagnostics = Diagnostics::default();
         let data = match self {
-            Self::Zen => ZenFile::new(settings, false).poll(true).ok(),
+            Self::Zen if settings.zen_transport == ZenTransport::NamedPipe => {
+                zen_pipe::Reader::new(settings).poll(true, true, true, start + super::collector::READER_BUDGET, &mut diagnostics).ok()
+            }
+            Self::Zen => ZenFile::new(settings, false).poll_measured(true, &mut diagnostics).ok(),
             Self::Libre => libre::feed(settings.lhm_transport),
         };
         if start.elapsed() > super::collector::READER_BUDGET {
@@ -476,7 +509,13 @@ impl Companion {
         match data {
             Some(FeedData { mut readings, sampled_at_unix_ms, fresh: true, .. }) => {
                 super::remove_ambiguous(&mut readings);
-                live.receive(self, &readings, sampled_at_unix_ms, Utc::now().timestamp_millis());
+                live.receive_batch(
+                    self,
+                    &readings,
+                    sampled_at_unix_ms,
+                    Utc::now().timestamp_millis(),
+                    diagnostics.provider_refresh.as_ref(),
+                );
             }
             Some(_) => live.missing(FeedStatus::Delayed),
             None => live.missing(FeedStatus::Unavailable),
