@@ -72,6 +72,19 @@ ZenTimings includes all its selected sections each time it writes, even when TMR
    core/SoC voltages. The dot confirms receipt of usable readings. TMR also records the completion time and sequence of
    LHM's hardware update when the server supplies them. [Recording fields](guide.md#memory-timings-temperatures-and-voltages)
 
+### Use a local named pipe with the lab build
+
+In a Windows Forms build that supports it, select **Options → Local named pipe**, or launch with `--named-pipe` to
+enable the listener for that process. Enable the hardware categories you want LHM to collect. HTTP and the pipe each
+have their own switch, so you can use the pipe with the Remote Web Server off.
+
+In TMR, select **Settings → Integrations → LibreHardwareMonitor connection → Local named pipe**. For a single run,
+use `lhm-transport=named-pipe` or `lhm-transport=http`. HTTP is the default for existing installations. TMR checks
+the selected transport and records its name in the JSONL header. A pipe connection reads the same sensor IDs, units
+and hardware refresh metadata as the local web server. Keep one pipe-enabled LHM instance available to TMR. The pipe
+accepts clients on this PC under the account running LHM. To grant another local automation identity access for that
+launch, pass `--named-pipe-reader=<account-SID>` alongside `--named-pipe`.
+
 ## Check a run
 
 **Auto-detect companions** and all three inputs default to on. Turn off the master switch for a recorder-only setup.

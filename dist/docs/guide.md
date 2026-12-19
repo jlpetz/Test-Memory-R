@@ -566,9 +566,9 @@ TMR polls again on the next normal tick for the first three consecutive misses. 
 three intervals. A successful poll resets the count.
 The saved run log records the first failure and the next successful read. `RUST_LOG=debug` also records unsuccessful retries.
 
-Idle preview and startup discovery allow 400 ms for LHM HTTP, starting when the reader begins its request. The collector
+Idle preview and startup discovery allow 400 ms for the selected LHM transport, starting when the reader begins its request. The collector
 accepts a discovery result within 500 ms of starting discovery. Once LHM has registered, each scheduled tick allows 800 ms
-for its HTTP response and 900 ms for the complete reader result. Both runtime windows begin when the collector starts the poll,
+for the response and 900 ms for the complete reader result. Both runtime windows begin when the collector starts the poll,
 so a late reader has less time left. ZenTimings has its own 500 ms
 deadline. Both readers start together. The collector publishes the combined row as soon as they finish or their deadlines expire.
 
@@ -595,6 +595,7 @@ a monotonic clock. Older v3 recordings and ticks skipped during backoff omit the
 | `reader_wait_us` | From dispatch until the reader thread starts the request. |
 | `file_us` (ZenTimings) | Checking the snapshot path, opening the file and reading its contents. Discovery sums the time spent on all candidate paths. |
 | `http_us` (LHM) | From starting the loopback connection through receiving the response body, or until the HTTP operation fails. |
+| `pipe_us` (LHM) | Time spent on the named-pipe request and reply, including connection or reconnection when needed. |
 | `parse_us` | JSON decoding, validation and sensor extraction, including time spent before a failure. ZenTimings discovery sums these times across candidates. |
 
 Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
@@ -602,7 +603,9 @@ its dispatch delay even when the reader supplies no timings. The header records 
 and `lhm_run_reader_budget_ms`. Discovery uses `lhm_discovery_http_budget_ms` for HTTP and `reader_budget_ms` for the complete
 read. `reader_budget_ms` also applies to ZenTimings during the run. For a scheduled LHM read, sum `reader_wait_us` and `http_us`
 to see how much of the HTTP window the reader used after dispatch. On discovery, compare `http_us` alone with the discovery HTTP
-limit. An older v3 header with only `lhm_http_budget_ms` used that limit for all LHM polls.
+limit. For a named-pipe recording, `lhm_transport` is `named-pipe` and the corresponding limits are
+`lhm_pipe_budget_ms` and `lhm_discovery_pipe_budget_ms`. Use `pipe_us` for that exchange. An older v3 header with only
+`lhm_http_budget_ms` used that limit for all LHM polls.
 LHM's `timed_out: true` marks a socket timeout or an expired HTTP deadline. `outcome` identifies the stage, such as
 `read_headers` or `read_body`. Other failures in those stages, including a rejected HTTP status or a truncated response,
 omit the flag.

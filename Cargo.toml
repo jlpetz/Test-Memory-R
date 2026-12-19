@@ -69,6 +69,9 @@ windows = { workspace = true, features = [
     "Win32_Security_Authentication_Identity", # The large-page right through LSA (TODO 113): LsaAddAccountRights and its lookups
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_EventLog", # WHEA monitoring (TODO 63): EvtSubscribe, EvtNext, EvtRender
     "Win32_System_JobObjects", # Bound notification commands and their descendants
     "Win32_System_Kernel",

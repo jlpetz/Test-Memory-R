@@ -289,6 +289,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     )?;
     entry(out, "live-keep=latest", "Keep logs/Live.jsonl (latest, default) or a separate file for each run (paired).")?;
     entry(out, "wait-for-feeds=on", "Wait for enabled feeds before allocation or calibration (on/off, default off).")?;
+    entry(out, "lhm-transport=http", "Read LibreHardwareMonitor via http (default) or named-pipe.")?;
     entry(out, "feed-wait-seconds=30", "Shared deadline in seconds for enabled feeds. Start as soon as they are ready.")?;
     entry(
         out,

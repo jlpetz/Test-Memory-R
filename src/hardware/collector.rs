@@ -176,7 +176,10 @@ impl Feed {
     fn schedule_retry(&mut self, lhm_poll: Option<&Diagnostics>) -> u8 {
         self.consecutive_misses = self.consecutive_misses.saturating_add(1);
         let response_timeout = self.name == LIBRE
-            && matches!(lhm_poll, Some(Diagnostics { timed_out: true, outcome: Outcome::ReadHeaders | Outcome::ReadBody, .. }));
+            && matches!(
+                lhm_poll,
+                Some(Diagnostics { timed_out: true, outcome: Outcome::ReadHeaders | Outcome::ReadFrameLength | Outcome::ReadBody, .. })
+            );
         let ticks = if response_timeout && self.consecutive_misses <= LHM_RESPONSE_TIMEOUT_RETRIES {
             1
         } else {
@@ -313,8 +316,9 @@ impl Monitor {
             }));
         }
         if Companion::Libre.enabled(settings) {
-            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, |req, diagnostics| {
-                libre::poll(req.lhm_http_deadline(Instant::now()), !matches!(req.phase, PollPhase::Runtime(_)), diagnostics)
+            let mut reader = libre::Reader::new(settings.lhm_transport);
+            feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, move |req, diagnostics| {
+                reader.poll(req.lhm_http_deadline(Instant::now()), !matches!(req.phase, PollPhase::Runtime(_)), diagnostics)
             }));
         }
         feeds

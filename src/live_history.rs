@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
 use crate::hardware::{
-    Column, Companion, Frame, HistoryStatus, Integrations, LHM_DISCOVERY_HTTP_BUDGET, LHM_RUN_HTTP_BUDGET, LHM_RUN_READER_BUDGET, Monitor,
-    READER_BUDGET,
+    Column, Companion, Frame, HistoryStatus, Integrations, LHM_DISCOVERY_HTTP_BUDGET, LHM_RUN_HTTP_BUDGET, LHM_RUN_READER_BUDGET,
+    LhmTransport, Monitor, READER_BUDGET,
 };
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
@@ -63,6 +63,12 @@ struct Header {
     run_id: String,
     sample_period_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_transport: Option<LhmTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_pipe_budget_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lhm_discovery_pipe_budget_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     lhm_http_budget_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lhm_discovery_http_budget_ms: Option<u64>,
@@ -97,14 +103,20 @@ struct Header {
 impl Header {
     fn new(id: &str, stem: String, gui: bool, history_only: bool, settings: &Integrations) -> Self {
         let lhm = Companion::Libre.enabled(settings);
+        let transport = lhm.then_some(settings.lhm_transport);
+        let http = transport == Some(LhmTransport::Http);
+        let pipe = transport == Some(LhmTransport::NamedPipe);
         Self {
             kind: "header",
             format: FORMAT.into(),
             version: VERSION,
             run_id: id.into(),
             sample_period_ms: settings.period().as_millis() as u64,
-            lhm_http_budget_ms: lhm.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
-            lhm_discovery_http_budget_ms: lhm.then_some(LHM_DISCOVERY_HTTP_BUDGET.as_millis() as u64),
+            lhm_transport: transport,
+            lhm_http_budget_ms: http.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
+            lhm_discovery_http_budget_ms: http.then_some(LHM_DISCOVERY_HTTP_BUDGET.as_millis() as u64),
+            lhm_pipe_budget_ms: pipe.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
+            lhm_discovery_pipe_budget_ms: pipe.then_some(LHM_DISCOVERY_HTTP_BUDGET.as_millis() as u64),
             lhm_run_reader_budget_ms: lhm.then_some(LHM_RUN_READER_BUDGET.as_millis() as u64),
             reader_budget_ms: (lhm || Companion::Zen.enabled(settings)).then_some(READER_BUDGET.as_millis() as u64),
             zen_expected_period_ms: (settings.auto_detect && settings.zen_sensors)
@@ -129,7 +141,9 @@ impl Header {
                     "dispatch_at_unix_ms":"UTC milliseconds at the collector's dispatch attempt",
                     "dispatch_late_us":"scheduled tick to collector dispatch (omitted for discovery)",
                     "reader_wait_us":"dispatch to reader start","http_us":"HTTP connect, request and response transfer",
-                    "timed_out":"true when the socket operation times out or its HTTP deadline expires",
+                    "pipe_us":"named-pipe exchange including any connect or reconnect",
+                    "os_error":"Windows pipe error code when available",
+                    "timed_out":"true when the transport operation times out or its deadline expires",
                     "parse_us":"JSON decoding and sensor extraction",
                     "provider_refresh":{"instance_id":"LHM process instance GUID","sequence":"completed hardware update number within that instance",
                         "completed_at_unix_ms":"UTC milliseconds when that hardware update finished"}},
@@ -674,7 +688,10 @@ impl Recorder {
             if arg == "--output" {
                 args.next();
             } else if arg.split_once('=').is_some_and(|(key, _)| {
-                matches!(key, "live" | "live-keep" | "record" | "wait-for-feeds" | "feed-wait-seconds" | "fail-on-timeout")
+                matches!(
+                    key,
+                    "live" | "live-keep" | "record" | "wait-for-feeds" | "feed-wait-seconds" | "fail-on-timeout" | "lhm-transport"
+                )
             }) {
                 options.push(arg.clone());
             }
@@ -1002,10 +1019,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(older.lhm_http_budget_ms, Some(200));
+        assert_eq!(older.lhm_transport, None);
         assert_eq!((older.lhm_discovery_http_budget_ms, older.lhm_run_reader_budget_ms, older.reader_budget_ms), (None, None, None));
         assert_eq!(header.zen_expected_period_ms, Some(header.sample_period_ms));
         let mut settings = Integrations { zen_expected_seconds: Some(4), ..Integrations::default() };
+        settings.lhm_transport = LhmTransport::NamedPipe;
         let custom = Header::new("run", "test".into(), false, false, &settings);
+        assert_eq!(
+            (custom.lhm_transport, custom.lhm_http_budget_ms, custom.lhm_pipe_budget_ms),
+            (Some(LhmTransport::NamedPipe), None, Some(800))
+        );
         assert_eq!((custom.zen_expected_period_ms, custom.sample_period_ms), (Some(4000), 2000));
         settings.auto_detect = false;
         let disabled = serde_json::to_value(Header::new("run", "test".into(), false, false, &settings)).unwrap();
@@ -1033,6 +1056,7 @@ mod tests {
         assert_eq!(sample["lhm_poll"], poll);
         let mut lhm_fields = keys(&poll);
         lhm_fields.insert("timed_out".into());
+        lhm_fields.extend(["pipe_us".into(), "os_error".into()]);
         assert_eq!(keys(&header.fields["lhm_poll"]), lhm_fields);
         assert_eq!(keys(&header.fields["lhm_poll"]["provider_refresh"]), keys(&poll["provider_refresh"]));
         assert_eq!(sample["zen_poll"], zen);

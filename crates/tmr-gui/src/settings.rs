@@ -756,7 +756,7 @@ mod tests {
              \"language\": \"system\",\n  \"live_history\": true,\n  \"live_keep\": \"latest\",\n  \
              \"priorities\": {{\n    \"worker\": \"above-normal\",\n    \"window\": null\n  }},\n  \
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
-             \"libre_sensors\": true,\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null,\n    \
+             \"libre_sensors\": true,\n    \"lhm_transport\": \"http\",\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null,\n    \
              \"wait_for_feeds\": false,\n    \"wait_seconds\": 30,\n    \"fail_on_timeout\": false\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
              \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \"custom_slots\": {{}},\n  \
@@ -1169,6 +1169,7 @@ mod tests {
             .save_integrations(Integrations {
                 zen_timings: false,
                 zen_expected_seconds: Some(4),
+                lhm_transport: tmr::frontend::LhmTransport::NamedPipe,
                 wait_for_feeds: true,
                 wait_seconds: 75,
                 ..first.integrations.clone()
@@ -1185,6 +1186,7 @@ mod tests {
             zen_sensors: false,
             sample_seconds: 5,
             zen_expected_seconds: Some(4),
+            lhm_transport: tmr::frontend::LhmTransport::NamedPipe,
             wait_for_feeds: true,
             wait_seconds: 75,
             fail_on_timeout: true,

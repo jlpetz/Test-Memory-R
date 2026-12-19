@@ -152,6 +152,7 @@ COMMAND LINE PARAMETERS:
   live=off                            # Record the whole run in one JSONL file. Defaults on with full or compact. Use record=off live=on for history alone.
   live-keep=latest                    # Keep logs/Live.jsonl (latest, default) or a separate file for each run (paired).
   wait-for-feeds=on                   # Wait for enabled feeds before allocation or calibration (on/off, default off).
+  lhm-transport=http                  # Read LibreHardwareMonitor via http (default) or named-pipe.
   feed-wait-seconds=30                # Shared deadline in seconds for enabled feeds. Start as soon as they are ready.
   fail-on-timeout=on                  # With wait-for-feeds on, stop if a feed times out or the enabled recorder cannot start (default off).
   errors=halt                         # Error handling (log/halt/panic)

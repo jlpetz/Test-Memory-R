@@ -3,10 +3,28 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{FeedData, Reading, ZenFile, libre, temperatures};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LhmTransport {
+    #[default]
+    Http,
+    NamedPipe,
+}
+
+impl LhmTransport {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "http" => Some(Self::Http),
+            "named-pipe" => Some(Self::NamedPipe),
+            _ => None,
+        }
+    }
+}
 
 /// The `integrations` section of the same window settings file that supplies CLI live-history preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -15,6 +33,7 @@ pub struct Integrations {
     pub zen_timings: bool,
     pub zen_sensors: bool,
     pub libre_sensors: bool,
+    pub lhm_transport: LhmTransport,
     pub zen_file: Option<PathBuf>,
     pub sample_seconds: u64,
     pub zen_expected_seconds: Option<u64>,
@@ -30,6 +49,7 @@ impl Default for Integrations {
             zen_timings: true,
             zen_sensors: true,
             libre_sensors: true,
+            lhm_transport: LhmTransport::Http,
             zen_file: None,
             sample_seconds: 2,
             zen_expected_seconds: None,
@@ -64,6 +84,13 @@ impl Integrations {
                 } else {
                     problems.push(format!("integrations.{key} must be true or false"));
                 }
+            }
+        }
+        if let Some(value) = fields.get("lhm_transport") {
+            if let Some(transport) = value.as_str().and_then(LhmTransport::parse) {
+                settings.lhm_transport = transport;
+            } else {
+                problems.push("integrations.lhm_transport must be http or named-pipe".into());
             }
         }
         if let Some(value) = fields.get("wait_seconds") {
@@ -401,7 +428,7 @@ impl Companion {
         let start = Instant::now();
         let data = match self {
             Self::Zen => ZenFile::new(settings, false).poll(true).ok(),
-            Self::Libre => libre::feed(),
+            Self::Libre => libre::feed(settings.lhm_transport),
         };
         if start.elapsed() > super::collector::READER_BUDGET {
             view.unavailable(self);

@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations};
+use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport};
 
 use super::resources::Dot;
 use super::*;
@@ -15,6 +15,7 @@ pub(crate) enum Edit {
     Timings(bool),
     Zen(bool),
     Libre(bool),
+    LhmTransport(LhmTransport),
     Interval(Option<usize>),
     ZenExpected(Option<usize>),
     Browse,
@@ -169,6 +170,8 @@ impl Window {
             Edit::Timings(on) => next.zen_timings = on,
             Edit::Zen(on) => next.zen_sensors = on,
             Edit::Libre(on) => next.libre_sensors = on,
+            Edit::LhmTransport(transport) if current.libre_sensors => next.lhm_transport = transport,
+            Edit::LhmTransport(_) => return,
             Edit::ZenExpected(Some(i)) if current.zen_sensors => {
                 next.zen_expected_seconds = if i == 0 {
                     None
@@ -351,6 +354,18 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         .is_enabled(editable)
         .items_source(Integrations::INTERVALS.map(|s| format!("{s} s")))
         .selected_index(Integrations::INTERVALS.iter().position(|s| *s == settings.sample_seconds).unwrap_or(1));
+    let transport_edit = edit.clone();
+    let transport = ComboBox::new()
+        .header(s.text().text(tr(P::LibreTransport)))
+        .automation_name(tr(P::LibreTransport))
+        .is_enabled(enabled && settings.libre_sensors)
+        .items_source(["HTTP".to_owned(), tr(P::LocalNamedPipe).to_owned()])
+        .selected_index(usize::from(settings.lhm_transport == LhmTransport::NamedPipe))
+        .on_selection_changed(move |i| match i {
+            Some(0) => transport_edit.call(Edit::LhmTransport(LhmTransport::Http)),
+            Some(1) => transport_edit.call(Edit::LhmTransport(LhmTransport::NamedPipe)),
+            _ => {}
+        });
     let expected_edit = edit.clone();
     let expected = ComboBox::new()
         .automation_name(tr(P::ZenExpectedInterval))
@@ -398,7 +413,9 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         toggle(P::AutoDetect, settings.auto_detect, editable, Edit::Detect),
         toggle(P::ZenTimingsStart, settings.zen_timings, enabled, Edit::Timings),
         toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen),
-        toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre),
+        StackPanel::new()
+            .spacing(s.appearance.item_spacing)
+            .children((toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre), s.native_surface(transport))),
         startup,
         s.text().text(format!("{} · {path}", tr(P::SnapshotFile))).text_wrapping(TextWrapping::Wrap),
         buttons,
