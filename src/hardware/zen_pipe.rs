@@ -231,7 +231,7 @@ mod tests {
             let mut diag = Diagnostics::default();
             let data = reader.poll(startup, true, false, end, &mut diag).unwrap();
             assert_eq!(data.timings.is_some(), startup);
-            assert_eq!(diag.refresh_source, Some(RefreshSource::CompletedAt));
+            assert_eq!(diag.refresh_source, Some(RefreshSource::HardwareRefresh));
             assert_eq!(diag.provider_refresh.unwrap().sequence, seq);
             assert_eq!(diag.provider_interval_ms, Some(2000));
             assert!(diag.file_us.is_none() && diag.pipe_us.is_some() && diag.parse_us.is_some());

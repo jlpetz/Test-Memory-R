@@ -38,6 +38,7 @@ fn add_unique(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
     // An export directory can use non-ASCII characters and either separator. Preserve the original spelling for the actual file open.
     let wide = |p: &Path| p.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).collect::<Vec<_>>();
     let key = wide(path);
+    // SAFETY: CompareStringOrdinal reads the two counted UTF-16 slices only during this call.
     if paths.iter().any(|p| unsafe { CompareStringOrdinal(&wide(p), &key, true) == CSTR_EQUAL }) {
         return false;
     }
@@ -79,12 +80,17 @@ fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Resu
 
 fn configured_path(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
     // Zen writes UTF-8 XML, including older versions whose StringWriter incorrectly declared UTF-16. Input is bounded before parsing.
+    // SAFETY: SHCreateMemStream copies the supplied bytes into a new stream. The size is bounded by MAX_SETTINGS.
     let stream = unsafe { SHCreateMemStream(Some(bytes)) }?;
     // SAFETY: XmlLite takes references to the owned stream and input. They live through the last read and carry no file or base URI.
     let input = unsafe { CreateXmlReaderInputWithEncodingCodePage(&stream, None, 65001, false, PCWSTR::null()) }.ok()?;
     let mut object = std::ptr::null_mut();
-    unsafe { CreateXmlReader(&IXmlReader::IID, &mut object, None) }.ok()?;
-    let reader = unsafe { IXmlReader::from_raw(object) };
+    // SAFETY: the output slot receives an owned reference to precisely the requested IXmlReader interface on success.
+    let reader = unsafe {
+        CreateXmlReader(&IXmlReader::IID, &mut object, None).ok()?;
+        IXmlReader::from_raw(object)
+    };
+    // SAFETY: these properties take integer values or a null resolver. The input is a live XmlLite input object backed by stream.
     unsafe {
         reader.SetProperty(XmlReaderProperty_DtdProcessing.0 as u32, Some(DtdProcessing_Prohibit.0 as isize)).ok()?;
         reader.SetProperty(XmlReaderProperty_XmlResolver.0 as u32, None).ok()?;
@@ -96,11 +102,13 @@ fn configured_path(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
     let mut current = None;
     loop {
         let mut kind = XmlNodeType_None;
+        // SAFETY: kind is writable and no view of the previous node survives this advance.
         let result = unsafe { reader.Read(Some(&mut kind)) };
         if result == S_FALSE {
             break;
         }
         result.ok().ok()?;
+        // SAFETY: a successful Read positioned this reader on a node.
         let depth = unsafe { reader.GetDepth() }.ok()?;
         if kind == XmlNodeType_Element {
             if current.is_some() {
@@ -119,6 +127,7 @@ fn configured_path(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
                 if fields[index].replace(String::new()).is_some() {
                     return None;
                 }
+                // SAFETY: kind identifies the current node as a start element and the reader has not advanced.
                 current = (!unsafe { reader.IsEmptyElement() }.as_bool()).then_some(index);
             }
         } else if kind == XmlNodeType_EndElement {

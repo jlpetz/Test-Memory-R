@@ -526,7 +526,7 @@ mod tests {
         let reader = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, diag| {
             let (id, seq, temp) = batches.next().unwrap();
             diag.provider_refresh = Some(ProviderRefresh { instance_id: id.into(), sequence: seq, completed_at_unix_ms: now });
-            diag.refresh_source = Some(RefreshSource::CompletedAt);
+            diag.refresh_source = Some(RefreshSource::HardwareRefresh);
             Ok(data(Some(now), &[("cpu_tdie_c", Some(temp))]))
         });
         let mut monitor = Monitor::register(vec![reader], &p, ThreadPriority::Normal, Integrations::default());

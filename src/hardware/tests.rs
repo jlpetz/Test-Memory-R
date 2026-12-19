@@ -92,7 +92,7 @@ fn file_snapshot_uses_its_native_batch_stamp_and_registers_cpu_die_temperature()
     let bytes = serde_json::to_vec(&doc).unwrap();
     let ZenCandidate::Fresh(data) = file.parse_candidate(&bytes, true, true, &mut diag).unwrap() else { panic!("expected a fresh batch") };
     assert_eq!(diag.provider_refresh.unwrap().sequence, 4);
-    assert_eq!(diag.refresh_source, Some(poll::RefreshSource::CompletedAt));
+    assert_eq!(diag.refresh_source, Some(poll::RefreshSource::HardwareRefresh));
     assert_eq!(data.sampled_at_unix_ms, Some(completed));
     assert_eq!(data.timings.unwrap().1["schema_version"], "1.1");
     assert_eq!(temperatures::summary(Companion::Zen, &data.readings), ["CPU Tctl/Tdie 39.8 °C", "ZT DIMM A2 42.5 °C"]);

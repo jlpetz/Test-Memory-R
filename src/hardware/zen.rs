@@ -98,7 +98,7 @@ pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>, diagnostics: &mut Diag
         diagnostics.provider_refresh = Some(refresh(stamp).ok_or("invalid ZenTimings hardware refresh metadata")?);
     }
     let refresh = if let Some(stamp) = &diagnostics.provider_refresh {
-        DateTime::from_timestamp_millis(stamp.completed_at_unix_ms).map(|time| (time, RefreshSource::CompletedAt))
+        DateTime::from_timestamp_millis(stamp.completed_at_unix_ms).map(|time| (time, RefreshSource::HardwareRefresh))
     } else if doc.get("readings").is_none() && doc.pointer("/app/auto_refresh").and_then(Value::as_bool) == Some(true) {
         generated.map(|time| (time, RefreshSource::GeneratedAt))
     } else {

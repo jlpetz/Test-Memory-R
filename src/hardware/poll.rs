@@ -29,7 +29,8 @@ pub(super) enum Outcome {
 pub(super) enum RefreshSource {
     SampledAt,
     GeneratedAt,
-    CompletedAt,
+    #[serde(rename = "completed_at")]
+    HardwareRefresh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
