@@ -26,6 +26,26 @@ for two runs and show which captured memory timings changed.
 
 The proposed overall performance index awaits agreement on weights. The online comparison catalogue has its own [TODO 145](145-community-performance-references.md).
 
+### First timing baseline after 0.1.4
+
+Three independent launches on the 5700X used the published v0.1.4 turnaround test and the archived copy probe.
+A current-boot ZenTimings capture verified DDR4-3600 CL14, tWR 12, tRDWR 8 and PHYRDL 26 on both channels,
+with MCLK, UCLK and FCLK all at 1,800 MHz. The table gives the median and range of the three launch results.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Rotating 256-byte Windows CRT copy, drain once per batch | 13.02 ns/copy | 12.94–13.17 |
+| Same copy, MFENCE after every copy | 96.79 ns/copy | 95.35–97.06 |
+| Production turnaround at 6,775 MiB/s offered | +2.90 ns | +2.75–3.05 |
+| Production turnaround at 13,551 MiB/s offered | +7.44 ns | +7.37–7.71 |
+| Production turnaround at 20,326 MiB/s offered | +15.81 ns | +15.53–16.15 |
+
+The copy probe ran on logical CPU 0 with separate 32 MiB source and destination buffers. Turnaround used logical CPU 2
+to measure, seven load generators and 8 GiB on 2 MiB pages. All nine achieved read/write rate pairs met the production
+test's matching criterion. The captures and actual MiB/s for each pair are in the workspace at
+`baselines/5700x-profile-aba-01/`. Reuse `performance-trials/profile-aba/` on a later day to measure tRDWR 12, then
+restore 8 and repeat. Compare the middle traffic rate first. Today's repeat range is from one boot.
+
 ## Implemented for 0.1.4
 
 Open **Final summary → As chart** at run end or choose one to eight files in **Compare**.
