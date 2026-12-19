@@ -146,6 +146,7 @@ FailStartup = Отменить запуск, если источник не от
 ZenTimingsStart = ZenTimings · тайминги в начале теста
 ZenSensors = ZenTimings · температуры и напряжения во время теста
 LibreSensors = LibreHardwareMonitor · температуры и напряжения во время теста
+ZenTransport = Подключение к ZenTimings
 LibreTransport = Подключение к LibreHardwareMonitor
 LocalNamedPipe = Локальный именованный канал
 SnapshotFile = Файл снимка ZenTimings

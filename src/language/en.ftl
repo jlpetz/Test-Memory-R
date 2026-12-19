@@ -146,6 +146,7 @@ FailStartup = Fail startup if a feed times out or the recording cannot start
 ZenTimingsStart = ZenTimings · timings at run start
 ZenSensors = ZenTimings · live temperatures and voltages
 LibreSensors = LibreHardwareMonitor · live temperatures and voltages
+ZenTransport = ZenTimings connection
 LibreTransport = LibreHardwareMonitor connection
 LocalNamedPipe = Local named pipe
 SnapshotFile = ZenTimings snapshot file

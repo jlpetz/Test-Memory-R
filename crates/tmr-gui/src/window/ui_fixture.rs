@@ -252,6 +252,7 @@ impl Component for Fixture {
                 integrations::Edit::Timings(on) => self.feeds.zen_timings = on,
                 integrations::Edit::Zen(on) => self.feeds.zen_sensors = on,
                 integrations::Edit::Libre(on) => self.feeds.libre_sensors = on,
+                integrations::Edit::ZenTransport(transport) => self.feeds.zen_transport = transport,
                 integrations::Edit::LhmTransport(transport) => self.feeds.lhm_transport = transport,
                 integrations::Edit::Interval(Some(i)) => self.feeds.sample_seconds = Integrations::INTERVALS[i],
                 _ => {}

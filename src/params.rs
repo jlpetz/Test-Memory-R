@@ -226,6 +226,15 @@ impl ParamRegistry {
                 _ => Err(format!("live '{v}': use on or off")),
             },
         });
+        params.insert("zen-transport", ParamDef {
+            key: "zen-transport",
+            can_override_config: true,
+            parser: |v| {
+                crate::hardware::ZenTransport::parse(v)
+                    .map(|_| ParamValue::String(v.to_ascii_lowercase()))
+                    .ok_or_else(|| format!("Invalid zen-transport '{v}': use file or named-pipe"))
+            },
+        });
         params.insert("lhm-transport", ParamDef {
             key: "lhm-transport",
             can_override_config: true,
@@ -609,6 +618,11 @@ pub fn get_bool(validated: &HashMap<String, ParamValue>, key: &str, default: boo
 /// Read the run's integration preferences and apply any one-run overrides without saving them.
 pub(crate) fn integration_settings(args: &HashMap<String, ParamValue>) -> crate::hardware::Integrations {
     let mut settings = crate::hardware::Integrations::saved();
+    if let Some(ParamValue::String(value)) = args.get("zen-transport")
+        && let Some(transport) = crate::hardware::ZenTransport::parse(value)
+    {
+        settings.zen_transport = transport;
+    }
     if let Some(ParamValue::String(value)) = args.get("lhm-transport")
         && let Some(transport) = crate::hardware::LhmTransport::parse(value)
     {
@@ -629,12 +643,18 @@ pub fn has_param(validated: &HashMap<String, ParamValue>, key: &str) -> bool {
 mod tests {
     #[test]
     fn readiness_arguments_override_saved_preferences_for_one_run() {
-        let args = ["wait-for-feeds=on", "feed-wait-seconds=17", "fail-on-timeout=on", "lhm-transport=named-pipe"].map(str::to_owned);
+        let args =
+            ["wait-for-feeds=on", "feed-wait-seconds=17", "fail-on-timeout=on", "lhm-transport=named-pipe", "zen-transport=named-pipe"]
+                .map(str::to_owned);
         let settings = super::integration_settings(&super::parse_and_validate_args(&args).unwrap());
         assert!(settings.wait_for_feeds && settings.fail_startup());
         assert_eq!(settings.wait_seconds, 17);
+        assert_eq!(settings.zen_transport, crate::hardware::ZenTransport::NamedPipe);
         assert_eq!(settings.lhm_transport, crate::hardware::LhmTransport::NamedPipe);
-        for arg in ["wait-for-feeds=yes", "feed-wait-seconds=0", "feed-wait-seconds=-1", "fail-on-timeout=invalid", "lhm-transport=auto"] {
+        for arg in [
+            "wait-for-feeds=yes", "feed-wait-seconds=0", "feed-wait-seconds=-1", "fail-on-timeout=invalid", "lhm-transport=auto",
+            "zen-transport=http",
+        ] {
             assert!(super::parse_and_validate_args(&[arg.into()]).is_err(), "{arg}");
         }
     }

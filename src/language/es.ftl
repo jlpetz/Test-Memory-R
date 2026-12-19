@@ -146,6 +146,7 @@ FailStartup = Cancelar el inicio si una fuente no responde a tiempo o no se pued
 ZenTimingsStart = ZenTimings · latencias al iniciar la prueba
 ZenSensors = ZenTimings · temperaturas y voltajes en directo
 LibreSensors = LibreHardwareMonitor · temperaturas y voltajes en directo
+ZenTransport = Conexión de ZenTimings
 LibreTransport = Conexión de LibreHardwareMonitor
 LocalNamedPipe = Canalización con nombre local
 SnapshotFile = Archivo de captura de ZenTimings

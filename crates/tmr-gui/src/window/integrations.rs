@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport};
+use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, ZenTransport};
 
 use super::resources::Dot;
 use super::*;
@@ -15,6 +15,7 @@ pub(crate) enum Edit {
     Timings(bool),
     Zen(bool),
     Libre(bool),
+    ZenTransport(ZenTransport),
     LhmTransport(LhmTransport),
     Interval(Option<usize>),
     ZenExpected(Option<usize>),
@@ -170,6 +171,8 @@ impl Window {
             Edit::Timings(on) => next.zen_timings = on,
             Edit::Zen(on) => next.zen_sensors = on,
             Edit::Libre(on) => next.libre_sensors = on,
+            Edit::ZenTransport(transport) if Companion::Zen.enabled(current) => next.zen_transport = transport,
+            Edit::ZenTransport(_) => return,
             Edit::LhmTransport(transport) if current.libre_sensors => next.lhm_transport = transport,
             Edit::LhmTransport(_) => return,
             Edit::ZenExpected(Some(i)) if current.zen_sensors => {
@@ -181,7 +184,7 @@ impl Window {
                 };
             }
             Edit::ZenExpected(_) => return,
-            _ if !Companion::Zen.enabled(current) => return,
+            _ if !Companion::Zen.enabled(current) || current.zen_transport != ZenTransport::File => return,
             Edit::Browse => {
                 let title = self.tr(P::SnapshotFile);
                 let ask = Open { title, filters: vec![(title, "*.json")], folder: tmr::home::dir().to_owned(), multiple: false };
@@ -337,7 +340,8 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         )
     };
     let enabled = editable && settings.auto_detect;
-    let file_enabled = editable && Companion::Zen.enabled(settings);
+    let zen_enabled = editable && Companion::Zen.enabled(settings);
+    let file_enabled = zen_enabled && settings.zen_transport == ZenTransport::File;
     let action = |key, enabled, change: fn() -> Edit| {
         let edit = edit.clone();
         s.button_when(Button::new(), tr(key), ButtonStyle::Default, enabled).on_click(move || {
@@ -354,6 +358,18 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         .is_enabled(editable)
         .items_source(Integrations::INTERVALS.map(|s| format!("{s} s")))
         .selected_index(Integrations::INTERVALS.iter().position(|s| *s == settings.sample_seconds).unwrap_or(1));
+    let zen_edit = edit.clone();
+    let zen_transport = ComboBox::new()
+        .header(s.text().text(tr(P::ZenTransport)))
+        .automation_name(tr(P::ZenTransport))
+        .is_enabled(zen_enabled)
+        .items_source([tr(P::SnapshotFile).to_owned(), tr(P::LocalNamedPipe).to_owned()])
+        .selected_index(usize::from(settings.zen_transport == ZenTransport::NamedPipe))
+        .on_selection_changed(move |i| match i {
+            Some(0) => zen_edit.call(Edit::ZenTransport(ZenTransport::File)),
+            Some(1) => zen_edit.call(Edit::ZenTransport(ZenTransport::NamedPipe)),
+            _ => {}
+        });
     let transport_edit = edit.clone();
     let transport = ComboBox::new()
         .header(s.text().text(tr(P::LibreTransport)))
@@ -412,7 +428,9 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
             .text_wrapping(TextWrapping::Wrap),
         toggle(P::AutoDetect, settings.auto_detect, editable, Edit::Detect),
         toggle(P::ZenTimingsStart, settings.zen_timings, enabled, Edit::Timings),
-        toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen),
+        StackPanel::new()
+            .spacing(s.appearance.item_spacing)
+            .children((toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen), s.native_surface(zen_transport))),
         StackPanel::new()
             .spacing(s.appearance.item_spacing)
             .children((toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre), s.native_surface(transport))),

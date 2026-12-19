@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use chrono::Utc;
 pub(crate) use collector::{Column, Frame, LHM_RUN_READER_BUDGET, Monitor, READER_BUDGET};
-pub use integrations::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, LiveFeed};
+pub use integrations::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, LiveFeed, ZenTransport};
 pub(crate) use libre::{DISCOVERY_HTTP_BUDGET as LHM_DISCOVERY_HTTP_BUDGET, RUN_HTTP_BUDGET as LHM_RUN_HTTP_BUDGET};
 use serde::{Deserialize, Serialize};
 

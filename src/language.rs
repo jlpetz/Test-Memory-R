@@ -189,6 +189,7 @@ phrases! {
     ZenTimingsStart,
     ZenSensors,
     LibreSensors,
+    ZenTransport,
     LibreTransport,
     LocalNamedPipe,
     SnapshotFile,

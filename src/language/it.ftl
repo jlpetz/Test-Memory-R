@@ -146,6 +146,7 @@ FailStartup = Annulla l’avvio se una fonte non risponde in tempo o la registra
 ZenTimingsStart = ZenTimings · timing a inizio test
 ZenSensors = ZenTimings · temperature e tensioni in tempo reale
 LibreSensors = LibreHardwareMonitor · temperature e tensioni in tempo reale
+ZenTransport = Connessione a ZenTimings
 LibreTransport = Connessione a LibreHardwareMonitor
 LocalNamedPipe = Named pipe locale
 SnapshotFile = File snapshot di ZenTimings

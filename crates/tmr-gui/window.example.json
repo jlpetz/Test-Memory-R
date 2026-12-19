@@ -29,6 +29,7 @@
     "zen_timings": true,
     "zen_sensors": true,
     "libre_sensors": true,
+    "zen_transport": "file",
     "lhm_transport": "http",
     "zen_file": null,
     "sample_seconds": 2,

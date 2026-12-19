@@ -26,6 +26,24 @@ impl LhmTransport {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ZenTransport {
+    #[default]
+    File,
+    NamedPipe,
+}
+
+impl ZenTransport {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "file" => Some(Self::File),
+            "named-pipe" => Some(Self::NamedPipe),
+            _ => None,
+        }
+    }
+}
+
 /// The `integrations` section of the same window settings file that supplies CLI live-history preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Integrations {
@@ -33,6 +51,7 @@ pub struct Integrations {
     pub zen_timings: bool,
     pub zen_sensors: bool,
     pub libre_sensors: bool,
+    pub zen_transport: ZenTransport,
     pub lhm_transport: LhmTransport,
     pub zen_file: Option<PathBuf>,
     pub sample_seconds: u64,
@@ -49,6 +68,7 @@ impl Default for Integrations {
             zen_timings: true,
             zen_sensors: true,
             libre_sensors: true,
+            zen_transport: ZenTransport::File,
             lhm_transport: LhmTransport::Http,
             zen_file: None,
             sample_seconds: 2,
@@ -84,6 +104,13 @@ impl Integrations {
                 } else {
                     problems.push(format!("integrations.{key} must be true or false"));
                 }
+            }
+        }
+        if let Some(value) = fields.get("zen_transport") {
+            if let Some(transport) = value.as_str().and_then(ZenTransport::parse) {
+                settings.zen_transport = transport;
+            } else {
+                problems.push("integrations.zen_transport must be file or named-pipe".into());
             }
         }
         if let Some(value) = fields.get("lhm_transport") {

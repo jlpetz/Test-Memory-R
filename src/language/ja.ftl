@@ -146,6 +146,7 @@ FailStartup = データソースがタイムアウトするか、記録を開始
 ZenTimingsStart = ZenTimings · テスト開始時のタイミング
 ZenSensors = ZenTimings · 温度と電圧の継続取得
 LibreSensors = LibreHardwareMonitor · 温度と電圧の継続取得
+ZenTransport = ZenTimings の接続方法
 LibreTransport = LibreHardwareMonitor の接続方法
 LocalNamedPipe = ローカルの名前付きパイプ
 SnapshotFile = ZenTimings のスナップショットファイル
