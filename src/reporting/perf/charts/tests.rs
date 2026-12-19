@@ -170,6 +170,7 @@ fn named_configs_recover_registered_measurements_at_actual_sizes_and_keep_occurr
     let rows = ChartRun::saved(&result).points;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].panel, ChartPanel::ConfiguredBandwidth);
+    assert_eq!(rows[0].registered_method, Some(MeasurementMethod::SequentialReadV1));
     assert_eq!(rows[0].chunk_bytes, Some(256 << 20));
     assert!(matches!(rows[0].value,ChartValue::Measured{value,partial:false} if (value-59_900.364779/1024.).abs()<1e-9));
     assert_eq!(rows[0].extent_bytes, Some(2 << 30));

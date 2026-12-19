@@ -5,9 +5,11 @@ use tmr::manifest::{Allocation, Block, Chart, Manifest, PlanDefinition, Report a
 
 use super::*;
 
-const VIEWS: [(&str, &str); 5] = [
+const VIEWS: [(&str, &str); 7] = [
     ("latency-by-size", "Latency by size"),
     ("bandwidth-by-size", "Bandwidth by size"),
+    ("latency-by-tier", "Latency by tier"),
+    ("bandwidth-by-tier", "Bandwidth by tier"),
     ("latency-by-step", "Latency by step"),
     ("bandwidth-by-step", "Bandwidth by step"),
     ("turnaround", "Turnaround"),

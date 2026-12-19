@@ -38,7 +38,7 @@ use crate::logger::{self, LogLine, LogLines};
 use crate::model::history::HistoricalRun;
 use crate::model::{Bar, DialogButton, FileReport, Model, Opened, Slot, Status, StepRow};
 use crate::palette::brush;
-use crate::perf_chart::{self, BarOrder, Metric};
+use crate::perf_chart::{self, BarOrder, ChartOptions, Metric, SweepOperation};
 use crate::report::{Block, Report};
 use crate::settings::{Settings, Theme};
 use crate::{Feed, GuiFrontend, chart, placement, recovery, update};
@@ -125,6 +125,7 @@ pub(crate) enum Message {
     ToggleReportText,
     TogglePerfChart,
     PerfMetric(Option<Metric>),
+    SweepOperation(SweepOperation),
     ChartOrder(BarOrder),
     PerformanceWidth(f64),
     CopyOutput,
@@ -346,7 +347,14 @@ struct ReportView {
     text: Option<ReportSnapshot>,
     chart: bool,
     metric: Option<Metric>,
-    order: BarOrder,
+    options: ChartOptions,
+}
+
+impl ReportView {
+    fn chart_options(&self, operations: &[SweepOperation]) -> ChartOptions {
+        let operation = self.options.operation;
+        ChartOptions { operation: if operations.contains(&operation) { operation } else { SweepOperation::All }, ..self.options }
+    }
 }
 
 #[derive(Default)]
@@ -703,8 +711,12 @@ impl Window {
     fn compare(&mut self, context: &ComponentContext<Self>) {
         self.history_load.cancel();
         let view = &mut self.output.reports[Tab::Compare as usize];
-        let metric = if self.model.compare.expanded.is_some() { view.metric } else { None };
-        *view = ReportView { chart: true, metric, order: view.order, ..Default::default() };
+        view.chart = true;
+        view.text = None;
+        if self.model.compare.expanded.is_none() {
+            view.metric = None;
+            view.options.operation = SweepOperation::All;
+        }
         self.copy_feedback = None;
         if let Some((generation, selection)) = self.model.compare.next() {
             context.spawn_background(move |_| {
@@ -1214,8 +1226,12 @@ impl Component for Window {
                 self.report_view_mut().metric = choice;
                 self.copy_feedback = None;
             }
+            Message::SweepOperation(operation) => {
+                self.report_view_mut().options.operation = operation;
+                self.copy_feedback = None;
+            }
             Message::ChartOrder(order) => {
-                self.output.reports[Tab::Compare as usize].order = order;
+                self.output.reports[Tab::Compare as usize].options.order = order;
                 self.copy_feedback = None;
             }
             Message::PerformanceWidth(width) => self.performance_width = width,
@@ -2394,7 +2410,7 @@ impl Window {
     }
 
     fn active_metric(&self, series: &[perf_chart::Series<'_>]) -> Option<Metric> {
-        self.report_view().metric.filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel))))
+        self.report_view().metric.filter(|m| m.available(series))
     }
 
     fn with_metric_picker(&self, heading: Grid, context: &ViewContext<Self>) -> Grid {
@@ -2404,7 +2420,7 @@ impl Window {
         let preferred = matches!(series.as_slice(), [s] if s.run.preferred.is_some());
         let metrics: Vec<_> = std::iter::once(None)
             .chain(preferred.then_some(Some(Metric::All)))
-            .chain(Metric::ALL.into_iter().filter(|m| series.iter().any(|s| s.run.points.iter().any(|p| m.contains(p.panel)))).map(Some))
+            .chain(Metric::CHOICES.into_iter().filter(|m| m.available(&series)).map(Some))
             .collect();
         let has_bars = perf_chart::has_bars(&series, metric);
         let selector = ComboBox::new()
@@ -2420,6 +2436,10 @@ impl Window {
                     Some(Metric::Bandwidth) => P::BandwidthMetric,
                     Some(Metric::Latency) => P::LatencyMetric,
                     Some(Metric::Turnaround) => P::TurnaroundMetric,
+                    Some(Metric::BandwidthBySize) => P::BandwidthBySize,
+                    Some(Metric::BandwidthByTier) => P::BandwidthByTier,
+                    Some(Metric::LatencyBySize) => P::LatencyBySize,
+                    Some(Metric::LatencyByTier) => P::LatencyByTier,
                 })
             }))
             .selected_index(metrics.iter().position(|m| *m == metric).unwrap_or(0))
@@ -2430,7 +2450,7 @@ impl Window {
         if self.tab != Tab::Compare || series.len() < 2 || !has_bars {
             return toolbar.columns([GridLength::STAR, GridLength::Auto]).children((heading, selector));
         }
-        let order = self.report_view().order;
+        let order = self.report_view().options.order;
         let sorting = ComboBox::new()
             .automation_id("tmr-compare-sort")
             .automation_name(self.tr(P::ChartOrder))
@@ -2472,7 +2492,28 @@ impl Window {
                 }
             })
         });
-        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, self.performance_width, p, self.report_view().order)));
+        let operations = perf_chart::sweep_operations(&series, metric);
+        let options = self.report_view().chart_options(&operations);
+        let operation_picker = (operations.len() > 1).then(|| {
+            ComboBox::new()
+                .automation_id("tmr-sweep-operation")
+                .automation_name(self.tr(P::SweepOperation))
+                .grid_column(1)
+                .items_source(operations.iter().map(|operation| {
+                    self.tr(match operation {
+                        SweepOperation::All => P::SweepAllOperations,
+                        SweepOperation::Read => P::SweepRead,
+                        SweepOperation::Write => P::SweepWrite,
+                        SweepOperation::Copy => P::SweepCopy,
+                    })
+                }))
+                .selected_index(operations.iter().position(|op| *op == options.operation).unwrap_or(0))
+                .on_selection_changed(context.callback(move |index: Option<usize>| {
+                    Message::SweepOperation(index.and_then(|i| operations.get(i).copied()).unwrap_or(options.operation))
+                }))
+                .tooltip(self.tr(P::SweepOperation))
+        });
+        blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, self.performance_width, p, options, operation_picker)));
         ScrollView::new()
             .element_ref(&self.performance_scroll)
             .content_orientation(ScrollingContentOrientation::Vertical)
@@ -2500,7 +2541,9 @@ impl Window {
         }
         if self.report_view().chart && self.has_performance() {
             let (series, baseline) = self.performance_series();
-            let mut text = perf_chart::text(&series, baseline, self.active_metric(&series), self.report_view().order);
+            let metric = self.active_metric(&series);
+            let options = self.report_view().chart_options(&perf_chart::sweep_operations(&series, metric));
+            let mut text = perf_chart::text(&series, baseline, metric, options);
             if let Some(changes) = self.timing_changes() {
                 text.push('\n');
                 text.push_str(&changes);

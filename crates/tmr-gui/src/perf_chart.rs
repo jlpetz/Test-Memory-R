@@ -1,15 +1,17 @@
 //! Turn saved Performance measurements into the same labelled chart rows for the run report, Compare and the clipboard.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use tmr::commands::{ChartPanel, ChartPoint, ChartRun, ChartValue};
+use tmr::commands::{ChartPanel, ChartPoint, ChartRun, ChartValue, MeasurementMethod};
 use windows_reactor::*;
 
 use crate::chart::bars::{self, Bar};
 use crate::chart::lines;
 use crate::palette::brush;
 use crate::window::Style;
+
+mod sweep_tiers;
 
 pub(crate) struct Series<'a> {
     /// Stable series identity, independent of its reusable palette colour.
@@ -29,8 +31,47 @@ pub(crate) enum BarOrder {
     Descending,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum SweepOperation {
+    #[default]
+    All,
+    Read,
+    Write,
+    Copy,
+}
+
+impl SweepOperation {
+    fn of(method: MeasurementMethod) -> Option<Self> {
+        use MeasurementMethod::*;
+        Some(match method {
+            SequentialReadV1 | IndexedSequentialReadV1 | IndexedRandomReadV1 => Self::Read,
+            SequentialCachedWriteV1 | SequentialStreamingWriteV1 | IndexedSequentialWriteV1 | IndexedRandomWriteV1 => Self::Write,
+            SequentialCachedCopyV1 | SequentialStreamingCopyV1 | IndexedSequentialCopyV1 | IndexedRandomCopyV1 => Self::Copy,
+            _ => return None,
+        })
+    }
+
+    fn includes(self, point: &ChartPoint) -> bool {
+        self == Self::All || point.panel != ChartPanel::SweepBandwidth || point.registered_method.and_then(Self::of) == Some(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ChartOptions {
+    pub order: BarOrder,
+    pub operation: SweepOperation,
+}
+
 impl BarOrder {
     pub const ALL: [Self; 3] = [Self::Legend, Self::Ascending, Self::Descending];
+
+    fn compare(self, a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+        match (a, b) {
+            (Some(a), Some(b)) if self == Self::Ascending => a.total_cmp(&b),
+            (Some(a), Some(b)) => b.total_cmp(&a),
+            (a, b) => b.is_some().cmp(&a.is_some()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -40,10 +81,23 @@ pub(crate) enum Metric {
     Bandwidth,
     Latency,
     Turnaround,
+    BandwidthBySize,
+    BandwidthByTier,
+    LatencyBySize,
+    LatencyByTier,
 }
 
 impl Metric {
     pub const ALL: [Self; 3] = [Self::Bandwidth, Self::Latency, Self::Turnaround];
+    pub const CHOICES: [Self; 7] = [
+        Self::Bandwidth,
+        Self::BandwidthBySize,
+        Self::BandwidthByTier,
+        Self::Latency,
+        Self::LatencyBySize,
+        Self::LatencyByTier,
+        Self::Turnaround,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -51,34 +105,53 @@ impl Metric {
             Self::Bandwidth => "Bandwidth",
             Self::Latency => "Latency",
             Self::Turnaround => "Turnaround",
+            Self::BandwidthBySize => "Bandwidth by size",
+            Self::BandwidthByTier => "Bandwidth by tier",
+            Self::LatencyBySize => "Latency by size",
+            Self::LatencyByTier => "Latency by tier",
         }
     }
 
     fn panels(self) -> &'static [(ChartPanel, &'static str)] {
+        const BANDWIDTH_SIZE: (ChartPanel, &str) = (ChartPanel::SweepBandwidth, "Bandwidth by working set");
+        const BANDWIDTH_TIER: (ChartPanel, &str) = (ChartPanel::SweepTierBandwidth, "Bandwidth at measured sweep tiers");
+        const LATENCY_SIZE: (ChartPanel, &str) = (ChartPanel::SweepLatency, "Latency by working set");
+        const LATENCY_TIER: (ChartPanel, &str) = (ChartPanel::SweepTierLatency, "Latency at measured sweep tiers");
         match self {
             Self::All => &[],
             Self::Bandwidth => &[
                 (ChartPanel::DramBandwidth, "DRAM · sequential bandwidth"),
                 (ChartPanel::CacheBandwidth, "Cache · sequential bandwidth"),
                 (ChartPanel::ConfiguredBandwidth, "Bandwidth by measured step"),
-                (ChartPanel::SweepBandwidth, "Bandwidth by working set"),
+                BANDWIDTH_SIZE,
+                BANDWIDTH_TIER,
             ],
             Self::Latency => &[
                 (ChartPanel::DramLatency, "DRAM · latency"),
                 (ChartPanel::CacheLatency, "Cache · latency"),
                 (ChartPanel::ConfiguredLatency, "Latency by measured step"),
-                (ChartPanel::SweepLatency, "Latency by working set"),
+                LATENCY_SIZE,
+                LATENCY_TIER,
             ],
             Self::Turnaround => &[(ChartPanel::Turnaround, "Read latency under competing writes minus under competing reads")],
+            Self::BandwidthBySize => &[BANDWIDTH_SIZE],
+            Self::BandwidthByTier => &[BANDWIDTH_TIER],
+            Self::LatencyBySize => &[LATENCY_SIZE],
+            Self::LatencyByTier => &[LATENCY_TIER],
         }
     }
 
     fn unit(self) -> &'static str {
-        if self == Self::Bandwidth { "GiB/s" } else { "ns" }
+        if matches!(self, Self::Bandwidth | Self::BandwidthBySize | Self::BandwidthByTier) { "GiB/s" } else { "ns" }
     }
 
     pub(crate) fn contains(self, panel: ChartPanel) -> bool {
         self == Self::All || self.panels().iter().any(|&(candidate, _)| candidate == panel)
+    }
+
+    pub(crate) fn available(self, series: &[Series<'_>]) -> bool {
+        self == Self::All
+            || self.panels().iter().any(|&(panel, _)| series.iter().any(|s| s.run.points.iter().any(|p| matches_panel(p, panel, None))))
     }
 }
 
@@ -350,11 +423,7 @@ fn rows(
                 ChartValue::Measured { value, partial: false } if value.is_finite() => Some(value),
                 _ => None,
             };
-            indices.sort_by(|&a, &b| match (rank(a), rank(b)) {
-                (Some(a), Some(b)) if order == BarOrder::Ascending => a.total_cmp(&b),
-                (Some(a), Some(b)) => b.total_cmp(&a),
-                (a, b) => b.is_some().cmp(&a.is_some()),
-            });
+            indices.sort_by(|&a, &b| order.compare(rank(a), rank(b)));
         }
         for (position, i) in indices.into_iter().enumerate() {
             let run = &series[i];
@@ -435,8 +504,8 @@ fn printed(point: &ChartPoint, metric: Metric, with_unit: bool) -> String {
     match point.value {
         ChartValue::Measured { value, partial } if value.is_finite() => {
             let amount = match metric {
-                Metric::Bandwidth => format!("{value:.1}"),
-                Metric::All | Metric::Latency => format!("{value:.2}"),
+                Metric::Bandwidth | Metric::BandwidthBySize | Metric::BandwidthByTier => format!("{value:.1}"),
+                Metric::All | Metric::Latency | Metric::LatencyBySize | Metric::LatencyByTier => format!("{value:.2}"),
                 Metric::Turnaround => format!("{value:+.2}"),
             };
             let state = if partial { " · partial" } else { "" };
@@ -549,54 +618,107 @@ fn turnaround_lines(
     (axis, traces, notes)
 }
 
-/// Plot each declared series at its actual working-set size. Keep repeated requests that were capped distinct.
+struct SweepChart {
+    traces: Vec<lines::Series>,
+    tiers: [Vec<Bar>; 2],
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct SweepGeometry {
+    extent: Option<u64>,
+    chunk: Option<u64>,
+    index: Option<u64>,
+    workers: Option<usize>,
+    width: Option<u32>,
+}
+
+impl From<&ChartPoint> for SweepGeometry {
+    fn from(p: &ChartPoint) -> Self {
+        Self { extent: p.extent_bytes, chunk: p.chunk_bytes, index: p.index_table_bytes, workers: p.workers, width: p.width_bits }
+    }
+}
+
+fn tier_panel(panel: ChartPanel) -> bool {
+    matches!(panel, ChartPanel::SweepTierBandwidth | ChartPanel::SweepTierLatency)
+}
+
+/// Plot each declared series at its actual working-set size. Both views use the same median of completed repeats.
 fn working_sets(
-    series: &[Series<'_>], panel: ChartPanel, metric: Metric, blocks: Option<&[String]>, baseline: Option<usize>,
-) -> Vec<lines::Series> {
+    series: &[Series<'_>], panel: ChartPanel, metric: Metric, blocks: Option<&[String]>, baseline: Option<usize>, options: ChartOptions,
+) -> SweepChart {
     let mut traces = Vec::new();
+    let mut tiers = sweep_tiers::TierRows::default();
+    let tier_view = tier_panel(panel);
+    let source = match panel {
+        ChartPanel::SweepTierBandwidth => ChartPanel::SweepBandwidth,
+        ChartPanel::SweepTierLatency => ChartPanel::SweepLatency,
+        other => other,
+    };
     let reference = baseline.and_then(|id| series.iter().find(|s| s.id == id));
     let mut reference_groups = BTreeMap::<_, Vec<&ChartPoint>>::new();
     if let Some(base) = reference {
-        for p in base.run.points.iter().filter(|p| matches_panel(p, panel, blocks)) {
+        for p in base.run.points.iter().filter(|p| matches_panel(p, panel, blocks) && options.operation.includes(p)) {
             if let Some(s) = &p.sweep
                 && matches!(p.value, ChartValue::Measured { partial: false, .. })
                 && measured(p).is_some()
             {
                 reference_groups
-                    .entry((s.series.as_str(), p.method.as_deref(), s.tier.as_deref(), s.requested_bytes, p.extent_bytes))
+                    .entry((s.series.as_str(), p.method.as_deref(), s.tier.as_deref(), s.requested_bytes, SweepGeometry::from(p)))
                     .or_default()
                     .push(p);
             }
         }
     }
-    for run in series {
+    let mut series_index = 0;
+    for (slot, run) in series.iter().enumerate() {
         let mut by_series = BTreeMap::<_, Vec<_>>::new();
-        for point in run.run.points.iter().filter(|p| matches_panel(p, panel, blocks)) {
+        for point in run.run.points.iter().filter(|p| matches_panel(p, source, blocks)) {
             if let Some(s) = &point.sweep {
                 by_series.entry((&s.series, point.method.as_deref(), point.workers, point.width_bits)).or_default().push((point, s));
             }
         }
         for ((identity, method, _, _), observations) in by_series {
-            let (_, first) = observations[0];
+            let (first_point, first) = observations[0];
+            // Assign colours before filtering. In Compare, both access orders use the run's colour, so give them distinct markers.
+            let colour = if series.len() == 1 { series_index } else { run.colour };
+            let shuffled = matches!(
+                first_point.registered_method,
+                Some(
+                    MeasurementMethod::IndexedRandomReadV1
+                        | MeasurementMethod::IndexedRandomWriteV1
+                        | MeasurementMethod::IndexedRandomCopyV1
+                )
+            );
+            let id = series_index * 2 + usize::from(shuffled);
+            series_index += 1;
+            if !options.operation.includes(first_point) {
+                continue;
+            }
             let name = if series.len() > 1 { format!("{} · {}", run.letter, first.label) } else { first.label.clone() };
             let fixed = observations.iter().filter(|(_, s)| s.tier.is_none()).map(|(_, s)| s.requested_bytes);
             let bounds = fixed.clone().min().zip(fixed.max());
             let mut sizes = BTreeMap::<_, Vec<_>>::new();
             for (point, s) in observations {
-                if s.tier.is_some()
+                if tier_view && s.tier.is_none() {
+                    continue;
+                }
+                if !tier_view
+                    && s.tier.is_some()
                     && let (Some(x), Some((lo, hi))) = (point.extent_bytes, bounds)
                     && (x < lo || x > hi)
                 {
                     continue;
                 }
-                sizes
-                    .entry((s.tier.as_deref(), s.requested_bytes, point.extent_bytes, point.chunk_bytes))
-                    .or_default()
-                    .push((point, s.repeat));
+                sizes.entry((s.tier.as_deref(), s.requested_bytes, SweepGeometry::from(point))).or_default().push((point, s.repeat));
             }
             let mut anchors = Vec::new();
             let mut points = Vec::new();
-            for ((tier, requested, actual, _), obs) in sizes {
+            for ((tier, requested, geometry), obs) in sizes {
+                let actual = geometry.extent;
+                // Skipped tier steps still have configuration snapshots. Only a recorded sample qualifies the tier for bars.
+                if tier_view && !obs.iter().any(|(p, _)| measured(p).is_some()) {
+                    continue;
+                }
                 let complete: Vec<_> = obs
                     .iter()
                     .map(|&(point, _)| point)
@@ -636,21 +758,70 @@ fn working_sets(
                 for &(point, repeat) in obs.iter().filter(|(p, _)| !matches!(p.value, ChartValue::Measured { partial: false, .. })) {
                     details.push(format!("Repeat {repeat} · {}", printed(point, metric, true)));
                 }
-                if let (Some(y), Some(base)) = (y, reference.filter(|s| s.id != run.id))
-                    && let Some(other) = reference_groups.get(&(identity.as_str(), method, tier, requested, actual))
-                {
-                    let mut baseline_values = other.iter().filter_map(|p| measured(p)).collect::<Vec<_>>();
-                    baseline_values.sort_by(f64::total_cmp);
-                    if let Some(b) = median(&baseline_values)
-                        && let Some(mut change) = delta(complete[0], other[0], run.run, base.run, metric)
-                        && change.amount.is_some()
-                    {
-                        change.amount = Some(y - b);
-                        change.percent = (b > 0.).then_some((y - b) / b * 100.);
-                        details.push(change.describe(base.label, metric));
+                let mut change = Change::default();
+                if let (Some(y), Some(base)) = (y, reference.filter(|s| s.id != run.id)) {
+                    let key = (identity.as_str(), method, tier, requested, geometry);
+                    if let Some(other) = reference_groups.get(&key) {
+                        let mut baseline_values: Vec<_> =
+                            other.iter().filter(|p| p.same_working_sets(complete[0])).filter_map(|p| measured(p)).collect();
+                        baseline_values.sort_by(f64::total_cmp);
+                        if let Some(b) = median(&baseline_values)
+                            && let Some(other) = other.iter().find(|p| p.same_working_sets(complete[0]))
+                            && let Some(comparison) = delta(complete[0], other, run.run, base.run, metric)
+                        {
+                            change = comparison;
+                            if change.amount.is_some() {
+                                change.amount = Some(y - b);
+                                change.percent = (b > 0.).then_some((y - b) / b * 100.);
+                            }
+                        }
+                    }
+                    if tier_view && change.amount.is_none() && change.note.is_empty() {
+                        change = Change::reason("No matching baseline measurement at this working set and method");
+                    }
+                    let description = change.describe(base.label, metric);
+                    if !description.is_empty() {
+                        details.push(description);
                     }
                 }
                 details.extend(metadata(obs[0].0, run.run));
+                if tier_view && let Some(tier) = tier {
+                    let label = format!("{tier} · {}", sweep_tiers::method_label(obs[0].0));
+                    let size = |bytes: Option<u64>| {
+                        bytes.map_or_else(String::new, |v| if v < 1024 { format!("{v} B") } else { crate::sysinfo::size(v as usize) })
+                    };
+                    let mut columns = vec![size(actual)];
+                    if geometry.index.is_some() {
+                        columns.push(size(geometry.index));
+                    }
+                    let printed = y.map_or_else(
+                        || "No complete repeat".into(),
+                        |y| if metric == Metric::Bandwidth { format!("{y:.1}") } else { format!("{y:.2}") },
+                    );
+                    let hover = details
+                        .iter()
+                        .take(3)
+                        .map(String::as_str)
+                        .chain((!change.note.is_empty()).then_some(change.note.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let detail = details.join("\n");
+                    let row = Bar {
+                        series: colour,
+                        run: if series.len() > 1 { run.letter.into() } else { String::new() },
+                        label,
+                        value: y,
+                        printed,
+                        columns,
+                        percent: change.percent(),
+                        difference: change.amount(metric),
+                        warning: !change.note.is_empty() || n != obs.len(),
+                        hover,
+                        detail,
+                    };
+                    tiers.insert((tier, identity, method), geometry, slot, series.len(), row);
+                    continue;
+                }
                 let point = lines::Point {
                     x: if y.is_none() && tier.is_none() { Some(requested as f64) } else { actual.map(|v| v as f64) },
                     y,
@@ -664,8 +835,6 @@ fn working_sets(
                     points.push(point);
                 }
             }
-            let id = traces.len();
-            let colour = if series.len() == 1 { id } else { run.colour };
             if !points.is_empty() {
                 traces.push(lines::Series { id, colour, label: name.clone(), points });
             }
@@ -673,11 +842,11 @@ fn working_sets(
                 anchors.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
                 let blank = || lines::Point { x: None, y: None, whisker: None, label: String::new(), detail: String::new() };
                 let points = anchors.into_iter().flat_map(|p| [p, blank()]).collect();
-                traces.push(lines::Series { id: id + 1, colour, label: format!("{name} · selected tiers"), points });
+                traces.push(lines::Series { id: id + 2, colour, label: format!("{name} · selected tiers"), points });
             }
         }
     }
-    traces
+    SweepChart { traces, tiers: tiers.finish(series, options.order) }
 }
 
 fn median(sorted: &[f64]) -> Option<f64> {
@@ -698,6 +867,12 @@ fn missing(metric: Option<Metric>) -> String {
 fn matches_panel(point: &ChartPoint, panel: ChartPanel, blocks: Option<&[String]>) -> bool {
     point.in_blocks(blocks)
         && (point.panel == panel
+            || (measured(point).is_some()
+                && point.sweep.as_ref().is_some_and(|s| s.tier.is_some())
+                && matches!(
+                    (panel, point.panel),
+                    (ChartPanel::SweepTierBandwidth, ChartPanel::SweepBandwidth) | (ChartPanel::SweepTierLatency, ChartPanel::SweepLatency)
+                ))
             || (blocks.is_some()
                 && matches!(
                     (panel, point.panel),
@@ -719,6 +894,8 @@ fn panels<'a>(series: &[Series<'a>], filter: Option<Metric>) -> Vec<Panel<'a>> {
             let panel = match view.view.as_str() {
                 "latency-by-size" => ChartPanel::SweepLatency,
                 "bandwidth-by-size" => ChartPanel::SweepBandwidth,
+                "latency-by-tier" => ChartPanel::SweepTierLatency,
+                "bandwidth-by-tier" => ChartPanel::SweepTierBandwidth,
                 "latency-by-step" => ChartPanel::ConfiguredLatency,
                 "bandwidth-by-step" => ChartPanel::ConfiguredBandwidth,
                 "turnaround" => ChartPanel::Turnaround,
@@ -732,9 +909,10 @@ fn panels<'a>(series: &[Series<'a>], filter: Option<Metric>) -> Vec<Panel<'a>> {
         }
         return panels;
     }
-    for metric in Metric::ALL.into_iter().filter(|m| filter.is_none_or(|f| f == Metric::All || f == *m)) {
+    for metric in Metric::ALL {
         for &(panel, title) in metric.panels() {
-            if series.iter().any(|s| s.run.points.iter().any(|p| p.panel == panel)) {
+            if filter.is_none_or(|f| f.contains(panel)) && series.iter().any(|s| s.run.points.iter().any(|p| matches_panel(p, panel, None)))
+            {
                 panels.push((metric, panel, title, None));
             }
         }
@@ -742,14 +920,33 @@ fn panels<'a>(series: &[Series<'a>], filter: Option<Metric>) -> Vec<Panel<'a>> {
     panels
 }
 
+/// Offer operations represented by the sweep panels and blocks in this report, including partially completed runs.
+pub(crate) fn sweep_operations(series: &[Series<'_>], filter: Option<Metric>) -> Vec<SweepOperation> {
+    let mut operations = BTreeSet::from([SweepOperation::All]);
+    for (_, panel, _, blocks) in panels(series, filter) {
+        if matches!(panel, ChartPanel::SweepBandwidth | ChartPanel::SweepTierBandwidth) {
+            operations.extend(
+                series
+                    .iter()
+                    .flat_map(|s| &s.run.points)
+                    .filter(|p| matches_panel(p, panel, blocks))
+                    .filter_map(|p| p.registered_method.and_then(SweepOperation::of)),
+            );
+        }
+    }
+    operations.into_iter().collect()
+}
+
 pub(crate) fn has_bars(series: &[Series<'_>], filter: Option<Metric>) -> bool {
-    panels(series, filter)
-        .iter()
-        .any(|(_, p, _, _)| !matches!(p, ChartPanel::SweepBandwidth | ChartPanel::SweepLatency | ChartPanel::Turnaround))
+    panels(series, filter).into_iter().any(|(_, panel, _, blocks)| {
+        !matches!(panel, ChartPanel::SweepBandwidth | ChartPanel::SweepLatency | ChartPanel::Turnaround)
+            && series.iter().any(|s| s.run.points.iter().any(|p| matches_panel(p, panel, blocks)))
+    })
 }
 
 pub(crate) fn view(
-    series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, width: f64, p: Style<'_>, order: BarOrder,
+    series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, width: f64, p: Style<'_>, options: ChartOptions,
+    mut operation_picker: Option<View>,
 ) -> View {
     let note = |text: String| {
         p.text_at(12.)
@@ -762,7 +959,7 @@ pub(crate) fn view(
     let mut parts: Vec<View> = Vec::new();
     for (i, run) in series.iter().enumerate() {
         let caption = legend_label(series, i);
-        if series.len() == 1 {
+        let legend = if series.len() == 1 {
             let has_ops = filter.is_none_or(|f| matches!(f, Metric::All | Metric::Bandwidth))
                 && run.run.points.iter().any(|point| matches!(point.panel, ChartPanel::CacheBandwidth | ChartPanel::DramBandwidth));
             let mut header =
@@ -777,21 +974,44 @@ pub(crate) fn view(
                         .into(),
                 );
             }
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.)
+                .children(header)
+                .tooltip_with(crate::chart::chart_tooltip(&context(run)))
+        } else {
+            key(&caption, run.colour, p).tooltip_with(crate::chart::chart_tooltip(&context(run)))
+        };
+        if let Some(picker) = operation_picker.take() {
             parts.push(
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
-                    .column_spacing(8.)
-                    .children(header)
-                    .tooltip_with(crate::chart::chart_tooltip(&context(run))),
+                    .column_spacing(p.appearance.item_spacing)
+                    .children((legend, picker))
+                    .into(),
             );
         } else {
-            parts.push(key(&caption, run.colour, p).tooltip_with(crate::chart::chart_tooltip(&context(run))));
+            parts.push(legend);
         }
     }
     let first_panel = parts.len();
     for (metric, panel, title, blocks) in panels(series, filter) {
-        if matches!(panel, ChartPanel::SweepBandwidth | ChartPanel::SweepLatency) {
-            let traces = working_sets(series, panel, metric, blocks, baseline);
+        if tier_panel(panel) {
+            let chart = working_sets(series, panel, metric, blocks, baseline, options);
+            if chart.tiers.iter().all(Vec::is_empty) {
+                parts.push(note(format!("{title} · No selected tier measurements recorded.")));
+            }
+            for (region, rows) in ["DRAM", "Cache"].into_iter().zip(chart.tiers).filter(|(_, r)| !r.is_empty()) {
+                let value_heading = if metric == Metric::Bandwidth { "GiB/s" } else { "P50 (ns)" };
+                let mut headers = vec!["Set/worker"];
+                if rows.iter().any(|r| r.columns.len() > 1) {
+                    headers.push("Index/worker");
+                }
+                headers.push(value_heading);
+                parts.push(bars::panel(&format!("{region} · {title}"), metric.unit(), false, &rows, &headers, p));
+            }
+        } else if matches!(panel, ChartPanel::SweepBandwidth | ChartPanel::SweepLatency) {
+            let traces = working_sets(series, panel, metric, blocks, baseline, options).traces;
             let unit = if metric == Metric::Bandwidth { "Aggregate payload bandwidth (GiB/s)" } else { "Dependent read latency (ns)" };
             parts.push(lines::sizes_panel(title, unit, &traces, width, p));
             let incomplete = traces.iter().flat_map(|s| &s.points).filter(|p| p.x.is_some() && p.y.is_none()).count();
@@ -808,7 +1028,7 @@ pub(crate) fn view(
             }
             parts.extend(notes.into_iter().map(note));
         } else {
-            let rows = rows(series, baseline, metric, panel, order, blocks);
+            let rows = rows(series, baseline, metric, panel, options.order, blocks);
             let headers = if rows.iter().any(|row| !row.columns.is_empty()) { LATENCY_COLUMNS.as_slice() } else { &[] };
             parts.push(bars::panel(title, metric.unit(), false, &rows, headers, p));
         }
@@ -823,20 +1043,28 @@ pub(crate) fn view(
     StackPanel::new().spacing(p.appearance.item_spacing).children(parts).into()
 }
 
-pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, order: BarOrder) -> String {
+pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, options: ChartOptions) -> String {
     let mut lines: Vec<String> = series.iter().map(context).collect();
     let first_panel = lines.len();
     for (metric, panel, title, blocks) in panels(series, filter) {
         lines.push(String::new());
         lines.push(title.into());
+        if tier_panel(panel) {
+            let chart = working_sets(series, panel, metric, blocks, baseline, options);
+            if chart.tiers.iter().all(Vec::is_empty) {
+                lines.push("No selected tier measurements recorded.".into());
+            }
+            lines.extend(chart.tiers.into_iter().flatten().map(|row| row.detail));
+            continue;
+        }
         if matches!(panel, ChartPanel::SweepBandwidth | ChartPanel::SweepLatency) {
-            for trace in working_sets(series, panel, metric, blocks, baseline) {
+            for trace in working_sets(series, panel, metric, blocks, baseline, options).traces {
                 lines.push(trace.label);
                 lines.extend(trace.points.into_iter().filter(|p| !p.detail.is_empty()).map(|p| p.detail));
             }
             continue;
         }
-        for row in rows(series, baseline, metric, panel, order, blocks) {
+        for row in rows(series, baseline, metric, panel, options.order, blocks) {
             // Run identities are already in the clipboard header. Every row keeps its full operation, units, conditions and delta.
             lines.push(row.detail.lines().skip(1).collect::<Vec<_>>().join("  "));
         }
@@ -864,6 +1092,7 @@ mod tests {
             chunk_bytes: None,
             index_table_bytes: None,
             sweep: None,
+            registered_method: None,
             label: label.into(),
             extent_bytes: Some(65536),
             workers: Some(4),
@@ -893,6 +1122,134 @@ mod tests {
     }
 
     #[test]
+    fn sweep_operation_uses_registered_methods_for_both_orders_and_preserves_other_panels() {
+        use MeasurementMethod::*;
+        let methods = [
+            ("s0", IndexedSequentialReadV1),
+            ("s1", IndexedRandomReadV1),
+            ("s2", IndexedSequentialWriteV1),
+            ("s3", IndexedRandomWriteV1),
+            ("s4", IndexedSequentialCopyV1),
+            ("s5", IndexedRandomCopyV1),
+        ];
+        let mut points: Vec<_> = methods
+            .iter()
+            .map(|&(id, method)| ChartPoint {
+                registered_method: Some(method),
+                method: Some(method.label().into()),
+                step_key: Some((Some("sweep".into()), id.into(), 1)),
+                sweep: Some(tmr::commands::SweepSample {
+                    series: id.into(),
+                    label: id.into(),
+                    requested_bytes: 65536,
+                    repeat: 1,
+                    tier: None,
+                }),
+                ..sample(ChartPanel::SweepBandwidth, "Custom label", 82.)
+            })
+            .collect();
+        points.push(sample(ChartPanel::DramLatency, "DRAM read P50", 48.));
+        let mut chart = run(points);
+        chart.preferred = Some(vec![tmr::manifest::Chart { view: "bandwidth-by-size".into(), blocks: vec!["other".into()] }]);
+        let runs = [Series { id: 0, colour: 0, letter: "A", label: "Baseline", run: &chart }, Series {
+            id: 1,
+            colour: 1,
+            letter: "B",
+            label: "Compared",
+            run: &chart,
+        }];
+        use SweepOperation as Op;
+        assert_eq!(sweep_operations(&runs[..1], None), [Op::All]);
+        assert_eq!(sweep_operations(&runs, Some(Metric::Latency)), [Op::All]);
+        assert_eq!(sweep_operations(&runs, Some(Metric::BandwidthBySize)), [Op::All, Op::Read, Op::Write, Op::Copy]);
+        for series in [&runs[..1], &runs[..]] {
+            let traces = |options| working_sets(series, ChartPanel::SweepBandwidth, Metric::Bandwidth, None, Some(0), options).traces;
+            let all_traces = traces(ChartOptions::default());
+            for (i, operation) in [Op::Read, Op::Write, Op::Copy].into_iter().enumerate() {
+                let options = ChartOptions { operation, ..ChartOptions::default() };
+                let filtered = traces(options);
+                assert_eq!(filtered.len(), 2 * series.len());
+                assert_ne!(filtered[0].id % 4, filtered[1].id % 4);
+                for trace in &filtered {
+                    let original = all_traces.iter().find(|other| other.label == trace.label).unwrap();
+                    assert_eq!((original.id, original.colour), (trace.id, trace.colour));
+                }
+                let body = text(series, Some(0), Some(Metric::All), options);
+                assert!(body.contains("48.00 ns"), "{body}");
+                for (j, &(_, method)) in methods.iter().enumerate() {
+                    assert_eq!(body.contains(method.label()), i == j / 2, "{body}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sweep_tier_bars_use_complete_repeats_and_show_each_runs_footprint() {
+        let make = |tier: Option<&str>, bytes: u64, repeat, rate| ChartPoint {
+            registered_method: Some(MeasurementMethod::IndexedSequentialReadV1),
+            method: Some("Indexed sequential read".into()),
+            step_key: Some((Some("bandwidth".into()), "read".into(), repeat as usize)),
+            extent_bytes: Some(bytes),
+            index_table_bytes: Some(bytes / 16),
+            sweep: Some(tmr::commands::SweepSample {
+                series: "bandwidth/sequential-read".into(),
+                label: "Seq read".into(),
+                requested_bytes: if tier.is_some() { 0 } else { bytes },
+                repeat,
+                tier: tier.map(str::to_owned),
+            }),
+            ..sample(ChartPanel::SweepBandwidth, "sequence", rate)
+        };
+        let mut baseline = run(vec![
+            make(None, 4096, 1, 999.),
+            make(None, 1024 * 1024, 1, 1000.),
+            make(Some("L1"), 8192, 1, 60.),
+            make(Some("L1"), 8192, 2, 80.),
+            make(Some("L2"), 16384, 1, 40.),
+            make(Some("DRAM"), 2 * 1024 * 1024, 1, 12.),
+        ]);
+        let mut skipped = make(Some("L3"), 4 * 1024 * 1024, 1, 0.);
+        skipped.value = ChartValue::NotReached;
+        let mut narrow = run(vec![make(None, 4096, 1, 40.), skipped.clone()]);
+        narrow.preferred = Some(vec![tmr::manifest::Chart { view: "bandwidth-by-tier".into(), blocks: vec!["bandwidth".into()] }]);
+        let only_fixed = [Series { id: 0, colour: 0, letter: "A", label: "Narrow sweep", run: &narrow }];
+        assert!(!Metric::BandwidthByTier.available(&only_fixed));
+        assert!(!has_bars(&only_fixed, None));
+        baseline.points.push(skipped);
+        baseline.preferred = Some(vec![tmr::manifest::Chart { view: "bandwidth-by-size".into(), blocks: vec!["bandwidth".into()] }]);
+        let mut partial = make(Some("L1"), 12288, 2, 1.);
+        partial.value = ChartValue::Measured { value: 1., partial: true };
+        let second = run(vec![make(Some("L1"), 12288, 1, 90.), partial, make(Some("L2"), 16384, 1, 50.)]);
+        let series = [Series { id: 0, colour: 0, letter: "A", label: "Baseline", run: &baseline }, Series {
+            id: 1,
+            colour: 1,
+            letter: "B",
+            label: "Compared",
+            run: &second,
+        }];
+        let options = ChartOptions { order: BarOrder::Descending, operation: SweepOperation::Read };
+        let chart = working_sets(&series, ChartPanel::SweepTierBandwidth, Metric::Bandwidth, None, Some(0), options);
+        let [dram, cache] = chart.tiers;
+        assert_eq!(cache.iter().map(|r| r.value).collect::<Vec<_>>(), [Some(90.), Some(70.), Some(50.), Some(40.)]);
+        assert_eq!(cache[0].label, "L1 · Seq read");
+        assert_eq!(cache[0].columns, ["12 KiB", "768 B"]);
+        assert_eq!(cache[1].columns, ["8 KiB", "512 B"]);
+        assert!(cache[0].difference.is_empty() && cache[0].warning && cache[0].detail.contains("1/2 complete"));
+        assert_eq!((&*cache[2].difference, &*cache[2].percent), ("+10.0", "+25.0%"));
+        assert_eq!(dram.iter().map(|r| r.value).collect::<Vec<_>>(), [Some(12.), None]);
+        assert_eq!(dram[1].printed, "Not recorded");
+        assert!(!has_bars(&series[..1], None));
+        assert!(has_bars(&series, Some(Metric::BandwidthByTier)));
+        let body = text(&series, Some(0), Some(Metric::BandwidthByTier), options);
+        assert!(body.contains("12288 B/worker") && !body.contains("999.00") && body.contains("Not recorded"));
+        assert!(!text(&series[..1], None, None, options).contains("at measured sweep tiers"));
+        baseline.preferred.as_mut().unwrap()[0].view = "bandwidth-by-tier".into();
+        let preferred = [Series { id: 0, colour: 0, letter: "A", label: "Baseline", run: &baseline }];
+        let body = text(&preferred, None, None, options);
+        assert!(body.contains("at measured sweep tiers") && !body.contains("requested 4096 B"));
+    }
+
+    #[test]
     fn working_set_curves_use_measured_sizes_median_ranges_gaps_and_selected_blocks() {
         let sample_at = |block: &str, requested: u64, actual: u64, repeat: u32, value: f64| ChartPoint {
             method: Some("Dependent read P50".into()),
@@ -913,19 +1270,19 @@ mod tests {
         let mut chart = run(vec![cold, sample_at("cold", 4096, 4096, 2, 9.), sample_at("warm", 4096, 4096, 1, 6.), warm]);
         chart.preferred = Some(vec![tmr::manifest::Chart { view: "latency-by-size".into(), blocks: vec!["warm".into()] }]);
         let series = [Series { id: 0, colour: 0, letter: "", label: "This run", run: &chart }];
-        let all = working_sets(&series, ChartPanel::SweepLatency, Metric::Latency, None, None);
+        let all = working_sets(&series, ChartPanel::SweepLatency, Metric::Latency, None, None, ChartOptions::default()).traces;
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].points[0].y, Some(7.));
         assert_eq!(all[0].points[0].whisker, Some((5., 9.)));
         let preferred = panels(&series, None);
         let (metric, panel, _, ids) = preferred[0];
-        let selected = working_sets(&series, panel, metric, ids, None);
+        let selected = working_sets(&series, panel, metric, ids, None, ChartOptions::default()).traces;
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].label, "warm");
         assert_eq!((selected[0].points[1].x, selected[0].points[1].y), (Some(16384.), None));
-        let body = text(&series, None, None, BarOrder::Legend);
+        let body = text(&series, None, None, ChartOptions::default());
         assert!(body.contains("requested 16384 B/worker") && !body.contains("cold"));
-        assert!(text(&series, None, Some(Metric::All), BarOrder::Legend).contains("cold"));
+        assert!(text(&series, None, Some(Metric::All), ChartOptions::default()).contains("cold"));
         let baseline = &series[0];
         let mut second = chart.clone();
         second.points[0].value = ChartValue::Measured { value: 9., partial: false };
@@ -937,7 +1294,7 @@ mod tests {
             label: "Compared",
             run: &second,
         }];
-        let comparison = text(&combined, Some(0), Some(Metric::All), BarOrder::Legend);
+        let comparison = text(&combined, Some(0), Some(Metric::All), ChartOptions::default());
         assert!(comparison.contains("Δ vs Baseline +4.00 ns (+57.1%)"), "{comparison}");
         assert!(!has_bars(&combined, None));
     }
@@ -951,10 +1308,10 @@ mod tests {
         ]);
         let series = [Series { id: 0, colour: 0, letter: "", label: "Current", run: &measured }];
         let context = context(&series[0]);
-        let all = text(&series, None, None, BarOrder::Legend);
+        let all = text(&series, None, None, ChartOptions::default());
         let mut expected = context.clone();
         for (metric, value) in Metric::ALL.into_iter().zip(["50.0 GiB/s", "68.00 ns", "-2.00 ns"]) {
-            let filtered = text(&series, None, Some(metric), BarOrder::Legend);
+            let filtered = text(&series, None, Some(metric), ChartOptions::default());
             assert!(filtered.contains(value), "{filtered}");
             expected.push_str(filtered.strip_prefix(&context).unwrap());
         }
@@ -973,7 +1330,7 @@ mod tests {
         let b = run(vec![at_rate("4000 MiB/s", 4000., 2.), at_rate("50%", 8500., 7.)]);
         let series =
             [Series { id: 1, colour: 1, letter: "A", label: "A", run: &a }, Series { id: 0, colour: 0, letter: "B", label: "B", run: &b }];
-        let output = text(&series, Some(1), Some(Metric::Turnaround), BarOrder::Legend);
+        let output = text(&series, Some(1), Some(Metric::Turnaround), ChartOptions::default());
         for expected in ["A · 25%  -2.00 ns", "B · 4000 MiB/s  +2.00 ns", "Δ vs A +4.00 ns", "reads 4040.0 MiB/s", "writes 3960.0 MiB/s"]
         {
             assert!(output.contains(expected), "{output}");
@@ -989,7 +1346,7 @@ mod tests {
             label: "B",
             run: &b,
         }];
-        let output = text(&series, Some(1), Some(Metric::Turnaround), BarOrder::Legend);
+        let output = text(&series, Some(1), Some(Metric::Turnaround), ChartOptions::default());
         assert!(output.contains("per-cycle targets 3900.00–4100.00 MiB/s"));
         assert!(output.contains("Target varied across cycles") && !output.contains("Δ vs"));
     }
@@ -1075,14 +1432,14 @@ mod tests {
         b.points.pop();
         let series =
             [Series { id: 1, colour: 1, letter: "A", label: "A", run: &a }, Series { id: 0, colour: 0, letter: "B", label: "B", run: &b }];
-        let output = text(&series, Some(1), Some(Metric::Bandwidth), BarOrder::Legend);
+        let output = text(&series, Some(1), Some(Metric::Bandwidth), ChartOptions::default());
         for expected in
             ["Δ vs A +0.0 GiB/s (+0.0%)", "2 threads", "Test conditions differ", "70.0 GiB/s · partial", "Full · Read  Not recorded"]
         {
             assert!(output.contains(expected), "{output}");
         }
         assert_eq!(output.matches("Δ vs").count(), 2);
-        assert!(text(&series, Some(1), Some(Metric::Latency), BarOrder::Legend).contains("No latency measurements recorded"));
+        assert!(text(&series, Some(1), Some(Metric::Latency), ChartOptions::default()).contains("No latency measurements recorded"));
     }
 
     #[test]
@@ -1151,7 +1508,7 @@ mod tests {
         ]);
         measured.system = "Saved machine model".into();
         let series = [Series { id: 0, colour: 0, letter: "", label: "Current", run: &measured }];
-        let output = text(&series, None, Some(Metric::Latency), BarOrder::Legend);
+        let output = text(&series, None, Some(Metric::Latency), ChartOptions::default());
         assert!(output.contains("P95 71.50 ns · P99 122.38 ns"));
         assert!(output.contains("P5 0.00 ns · P99 2.50 ns"));
         let rows = rows(&series, None, Metric::Latency, panel, BarOrder::Legend, None);
@@ -1165,10 +1522,10 @@ mod tests {
         }
         let appearance = crate::settings::Appearance::default();
         let p = Style::new(&appearance, false);
-        let chart = view(&series, None, Some(Metric::Latency), 640., p, BarOrder::Legend);
-        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 640., p, BarOrder::Legend));
-        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 1200., p, BarOrder::Legend));
-        assert_ne!(chart, view(&series, None, Some(Metric::Turnaround), 640., p, BarOrder::Legend));
+        let chart = view(&series, None, Some(Metric::Latency), 640., p, ChartOptions::default(), None);
+        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 640., p, ChartOptions::default(), None));
+        assert_eq!(chart, view(&series, None, Some(Metric::Latency), 1200., p, ChartOptions::default(), None));
+        assert_ne!(chart, view(&series, None, Some(Metric::Turnaround), 640., p, ChartOptions::default(), None));
     }
 
     #[test]
@@ -1187,7 +1544,7 @@ mod tests {
         assert_eq!((rows[0].run.as_str(), rows[0].series), ("B", 0));
         assert_eq!((rows[1].run.as_str(), rows[1].series, rows[1].difference.as_str()), ("D", 3, "+10.0"));
         assert!(legend_label(&runs, 1).starts_with("D · "));
-        assert!(text(&runs, Some(0), Some(Metric::Bandwidth), BarOrder::Legend).starts_with("B · Baseline · "));
+        assert!(text(&runs, Some(0), Some(Metric::Bandwidth), ChartOptions::default()).starts_with("B · Baseline · "));
         let (_, traces, _) = turnaround_lines(&runs, Some(0), None);
         assert_eq!(traces[1].label, "D · Reference 2");
     }

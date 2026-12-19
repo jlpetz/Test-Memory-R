@@ -20,6 +20,9 @@ pub enum ChartPanel {
     ConfiguredLatency,
     SweepBandwidth,
     SweepLatency,
+    /// Report views of the tagged observations already carried by the working-set sweeps.
+    SweepTierBandwidth,
+    SweepTierLatency,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +50,8 @@ pub struct ChartPoint {
     pub workers: Option<usize>,
     /// The latency kernel recorded in the step, or the paired-load setup for turnaround.
     pub method: Option<String>,
+    /// The registered kernel of a configured step, independent of its display labels.
+    pub registered_method: Option<MeasurementMethod>,
     /// Configured latency measurers, including placements and individual working sets.
     pub measurers: Option<crate::measure::Record>,
     pub width_bits: Option<u32>,
@@ -290,6 +295,7 @@ fn configured_point(
         visit: None,
         allocation_id: None,
         sweep: None,
+        registered_method: None,
         index_table_bytes: config.and_then(|c| c.index_table_bytes),
         chunk_bytes: config.map(|c| c.chunk_bytes).filter(|&v| v > 0),
         extent_bytes,
@@ -336,6 +342,7 @@ fn turnaround_points(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, summa
         visit: None,
         allocation_id: None,
         sweep: None,
+        registered_method: None,
         chunk_bytes: None,
         index_table_bytes: None,
         extent_bytes: summaries.first().map(|s| s.chain_bytes as u64).filter(|&n| n > 0),

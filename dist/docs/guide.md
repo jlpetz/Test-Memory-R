@@ -186,6 +186,12 @@ The Memory report's 4 KB column says which kind a run took.
   each remember their view and chart filter when you switch tabs. **Copy** includes the displayed metrics, run
   conditions and differences.
 
+  For a working-set sweep, **Bandwidth by size** plots the measured sizes along a curve.
+  Choose **Read**, **Write** or **Copy** to see the recorded sequential and shuffled measurements for that operation.
+  **All** restores the other operations. **Bandwidth by tier** and **Latency by tier** show horizontal bars
+  for the tier probes the sweep actually measured. Check the payload per worker when comparing the same
+  cache tier on different machines. An ordinary sweep point near a cache boundary does not supply a tier bar.
+
   In a single bandwidth chart, colour identifies Read, Write or Copy. With multiple runs, the baseline has a
   dedicated colour and each reference carries its own colour and file letter. Sorting or removing a reference keeps
   the remaining colours stable. If you clear the baseline, the first remaining file takes the baseline colour.

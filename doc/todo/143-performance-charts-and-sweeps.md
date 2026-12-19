@@ -11,11 +11,13 @@ for two runs and show which captured memory timings changed.
 
 ## Follow-up after 0.1.4
 
-1. **Filter recorded sweep curves.** Show All / Read / Write / Copy with matched sequential and shuffled curves together.
-   Decide whether users also need individual line switches. The plan builder controls what a run measures. These controls act
-   on an already recorded run in the chart.
-2. **Show just the measured tier points as bars.** The working-set line already includes tier markers and **By step** includes
-   intermediate sizes. Offer horizontal bars for the recorded L1, L2, L3 and DRAM tier measurements alone, with their actual footprints.
+1. **Implemented locally — filter recorded sweeps.** Run and Compare offer All / Read / Write / Copy when the report contains
+   bandwidth sweeps. Both access orders stay visible for the chosen operation, and chart Copy follows the selection. Individual
+   line switches can wait for feedback on this control.
+2. **Implemented locally — show measured tier points as bars.** **Bandwidth by tier** and **Latency by tier** show tagged probes
+   at the payload actually tested per worker. Index bytes are separate. Cache and DRAM use independent scales. Skipped tiers
+   do not create bars. A missing comparison measurement stays visible beside a recorded one. Existing by-size manifest panels
+   keep their curves. New plans can request either tier panel independently.
 3. **Validate copy time and turnaround in one controlled lab session.** Measure memory profile A, change one timing for B, then
    restore A. Keep the worker, copy instruction, payload, buffer footprint and fence placement fixed. Take independent launches
    at each setting. Promote a precisely labelled fixed-size copy time only if B clears the repeat spread and restoring A reproduces

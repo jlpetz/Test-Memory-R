@@ -181,6 +181,7 @@ impl StepInfo<'_> {
         point.p95_ns = obs.p95;
         point.p99_ns = obs.p99;
         point.method = Some(self.method.label().into());
+        point.registered_method = Some(self.method);
         point.width_bits = point.width_bits.or_else(|| config.function.rsplit('-').next()?.parse().ok());
         point.sweep = config.sweep.clone();
         if let (Some(s), Some((outer, pass, cycle))) = (&mut point.sweep, self.visit) {

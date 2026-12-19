@@ -292,7 +292,13 @@ impl Manifest {
             for chart in &report.charts {
                 if !matches!(
                     chart.view.as_str(),
-                    "latency-by-size" | "bandwidth-by-size" | "bandwidth-by-step" | "latency-by-step" | "turnaround"
+                    "latency-by-size"
+                        | "bandwidth-by-size"
+                        | "latency-by-tier"
+                        | "bandwidth-by-tier"
+                        | "bandwidth-by-step"
+                        | "latency-by-step"
+                        | "turnaround"
                 ) {
                     return Err(format!("unknown chart view {:?}", chart.view));
                 }
