@@ -3,13 +3,13 @@ use std::io::{self, ErrorKind};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Instant;
 
-use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_DATA, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
     SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
-use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows::Win32::System::Threading::CreateEventW;
 use windows::core::HSTRING;
 
@@ -47,6 +47,7 @@ impl<'a> Client<'a> {
         remaining_ms(deadline)?;
         // The snapshot is only taken on (re)connect; a healthy poll uses the already verified handle.
         let mut connection = None;
+        let mut busy = None;
         let mut listeners = 0;
         let mut error = io::Error::new(ErrorKind::NotFound, "no companion with its local named pipe enabled");
         super::process::visit_named(self.executables, |pid| {
@@ -59,7 +60,10 @@ impl<'a> Client<'a> {
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => {
-                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) || e.kind() == ErrorKind::PermissionDenied {
+                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) {
+                        busy = Some((name, pid));
+                        listeners += 1;
+                    } else if e.kind() == ErrorKind::PermissionDenied {
                         listeners += 1;
                     }
                     error = e;
@@ -70,7 +74,22 @@ impl<'a> Client<'a> {
             }
             Ok(())
         })?;
-        connection.ok_or(error)
+        let Some((name, pid)) = busy else { return connection.ok_or(error) };
+        // A GUI preview or the previous recording may still own the sole connection. First rule out ambiguous providers,
+        // then give this listener the remainder of the same request deadline to accept the next client.
+        let path = HSTRING::from(&name);
+        loop {
+            let ms = remaining_ms(deadline)?;
+            if !unsafe { WaitNamedPipeW(&path, ms) }.as_bool() {
+                let error = io::Error::last_os_error();
+                return Err(if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT.0 as i32) { ErrorKind::TimedOut.into() } else { error });
+            }
+            remaining_ms(deadline)?;
+            match Connection::open(&name, pid, self.executables) {
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => continue,
+                result => return result,
+            }
+        }
     }
 }
 
@@ -203,7 +222,7 @@ pub(super) mod tests {
 
     use windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
-    use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS};
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS};
 
     use super::*;
 
@@ -240,6 +259,37 @@ pub(super) mod tests {
 
     pub(in crate::hardware) fn exe() -> String {
         std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn new_run_waits_for_the_only_preview_pipe_within_its_original_deadline() {
+        let prefix = "TMR.Test.PreviewHandoff";
+        let (path, mut server) = listen(prefix);
+        let executable = exe();
+        let names = [executable.as_str()];
+        let preview = Connection::open(&path, std::process::id(), &names).unwrap();
+        accept(&server);
+        // A long-lived client cannot hold up the caller indefinitely.
+        let mut run = Client::new(prefix, &names);
+        let mut stage = Outcome::Connect;
+        let start = Instant::now();
+        let error = run.request(b"TIMINGS", 128, start + Duration::from_millis(75), &mut stage).unwrap_err();
+        assert_eq!((error.kind(), stage), (ErrorKind::TimedOut, Outcome::Connect));
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(preview);
+            unsafe { DisconnectNamedPipe(HANDLE(server.as_raw_handle())) }.unwrap();
+            accept(&server);
+            let mut timings = [0; 11];
+            server.read_exact(&mut timings).unwrap();
+            assert_eq!(&timings, b"\x07\0\0\0TIMINGS");
+            server.write_all(b"\x02\0\0\0{}").unwrap();
+        });
+        let deadline = Instant::now() + crate::hardware::collector::READER_BUDGET;
+        assert_eq!(run.request(b"TIMINGS", 128, deadline, &mut stage).unwrap(), b"{}");
+        worker.join().unwrap();
     }
 
     #[test]
