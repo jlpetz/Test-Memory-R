@@ -53,7 +53,7 @@ Windows Server 2022 doesn't ship winget: install App Installer first, or the lis
 
 ## Testing the window
 
-The ordinary local nextest suite runs the window model headlessly. The 13 opt-in desktop fixtures also exercise keyboard focus,
+The ordinary local nextest suite runs the window model headlessly. The opt-in desktop fixtures also exercise keyboard focus,
 the clipboard, file dialogs and window placement. Run them in a dedicated, signed-in local Windows account with its own
 connected, unlocked desktop. That account needs the x64 Windows App Runtime 2.6.4 or later. The Windows Nightly CI job runs
 the same fixtures on its hosted desktop.

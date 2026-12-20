@@ -340,6 +340,7 @@ fn pointer_surface(area: Surface, plot: Plot, callback: &Callback<Action>) -> Vi
         .height(plot.height)
         .canvas_left(plot.left)
         .canvas_top(plot.top)
+        .automation_id(if overview { "tmr-overview-selection" } else { "tmr-recording-selection" })
         .automation_name(if overview { "Recording overview timeline" } else { "Temperature and event timeline" })
         .pointer_cursor(if overview { InputSystemCursorShape::SizeWestEast } else { InputSystemCursorShape::Cross })
         .capture_pointer_on_press(true)
@@ -654,6 +655,8 @@ pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Recording, sta
     }
     let selected = if state.span.width() < 10_000 { precise_time } else { time };
     let overview = Border::new()
+        .automation_id("tmr-recording-overview")
+        .automation_name("Recording overview timeline")
         .grid_row(2)
         .border_brush(brush(p.card_stroke))
         .border_thickness(Thickness::new(0., 1., 0., 0.))

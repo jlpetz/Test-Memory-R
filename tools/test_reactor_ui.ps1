@@ -1,6 +1,6 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
-    [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure,
+    [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure, [switch]$FlightRecorder,
     [string]$Baseline, [string]$Compared, [string]$CompareFolder, [switch]$PlanBuilder)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -1107,7 +1107,7 @@ if ($ProductionRoot) {
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
     }
-    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars -or $CompareFolder) {
+    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars -or $CompareFolder -or $FlightRecorder) {
         # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
         Add-Type -AssemblyName WindowsBase
         Add-Type -TypeDefinition @'
@@ -1221,6 +1221,67 @@ public static class TmrFixtureLayout {
                 $true
             }
             Assert-FilesCollapsed
+        }
+        if ($FlightRecorder) {
+            Select-MainTab 'Compare'
+            Open-FileControls
+            Open-FixtureFile $Baseline -trigger (Id 'tmr-compare-choose-a')
+            Close-ComparedFiles 1
+            Open-FileControls
+            Click (Id 'tmr-compare-recording-a')
+            $first = Named 'First error' $type::Button
+            Click $first
+            $null = Text-Matching '^Counter interval'
+            $overview = Named 'Full run' $type::Button
+            if (!$overview.Current.IsEnabled) { throw 'First error did not zoom the recording' }
+            Click $overview
+            $presenter = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+            $presenter.SetWindowVisualState('Maximized')
+            $null = Wait-For 'the overview and close control on the maximized analyser' {
+                $overview = Find $element::AutomationIdProperty 'tmr-recording-overview'
+                $close = Find $element::AutomationIdProperty 'tmr-panel-close'
+                $presenter.Current.WindowVisualState -eq 'Maximized' -and $overview -and
+                    !$overview.Current.IsOffscreen -and $overview.Current.BoundingRectangle.Width -gt (Client-Frame).Width * 0.7 -and $close
+            }
+            function Drag-Recording($id, $from, $to) {
+                $bounds = (Id $id).Current.BoundingRectangle
+                $point = New-Object TmrResultInput+Point
+                if (![TmrResultInput]::GetPhysicalCursorPos([ref]$point)) { throw 'Could not save cursor position' }
+                $y = [int]($bounds.Top + $bounds.Height / 2)
+                try {
+                    Check-ResultWindow
+                    $null = [TmrResultInput]::SetPhysicalCursorPos([int]($bounds.Left + $from * $bounds.Width), $y)
+                    [TmrResultInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+                    foreach ($part in 1..4) {
+                        Check-ResultWindow
+                        $at = $from + ($to - $from) * $part / 4
+                        $null = [TmrResultInput]::SetPhysicalCursorPos([int]($bounds.Left + $at * $bounds.Width), $y)
+                        Start-Sleep -Milliseconds 45
+                    }
+                } finally {
+                    [TmrResultInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+                    $null = [TmrResultInput]::SetPhysicalCursorPos($point.X, $point.Y)
+                }
+            }
+            Initialize-ResultInput
+            Drag-Recording 'tmr-recording-selection' 0.15 0.45
+            $null = Wait-For 'a narrower interval after dragging across the plot' {
+                (Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled
+            }
+            $zoom = (Text-Matching '^Overview ').Current.Name
+            Drag-Recording 'tmr-overview-selection' 0.30 0.55
+            $null = Wait-For 'the selected interval to move in the overview' {
+                (Text-Matching '^Overview ').Current.Name -ne $zoom
+            }
+            Click (Id 'tmr-panel-close')
+            Click (Id 'tmr-baseline-inspect')
+            Click (Id 'tmr-run-recording')
+            $null = Named 'First error' $type::Button
+            $null = Named 'Zoom in' $type::Button
+            Click (Id 'tmr-panel-close')
+            $null = Id 'tmr-history-heading'
+            Close-FixtureWindow
+            return
         }
         if ($CompareFolder) {
             $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0

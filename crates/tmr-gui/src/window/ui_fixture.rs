@@ -457,6 +457,35 @@ fn desktop_compare_eight_files() {
     drive_window(test, &["-ProductionRoot", "-CompareFolder", dir.to_str().unwrap()]);
 }
 
+#[test]
+#[ignore = "requires the dedicated Windows test desktop"]
+fn desktop_flight_recorder() {
+    let test = "window::ui_fixture::desktop_flight_recorder";
+    if std::env::var_os(CHILD).is_some() {
+        drive_main_window(test, &[]);
+        return;
+    }
+    // Keep the JSONL and synthetic result in the fixture's temporary directory.
+    let file = tmr::test_support::results_file_performance();
+    let path = std::path::Path::new(&file.path);
+    let mut result: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let id = "desktop-flight-recorder";
+    result["metadata"]["run_id"] = id.into();
+    std::fs::write(path, result.to_string()).unwrap();
+    let utc = 1_800_000_000_000i64;
+    let mut rows = Vec::from([serde_json::json!({"format":"tmr.live","version":3,"run_id":id,"sample_period_ms":2000,
+        "sources":["ZenTimings"],"sensors":[{"source":"ZenTimings","id":"cpu/tdie","unit":"°C","label":"CPU Tctl/Tdie"}]})]);
+    for seq in 1..=31 {
+        let ms = (seq - 1) * 2000;
+        rows.push(serde_json::json!({"kind":"sample","run_id":id,"run_ms":ms,"at_unix_ms":utc+ms,"seq":seq,"cycle":1,"step":1,
+            "name":"Read","step_ms":ms,"feeds":[[ms,utc+ms,utc+ms]],"values":[40+seq/3],"test_errors":u32::from(seq>=16),"ended":seq==31}));
+    }
+    let mut text = rows.into_iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");
+    text.push('\n');
+    std::fs::write(path.with_extension("live.jsonl"), text).unwrap();
+    drive_window(test, &["-ProductionRoot", "-FlightRecorder", "-Baseline", &file.path]);
+}
+
 fn drive_compare_window(test: &str, mode: &str) {
     if std::env::var_os(CHILD).is_some() {
         drive_main_window(test, &[]);
