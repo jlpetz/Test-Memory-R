@@ -47,7 +47,7 @@ Ivan confirmed on Discord that Intel support is outside ZenTimings’ scope. He 
 | `fc8cf0f` | §6 · DDR4 decoding | Raw fields stay available alongside their GUI labels, RZQ values and known nominal resistances. |
 | `3012b2a` | §5 · one-shot command | Export shareable timings to a file or stdout and exit. Usage failures, recovery and settings migration preserve the saved preferences. |
 | `eb8731b` | §4 · sensor discovery | Stable channel IDs, units, labels and JSON pointers. Clients can inspect a completed pass without enabling acquisition. Includes custom file discovery documentation. |
-| `34d6146` | DDR4 teardown follow-up | On a shutdown wait timeout, leave the driver available to a still-running SPD worker. |
+| `34d6146` | DDR4 teardown follow-up | Private guard against disposing the PawnIO SMBus module after the shutdown wait expires. Process exit can still end the worker. |
 | `7358e92` | §9 · compatibility | Document additive fields, breaking schema changes and attribution. |
 
 **DDR4 page recovery.** ZenStates-Core's PawnIO reader already selects and verifies the lower page at startup and attempts
@@ -78,13 +78,23 @@ carry its own tests. Keep the original lab verification attached to the exact bu
 | Export applied timings once to a file or stdout | §5 | Standalone CLI on master. `--export-timings timings.json` and `--export-timings -` return shareable per-channel timings and exit without starting the GUI. Distinguish this new process from a `TIMINGS` request against an already running provider. |
 | Decode DDR4 termination and drive strengths | §6 | Standalone addition to the shared snapshot builder. Keep the raw BIOS codes and add GUI labels and nominal ohms. Keep APOB per-channel values distinct from BIOS-level values. Pipe and CLI can reuse the builder regardless of which lands first. |
 | Include the requested CPU die temperature in exports | §7 | Coordinate with Ivan and b1zya on #109. The prototype uses the current core getter once per requested pass. Present the shared optional acquisition, missing-value behavior and export field for design review; adapt to Ivan’s preferred core interface. The pipe is an additional consumer. |
-| Preserve the driver while a startup SPD read finishes | Additional finding | Standalone WPF fix on master, independently reproducible. After the existing six-second shutdown wait, skip explicit driver teardown if the SPD worker is still active. Retain startup page recovery. |
+| Investigate shutdown with a slow startup SPD read | Additional finding, held for evidence | A simulated busy worker reproduced the cleanup ordering. We have no physical reproduction on either AMD host. Measure time to worker completion on a normal close and whether ordinary cleanup succeeds before proposing a timeout change. |
 
 Before publication, build each split against its proposed base. The reviewed lab ZIP combines the features.
 TMR currently recognizes snapshot versions 1.0 and 1.1 explicitly. Revisit its reader before promising support for
 future 1.x files. Validate the combined build with fresh AMD captures and the second-account pipe access check.
 One naming choice for #123 is whether to rename `--snapshot-pipe-reader=<SID>` to `--snapshot-pipe-allow-sid=<SID>`
 before release. The grant lets that local account request timings and change its live subscription.
+
+The shutdown fixture holds the SPD completion flag false across a simulated timeout and substitutes test doubles for
+disposal and uninstall. It demonstrates that the current WPF cleanup can reach `Cpu.Dispose()` while the SPD worker
+is marked active. This disposes the shared PawnIO SMBus module handle. The separate optional uninstall targets
+`inpoutx64`. The private early return also skips that unrelated cleanup, and process exit can still end the background
+SPD worker. An extra grace period would help a slow read that finishes during the extension. There is no observed
+overrun duration from either host to pick that extension. Keep this item separate from the seven integration PRs.
+[Core disposal](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2394-L2418) ·
+[Optional driver cleanup](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Helpers/DriverCleaner.cs#L13) ·
+[Shutdown fixture and results](../../../baselines/2026-12-18-flight-recorder/zen-ddr4-spd-replay/REPORT.md)
 
 ### Draft edits to the original discussion
 
@@ -113,8 +123,7 @@ without enabling periodic file writes or changing the user’s saved settings.
 
 For CPU die temperature, the export proposal shows how manual export, the file and the pipe can share one requested hardware
 reading. We’d like to coordinate that part with you and b1zya on [#109](https://github.com/irusanov/ZenTimings/pull/109).
-A separate shutdown fix covers the case where the startup SPD worker is still using the driver. Understood on Intel being
-outside ZenTimings’ scope. Thanks for the VainViewer suggestion.
+Understood on Intel being outside ZenTimings’ scope. Thanks for the VainViewer suggestion.
 
 ## Acceptance on the TMR side
 
