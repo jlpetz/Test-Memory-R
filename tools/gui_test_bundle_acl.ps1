@@ -9,10 +9,11 @@ function Resolve-GuiTestBundlePath([string] $Directory) {
     $resolved
 }
 
-function Assert-GuiTestBundleItem($Item) {
+function Assert-GuiTestBundleItem($Item, [switch] $MachineOwned) {
     if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Staging cannot contain links: $($Item.FullName)" }
     $acl = Get-Acl -LiteralPath $Item.FullName
-    $trusted = @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    $trusted = @('S-1-5-18', 'S-1-5-32-544')
+    if (!$MachineOwned) { $trusted += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw "Untrusted staging owner: $($Item.FullName)" }
     $writes = [int][Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
     # GenericWrite and GenericAll can appear on explicit ACEs.

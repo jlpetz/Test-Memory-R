@@ -70,7 +70,25 @@ $bundle = 'C:\ProgramData\TMR GUI Tests\Bundles\build-001'
 Provision the parent directories under `%ProgramData%\TMR GUI Tests` with a trusted owner and write access limited to
 the preparing account, Administrators and SYSTEM. Give the test account read and execute access through that tree.
 The preparer checks each directory, requires a new bundle name and applies a protected access list before writing the fixtures.
-In the test account's **non-elevated Windows PowerShell** session, check its identity, desktop, runtime and staged executable:
+
+**Shared development server.** One of its two RDP slots belongs to the development desktop. Window tests and a separate manual
+signing login share the other. From elevated development PowerShell, pass the selected fixtures in one batch.
+
+```powershell
+.\tools\start_gui_test_session.ps1 -BundleDirectory $bundle -Test desktop_main_window,desktop_controls
+```
+
+Omit `-Test` for the entire suite. The dispatcher uses the provisioned private RDP controller to sign in `TMRGuiTest`,
+run the batch and verify its Windows sign-out, including after a failed check. A disconnected session still occupies a slot.
+If the slot is in use, resume after its occupant signs out. Signing with a YubiKey from the existing development desktop uses
+no extra slot. Use `quser` to check who is signed in. If a controller was forcibly terminated and signing needs the slot,
+verify the current session ID belongs to `TMRGuiTest` and its fixtures have stopped, then sign out that account.
+
+On this server, `%ProgramData%\TMR GUI Tests\Controller` holds the machine-provisioned sign-in helper, its interop assemblies,
+and the development account SID in `developer.sid`. Only Administrators and SYSTEM can modify that directory.
+The encrypted login stays in the development account's profile.
+
+**Other test hosts.** In the test account's non-elevated Windows PowerShell session, use the preflight to check its identity, desktop, runtime and staged executable.
 
 ```powershell
 $bundle = 'C:\ProgramData\TMR GUI Tests\Bundles\build-001'
@@ -84,7 +102,7 @@ Omit `-Test` to run all desktop fixtures serially. The runner prints a receipt p
 a known receipt folder for automation. Test results and scratch preferences use that account's temporary storage.
 The development checkout and Rust toolchain are needed only when preparing the bundle.
 
-An administrator can dispatch the same bundle from the development account. Use the session ID of the dedicated account
+On a host with a manually managed test desktop, an administrator can dispatch the same bundle. Use the session ID of the dedicated account
 from `query session` in place of `3`:
 
 ```powershell
@@ -92,7 +110,8 @@ from `query session` in place of `3`:
 .\tools\start_gui_test_session.ps1 -BundleDirectory $bundle -SessionId 3 -Test desktop_main_window,desktop_controls
 ```
 
-The dispatcher uses a limited, on-demand Task Scheduler task and the test account's existing interactive sign-in.
+The dispatcher uses a limited, on-demand Task Scheduler task and the test account's interactive sign-in.
+Sign out a manually opened test desktop when the batch is finished.
 If the host has no spare interactive desktop, use a separate Windows VM or the hosted CI runner.
 [Microsoft Task Scheduler RunEx](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
 
