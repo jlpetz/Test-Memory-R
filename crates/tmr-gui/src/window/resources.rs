@@ -85,12 +85,13 @@ impl Window {
         let mode = self.settings.meters;
         let next = (mode.index() + 1) % MeterDisplay::OPTIONS.len();
         let free_label = self.tr(P::MemoryFree);
-        let free_amount = self.load.available_amount().unwrap_or_else(|| "—".into());
         let free_pct = self.load.available_percent();
-        let mem_short = format!("{free_label} {free_amount}");
         let pct = |v: Option<u8>| v.map_or_else(|| "—".into(), |n| format!("{n}%"));
         let cpu = format!("CPU {}", pct(self.load.cpu_percent));
-        let mem = free_pct.map_or_else(|| mem_short.clone(), |n| format!("{free_label} {n}% ({free_amount})"));
+        let mem = match (free_pct, self.load.available_amount()) {
+            (Some(n), Some(amount)) => format!("{free_label} {n}% ({amount})"),
+            _ => format!("{free_label} —"),
+        };
         let about = format!("This PC · {cpu} · {mem}. Click to switch to {}.", MeterDisplay::OPTIONS[next].2);
         let meter = |key: &str, value, full: String, width: f64| {
             let label = if mode == MeterDisplay::Gauges { key.to_string() } else { full };
@@ -105,13 +106,14 @@ impl Window {
             .width(meter_width(s))
             .vertical_alignment(VerticalAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_id("tmr-resource-meters")
             .automation_name(&about)
             .on_click(context.callback(move |()| Message::Meters(Some(next))))
             .content(
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(s.appearance.item_spacing)
-                    .children((meter("CPU", self.load.cpu_percent, cpu, 58.0), meter(&mem_short, free_pct, mem, 144.0))),
+                    .children((meter("CPU", self.load.cpu_percent, cpu, 58.0), meter(free_label, free_pct, mem, 144.0))),
             )
             .tooltip(about);
         let (rec, feeds) = self.integration_indicators(context, hardware, now);

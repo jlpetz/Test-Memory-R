@@ -364,7 +364,8 @@ The Memory report's 4 KB column says which kind a run took.
   creates no run log or results file.
 - **Read the header** to see this PC's CPU busy percentage and how much physical RAM Windows has available.
   The **Free** needle points left as memory runs low and right as more becomes available. Its percentage is
-  relative to the physical RAM Windows can use. The gauge uses MiB below 1 GiB and scales to TiB for large systems.
+  relative to the physical RAM Windows can use. **Gauges only** labels the dials **CPU** and **Free**.
+  Hover over them to see the readings, or use either text mode to keep the values visible.
   The gauges refresh about every three seconds, including
   before Start and during a demo. Click the gauges to cycle between gauges and text, text only,
   and gauges only. Settings offers the same choice. Display changes during a test are saved when

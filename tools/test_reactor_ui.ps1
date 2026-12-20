@@ -1845,6 +1845,19 @@ public static class TmrFixtureLayout {
         Assert-SkinRow
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
+        # The button's accessible name always includes readings. Check the captions inside it as the user cycles the display.
+        foreach ($mode in 'Gauges and text', 'Text only', 'Gauges only') {
+            $meters = Id 'tmr-resource-meters'
+            $null = Wait-For "visible CPU and Free captions in $mode" {
+                $captions = @($meters.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text)) |
+                    Where-Object { !$_.Current.IsOffscreen } | ForEach-Object { $_.Current.Name })
+                if ($captions.Count -ne 2) { return $false }
+                if ($mode -eq 'Gauges only') { return $captions[0] -ceq 'CPU' -and $captions[1] -ceq 'Free' }
+                $missing = [char]0x2014
+                return $captions[0] -cmatch "^CPU (?:\d+%|$missing)$" -and $captions[1] -cmatch "^Free (?:\d+% \(.+\)|$missing)$"
+            }
+            Click $meters
+        }
         Choose-MainMenu 'About TMR'
         $presenter.SetWindowVisualState('Normal')
         $null = Wait-For 'About restored to the minimum client size' {
