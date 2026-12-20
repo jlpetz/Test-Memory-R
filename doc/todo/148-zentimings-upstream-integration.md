@@ -63,7 +63,7 @@ the provider's completed-batch metadata when available. [Connection settings](..
 
 ## Upstream review and private work (20 December)
 
-Four PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
+Five PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
 to its implementation or gives its status. Ivan confirmed that Intel support is outside the project's scope and
 suggested VainViewer. Its suitability for unattended timing exports is unverified.
 [Discussion and review order](https://github.com/irusanov/ZenTimings/discussions/122#discussioncomment-20563133)
@@ -74,13 +74,18 @@ suggested VainViewer. Its suitability for unattended timing exports is unverifie
 | §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `41fb466` | `--snapshot-file` and `=on` enable periodic files for one launch. `=off` suppresses writes and preserves any existing file. Omission follows the saved preference. Both switches together allow a pipe-only session. |
 | §3, §9 · hardware refresh identity | [#125](https://github.com/irusanov/ZenTimings/pull/125) · `3da5850` | A finished hardware pass has an instance ID, sequence and UTC milliseconds since the Unix epoch. The file creation time is separate. The PR documents schema compatibility. A manual export attempted during a refresh can report busy. |
 | §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `63c819a` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The public CLI and pipe select the same basic timing fields. Private DDR4 extensions are a separate review item. |
+| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `475247e` | Adds `CAPABILITIES LIVE` on top of #123. Public #123 already returns values without the directory. The optional directory supplies stable IDs, units and labels. The public DIMM directory labels identify the SPD address. |
 
-All four built together in a local integration checkout at `91d8173`. #123 and #126 merge together, as do #124 and #125.
+Review #123 before #127. The [separate discovery diff](https://github.com/jlpetz/ZenTimings/compare/274ad1ca68aab45fc84cb6ff4486adf61e54ae44...475247e23006d8a8522af716f674e0a68ed96e02)
+contains one additional commit. The first four PRs built together in a local integration checkout at `91d8173`. #123 and #126 merge together, as do #124 and #125.
 When all four are combined, reconcile the startup routing and publish from one refresh worker using the effective file
 override. The Windows fixtures verified two successive publication stamps across file and pipe and a third refresh
 that advanced the pipe alone. The file and pipe launch options also passed 32 process-level checks together, including
 preference preservation and disabled-file behaviour. These are hardware-independent checks. The physical pipe result
-above was measured at `6c83189`. Fresh AMD and second-account tests remain outstanding.
+above was measured at `6c83189`. On the signed-out 8600G, private kit `a38f955` published a 66-entry directory
+from pass 2 and supplied both DIMM readings in compact pass 3. Both one-shot CLI paths returned CL34 on both
+channels and exited successfully. A limited desktop-account test remains outstanding.
+[AMD provider and recorder validation](../../../baselines/2026-12-19-zen-integration/petz007/2026-12-20-REPORT.md)
 
 ### Sensor discovery and startup consistency (§4)
 
@@ -94,7 +99,7 @@ nodes in 55,682 bytes. Stock LHM’s single-ID endpoint can read an already-know
 
 For a TMR run, request the channel descriptions at startup and poll self-identifying values. With **Wait for enabled
 feeds** selected, compare two independent fresh observations of the supported channel IDs and units. A DIMM first seen
-on the second observation starts a new candidate set. Repeated reads of the same completed pass count once. Keep
+on the second observation starts a new candidate set. Sequences 40 then 42 qualify. Repeated reads of 40 count once. Keep
 known null-valued columns when the batch contains a usable numeric reading. After startup the header fixes the
 column list for the run. A missing value leaves a gap. A known sensor can resume in its existing column. A timings-only
 request needs one shareable snapshot. Stock LHM lacks a completed-pass identity and uses the single-response fallback.
@@ -102,7 +107,7 @@ Discovery of the selected file path through the portable installation’s `setti
 documentation proposal. The private ZenTimings kit advertises `capabilities_live` at configuration. `CAPABILITIES LIVE`
 returns the currently published descriptions for the selected groups. Subsequent `LATEST` replies omit that directory.
 TMR negotiates this during startup, matches individual values by supported sensor ID, and can still read older providers.
-A cold opportunistic start can use a full preview inside its existing deadline. The public pipe PR covers the initial protocol.
+A cold opportunistic start can use a full preview inside its existing deadline. PR #127 extends #123 with explicit discovery.
 [Private provider kit](../../../hw-pass/companions/ZenTimings/a38f95594f81/BUILD.md) · [Compact reply measurements](../../../baselines/2026-12-19-zen-integration/channel-discovery-sizing/private-negotiation.json)
 
 ### Applied-settings audit and CPU temperature (§6, §7)
@@ -111,7 +116,8 @@ The source audit traced 508 GUI row bindings over seven layouts and 325 model-me
 56 for ProcODT decodes to 40 Ω, and RttNom code 7 decodes to RZQ/7 (about 34.3 Ω). RttWr and RttPark also need
 different decoding tables. Eight impedance fields are decoded in the private kit. Private source commit `738205c`
 adds three setup fields with their GUI display text for each populated APOB channel and the eligible global WMI
-table. The follow-on proposals cover DDR4 advanced fields omitted by the export gate, DDR5 source/P-state selection
+table. Private kit `b4a513f` also matches a readable SPD address to a physical slot only with a unique verified
+in-memory serial match. If slot attribution is ambiguous it labels the sensor by its SPD address. The follow-on proposals cover DDR4 advanced fields omitted by the export gate, DDR5 source/P-state selection
 and the LPDDR5 mode-register display. These need separate scope and validation.
 [Complete GUI-to-export inventory](../../../baselines/2026-12-19-zen-integration/gui-export-audit/REPORT.md)
 
