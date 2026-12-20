@@ -62,7 +62,8 @@ One slider sets the reserve or target as a percentage or in GiB; the selected am
 span zero to installed RAM in 0.25 GiB steps. A command-line value keeps its exact size, including values outside the slider range.
 The estimate flags remaining headroom below 2% of Windows-usable RAM or reports how far the rounded allocation exceeds current
 availability. Both are advisory. A zero allocation leaves no memory to test.
-The GUI and CLI show percentage used of Windows-usable physical RAM. The flight recorder retains the available/total byte measurements.
+Version 0.1.4 showed RAM used. For the next release, the GUI header and CLI ticker show the available amount and percentage
+again, so users can read the remaining headroom directly. An empty gauge means zero free RAM.
 
 The saved 8600G result from November 13 reconstructs DRAM Small read/write/copy at 59.5/59.5/73.5 GiB/s from its steps.
 The two December 15 Xeon files show L1 copy at 1,350.5 and 1,684.8 GiB/s. Their 75% targets are 25,539 and 26,107 MiB/s.

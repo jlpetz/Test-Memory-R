@@ -6,6 +6,8 @@ use std::time::Duration;
 use windows::Win32::System::Performance::*;
 use windows::core::{PCWSTR, w};
 
+use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB, bytes_to_gib_f64};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemLoad {
     pub cpu_percent: Option<u8>,
@@ -52,19 +54,34 @@ impl SystemMonitor {
 }
 
 impl SystemLoad {
+    fn valid_memory(self) -> Option<(u64, u64)> {
+        self.memory.filter(|&(available, total)| total > 0 && available <= total)
+    }
+
     pub fn available_percent(self) -> Option<u8> {
-        let (available, total) = self.memory?;
-        (total > 0).then(|| (100.0 * available as f64 / total as f64).round().clamp(0.0, 100.0) as u8)
+        let (available, total) = self.valid_memory()?;
+        Some((100.0 * available as f64 / total as f64).round() as u8)
     }
 
     pub fn available_gib(self) -> Option<f64> {
-        self.memory.map(|(available, _)| crate::constants::bytes_to_gib_f64(available))
+        self.valid_memory().map(|(available, _)| bytes_to_gib_f64(available))
+    }
+
+    /// Use the same free-memory reading and units in the window and console, including when RAM runs low.
+    pub fn available_amount(self) -> Option<String> {
+        let (bytes, _) = self.valid_memory()?;
+        Some(match bytes {
+            0 => "0 MiB".into(),
+            1..BYTES_PER_MIB => "<1 MiB".into(),
+            BYTES_PER_MIB..BYTES_PER_GIB => format!("{} MiB", bytes / BYTES_PER_MIB),
+            _ => format!("{:.1} GiB", bytes_to_gib_f64(bytes)),
+        })
     }
 
     /// Physical bytes in use by the whole machine. Windows excludes hardware-reserved RAM from total physical memory.
     pub fn used_bytes(self) -> Option<u64> {
-        let (available, total) = self.memory?;
-        if total == 0 { None } else { total.checked_sub(available) }
+        let (available, total) = self.valid_memory()?;
+        Some(total - available)
     }
 
     pub fn used_percent(self) -> Option<u8> {
@@ -77,10 +94,11 @@ impl SystemLoad {
 
     pub fn ticker_for(self, language: crate::language::Language) -> String {
         let percent = |value: Option<u8>| value.map_or_else(|| " --".into(), |n| format!("{n:3}"));
-        let amount = self.used_bytes().map_or_else(|| "--".into(), |n| format!("{:.1}", crate::constants::bytes_to_gib_f64(n)));
-        let width = self.memory.map_or(3, |(_, total)| format!("{:.1}", crate::constants::bytes_to_gib_f64(total)).len());
-        let label = language.text(crate::language::Phrase::MemoryUsed);
-        format!("CPU {}% {label} {}% ({amount:>width$} GiB)", percent(self.cpu_percent), percent(self.used_percent()))
+        let amount = self.available_amount().unwrap_or_else(|| "--".into());
+        // Keep Runtime in place when free memory crosses from GiB into a four-digit MiB value.
+        let width = self.memory.map_or(0, |(_, total)| format!("{:.1} GiB", bytes_to_gib_f64(total)).len()).max("1023 MiB".len());
+        let label = language.text(crate::language::Phrase::MemoryFree);
+        format!("CPU {}% {label} {}% ({amount:>width$})", percent(self.cpu_percent), percent(self.available_percent()))
     }
 }
 
@@ -141,12 +159,17 @@ mod tests {
         let render = |busy, available| SystemLoad { cpu_percent: Some(busy), memory: Some((available, 128 << 30)) }.ticker();
         let low = render(5, 3 << 30);
         let high = render(100, 128 << 30);
-        assert_eq!(low, "CPU   5% RAM used  98% (125.0 GiB)");
-        assert_eq!(high, "CPU 100% RAM used   0% (  0.0 GiB)");
+        assert_eq!(low, "CPU   5% RAM free   2% (  3.0 GiB)");
+        assert_eq!(high, "CPU 100% RAM free 100% (128.0 GiB)");
         assert_eq!(low.len(), high.len());
-        assert_eq!(render(50, 0), "CPU  50% RAM used 100% (128.0 GiB)");
+        assert_eq!(render(50, 0), "CPU  50% RAM free   0% (    0 MiB)");
+        assert_eq!(render(50, 32 * BYTES_PER_MIB), "CPU  50% RAM free   0% (   32 MiB)");
+        assert_eq!(render(50, BYTES_PER_GIB - 1), "CPU  50% RAM free   1% ( 1023 MiB)");
+        assert_eq!(render(50, BYTES_PER_GIB), "CPU  50% RAM free   1% (  1.0 GiB)");
+        assert_eq!(render(50, BYTES_PER_MIB - 1), "CPU  50% RAM free   0% (   <1 MiB)");
         for memory in [None, Some((0, 0)), Some((129, 128))] {
             let unavailable = SystemLoad { cpu_percent: None, memory };
+            assert_eq!((unavailable.available_amount(), unavailable.available_percent()), (None, None));
             assert_eq!((unavailable.used_bytes(), unavailable.used_percent()), (None, None));
         }
     }

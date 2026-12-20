@@ -5,7 +5,7 @@
 //! | key             | what it is                                                                     | default   |
 //! |-----------------|--------------------------------------------------------------------------------|-----------|
 //! | `chart`         | show the throughput chart below the progress bar; the rate in the bar toggles it | `true`    |
-//! | `meters`        | CPU and RAM usage shown as `"both"`, `"text"` or `"gauges"`                     | `both`    |
+//! | `meters`        | CPU usage and free RAM shown as `"both"`, `"text"` or `"gauges"`                 | `both`    |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
 //! | `vibrance`      | strength of the display adjustment for all skins, from 0 to 100                 | 0         |
 //! | `bar_labels_outside`, `bar_edge_highlight` | optional display overrides for each skin's chart layout | follow skin |

@@ -336,7 +336,7 @@ phrases! {
     Dismiss,
     Yes,
     No,
-    MemoryUsed,
+    MemoryFree,
     Workers,
     SkipCores,
     SkipId,

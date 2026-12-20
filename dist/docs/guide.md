@@ -356,21 +356,22 @@ The Memory report's 4 KB column says which kind a run took.
   an example CPU temperature and DIMM A2 temperature. Hover over **Rec** for recording status, `ZT-T` for the example
   timings, or `ZT-S` and `LHM` for the simulated feeds. The three steps replay quietly in 30 seconds by default.
   The speed menu offers 15, 30 or 60 seconds.
-  Turn on **Notify** beside the CPU and RAM usage gauges to replay the same demo with
+  Turn on **Notify** beside the CPU and free RAM gauges to replay the same demo with
   a Windows sound and a visible notice at its first error and again when it finishes **Failed**. The chime uses TMR’s output device in
   Volume mixer, including Remote Audio in a redirected desktop session. All six sample errors still appear
   with notifications off. Each new demo starts muted. **Exit demo** restores your real notification
   preference and your previous run or setup. The demo uses simulated observations, allocates no test memory and
   creates no run log or results file.
-- **Read the header** to see this PC's CPU busy percentage and physical RAM in use. **RAM used** gives
-  the percentage of Windows-usable physical RAM and the corresponding GiB. Both needles rise as load increases.
-  They refresh about every three seconds, including
+- **Read the header** to see this PC's CPU busy percentage and how much physical RAM Windows has available.
+  The **RAM free** needle points left as memory runs low and right as more becomes available. Its percentage is
+  relative to the physical RAM Windows can use. The gauge shows the amount available in GiB, switching to MiB below 1 GiB.
+  The gauges refresh about every three seconds, including
   before Start and during a demo. Click the gauges to cycle between gauges and text, text only,
   and gauges only. Settings offers the same choice. Display changes during a test are saved when
   the run finishes. Beside the gauges, **Notify** and **Rec** sit above the three feed dots. Between runs, click **Rec** to
   change the saved recording preference or click a feed to enable or disable it while auto-detection is on.
   The CPU make and model appear on separate lines. Hover over the CPU or caches for the full hardware details.
-  The console's live ticker shows the load figures before Runtime.
+  The console's live ticker shows the CPU percentage, free RAM percentage and available amount before Runtime.
 - **Read the Word bits strip** beside the Run tab's Errors heading. Each group of eight marks is
   one byte of the checked 64-bit word, with bit 0 at the left and bit 63 at the right. A brighter
   mark means more failed checks reported that bit. Click the strip for a full-window table of exact counts and the number
@@ -674,7 +675,7 @@ A script can read the exit code: 0 passed, 1 failed or found errors, 2 stopped b
 
 ## Run notifications
 
-**Notify** beside the CPU and RAM usage gauges enables the account's event actions. The same switch appears at the top of **Menu → Settings →
+**Notify** beside the CPU and free RAM gauges enables the account's event actions. The same switch appears at the top of **Menu → Settings →
 Run notifications**. On a fresh profile it starts off, with the built-in first-error and end
 chimes ready for the first time you turn it on. Muting keeps your chosen actions.
 An existing profile keeps the actions you had enabled.

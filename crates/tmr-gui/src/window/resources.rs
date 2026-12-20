@@ -84,10 +84,13 @@ impl Window {
         let s = self.style();
         let mode = self.settings.meters;
         let next = (mode.index() + 1) % MeterDisplay::OPTIONS.len();
-        let amount = self.load.used_bytes().map(|n| format!(" ({:.1} GiB)", n as f64 / (1u64 << 30) as f64)).unwrap_or_default();
+        let free_label = self.tr(P::MemoryFree);
+        let free_amount = self.load.available_amount().unwrap_or_else(|| "—".into());
+        let free_pct = self.load.available_percent();
+        let mem_short = format!("{free_label} {free_amount}");
         let pct = |v: Option<u8>| v.map_or_else(|| "—".into(), |n| format!("{n}%"));
         let cpu = format!("CPU {}", pct(self.load.cpu_percent));
-        let mem = format!("{} {}{amount}", self.tr(P::MemoryUsed), pct(self.load.used_percent()));
+        let mem = free_pct.map_or_else(|| mem_short.clone(), |n| format!("{free_label} {n}% ({free_amount})"));
         let about = format!("This PC · {cpu} · {mem}. Click to switch to {}.", MeterDisplay::OPTIONS[next].2);
         let meter = |key: &str, value, full: String, width: f64| {
             let label = if mode == MeterDisplay::Gauges { key.to_string() } else { full };
@@ -104,10 +107,12 @@ impl Window {
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name(&about)
             .on_click(context.callback(move |()| Message::Meters(Some(next))))
-            .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children((
-                meter("CPU", self.load.cpu_percent, cpu, 58.0),
-                meter(self.tr(P::MemoryUsed), self.load.used_percent(), mem, 144.0),
-            )))
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(s.appearance.item_spacing)
+                    .children((meter("CPU", self.load.cpu_percent, cpu, 58.0), meter(&mem_short, free_pct, mem, 144.0))),
+            )
             .tooltip(about);
         let (rec, feeds) = self.integration_indicators(context, hardware, now);
         meter_controls(s, row, self.width, meters, self.notification_switch(context, true), rec, feeds)
