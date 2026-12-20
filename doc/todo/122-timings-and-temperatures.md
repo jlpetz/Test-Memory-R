@@ -622,17 +622,17 @@ cancels the run.
 | Enabled input | Evidence that ends its wait |
 |---|---|
 | ZT-T | One fresh, shareable snapshot containing valid applied timings. Retain it for the run. |
-| ZT-S | One schema-valid snapshot with a numeric reading. At discovery the provider timestamp must pass TMR's existing freshness check (up to 30 s old) and the readings must be marked fresh. An unchanged temperature is valid. |
-| LHM | One successful response with at least one supported numeric sensor reading. A value of zero qualifies. An open port, an empty tree, or fields with no numeric values leave LHM pending. |
+| ZT-S | Two observed refreshes with identical supported sensor IDs and units. Each must be fresh, at most 30 s old and have at least one numeric reading. Use the refresh sequence within one process instance, or advancing `readings.sampled_at` timestamps in older exports. |
+| LHM | With refresh metadata, two advancing updates in one instance under the same identity, freshness and numeric checks. An advertised but missing stamp leaves the feed pending. Stock LHM without refresh metadata qualifies with one supported numeric response. |
 
-The wait checks whether TMR can use each selected input now. A valid ZenTimings file can remain readable briefly
-after its producer exits. Observing a second, advancing timestamp demonstrates that the export advanced between observations,
-at the cost of waiting for another publication. TMR can collect that evidence during the run and already tracks cadence and
-staleness. LHM serves cached readings, so a second successful HTTP response may contain exactly the same update. When LHM
-supplies a completed update timestamp, TMR checks it at startup using the same 30-second freshness window as ZenTimings.
-Older LHM versions expose only the numeric response. A lab comparison that needs particular DIMMs can check their IDs explicitly.
+The wait compares the two most recent usable, distinct updates observed by TMR. A repeated read leaves progress at 1/2.
+An unusable read breaks the pair. A new instance, backwards clock or changed sensor set starts another pair. A provider
+may complete extra passes between TMR polls. Equal values, reordered readings and transient nulls on individual channels
+are valid. A supported, uniquely identified sensor with a null reading retains its column. A lab comparison that requires
+particular DIMMs can check their IDs explicitly because a stable sensor list can still be incomplete.
 Carry the accepted timing snapshot through allocation. Just before opening the recorder, recheck the live sources that passed
-the wait, using the ordinary shared startup budget. A qualified source lost during setup follows the same fail-or-continue
+the wait, using the ordinary shared startup budget. A qualified source lost, restarted or advertising a different sensor
+list during setup follows the same fail-or-continue
 policy. If the wait times out and the run continues, report which inputs were left out and skip them until the next run.
 Apply this per input even when ZT-T and ZT-S share a file. A missing timings snapshot stays missing if ZT-S continues polling. A timings-only
 success needs no live reader. A live source present at the workload boundary and lost later follows the ordinary retry rules.

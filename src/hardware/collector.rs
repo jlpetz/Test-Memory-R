@@ -119,6 +119,8 @@ struct Feed {
     // Clock comparison includes fresh backwards observations even though numeric de-duplication keeps its high-water mark.
     previous_zen_stamp: Option<(RefreshSource, i64)>,
     accepted_batch: Option<ProviderRefresh>,
+    /// Preserved across allocation and any slow recorder acknowledgement for the opt-in preflight only.
+    preflight: Option<readiness::LiveDiscovery>,
     coverage: Coverage,
 }
 
@@ -173,6 +175,7 @@ impl Feed {
             accepted_refresh: None,
             previous_zen_stamp: None,
             accepted_batch: None,
+            preflight: None,
             coverage: Coverage::default(),
         }
     }

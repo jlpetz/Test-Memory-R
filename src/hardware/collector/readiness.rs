@@ -1,7 +1,70 @@
 use super::*;
+use crate::hardware::Reading;
 
 const RETRY_PERIOD: Duration = Duration::from_millis(500);
 const CANCEL_CHECK: Duration = Duration::from_millis(50);
+
+enum ProviderClock {
+    Batch(ProviderRefresh),
+    LegacyZen(i64),
+    StockLibre,
+}
+
+impl ProviderClock {
+    fn from_reply(source: &str, data: &FeedData, diag: &Diagnostics) -> Option<Self> {
+        if let Some(stamp) = &diag.provider_refresh {
+            Some(Self::Batch(stamp.clone()))
+        } else if source == ZEN {
+            data.sampled_at_unix_ms.map(Self::LegacyZen)
+        } else if !diag.refresh_advertised {
+            Some(Self::StockLibre)
+        } else {
+            None
+        }
+    }
+
+    fn change_since(&self, last: &Self) -> Refresh {
+        match (self, last) {
+            (Self::Batch(now), Self::Batch(last)) => now.change_since(Some(last)),
+            (Self::LegacyZen(now), Self::LegacyZen(last)) if now > last => Refresh::Advanced,
+            (Self::LegacyZen(now), Self::LegacyZen(last)) if now < last => Refresh::Backwards,
+            (Self::LegacyZen(_), Self::LegacyZen(_)) | (Self::StockLibre, Self::StockLibre) => Refresh::Repeated,
+            _ => Refresh::Restarted,
+        }
+    }
+}
+
+/// The full supported descriptor set before applying the shared JSONL column cap. Readings have already been sorted and de-duplicated.
+pub(super) struct LiveDiscovery {
+    sensors: Vec<(String, &'static str)>,
+    clock: ProviderClock,
+}
+
+impl LiveDiscovery {
+    fn new(readings: &[Reading], clock: ProviderClock) -> Self {
+        Self { sensors: readings.iter().map(|r| (r.id.clone(), r.unit)).collect(), clock }
+    }
+
+    fn matches(&self, readings: &[Reading]) -> bool {
+        self.sensors.iter().map(|(id, unit)| (id.as_str(), *unit)).eq(readings.iter().map(|r| (r.id.as_str(), r.unit)))
+    }
+
+    fn revalidate(&mut self, source: &str, reply: &mut Reply, diag: &Diagnostics) -> Result<(), PollError> {
+        if !reply.data.fresh {
+            return Err("stale snapshot".into());
+        }
+        remove_ambiguous(&mut reply.data.readings);
+        if !self.matches(&reply.data.readings) {
+            return Err("sensor IDs or units changed after the feed wait".into());
+        }
+        let clock = ProviderClock::from_reply(source, &reply.data, diag).ok_or("missing completed hardware refresh")?;
+        if matches!(clock.change_since(&self.clock), Refresh::Restarted | Refresh::Backwards) {
+            return Err("provider restarted or its refresh clock changed after the feed wait".into());
+        }
+        self.clock = clock;
+        Ok(())
+    }
+}
 
 /// The two ZenTimings inputs share one read, but either can become ready without the other.
 struct Readiness {
@@ -9,6 +72,8 @@ struct Readiness {
     live: bool,
     snapshot: Option<(String, serde_json::Value)>,
     sample: Option<Reply>,
+    discovery: Option<LiveDiscovery>,
+    refresh_advertised: bool,
     diagnostics: Option<Diagnostics>,
     reason: Option<PollError>,
 }
@@ -20,6 +85,8 @@ impl Readiness {
             live: if source == ZEN { settings.zen_sensors } else { settings.libre_sensors },
             snapshot: None,
             sample: None,
+            discovery: None,
+            refresh_advertised: false,
             diagnostics: None,
             reason: None,
         }
@@ -29,12 +96,14 @@ impl Readiness {
         (self.timings && self.snapshot.is_none()) || (self.live && self.sample.is_none())
     }
 
-    fn observe(&mut self, reply: Result<Reply, PollError>, diagnostics: Diagnostics) {
+    fn observe(&mut self, source: &str, reply: Result<Reply, PollError>, diagnostics: Diagnostics) {
+        self.refresh_advertised |= diagnostics.refresh_advertised || diagnostics.provider_refresh.is_some();
         let mut reply = match reply {
             Ok(reply) => reply,
             Err(reason) => {
                 self.reason = Some(reason);
                 if self.sample.is_none() {
+                    self.discovery = None;
                     self.diagnostics = Some(diagnostics);
                 }
                 return;
@@ -51,7 +120,24 @@ impl Readiness {
         if self.sample.is_none() {
             remove_ambiguous(&mut reply.data.readings);
             if self.live && reply.data.fresh && reply.data.readings.iter().any(|r| r.value.is_some()) {
-                self.sample = Some(reply);
+                let clock = ProviderClock::from_reply(source, &reply.data, &diagnostics)
+                    .filter(|clock| !self.refresh_advertised || matches!(clock, ProviderClock::Batch(_)));
+                if let Some(clock) = clock {
+                    let consistent = self
+                        .discovery
+                        .as_ref()
+                        .is_some_and(|last| last.matches(&reply.data.readings) && clock.change_since(&last.clock) == Refresh::Advanced);
+                    let ready = matches!(clock, ProviderClock::StockLibre) || consistent;
+                    self.discovery = Some(LiveDiscovery::new(&reply.data.readings, clock));
+                    if ready {
+                        self.sample = Some(reply);
+                    }
+                } else {
+                    self.discovery = None;
+                    self.reason = Some("waiting for a completed hardware refresh".into());
+                }
+            } else {
+                self.discovery = None;
             }
             self.diagnostics = Some(diagnostics);
         }
@@ -72,7 +158,12 @@ impl Readiness {
             describe("ZT-T", self.snapshot.is_some(), "waiting for shareable applied timings");
         }
         if self.live {
-            describe(if source == ZEN { "ZT-S" } else { "LHM" }, self.sample.is_some(), "waiting for a numeric sensor reading");
+            let pending = if self.discovery.is_some() {
+                "1/2 refreshes · waiting for the same sensor IDs and units on the next update"
+            } else {
+                "waiting for a numeric sensor reading"
+            };
+            describe(if source == ZEN { "ZT-S" } else { "LHM" }, self.sample.is_some(), pending);
         }
         ready
     }
@@ -116,7 +207,13 @@ impl Monitor {
             feed.coverage = Coverage::default();
             feed.accepted_refresh = None;
             feed.accepted_batch = None;
-            let reply = reply.unwrap_or_else(|| Err(no_reply[index].unwrap_or("reader unavailable").into()));
+            let reply = reply.unwrap_or_else(|| Err(no_reply[index].unwrap_or("reader unavailable").into())).and_then(|mut reply| {
+                if let Some(proof) = &mut feed.preflight {
+                    let diag = frame.poll_for(feed.name).and_then(|slot| slot.as_ref()).expect("dispatched a registered reader");
+                    proof.revalidate(feed.name, &mut reply, diag)?;
+                }
+                Ok(reply)
+            });
             let reason: PollError = match reply {
                 Ok(mut reply) => {
                     let fresh = reply.data.fresh;
@@ -171,7 +268,8 @@ impl Monitor {
         let status = |states: &[Readiness], feeds: &[Feed]| {
             let mut entries = Vec::new();
             let ready: usize = states.iter().zip(feeds).map(|(s, f)| s.status(f.name, &mut entries)).sum();
-            (ready, format!("{ready}/{} feeds ready · {}", entries.len(), entries.join(" · ")))
+            let pending_second = states.iter().filter(|s| s.sample.is_none() && s.discovery.is_some()).count();
+            ((ready, pending_second), format!("{ready}/{} feeds ready · {}", entries.len(), entries.join(" · ")))
         };
         let started = Instant::now();
         let deadline = started + timeout;
@@ -189,7 +287,7 @@ impl Monitor {
                 if state.pending() {
                     let diagnostic = frame.poll_for(self.feeds[i].name).and_then(Option::take).unwrap_or_default();
                     let reply = reply.unwrap_or_else(|| Err(no_reply[i].unwrap_or("reader unavailable").into()));
-                    state.observe(reply, diagnostic);
+                    state.observe(self.feeds[i].name, reply, diagnostic);
                 }
             }
             if cancelled() {
@@ -232,6 +330,7 @@ impl Monitor {
                 *slot = state.diagnostics;
             }
             if let Some(mut sample) = state.sample {
+                feed.preflight = state.discovery;
                 // Keep at least one numeric column for every provider that passed the wait, even at the shared column limit.
                 remaining_live -= 1;
                 let room = MAX_COLUMNS - self.columns.len() - remaining_live;
@@ -272,7 +371,7 @@ impl Monitor {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
     use super::*;
     use crate::hardware::Reading;
@@ -281,6 +380,104 @@ mod tests {
         let timings = snapshot.then(|| ("CL34".into(), serde_json::json!({"CL":34})));
         let readings = vec![Reading::new("sensor".into(), "DIMM".into(), "°C", value)];
         FeedData { fresh: true, sampled_at_unix_ms: None, timings, readings }
+    }
+
+    fn advancing_zen_data(value: Option<f64>, snapshot: bool) -> FeedData {
+        static LAST_STAMP: AtomicI64 = AtomicI64::new(0);
+        let now = chrono::Utc::now().timestamp_millis();
+        let last = LAST_STAMP.update(Ordering::Relaxed, Ordering::Relaxed, |last| now.max(last + 1));
+        FeedData { sampled_at_unix_ms: Some(now.max(last + 1)), ..zen_or_lhm_data(value, snapshot) }
+    }
+
+    fn observe_batch(state: &mut Readiness, source: &str, instance: &str, seq: i64, sensors: &[(&str, &'static str, Option<f64>)]) {
+        let mut data = zen_or_lhm_data(None, false);
+        data.readings = sensors.iter().map(|&(id, unit, value)| Reading::new(id.into(), id.into(), unit, value)).collect();
+        let reply = Reply { time: Stamp { at_unix_ms: 100, run_ms: None }, place: Place::default(), data };
+        let stamp = ProviderRefresh { instance_id: instance.into(), sequence: seq, completed_at_unix_ms: 100 };
+        state.observe(source, Ok(reply), Diagnostics { provider_refresh: Some(stamp), ..Default::default() });
+    }
+
+    #[test]
+    fn two_distinct_updates_must_agree_on_supported_ids_and_units_including_null_channels() {
+        for source in [ZEN, LIBRE] {
+            let mut state = Readiness::new(source, &Integrations { zen_timings: false, ..Default::default() });
+            let cpu = ("cpu", "°C", Some(0.));
+            let dimm = ("dimm", "°C", None);
+            observe_batch(&mut state, source, "A", 3, &[cpu]);
+            observe_batch(&mut state, source, "A", 4, &[dimm, cpu]); // New catalog.
+            observe_batch(&mut state, source, "A", 4, &[cpu, dimm]); // Same provider pass.
+            observe_batch(&mut state, source, "B", 1, &[cpu, dimm]); // New instance, same catalog.
+            assert!(state.pending());
+            observe_batch(&mut state, source, "B", 2, &[("cpu", "V", Some(1.)), dimm]); // Unit changed.
+            assert!(state.pending());
+            observe_batch(&mut state, source, "B", 3, &[("cpu", "V", None), dimm]); // All null breaks the streak.
+            assert!(state.discovery.is_none());
+            observe_batch(&mut state, source, "B", 4, &[cpu, dimm]);
+            state.observe(source, Err("reader unavailable".into()), Diagnostics::default());
+            assert!(state.discovery.is_none());
+            observe_batch(&mut state, source, "B", 5, &[cpu, dimm]);
+            observe_batch(&mut state, source, "B", 3, &[cpu, dimm]); // Backwards observation starts a new pair.
+            assert!(state.pending());
+            // Only completed observations need to advance. A skipped pass, equal completion milliseconds, and reversed order are valid.
+            observe_batch(&mut state, source, "B", 7, &[("dimm", "°C", Some(42.)), ("cpu", "°C", None)]);
+            assert!(!state.pending());
+            let readings = state.sample.unwrap().data.readings;
+            assert_eq!(readings.len(), 2);
+            assert_eq!((&*readings[0].id, readings[0].value), ("cpu", None));
+        }
+    }
+
+    #[test]
+    fn lhm_announcing_refresh_metadata_must_complete_two_attributable_updates() {
+        let mut state = Readiness::new(LIBRE, &Default::default());
+        let raw =
+            || Reply { time: Stamp { at_unix_ms: 100, run_ms: None }, place: Place::default(), data: zen_or_lhm_data(Some(0.), false) };
+        state.observe(LIBRE, Ok(raw()), Diagnostics { refresh_advertised: true, ..Default::default() });
+        assert!(state.pending() && state.discovery.is_none());
+        state.observe(LIBRE, Ok(raw()), Diagnostics::default());
+        assert!(state.pending());
+        observe_batch(&mut state, LIBRE, "A", 3, &[("sensor", "°C", Some(0.))]);
+        assert!(state.pending() && state.discovery.is_some());
+        observe_batch(&mut state, LIBRE, "A", 4, &[("sensor", "°C", Some(0.))]);
+        assert!(!state.pending());
+
+        let mut stock = Readiness::new(LIBRE, &Default::default());
+        stock.observe(LIBRE, Ok(raw()), Diagnostics::default());
+        assert!(!stock.pending());
+    }
+
+    #[test]
+    fn preworkload_recheck_retains_known_null_columns_and_applies_policy_if_the_validated_catalog_changes() {
+        for (changed, fail) in [(false, false), (true, false), (true, true)] {
+            let progress = ProgressTracker::new();
+            let feed = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |req, _| {
+                let boundary = req.phase == PollPhase::BeforeWorkload;
+                let mut data = zen_or_lhm_data(if boundary { None } else { Some(60.) }, false);
+                let id = if boundary && changed { "different" } else { "dimm" };
+                data.readings.push(Reading::new(id.into(), "DIMM".into(), "°C", boundary.then_some(41.)));
+                if matches!(req.phase, PollPhase::Runtime(_)) {
+                    data.readings.push(Reading::new("late".into(), "Late DIMM".into(), "°C", Some(32.)));
+                }
+                Ok(data)
+            });
+            let settings = Integrations { wait_for_feeds: true, fail_on_timeout: fail, ..Default::default() };
+            let monitor = Monitor { feeds: vec![feed], settings, ..Default::default() };
+            let mut monitor = monitor.await_inputs(&progress, Duration::from_secs(1), || false, |_| {}).unwrap();
+            let mut messages = Vec::new();
+            let result = monitor.revalidate_live(&progress, |msg| messages.push(msg.to_owned()));
+            assert_eq!(result.is_err(), fail);
+            if changed {
+                let message = result.err().or_else(|| messages.pop()).unwrap();
+                assert!(message.contains("sensor IDs or units changed"), "{message}");
+            }
+            assert_eq!(monitor.has_live_readers(), !changed);
+            assert_eq!(monitor.columns.iter().map(|col| col.id.as_str()).collect::<Vec<_>>(), ["dimm", "sensor"]);
+            let boundary = monitor.sample_due(&progress, Instant::now());
+            assert_eq!(boundary.values, [(!changed).then_some(41.), None]);
+            let runtime = monitor.sample_due(&progress, Instant::now());
+            assert_eq!(runtime.values, [None, (!changed).then_some(60.)]);
+            assert_eq!(runtime.lhm_poll.is_some(), !changed);
+        }
     }
 
     #[test]
@@ -429,7 +626,7 @@ mod tests {
         let p = ProgressTracker::new();
         let reader = |name, empty: usize, value| {
             Feed::start(name, p.timeline.clone(), ThreadPriority::Normal, move |_, _| {
-                let mut sample = zen_or_lhm_data(Some(value), false);
+                let mut sample = if name == ZEN { advancing_zen_data(Some(value), false) } else { zen_or_lhm_data(Some(value), false) };
                 // These null fields sort before the one usable sensor from this provider.
                 sample.readings.extend((0..empty).map(|n| Reading::new(format!("empty/{n}"), format!("Empty {n}"), "°C", None)));
                 Ok(sample)
@@ -461,7 +658,7 @@ mod tests {
                     let zen = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, move |req, _| {
                         attempts.fetch_add(1, Ordering::Relaxed);
                         if online.load(Ordering::Relaxed) {
-                            Ok(zen_or_lhm_data(Some(0.), req.phase == PollPhase::Discovery))
+                            Ok(advancing_zen_data(Some(0.), req.phase == PollPhase::Discovery))
                         } else if null_only {
                             Ok(zen_or_lhm_data(None, req.phase == PollPhase::Discovery))
                         } else {
@@ -511,7 +708,7 @@ mod tests {
                 assert!(lost.zen_poll.is_some() && lost.values[0].is_none());
                 online.store(true, Ordering::Relaxed);
                 assert_eq!(next.sample_due(&progress, Instant::now()).values[0], Some(0.));
-                assert_eq!(attempts.load(Ordering::Relaxed), at_start + 3 + usize::from(wait));
+                assert_eq!(attempts.load(Ordering::Relaxed), at_start + 3 + 2 * usize::from(wait));
             }
         }
     }
@@ -528,7 +725,7 @@ mod tests {
         let mut first = true;
         let zen = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |_, _| {
             let timings = std::mem::take(&mut first);
-            Ok(zen_or_lhm_data((!timings).then_some(41.), timings))
+            Ok(advancing_zen_data((!timings).then_some(41.), timings))
         });
         let mut lines = vec![];
         let mut views = vec![];
@@ -547,9 +744,15 @@ mod tests {
             .unwrap();
         assert_eq!(lhm_calls.load(Ordering::Relaxed), 1);
         assert!(lines.iter().any(|s| s.contains("2/3 feeds ready") && s.contains("ZT-T ready") && s.contains("LHM ready")));
+        assert!(lines.iter().any(|s| s.contains("ZT-S 1/2 refreshes")));
         assert!(lines.last().unwrap().contains("3/3 feeds ready"));
         use FeedStatus::{Captured, Ready, Receiving, Waiting};
-        assert_eq!(views, [(Waiting, Waiting, Waiting), (Captured, Waiting, Ready), (Captured, Receiving, Receiving)]);
+        assert_eq!(views, [
+            (Waiting, Waiting, Waiting),
+            (Captured, Waiting, Ready),
+            (Captured, Waiting, Ready),
+            (Captured, Receiving, Receiving)
+        ]);
         assert_eq!(p.hardware.lock().unwrap().document, Some(serde_json::json!({"CL":34})));
         assert_eq!(monitor.sample_due(&p, Instant::now()).values, [Some(41.), Some(0.)]);
         assert_eq!(lhm_calls.load(Ordering::Relaxed), 1);
@@ -564,12 +767,12 @@ mod tests {
             let count = calls.clone();
             let zen = Feed::start(ZEN, p.timeline.clone(), ThreadPriority::Normal, move |req, _| {
                 count.fetch_add(1, Ordering::Relaxed);
-                Ok(zen_or_lhm_data(live.then_some(42.), timing && req.phase == PollPhase::Discovery))
+                Ok(advancing_zen_data(live.then_some(42.), timing && req.phase == PollPhase::Discovery))
             });
             let monitor =
                 Monitor { feeds: vec![zen], settings: Integrations { libre_sensors: false, ..Default::default() }, ..Default::default() };
             let mut lines = vec![];
-            let mut monitor = monitor.await_inputs(&p, Duration::from_millis(200), || false, |s| lines.push(s.to_owned())).unwrap();
+            let mut monitor = monitor.await_inputs(&p, Duration::from_millis(900), || false, |s| lines.push(s.to_owned())).unwrap();
             assert!(lines.last().unwrap().contains("continuing with the ready feeds"));
             assert!(lines.last().unwrap().contains(if timing { "ZT-S waiting for a numeric" } else { "ZT-T waiting for shareable" }));
             assert_eq!(p.hardware.lock().unwrap().document.is_some(), timing);
