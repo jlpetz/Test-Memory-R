@@ -92,6 +92,8 @@ jobs:
     # Install the x64 runtime only when needed. The installer and SHA-256 are from Microsoft's 2.7.0 winget manifest.
     - name: Test the WinUI window with Windows UI Automation
       shell: powershell
+      env:
+        TMR_GUI_TEST_DESKTOP: hosted-ci
       run: |
         $ErrorActionPreference = 'Stop'
         $runtime = Get-AppxPackage -Name Microsoft.WindowsAppRuntime.2 | Where-Object {

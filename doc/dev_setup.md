@@ -53,22 +53,50 @@ Windows Server 2022 doesn't ship winget: install App Installer first, or the lis
 
 ## Testing the window
 
-On an interactive x64 Windows desktop, install the optional `-Window` tools, then run the native tests serially.
+The ordinary local nextest suite runs the window model headlessly. The 13 opt-in desktop fixtures also exercise keyboard focus,
+the clipboard, file dialogs and window placement. Run them in a dedicated, signed-in local Windows account with its own
+connected, unlocked desktop. That account needs the x64 Windows App Runtime 2.6.4 or later. The Windows Nightly CI job runs
+the same fixtures on its hosted desktop.
 
 ```powershell
-cargo test -p test-memory-r-gui --lib window::ui_fixture::desktop_ -- --ignored --test-threads=1 --nocapture
+# In your development account. Choose a fresh name inside the provisioned staging directory.
+$bundle = 'C:\ProgramData\TMR GUI Tests\Bundles\build-001'
+.\tools\prepare_gui_test_bundle.ps1 -TestAccount "$env:COMPUTERNAME\TmrGuiTest" -BundleDirectory $bundle
 ```
 
-Windows UI Automation operates the production window in a disposable TMR home and a second window with scripted measurements.
-The tests exercise the menu, tabs, demo chart, dialogs, log scrolling and native text selection across log and table rows.
-They run in Windows Nightly CI as a separate step. The ordinary local `nextest` suite works on a machine without the Windows App Runtime.
-
-To compare the three native text controls by hand, run this in PowerShell and open **Selection** in the fixture window. Drag
-across the sample lines in each control and press **Ctrl+C**. **Log** and **Summary** in the same window use TMR's production controls.
+Provision the parent directories under `%ProgramData%\TMR GUI Tests` with a trusted owner and write access limited to
+the preparing account, Administrators and SYSTEM. Give the test account read and execute access through that tree.
+The preparer checks each directory, requires a new bundle name and applies a protected access list before writing the fixtures.
+In the test account's **non-elevated Windows PowerShell** session, check its identity, desktop, runtime and staged executable:
 
 ```powershell
+$bundle = 'C:\ProgramData\TMR GUI Tests\Bundles\build-001'
+$id = (Get-Process -Id $PID).SessionId
+& "$bundle\run_gui_test_session.ps1" -SessionId $id -CheckOnly
+& "$bundle\run_gui_test_session.ps1" -SessionId $id -Test desktop_main_window
+```
+
+Omit `-Test` to run all desktop fixtures serially. The runner prints a receipt path beneath the **test account's**
+`%LOCALAPPDATA%\TMR GUI Tests\runs`. Each fixture has its own output, error log and exit code. `-RunId <GUID>` selects
+a known receipt folder for automation. Test results and scratch preferences use that account's temporary storage.
+The development checkout and Rust toolchain are needed only when preparing the bundle.
+
+An administrator can dispatch the same bundle from the development account. Use the session ID of the dedicated account
+from `query session` in place of `3`:
+
+```powershell
+.\tools\start_gui_test_session.ps1 -BundleDirectory $bundle -SessionId 3 -CheckOnly
+.\tools\start_gui_test_session.ps1 -BundleDirectory $bundle -SessionId 3 -Test desktop_main_window,desktop_controls
+```
+
+The dispatcher uses a limited, on-demand Task Scheduler task and the test account's existing interactive sign-in.
+If the host has no spare interactive desktop, use a separate Windows VM or the hosted CI runner.
+[Microsoft Task Scheduler RunEx](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
+
+For manual inspection **from the test desktop**, the staged executable also supports the selection demo:
+```powershell
 $env:TMR_TEST_REACTOR_WINDOW = '1'
-try { cargo test -p test-memory-r-gui --lib window::ui_fixture::desktop_controls -- --exact --ignored --nocapture }
+try { & "$bundle\tmr-gui-tests.exe" --exact window::ui_fixture::desktop_controls --ignored --nocapture }
 finally { Remove-Item Env:TMR_TEST_REACTOR_WINDOW }
 ```
 

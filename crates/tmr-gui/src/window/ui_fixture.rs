@@ -588,6 +588,16 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
 const CHILD: &str = "TMR_TEST_REACTOR_WINDOW";
 
 fn drive_window(test: &str, driver_args: &[&str]) {
+    let driver_path = if let Some(path) = std::env::var_os("TMR_GUI_TEST_DRIVER") {
+        std::path::PathBuf::from(path)
+    } else {
+        assert_eq!(
+            std::env::var("TMR_GUI_TEST_DESKTOP").as_deref(),
+            Ok("hosted-ci"),
+            "Run the staged run_gui_test_session.ps1 on the designated test desktop. See doc/dev_setup.md."
+        );
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test_reactor_ui.ps1"))
+    };
     let mut fixture = Process(
         Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", test, "--nocapture"])
@@ -599,7 +609,7 @@ fn drive_window(test: &str, driver_args: &[&str]) {
     let mut driver = Process(
         Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-MTA", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test_reactor_ui.ps1"))
+            .arg(driver_path)
             .arg("-FixturePid")
             .arg(fixture.0.id().to_string())
             .args(driver_args)
