@@ -197,9 +197,22 @@ fn translated_ticker_keeps_the_test_name_and_counter_values() {
     let snap = snapshot();
     let output = ticker::render(&snap, Default::default(), tmr::language::Language::Spanish);
     assert!(output.contains("Tiempo transcurrido:"));
+    assert!(output.contains("Libre  --%"));
     assert!(output.contains("Ciclo"));
     assert!(output.contains(&format!("Errores: {}", snap.errors().total())));
     assert!(output.contains(&snap.test.unwrap().name));
+}
+
+#[test]
+fn free_readings_keep_the_rest_of_the_ticker_aligned() {
+    use tmr::system_load::SystemLoad;
+
+    let snap = snapshot();
+    let column = |system| ticker::render(&snap, system, tmr::language::Language::English).find("| Runtime:").unwrap();
+    let expected = column(SystemLoad::default());
+    for (cpu, free) in [(0, 0), (7, 1), (99, (1 << 30) - 1), (20, 1 << 30), (100, 128 << 30), (0, (1 << 40) - 1), (50, u64::MAX)] {
+        assert_eq!(column(SystemLoad { cpu_percent: Some(cpu), memory: Some((free, free.max(128 << 30))) }), expected);
+    }
 }
 
 /// The ticker in each of its forms, and a step's stamp, each after a `## case` line.
