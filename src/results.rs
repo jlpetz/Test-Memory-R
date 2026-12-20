@@ -12,6 +12,7 @@ use crate::progress::TestSummary;
 pub struct ResultFileIdentity {
     pub run_id: String,
     pub filename: Option<String>,
+    pub calibration_id: Option<String>,
     pub status: Option<crate::frontend::RunStatus>,
 }
 
@@ -37,7 +38,17 @@ pub fn result_file_identity(path: &Path, cancelled: &dyn Fn() -> bool) -> Result
     struct Header {
         metadata: Identity,
         #[serde(default)]
+        run_config: Config,
+        #[serde(default)]
         overall_stats: Verdict,
+    }
+    #[derive(Default, Deserialize)]
+    struct Config {
+        calibration: Option<Calibration>,
+    }
+    #[derive(Deserialize)]
+    struct Calibration {
+        calibration_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct Identity {
@@ -60,6 +71,7 @@ pub fn result_file_identity(path: &Path, cancelled: &dyn Fn() -> bool) -> Result
     Ok(ResultFileIdentity {
         run_id,
         filename: header.metadata.filename,
+        calibration_id: header.run_config.calibration.and_then(|c| c.calibration_id),
         status: saved_status(stats.in_progress, stats.outcome.as_deref(), stats.status.as_deref()),
     })
 }

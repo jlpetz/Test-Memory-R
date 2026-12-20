@@ -145,19 +145,20 @@ pub(super) fn timing_line(doc: &Value) -> Result<String, &'static str> {
     Ok(format!("ZenTimings{rate} · DCT {dct}{primary}"))
 }
 
+pub(crate) fn private_hardware_field(key: &str) -> bool {
+    let key = key.to_ascii_lowercase().replace('_', "");
+    matches!(key.as_str(), "serialnumber" | "moduleserialnumber" | "rawspd" | "rawregisters" | "uuid" | "systemuuid")
+}
+
 /// Live Snapshot always omits serial numbers and raw dumps. Accepting a manual export with these sections would bypass TMR's sharing
 /// preferences, including when a `--serials` run is sanitized afterwards.
 pub(super) fn shareable(doc: &Value) -> bool {
     fn private_data(value: &Value) -> bool {
         match value {
             Value::Array(items) => items.iter().any(private_data),
-            Value::Object(fields) => fields.iter().any(|(key, v)| {
-                let key = key.to_ascii_lowercase().replace('_', "");
-                (matches!(key.as_str(), "serialnumber" | "moduleserialnumber" | "rawspd" | "rawregisters" | "uuid" | "systemuuid")
-                    && !v.is_null()
-                    && v.as_str() != Some(""))
-                    || private_data(v)
-            }),
+            Value::Object(fields) => {
+                fields.iter().any(|(key, v)| (private_hardware_field(key) && !v.is_null() && v.as_str() != Some("")) || private_data(v))
+            }
             _ => false,
         }
     }

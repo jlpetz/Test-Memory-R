@@ -62,9 +62,17 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
 
 /// Export to a user-chosen folder. Only the chosen file and this call's newly created temporary are eligible for replacement or removal.
 pub fn write_export_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_export_from_reader(path, bytes)
+}
+
+/// Stream a large export into the same exclusive sibling used for ordinary exports, then publish the completed file.
+pub fn write_export_from_reader(path: &Path, mut source: impl io::Read) -> Result<(), String> {
     let (temp, mut made) =
         private_temp(&temp_of(path), &open).map_err(|e| format!("Couldn't create a temporary file beside {}: {e}", path.display()))?;
-    flush_temp(path, &temp, &mut made, bytes)?;
+    io::copy(&mut source, &mut made).and_then(|_| made.sync_all()).map_err(|error| {
+        discard_temp(&made);
+        format!("Couldn't write {}: {error}", temp.display())
+    })?;
     replace_when_available(&made, path).map_err(|error| {
         discard_temp(&made);
         format!("Couldn't replace {}: {error}", path.display())
@@ -126,6 +134,11 @@ pub(crate) fn file_id(file: HANDLE) -> io::Result<FILE_ID_INFO> {
     // SAFETY: the file's handle, open for the call, and a struct of the size given, which outlives it
     unsafe { GetFileInformationByHandleEx(file, FileIdInfo, (&raw mut id).cast(), size_of::<FILE_ID_INFO>() as u32) }.map_err(os_error)?;
     Ok(id)
+}
+
+/// Includes different paths to the same stream, such as a hard link or a short Windows filename.
+pub fn same_file(first: &File, second: &File) -> io::Result<bool> {
+    Ok(file_id(handle(first))? == file_id(handle(second))?)
 }
 
 /// `temp` made new, never one already there (a link among them), and the save's alone until it is in the file's place: others may read

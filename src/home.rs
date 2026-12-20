@@ -54,7 +54,7 @@ pub(crate) fn use_test_home() {
         let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.to_string())?;
         let path = base.join(format!("tmr-test-home-{id:?}"));
         if elevated {
-            admin::create_test_directory(&path)?;
+            admin::create_private_directory(&path)?;
         } else {
             std::fs::create_dir(&path).map_err(|e| e.to_string())?;
         }
@@ -238,6 +238,21 @@ pub fn configs() -> PathBuf {
 /// The run's results files
 pub fn results() -> PathBuf {
     dir().join("results")
+}
+
+/// A fresh bundle workspace. Elevated windows stage only beneath the checked administrator home.
+pub fn new_bundle_directory() -> Result<PathBuf, String> {
+    let home = selected()?;
+    let elevated = home.admin_sid.is_some();
+    let parent = if elevated { home.path.join("results") } else { admin::known_folder(&windows::Win32::UI::Shell::FOLDERID_LocalAppData)? };
+    let id = windows::core::GUID::new().map_err(|e| e.to_string())?;
+    let path = parent.join(format!("tmr-run-bundle-{id:?}"));
+    if elevated {
+        admin::create_private_directory(&path)?;
+    } else {
+        std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
 }
 
 /// The run's log files

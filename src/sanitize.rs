@@ -48,6 +48,9 @@ use std::path::{Path, PathBuf};
 
 use crate::results::TestRunResult;
 
+mod bundle;
+pub use bundle::bundle_files;
+
 /// What the copies have in place of each value they leave out
 pub const REMOVED: &str = "<removed>";
 
@@ -1309,6 +1312,38 @@ mod tests {
             };
             std::fs::write(&log, header + &body).unwrap();
             Run { results, log }
+        }
+    }
+
+    #[test]
+    fn shared_bundle_scrubs_provider_fields_and_preserves_measurements_and_pairing() {
+        use serde_json::{Value, json};
+        let dir = TempDir::new("sanitize-bundle");
+        let run = Run::new(&dir, "private-filename", RUN, true, false);
+        let mut result: Value = serde_json::from_str(&read(&run.results)).unwrap();
+        let timings = json!({"private":"vendor-secret", "config":{"timings":{"per_dct":[{
+            "dct":0,"timings":{"CL":34,"serial-number":"nested-secret","Burst":{"raw":1,"text":"BL16","raw_spd":"raw-secret"}}
+        }]}}});
+        result["zen_timings"] = timings.clone();
+        std::fs::write(&run.results, result.to_string()).unwrap();
+        let recording = run.log.with_extension("live.jsonl");
+        let header = json!({"format":"tmr.live","version":3,"run_id":RUN,"run_stem":"private-filename","startup_timings":timings});
+        let tick = json!({"run_id":RUN,"values":[42.5],"diagnostics":{"provider_error":"jamie on DESKTOP-J4M13","serial":"other-secret"}});
+        std::fs::write(&recording, format!("{header}\n{tick}\n{{\"partial\":\"torn-secret")).unwrap();
+        bundle_files(&run.results, Some(&run.log), Some(&recording), None).unwrap();
+        let text = read(&recording);
+        let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let cleaned: Value = serde_json::from_str(&read(&run.results)).unwrap();
+        let measured = json!({"config":{"timings":{"per_dct":[{"dct":0,"timings":{"CL":34,"Burst":{"raw":1,"text":"BL16"}}}]}}});
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["startup_timings"], measured);
+        assert_eq!(cleaned["zen_timings"], measured);
+        assert_eq!(rows[0]["run_stem"], "run");
+        assert_eq!(rows[1]["values"], json!([42.5]));
+        assert_eq!(cleaned["metadata"]["filename"], "results/run.json");
+        assert_eq!(crate::logfile::run_id_of(&read(&run.log)), Some(RUN));
+        for secret in ["vendor-secret", "nested-secret", "raw-secret", "other-secret", "torn-secret", "jamie", "DESKTOP-J4M13"] {
+            assert!(!text.to_lowercase().contains(&secret.to_lowercase()), "{secret}");
         }
     }
 

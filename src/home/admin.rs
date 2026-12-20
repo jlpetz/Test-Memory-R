@@ -116,8 +116,7 @@ pub(super) fn check_command(path: &Path) -> Result<(), String> {
     open_setting(path).map(drop).map_err(|e| format!("Cannot use administrator notification command {}: {e}", path.display()))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn create_test_directory(path: &Path) -> Result<(), String> {
+pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
     validate_location(path)?;
     directory(path, Access::Private, true)
 }

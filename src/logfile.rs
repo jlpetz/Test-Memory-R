@@ -228,7 +228,7 @@ pub fn run_id_in(path: &std::path::Path) -> std::io::Result<Option<String>> {
     read_run_id(std::io::BufReader::new(std::fs::File::open(path)?))
 }
 
-pub(crate) fn read_run_id(reader: impl std::io::BufRead) -> std::io::Result<Option<String>> {
+pub fn read_run_id(reader: impl std::io::BufRead) -> std::io::Result<Option<String>> {
     for line in reader.lines() {
         let line = line?;
         // The header is the lines that start with `#`, the records after it
