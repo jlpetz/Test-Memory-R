@@ -109,6 +109,9 @@ pub(super) struct Diagnostics {
     pub timed_out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_refresh: Option<ProviderRefresh>,
+    /// An LHM tree with a null stamp can come from an update in progress. Older servers omit the field entirely.
+    #[serde(skip)]
+    pub refresh_advertised: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_interval_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

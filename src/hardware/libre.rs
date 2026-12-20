@@ -183,6 +183,7 @@ fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics) -> Result<Vec<Reading>
     tree["Children"].as_array().ok_or("JSON parse: sensor tree lacks a Children array")?;
     let mut out = Vec::new();
     visit(&tree, &mut out);
+    diagnostics.refresh_advertised = tree.get("Refresh").is_some();
     diagnostics.provider_refresh = provider_refresh(&tree["Refresh"]);
     Ok(out)
 }

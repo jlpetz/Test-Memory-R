@@ -73,7 +73,7 @@ for one run. **ZenTimings snapshot file** is the default.
   once for the recording header. Only LHM supplies live sensor rows.
 - For live ZenTimings temperatures or voltages, enable **ZenTimings · live temperatures and voltages**. TMR requests the live groups for the
   session. ZenTimings returns its effective refresh interval and releases the request when the session ends. For unattended
-  capture, enable **Wait for enabled feeds** so a newly started provider has time to finish its first hardware refresh.
+  capture, enable **Wait for enabled feeds** so TMR can confirm the sensor list across two hardware refreshes.
 - For a standalone JSON file from the same private build, run `ZenTimings.exe --export-timings timings.json`.
   Use `--export-timings -` with redirected stdout for a script. The file can be selected as the timings input in TMR.
 
@@ -162,14 +162,20 @@ two results files in **Compare**. [Reading the hardware data and locating the fi
 
 For an unattended capture, start the companions and enable the feeds you need in **Settings → Integrations**.
 Turn on **Wait for enabled feeds before starting**. TMR checks them together before allocating test memory or measuring
-a calibration. Setup can proceed as soon as each enabled input supplies one usable timing snapshot or numeric reading.
-**Maximum wait (seconds)** defaults to 30 for the whole group. The GUI and CLI show which feeds are still missing.
-An LHM response needs one supported numeric sensor. When LHM includes the hardware refresh time, TMR also checks that it
-is at most 30 seconds old. With older LHM versions, TMR can verify only the response it receives. When a comparison
-requires particular DIMMs, check those sensor IDs in your launcher as well.
+a calibration. **Maximum wait (seconds)** defaults to 30 for the whole group. The GUI and CLI report progress.
+
+- **ZenTimings timings** needs one shareable set of applied timings.
+- **ZenTimings sensors and LHM with refresh metadata** need two observed updates with the same supported sensor IDs and
+  units. Each update must be fresh (at most 30 seconds old) and contain at least one numeric value. An identified DIMM
+  can have a null temperature and fill its column later. Repeated reads of one update count once. Older ZenTimings files
+  use the readings timestamp. When a sequence is available, TMR checks for an advance within the same provider instance.
+- **Older LHM releases** expose no hardware clock. TMR accepts one response with a supported numeric sensor.
+
+Two matching updates can arrive before a provider discovers every device. If a comparison requires particular DIMMs,
+check their sensor IDs in your launcher as well. The recorder keeps the startup columns for the whole run.
 
 After setup, TMR checks the live feeds that passed the wait again, just before recording and starting the workload.
-If a live feed disappeared during allocation or calibration, TMR names it and applies your fail-or-continue setting.
+If a live feed disappeared, restarted or changed its sensor list during setup, TMR names it and applies your fail-or-continue setting.
 It retains the one-shot timings snapshot. If opening the recording takes a full polling interval, TMR checks those live
 feeds once more before releasing the workers. A green idle preview never qualifies a live feed for the run.
 

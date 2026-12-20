@@ -551,7 +551,9 @@ Each sensor has a source, a provider ID and a unit (`°C` or `V`). A LibreHardwa
 provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot.
 By default, before the first step TMR gives the enabled readers a shared 500 ms discovery window. For unattended runs,
 **Settings → Integrations → Wait for enabled feeds before starting** checks all selected inputs before allocation or
-calibration. Before starting the workload, TMR confirms that the live sources admitted by this wait still respond.
+calibration. For ZenTimings sensors and LHM with refresh metadata, the wait compares supported sensor IDs and units
+across two advancing updates. Older LHM releases qualify with one numeric response. Before starting the workload,
+TMR checks the admitted feeds again for a consistent sensor list and at least one usable registered value.
 Set a shared deadline and choose whether to fail or continue when a feed is missing or the enabled recorder cannot
 write its header and first sample. [Waiting for companions before a test](connected-apps.md#waiting-for-companions-before-a-test)
 
