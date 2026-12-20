@@ -409,6 +409,20 @@ if ($ResultsFollow) {
         $summary = Find $element::AutomationIdProperty 'tmr-result-summary'
         $summary -and !$summary.Current.IsOffscreen -and (ResultsPresenter).Current.BoundingRectangle.Contains($summary.Current.BoundingRectangle)
     }
+    Click (Id 'tmr-results-setup')
+    $null = Id 'tmr-memory-mode'
+    Click (Id 'fixture-results-reset')
+    Click $append
+    Click (Id 'tmr-expand-results')
+    $null = Wait-For 'latest row before reading older steps' { Last-StepVisible 179 }
+    (ResultsScroll).SetScrollPercent(-1, 50)
+    $null = Wait-For 'middle step before the run finishes' { Visible-Step 89 }
+    Click (Id 'fixture-results-finish')
+    $null = Wait-For 'reader to keep the middle step in view after the summary arrives' {
+        $summary = Find $element::AutomationIdProperty 'tmr-result-summary'
+        $row = Visible-Step 89
+        $summary -and $summary.Current.IsOffscreen -and $row -and (ResultsPresenter).Current.BoundingRectangle.Contains($row.Current.BoundingRectangle)
+    }
     Close-FixtureWindow
     return
 }

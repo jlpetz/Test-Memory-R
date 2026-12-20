@@ -111,10 +111,11 @@ impl ResultScroll {
         } else {
             None
         };
-        // Reveal the summary on its one append if the reader was still at the foot of the list.
-        let final_position = page.summary && old.is_some_and(at_bottom) && count > previous_count;
+        // When the summary arrives, remember whether the reader was at the foot. WinUI can report its new extent several renders later.
+        let follow_summary = if count > previous_count { old.is_some_and(at_bottom) } else { self.following.get() };
+        let follow = live || (page.summary && follow_summary);
         let metrics = self.metrics.clone();
-        self.following.set(live || final_position);
+        self.following.set(follow);
         let following = self.following.clone();
         let reference = self.reference.clone();
         let (focus, focus_button) = focus_row.unzip();
@@ -197,7 +198,7 @@ impl ResultScroll {
             .automation_id("tmr-result-list")
             .content_orientation(ScrollingContentOrientation::Vertical)
             .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
-            .vertical_anchor_ratio(if live || final_position { 1. } else { 0. })
+            .vertical_anchor_ratio(if follow { 1. } else { 0. })
             .content(StackPanel::new().keyed_children(rows))
             .into()
     }
