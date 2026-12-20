@@ -32,9 +32,9 @@ pub use crate::ErrorMode;
 pub use crate::calibration::{CacheTier, CalibrationResults, Recheck, RecheckProbe, curve as calibration_curve};
 pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
-pub use crate::hardware::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, ZenTransport};
+pub use crate::hardware::{Companion, CpuTemperature, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, ZenTransport};
 // `Selection`'s skip, and the words for its cores, which both frontends' skip lines use
-pub use crate::run_context::CalibrationSnapshot;
+pub use crate::run_context::{CalibrationSnapshot, run_id};
 pub mod demo;
 pub mod preflight;
 pub fn plan_names() -> impl Iterator<Item = &'static str> {

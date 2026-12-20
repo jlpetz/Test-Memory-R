@@ -27,6 +27,8 @@ mod model;
 mod palette;
 mod perf_chart;
 mod placement;
+mod recording;
+mod recording_sources;
 mod recovery;
 mod report;
 mod runtime_version;

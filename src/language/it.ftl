@@ -243,6 +243,11 @@ Parameters = Parametri, come sulla riga di comando: memory=50% cycles=3 (vuoto: 
 DisplayMode = Modalità di visualizzazione
 LanguageLabel = Lingua
 LiveHistory = Registratore di volo
+OpenRecording = Apri registrazione…
+LocateRecording = Trova registrazione…
+LatestRecording = Apri l’ultima
+ReadingRecording = Lettura della registrazione…
+NoMatchingLog = Nessun log corrispondente
 KeepEachRun = Conserva una registrazione datata per ogni test
 RecorderRetentionHint = Il registratore riutilizza logs\Live.jsonl se le registrazioni datate sono disattivate.
 StartOnOpen = Avvia il run all'apertura, con i parametri dati o quelli dell'ultimo run

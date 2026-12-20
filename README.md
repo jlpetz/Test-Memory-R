@@ -93,6 +93,10 @@ two seconds by default. This works with TMR alone. After a crash, the last compl
 To keep dated recordings, turn on **Keep a dated recording for each run** in **Settings → General** or **Settings → Integrations**, or use
 `live-keep=paired` on the CLI. The recorder and the Integrations tab are available from `v0.1.3`.
 
+After a test, open **Run → Results → Flight recorder** to inspect temperatures alongside test transitions and errors.
+For a saved result use **Compare → Selected files → Flight recorder** on its row. The recording guide covers file matching and zoom.
+[Inspect a flight recording](dist/docs/guide.md#inspect-a-flight-recording)
+
 To see whether a DIMM warmed up before the first error, start the companion you want before pressing **Start**.
 **ZenTimings v140.665** or later can export applied AMD timings and available DDR5 temperatures and voltages. For DDR4
 DIMM temperatures from ZenTimings, use **v141.706** or later. **LibreHardwareMonitor v0.9.5** or later can supply CPU

@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use crate::frontend::{Event, Run};
 use crate::progress::{ErrorCounts, RunOutcome};
 use crate::reporting::models::FinalTestSummaryReport;
-pub use crate::results::has_run_id;
+pub use crate::results::{ResultFileIdentity, has_run_id, result_file_identity};
 use crate::results::{TestRunMetadata, TestRunResult};
 use crate::runner::RunStatus;
 
@@ -617,12 +617,7 @@ pub fn saved_run(file: &str) -> Result<SavedRun, String> {
 fn summarize(result: &TestRunResult) -> SavedRun {
     let summary = crate::reporting::converters::create_overall_stats_summary_report(result);
     let stats = &result.overall_stats;
-    let status = stats
-        .outcome
-        .as_deref()
-        .and_then(RunOutcome::from_key)
-        .filter(|_| !stats.in_progress)
-        .and_then(|_| stats.status.as_deref().and_then(RunStatus::from_key));
+    let status = crate::results::saved_status(stats.in_progress, stats.outcome.as_deref(), stats.status.as_deref());
     SavedRun {
         head: head(result, &summary),
         summary,

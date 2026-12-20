@@ -17,6 +17,8 @@ mod native_theme;
 mod notifications;
 mod plan_builder;
 pub(crate) use notifications::PendingMaster;
+mod recording_chart;
+mod recording_viewer;
 mod replay;
 mod reset;
 mod resources;
@@ -77,6 +79,7 @@ pub(crate) enum Message {
     #[cfg(test)]
     FixtureResults(ui_fixture::ResultsAction),
     CalibrationCurve(calibration_curve::Action),
+    Recording(recording_viewer::Action),
     PickerStarted,
     PickerFinished(Box<Message>),
     Feed(Box<Batch>),
@@ -291,6 +294,8 @@ pub(crate) struct Window {
     launch_allows_admin: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
     calibration_curve: calibration_curve::Page,
+    recorder_viewer: recording_viewer::Page,
+    live_recording: Option<(String, PathBuf)>,
     calibration_question: Option<(String, mpsc::SyncSender<bool>)>,
     calibration_stopping: bool,
     calibration_progress: Option<(Arc<ProgressTracker>, tmr::frontend::HardwareView)>,
@@ -311,6 +316,7 @@ pub(crate) enum Panel {
     Settings,
     About,
     WordBits,
+    Recording,
 }
 
 /// The window's tabs (TODO 109): Run, the one it opens on, then the log, the console's startup sections, and Compare
@@ -478,6 +484,7 @@ impl Window {
         self.config_open = false;
         // A run as a new process's first (TODO 109): the last run's settings, stamp and stop cleared, then a log file of its own
         tmr::session::reset_run();
+        self.live_recording = Some((tmr::frontend::run_id(), tmr::logfile::path()));
         let log = self.log.take().unwrap_or_else(logger::install);
         let mut args = self.model.command();
         let gate = self.notifications.start_run();
@@ -734,6 +741,10 @@ impl Window {
                 self.start_demo(context);
                 None
             }
+            P::LiveHistory => {
+                self.recorder_action(recording_viewer::Action::Latest, context);
+                None
+            }
             P::OpenLog => self.model.log_path.clone(),
             P::OpenLogs => Some(tmr::home::logs()),
             P::OpenResults => self.model.results_path().map(PathBuf::from),
@@ -792,12 +803,13 @@ impl Window {
 /// The Open dialog's filter for results files
 const RESULTS_FILES: (&str, &str) = ("TMR results", "*.json");
 
-const MENU_ACTIONS: [P; 10] = [
+const MENU_ACTIONS: [P; 11] = [
     P::Demo,
     P::OpenLog,
     P::OpenLogs,
     P::OpenResults,
     P::OpenResultsFolder,
+    P::LiveHistory,
     P::Calibrate,
     P::Sanitize,
     P::SanitizeSingle,
@@ -906,6 +918,8 @@ impl Component for Window {
             launch_allows_admin,
             admin_answer: None,
             calibration_curve: Default::default(),
+            recorder_viewer: Default::default(),
+            live_recording: None,
             calibration_question: None,
             calibration_stopping: false,
             calibration_progress: None,
@@ -1080,6 +1094,7 @@ impl Component for Window {
                 self.check_integrations(context);
                 resources::sample(sampler, Duration::from_secs(3), context);
             }
+            Message::Recording(action) => self.recorder_action(action, context),
             Message::CalibrationCurve(action) => self.curve_action(action, context),
             Message::OpenWordBits => self.panel = Some(Panel::WordBits),
             Message::Meters(index) => {
@@ -1363,6 +1378,7 @@ impl Component for Window {
                         }
                     }
                     Panel::About => self.about_copy_feedback = None,
+                    Panel::Recording => self.recorder_viewer.close(),
                     Panel::WordBits => {}
                 }
                 self.panel = None;
@@ -2170,6 +2186,7 @@ impl Window {
             MenuItem::separator(2usize),
             item(self.model.results_path().is_some(), P::OpenResults),
             item(true, P::OpenResultsFolder),
+            item(true, P::LiveHistory),
             item(true, P::Sanitize),
             item(true, P::SanitizeSingle),
             MenuItem::separator(5usize),
@@ -2765,9 +2782,10 @@ impl Window {
     }
 
     /// A full-window page with a fixed heading and Close button. Each page owns its scrolling region.
-    fn panel_view(&self, panel: Panel, context: &ViewContext<Self>) -> View {
+    fn panel_view(&self, panel: Panel, context: &mut ViewContext<Self>) -> View {
         let style = self.style();
         let (name, id, body) = match panel {
+            Panel::Recording => return self.recording_panel(context),
             Panel::Settings => (P::Settings, "tmr-settings-layout", self.settings_tabs(context)),
             Panel::About => {
                 let details = about::content(style, self.language, self.about_copy_feedback, context.callback(Message::CopyBuildInfo));
@@ -2953,12 +2971,20 @@ impl Window {
                     .on_click(context.callback(move |()| Message::InspectFile(slot))),
                 ),
                 keyed(
+                    key(7),
+                    title_button(p.button_when(Button::new(), self.tr(P::LiveHistory), ButtonStyle::Default, path.is_some()))
+                        .automation_id(format!("tmr-compare-recording-{id}"))
+                        .grid_row(r)
+                        .grid_column(5)
+                        .on_click(context.callback(move |()| Message::Recording(recording_viewer::Action::Compare(slot)))),
+                ),
+                keyed(
                     key(5),
                     p.button_when(Button::new(), "×", ButtonStyle::Subtle, path.is_some())
                         .automation_id(format!("tmr-compare-clear-{id}"))
                         .automation_name(format!("{} · {label}", self.tr(P::ClearFile)))
                         .grid_row(r)
-                        .grid_column(6)
+                        .grid_column(7)
                         .on_click(context.callback(move |()| Message::ClearSlot(slot)))
                         .tooltip(self.tr(P::ClearFile)),
                 ),
@@ -2973,7 +2999,7 @@ impl Window {
                         tab.path(Slot::Baseline).is_some() && path.is_some(),
                     ))
                     .grid_row(r)
-                    .grid_column(5)
+                    .grid_column(6)
                     .automation_id("tmr-compare-swap")
                     .on_click(context.callback(|()| Message::MakeBaseline(Slot::Compared))),
                 ));
@@ -2982,7 +3008,7 @@ impl Window {
                     key(6),
                     p.button(Button::new(), self.tr(P::MakeBaseline), ButtonStyle::Default)
                         .grid_row(r)
-                        .grid_column(5)
+                        .grid_column(6)
                         .automation_id(format!("tmr-compare-promote-{id}"))
                         .automation_name(format!("{} · {letter}", self.tr(P::MakeBaseline)))
                         .on_click(context.callback(move |()| Message::MakeBaseline(slot))),
@@ -2996,6 +3022,7 @@ impl Window {
             .columns([
                 GridLength::Auto,
                 GridLength::STAR,
+                GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,

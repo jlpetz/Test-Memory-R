@@ -365,6 +365,19 @@ impl Window {
         } else {
             title
         };
+        let title = if self.has_run_recording_entry() {
+            let open = title_button(p.button(Button::new(), self.tr(P::LiveHistory), ButtonStyle::Default))
+                .automation_id("tmr-run-recording")
+                .grid_column(1)
+                .on_click(context.callback(|()| Message::Recording(recording_viewer::Action::Run)));
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(p.appearance.item_spacing)
+                .children((title, open))
+                .into()
+        } else {
+            title
+        };
         let mut children = Vec::new();
         let mut columns = vec![GridLength::STAR];
         if !hidden {

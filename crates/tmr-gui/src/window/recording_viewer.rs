@@ -1,0 +1,248 @@
+//! The flight recorder occupies the client area; leaving it restores the originating result or comparison.
+use super::*;
+use crate::recording_sources::{self, LoadedRecording};
+
+type Snapshot = (LoadedRecording, recording_chart::Viewport);
+
+pub(crate) enum Action {
+    Run,
+    Compare(Slot),
+    Latest,
+    Browse,
+    Picked(u64, Result<Vec<PathBuf>, String>),
+    Loaded(u64, Result<Box<Snapshot>, String>),
+    View(recording_chart::Action),
+    Size(f64, f64),
+}
+
+#[derive(Clone, Default)]
+enum Origin {
+    #[default]
+    File,
+    Result(PathBuf, Option<String>),
+    Live(String, PathBuf),
+}
+
+#[derive(Default)]
+pub(super) struct Page {
+    generation: u64,
+    origin: Origin,
+    task: Option<ComponentTask>,
+    snapshot: Option<Result<Box<Snapshot>, String>>,
+    viewport_ref: ElementRef<ScrollView>,
+    size: (f64, f64),
+}
+
+impl Page {
+    pub(super) fn close(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(task) = self.task.take() {
+            task.cancel();
+        }
+        self.origin = Origin::File;
+        self.snapshot = None;
+    }
+}
+
+impl Window {
+    pub(super) fn recorded_result_path(&self) -> Option<&std::path::Path> {
+        if let Some(history) = &self.history {
+            Some(&history.run.path)
+        } else {
+            self.model.results_path().filter(|_| self.demo.is_none()).map(std::path::Path::new)
+        }
+    }
+
+    pub(super) fn has_run_recording_entry(&self) -> bool {
+        self.recorded_result_path().is_some() || (self.demo.is_none() && self.model.summary.is_some() && self.live_recording.is_some())
+    }
+
+    pub(super) fn recorder_action(&mut self, action: Action, context: &ComponentContext<Self>) {
+        match action {
+            Action::Run => {
+                if let Some(path) = self.recorded_result_path().map(std::path::Path::to_path_buf) {
+                    let id = match &self.history {
+                        Some(view) => view.run.run_id.clone(),
+                        None => self.live_recording.as_ref().map(|(id, _)| id.clone()),
+                    };
+                    self.load_recording(Origin::Result(path, id), None, context);
+                } else if self.has_run_recording_entry()
+                    && let Some((id, path)) = self.live_recording.clone()
+                {
+                    self.load_recording(Origin::Live(id, path), None, context);
+                }
+            }
+            Action::Compare(slot) => {
+                if let Some(path) = self.model.compare.path(slot).cloned() {
+                    self.load_recording(Origin::Result(path, None), None, context);
+                }
+            }
+            Action::Latest => self.load_recording(Origin::File, Some(tmr::home::logs().join(tmr::live_history::LATEST_FILE)), context),
+            Action::Browse => {
+                let page = &self.recorder_viewer;
+                let generation = page.generation;
+                let title = self.tr(if !matches!(page.origin, Origin::File) { P::LocateRecording } else { P::OpenRecording });
+                let ask = Open {
+                    title,
+                    filters: vec![(self.tr(P::LiveHistory), "*.jsonl")],
+                    folder: match &page.origin {
+                        Origin::Result(path, _) => path.parent().map_or_else(tmr::home::logs, |p| p.to_owned()),
+                        _ => tmr::home::logs(),
+                    },
+                    multiple: false,
+                };
+                dialogs::open(context, ask, move |paths| Message::Recording(Action::Picked(generation, paths)));
+            }
+            Action::Picked(generation, files) if self.recorder_viewer.generation == generation => match files {
+                Ok(paths) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.load_recording(self.recorder_viewer.origin.clone(), Some(path), context);
+                    }
+                }
+                Err(error) => self.recorder_viewer.snapshot = Some(Err(error)),
+            },
+            Action::Loaded(generation, snapshot) if self.recorder_viewer.generation == generation => {
+                self.recorder_viewer.task = None;
+                self.recorder_viewer.snapshot = Some(snapshot);
+            }
+            Action::View(action) => {
+                if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
+                    snapshot.1.apply(action, &snapshot.0.recording);
+                }
+            }
+            Action::Size(w, h) => self.recorder_viewer.size = (w, h),
+            _ => {}
+        }
+    }
+
+    fn load_recording(&mut self, origin: Origin, path: Option<PathBuf>, context: &ComponentContext<Self>) {
+        self.panel = Some(Panel::Recording);
+        self.recorder_viewer.close();
+        self.recorder_viewer.origin.clone_from(&origin);
+        let generation = self.recorder_viewer.generation;
+        self.recorder_viewer.task = Some(context.spawn_background(move |task| {
+            let cancelled = || task.is_cancelled();
+            let parsed = match origin {
+                Origin::File => recording_sources::load(None, path.as_deref(), &cancelled),
+                Origin::Result(result, id) => recording_sources::load(Some((&result, id.as_deref())), path.as_deref(), &cancelled),
+                Origin::Live(id, log) => recording_sources::load_live(&id, &log, path.as_deref(), &cancelled),
+            }
+            .map(|loaded| {
+                let viewport = recording_chart::Viewport::new(&loaded.recording);
+                Box::new((loaded, viewport))
+            });
+            Message::Recording(Action::Loaded(generation, parsed))
+        }));
+    }
+
+    pub(super) fn recording_panel(&self, context: &mut ViewContext<Self>) -> View {
+        let style = self.style();
+        let page = &self.recorder_viewer;
+        let close = context.callback(|()| Message::ClosePanel(Panel::Recording));
+        let open = if !matches!(page.origin, Origin::File) { P::LocateRecording } else { P::OpenRecording };
+        let mut actions: Vec<View> = vec![
+            style
+                .button(Button::new(), self.tr(open), ButtonStyle::Default)
+                .automation_id("tmr-recording-open")
+                .on_click(context.callback(|()| Message::Recording(Action::Browse)))
+                .into(),
+        ];
+        if matches!(page.origin, Origin::File) {
+            actions.push(
+                style
+                    .button(Button::new(), self.tr(P::LatestRecording), ButtonStyle::Default)
+                    .automation_id("tmr-recording-latest")
+                    .on_click(context.callback(|()| Message::Recording(Action::Latest)))
+                    .into(),
+            );
+        }
+        actions.push(
+            style
+                .button(Button::new().element_ref(&self.panel_close_focus), self.tr(P::Close), ButtonStyle::Default)
+                .automation_id("tmr-panel-close")
+                .on_click(close.clone())
+                .into(),
+        );
+
+        let heading = Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
+            style
+                .text_at(20.)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text(self.tr(P::LiveHistory))
+                .vertical_alignment(VerticalAlignment::Center)
+                .automation_heading_level(AutomationHeadingLevel::Level1),
+            StackPanel::new().grid_column(1).orientation(Orientation::Horizontal).spacing(style.appearance.item_spacing).children(actions),
+        ));
+        let body: View = match &page.snapshot {
+            None => style.text().text(self.tr(P::ReadingRecording)).into(),
+            Some(Err(error)) => style.text().text(error).is_text_selection_enabled(true).text_wrapping(TextWrapping::Wrap).into(),
+            Some(Ok(snapshot)) => {
+                let (loaded, viewport) = &**snapshot;
+                let filename = |p: &std::path::Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let log = loaded.log_path.as_deref().map_or_else(|| self.tr(P::NoMatchingLog).to_owned(), filename);
+                let mut short = format!("{} · {log}", filename(&loaded.path));
+                if let Some(result) = loaded.outcome {
+                    short.push_str(" · ");
+                    short.push_str(self.tr(Status::of(result).phrase()));
+                }
+                let mut paths = loaded.path.display().to_string();
+                if let Some(log) = &loaded.log_path {
+                    paths.push_str(&format!("\n{}", log.display()));
+                }
+                let file_line = style.text().text(short).text_trimming(TextTrimming::CharacterEllipsis).tooltip(paths);
+
+                let reference = page.viewport_ref.clone();
+                let changed = context.callback(|(w, h)| Message::Recording(Action::Size(w, h)));
+                let observed = std::cell::Cell::new(page.size);
+                context.use_effect_guard("recording-viewport", page.generation, move || {
+                    reference.observe_view(move |v| {
+                        let size = (v.viewport_width.floor(), v.viewport_height.floor());
+                        if size.0 > 0. && size.1 > 0. && observed.replace(size) != size {
+                            changed.call(size);
+                        }
+                    })
+                });
+                let size = if page.size.0 > 0. { page.size } else { (self.width - 48., self.initial_client_size.1 - 130.) };
+                let chart = recording_chart::view(
+                    style,
+                    size,
+                    &loaded.recording,
+                    viewport,
+                    context.callback(|v| Message::Recording(Action::View(v))),
+                );
+                Grid::new()
+                    .rows([GridLength::Auto, GridLength::STAR])
+                    .row_spacing(style.appearance.item_spacing)
+                    .children((
+                        file_line,
+                        ScrollView::new()
+                            .grid_row(1)
+                            .element_ref(&page.viewport_ref)
+                            .content_orientation(ScrollingContentOrientation::None)
+                            .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
+                            .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
+                            .content(chart),
+                    ))
+                    .into()
+            }
+        };
+        Border::new()
+            .automation_id("tmr-recording-viewer")
+            .padding(style.appearance.group_spacing)
+            .on_key_up(RoutedCallback::new(move |e: KeyEventInfo| {
+                if e.key == VirtualKey::ESCAPE {
+                    close.call(());
+                    true
+                } else {
+                    false
+                }
+            }))
+            .content(
+                Grid::new()
+                    .rows([GridLength::Auto, GridLength::STAR])
+                    .row_spacing(style.appearance.group_spacing)
+                    .children((heading, Border::new().grid_row(1).content(body))),
+            )
+            .into()
+    }
+}

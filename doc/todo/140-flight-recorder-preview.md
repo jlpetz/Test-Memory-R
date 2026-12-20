@@ -1,32 +1,31 @@
 # TODO 140: Preview a saved flight recording in the window
 
-Planned for 0.1.4. The first question to answer is “What was the test doing, and how warm were the DIMMs when the
-first error occurred?” A recording from a machine without sensor companions should still show the test and its progress.
+The full-window flight recorder analyser opens from a completed test’s Results heading, a saved run reopened in Run,
+each selected result in Compare, and the main menu. Closing it restores the originating page. It uses Reactor and the
+active theme’s chart colours. The overview stays at the bottom at both minimum and maximised window size.
 
-On 2026-12-17 the owner put preview implementation on hold to try the shipped recorder on hardware first. Review paired
-recordings with startup timings and live readings alongside the existing recorder-only run. Use the observed discovery,
-sensor cadence and gaps to decide what the first preview should show. [Capture plan and findings](122-timings-and-temperatures.md#hardware-captures-before-the-preview)
+- The reader matches the JSONL, text log and result by run ID. It accepts recorder versions 1–3, a dated copy or
+  the current `Live.jsonl`. A manual file selection for a saved run still requires its ID. The file line shows the
+  matched transcript and final verdict when available. A torn final row or missing end marker leaves an incomplete
+  timeline through the last complete row.
+- The default chart shows one CPU temperature per CPU and feed, and DIMM temperatures. Prefer the recorded die or
+  package sensor when available. The legend uses the recorded sensor labels and the inspector identifies the source.
+  Temperature traces break at missing observations. Test starts, transitions, test/seal/WHEA faults and timestamped
+  application errors share the elapsed-time axis. Ordinary log faults have a distinct colour and do not count as memory errors.
+- Drag on the detailed plot to zoom, click to inspect, or move the selected interval in the overview. **First error**
+  jumps to a test/seal/WHEA failure and shows the surrounding recorded temperature observations. A counter-only failure
+  displays its sampling interval. Setup failures are identified as occurring before the suite clock started.
+- Read-only snapshot loading and file matching run on a background task. Closing or replacing the view cancels the read.
+  The reader bounds points and markers, keeps extrema and visible gaps in long traces, and reads the original byte extent
+  again when needed to retain the exact observations on either side of the first failure.
 
-The private 2026-12-18 flight-recorder baseline has a `VISUALISER.md` index in the host directory. It links eleven
-verified ZenTimings recordings to their logs and results, including two 18 s gaps with continuous test progress,
-a controlled read failure with recovery on the next poll, and matched runs with different export frequencies.
-It also links the earlier sensor-free recording. All eleven runs passed, so a first-error marker still needs a separate case.
-
-Offer **Open recording…** and a shortcut to the current `logs\Live.jsonl`. Read a snapshot of the latest file or a dated, paired
-recording. Show elapsed time, step, cumulative errors and the last complete sample. In v3, `ended: true` means the recorder wrote
-its final sample. Use a result with the same run ID for the exact verdict when available. A recording that ends mid-line or lacks
-a final sample should open as incomplete.
-
-**First error** jumps to the failure time and shows the last observation before it and the first after it. Include the error class,
-CPU and DIMM labels, units, feed age and missing readings where available. A small temperature timeline can mark the event and
-leave gaps where the source stopped reporting. When only a sample's counter identifies the first error, show the sampling interval
-that contains it. A clean run should open at its summary.
-
-Use the versioned header and sensor IDs already in the file. Read off the UI thread, keep memory bounded on long files, and avoid
-opening the file for write. Check the reader against a clean run, an error between ticks, a returning or absent sensor, and a
-crash-truncated final row. The existing first-error reader and its v2/v3 cases provide expectations. Evaluate DuckDB or Polars
-against a real long recording before proposing an analytics dependency. [Recorder design](122-timings-and-temperatures.md) and
-[first-error reader](../../tools/first_error_readings.py).
+The 18 December Ryzen capture archive contains 53 v3 recordings with 4,260 complete samples, including two interrupted
+captures. The Petz007 stability recording has two 18 s sensor gaps during continuous test progress.
+The focused tests cover exact log faults, counter intervals, simultaneous workers, a missing transcript, schema versions,
+absent or returning sensors, a torn final line and zoom/overview navigation. The archived captures contained no timestamped
+error entries. Keep the first real paired hardware-failure capture for a field check.
+[Recorder design and hardware captures](122-timings-and-temperatures.md#hardware-captures-before-the-preview) ·
+[User guide](../../dist/docs/guide.md#inspect-a-flight-recording)
 
 ## Recovery after an unexpected shutdown
 

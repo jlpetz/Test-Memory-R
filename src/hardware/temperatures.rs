@@ -4,7 +4,7 @@ use super::{Companion, Reading};
 
 /// Only actual temperatures contribute to the header. Thermal limits, distance to TjMax and voltage requests are different quantities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CpuTemperature {
+pub enum CpuTemperature {
     Core,
     Average,
     Hottest,
@@ -15,7 +15,8 @@ pub(super) enum CpuTemperature {
 }
 
 impl CpuTemperature {
-    pub(super) fn named(name: &str) -> Option<Self> {
+    /// Classify a lower-case temperature sensor name from a CPU device.
+    pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "core average" => Self::Average,
             "core max" => Self::Hottest,

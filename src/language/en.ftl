@@ -243,6 +243,11 @@ Parameters = Parameters, as on the command line: memory=50% cycles=3 (none: the 
 DisplayMode = Display mode
 LanguageLabel = Language
 LiveHistory = Flight recorder
+OpenRecording = Open recording…
+LocateRecording = Locate recording…
+LatestRecording = Open latest
+ReadingRecording = Reading recording…
+NoMatchingLog = No matching log
 KeepEachRun = Keep a dated recording for each run
 RecorderRetentionHint = The recorder reuses logs\Live.jsonl unless dated recordings are enabled.
 StartOnOpen = Start the run as the window opens, with the parameters given or the last run's

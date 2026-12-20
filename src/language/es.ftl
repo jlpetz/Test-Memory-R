@@ -243,6 +243,11 @@ Parameters = Parámetros, como en la línea de comandos: memory=50% cycles=3 (va
 DisplayMode = Modo de pantalla
 LanguageLabel = Idioma
 LiveHistory = Grabadora de vuelo
+OpenRecording = Abrir grabación…
+LocateRecording = Localizar grabación…
+LatestRecording = Abrir la última
+ReadingRecording = Leyendo la grabación…
+NoMatchingLog = Sin registro coincidente
 KeepEachRun = Conservar una grabación fechada por prueba
 RecorderRetentionHint = La grabadora reutiliza logs\Live.jsonl salvo que se guarde una grabación fechada por prueba.
 StartOnOpen = Iniciar la ejecución al abrir la ventana, con los parámetros dados o los de la última

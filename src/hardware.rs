@@ -6,6 +6,7 @@ mod pipe;
 mod poll;
 mod process;
 mod temperatures;
+pub use temperatures::CpuTemperature;
 #[cfg(test)]
 mod tests;
 pub(crate) mod zen;

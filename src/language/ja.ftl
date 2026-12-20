@@ -243,6 +243,11 @@ Parameters = コマンドラインと同じパラメータ：memory=50% cycles=3
 DisplayMode = 表示モード
 LanguageLabel = 言語
 LiveHistory = フライトレコーダー
+OpenRecording = 記録を開く…
+LocateRecording = 対応する記録を探す…
+LatestRecording = 最新の記録を開く
+ReadingRecording = 記録を読み込み中…
+NoMatchingLog = 対応するログがありません
 KeepEachRun = 実行ごとに日付付きの記録を保存
 RecorderRetentionHint = 日付付きの記録が無効の場合、レコーダーは logs\Live.jsonl を再利用します。
 StartOnOpen = ウィンドウを開いたときに実行を開始。指定したパラメータ、または前回のもの

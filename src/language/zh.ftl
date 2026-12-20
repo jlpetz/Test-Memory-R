@@ -243,6 +243,11 @@ Parameters = 参数，与命令行相同：memory=50% cycles=3（空：默认值
 DisplayMode = 显示模式
 LanguageLabel = 语言
 LiveHistory = 飞行记录器
+OpenRecording = 打开记录…
+LocateRecording = 定位对应记录…
+LatestRecording = 打开最新记录
+ReadingRecording = 正在读取记录…
+NoMatchingLog = 没有匹配的日志
 KeepEachRun = 为每次测试保留带日期的记录
 RecorderRetentionHint = 未启用带日期的记录时，记录器重复使用 logs\Live.jsonl。
 StartOnOpen = 窗口打开时开始运行，使用给定参数或上次的参数

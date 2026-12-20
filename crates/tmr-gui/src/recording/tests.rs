@@ -1,0 +1,191 @@
+use std::io::Cursor;
+
+use serde_json::json;
+
+use super::*;
+
+fn lines(rows: &[Value]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for row in rows {
+        let mut row = row.clone();
+        row.as_object_mut().unwrap().entry("run_id").or_insert(json!("r"));
+        serde_json::to_writer(&mut bytes, &row).unwrap();
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+fn head() -> Value {
+    json!({"format":"tmr.live","version":3,"sample_period_ms":1000,"sources":[],"sensors":[]})
+}
+
+fn sample(ms: u64, seq: u64) -> Value {
+    json!({"kind":"sample","run_ms":ms,"at_unix_ms":100000 + ms,"seq":seq,"cycle":1,"step":seq,"name":"Read",
+        "step_ms":500,"values":[],"feeds":[]})
+}
+
+fn load(rows: &[Value]) -> Recording {
+    parse(Cursor::new(lines(rows)), None, None, &|| false).unwrap()
+}
+
+#[test]
+fn counters_summaries_and_detail_describe_one_failure_each() {
+    let mut tick = sample(3000, 2);
+    tick["test_errors"] = json!(2);
+    tick["whea_errors"] = json!(1);
+    tick["ended"] = json!(true);
+    let detail = json!({"kind":"failed_check","class":"test","thread":1,"run_ms":2200,"cycle":1,"step":2,"name":"Read"});
+    let summary = json!({"kind":"failed_check_summary","class":"test","count":2,"first_run_ms":2200,"last_run_ms":2210,"dropped_detail":1});
+    let rec = load(&[head(), sample(900, 1), detail, summary, tick]);
+    assert_eq!(rec.start_unix_ms, Some(100000));
+    assert!(rec.ended && !rec.incomplete);
+    assert_eq!(rec.total_errors, 3);
+    let errors = rec.markers.iter().filter(|m| m.kind == MarkerKind::Error).collect::<Vec<_>>();
+    assert_eq!(errors.iter().map(|m| m.ms).collect::<Vec<_>>(), [2200, 2210, 3000]);
+    assert!(errors[0].label.contains("Worker 1"));
+    assert_eq!(errors[2].origin, MarkerOrigin::Counter { since_ms: 900, count: 1 });
+    let steps = rec.markers.iter().filter(|m| m.kind == MarkerKind::Step).map(|m| m.ms).collect::<Vec<_>>();
+    assert_eq!(steps, [400, 2500]);
+    assert!(rec.series.is_empty());
+}
+
+#[test]
+fn version_one_opens_progress_without_sensor_columns_or_row_kinds() {
+    let header = json!({"format":"tmr.live","version":1,"run_id":"r","sample_period_ms":2000});
+    let sample = json!({"run_id":"r","seq":1,"run_ms":10500,"cycle":1,"step":2,"name":"Read","step_ms":500,"test_errors":1,"ended":true});
+    let rec = parse(Cursor::new(lines(&[header, sample])), None, None, &|| false).unwrap();
+    assert!(rec.ended && rec.series.is_empty());
+    assert_eq!((rec.duration_ms, rec.sample_count, rec.total_errors), (10500, 1, 1));
+    assert!(rec.markers.iter().any(|m| m.ms == 10000 && m.kind == MarkerKind::Step));
+}
+
+#[test]
+fn complete_rows_before_torn_tail_survive_and_wrong_runs_are_ignored() {
+    let mut other = sample(10000, 9);
+    other["run_id"] = json!("different");
+    let mut bytes = lines(&[head(), sample(2000, 1), other]);
+    bytes.extend(br#"{"kind":"sample","ended":true"#);
+    let rec = parse(Cursor::new(bytes), Some("r"), None, &|| false).unwrap();
+    assert_eq!((rec.duration_ms, rec.sample_count), (2000, 1));
+    assert!(rec.incomplete && !rec.ended);
+    assert!(parse(Cursor::new(lines(&[head()])), Some("different"), None, &|| false).is_err());
+}
+
+fn column(source: &str, id: &str, label: &str) -> Value {
+    json!({"source":source,"id":id,"label":label,"unit":"°C"})
+}
+
+#[test]
+fn fixed_schema_uses_source_times_and_physical_temperatures_with_visible_breaks() {
+    let mut header = head();
+    header["sources"] = json!(["LibreHardwareMonitor", "ZenTimings"]);
+    header["sensors"] = json!([
+        column("LibreHardwareMonitor", "/intelcpu/0/temperature/0", "CPU #0 CPU Core #1"),
+        column("LibreHardwareMonitor", "/intelcpu/0/temperature/1", "CPU #0 CPU Core #2"),
+        column("LibreHardwareMonitor", "/intelcpu/0/temperature/2", "CPU #0 CPU Package"),
+        column("LibreHardwareMonitor", "/intelcpu/0/temperature/3", "CPU #0 Distance to TjMax"),
+        column("ZenTimings", "dimm/spd-50/spd_hub_temp_c", "A1 SPD hub"),
+        column("ZenTimings", "dimm/spd-50/pmic_temp_c", "A1 PMIC"),
+    ]);
+    let mut rows = vec![header.clone()];
+    for (seq, ms, cpu, dimm) in [(1, 1000, Some(60.), Some(0.)), (2, 2000, None, None), (4, 4000, Some(70.), Some(40.))] {
+        let mut row = sample(ms, seq);
+        row["feeds"] = json!([[ms - 1, 100000 + ms - 1, 100000 + ms - 10], [ms - 2, 100000 + ms - 2, 100000 + ms - 20]]);
+        row["values"] = json!([50, 60, cpu, 100, dimm, 80]);
+        rows.push(row);
+    }
+    let rec = load(&rows);
+    assert_eq!(rec.series.len(), 2);
+    let cpu = &rec.series[0];
+    assert_eq!(cpu.label, "CPU #0 package");
+    assert_eq!(cpu.points[0], TemperaturePoint { ms: 999, value: Some(60.), age_ms: Some(9) });
+    assert_eq!(cpu.points.iter().map(|p| p.value).collect::<Vec<_>>(), [Some(60.), None, None, Some(70.)]);
+    let dimm = &rec.series[1];
+    assert_eq!(dimm.label, "A1 SPD hub");
+    assert_eq!(dimm.points[0].value, Some(0.));
+    let mut invalid = sample(0, 1);
+    invalid["feeds"] = json!([[null, null, null], [null, null, null]]);
+    assert!(parse(Cursor::new(lines(&[header, invalid])), None, None, &|| false).unwrap_err().contains("sensor or source count"));
+}
+
+#[test]
+fn v2_assembles_split_polls_rejects_partial_values_and_derives_one_cpu_average() {
+    let mut definitions = vec![json!({"format":"tmr.live","version":2})];
+    for (id, name) in [("0", "CPU #0 Core #1"), ("1", "CPU #0 Core #2")] {
+        let mut def = column("LHM", &format!("/intelcpu/0/temperature/{id}"), name);
+        def["kind"] = json!("sensor_definition");
+        definitions.push(def);
+    }
+    let poll = |seq, ms, part, parts, id, v| {
+        json!({"kind":"sensor_poll","seq":seq,"run_ms":ms,"source":"LHM","parts":parts,"part":part,
+        "at_unix_ms":10000+ms,"sampled_at_unix_ms":9990+ms,"readings":[[format!("/intelcpu/0/temperature/{id}"),v]]})
+    };
+    definitions.extend([poll(1, 100, 1, 2, 0, 40), poll(1, 100, 2, 2, 1, 60), poll(3, 300, 1, 2, 0, 80)]);
+    let rec = load(&definitions);
+    assert!(rec.incomplete);
+    assert_eq!(rec.series.len(), 1);
+    let series = &rec.series[0];
+    assert_eq!(series.label, "CPU #0 core average");
+    assert_eq!(series.points[0], TemperaturePoint { ms: 100, value: Some(50.), age_ms: Some(10) });
+    assert_eq!(series.points.last().unwrap().value, None);
+    assert_eq!(rec.duration_ms, 300);
+}
+
+#[test]
+fn long_trace_is_bounded_and_preserves_extrema_gaps_and_exact_error_neighbours() {
+    let mut header = head();
+    header["sources"] = json!(["ZenTimings"]);
+    header["sensors"] = json!([column("ZenTimings", "cpu/tdie", "CPU (Tctl/Tdie)")]);
+    let mut rows = lines(&[header]);
+    for seq in 1..=14500 {
+        let ms = seq * 1000;
+        let mut row = sample(ms, seq);
+        row["step"] = json!(1);
+        let value = match seq {
+            200 => Some(98.),
+            201 => Some(10.),
+            202..=205 => None,
+            _ => Some(40.),
+        };
+        row["values"] = json!([value]);
+        row["feeds"] = json!([[ms, ms + 100000, ms + 99900]]);
+        rows.extend(lines(&[row]));
+    }
+    let at = 6174000;
+    let rec = parse(Cursor::new(rows), None, Some(at), &|| false).unwrap();
+    let points = &rec.series[0].points;
+    assert!(rec.downsampled && points.len() < 4102);
+    assert!(points.iter().any(|p| p.value == Some(98.)) && points.iter().any(|p| p.value == Some(10.)));
+    assert!(points.iter().any(|p| p.value.is_none() && (202000..=205000).contains(&p.ms)));
+    assert!(points.iter().any(|p| p.ms == 6173000) && points.iter().any(|p| p.ms == 6174000));
+}
+
+/// Supply one archived JSONL or its containing directory. Runs on the test thread without creating a window.
+#[test]
+#[ignore = "requires TMR_TEST_RECORDINGS pointing at an archived capture or directory"]
+fn archived_flight_recordings() {
+    let path = std::path::PathBuf::from(std::env::var_os("TMR_TEST_RECORDINGS").expect("Set TMR_TEST_RECORDINGS"));
+    let mut files = 0;
+    let mut directories = vec![path];
+    while let Some(path) = directories.pop() {
+        if path.is_dir() {
+            directories.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+        } else if path.extension().is_some_and(|e| e == "jsonl") {
+            let rec = read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(rec.sample_count > 0);
+            assert!(rec.markers.windows(2).all(|p| p[0].ms <= p[1].ms));
+            assert!(rec.series.iter().all(|s| s.points.windows(2).all(|p| p[0].ms <= p[1].ms)));
+            eprintln!(
+                "{}: {} samples, {} temperature series, {} markers, {} errors, ended={}",
+                path.display(),
+                rec.sample_count,
+                rec.series.len(),
+                rec.markers.len(),
+                rec.total_errors,
+                rec.ended
+            );
+            files += 1;
+        }
+    }
+    assert!(files > 0);
+}

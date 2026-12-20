@@ -494,6 +494,27 @@ offers the last sample and opens the logs folder.
 | Keep latest (default), `live-keep=latest` | `logs\Live.jsonl` | Inspect the most recent run. The next recorded run using this setting replaces it. |
 | Keep each run, `live-keep=paired` | `logs\<run>.live.jsonl` | Keep a run for later comparison. Its filename shares the log and result stem. A history-only file includes the run ID and frontend in its name. |
 
+#### Inspect a flight recording
+
+After a run, choose **Flight recorder** in the Run tab’s **Results** heading. In **Compare → Selected files** each result has its own
+**Flight recorder** button. It is also available after **Open in Run**. The analyser fills the window and resizes when you maximise it.
+**Close** or **Esc** returns to the page you came from.
+
+TMR pairs files by their recorded run ID. It looks beside the result and in the matching `logs` folder for the dated recording or
+`Live.jsonl`. Keep the `.log` with the recording to see timestamped log events. Choose **Locate recording…** if you moved the JSONL.
+If the latest recording has already been replaced, you need that run’s dated copy. To inspect a recording on its own, open
+**Menu → Flight recorder**, then **Open recording…**. **Open latest** reads a fresh snapshot.
+
+Temperatures share an elapsed-time axis with test starts, step changes and errors. Drag across the detailed plot to zoom. Use the
+overview at the bottom to move through the run. **First error** brings the surrounding temperature observations into view. A counter
+increase can locate a failure between recorder samples even when its exact timestamp is unavailable. A gap means a reading was
+unavailable. A capture with no temperature sensors still shows the test timeline.
+
+An incomplete recording opens through its last complete row. A final recorder sample means recording finished. When TMR finds a
+saved result with the same run ID, it also displays the test verdict.
+
+#### Calibration recordings
+
 **Standalone calibration** has its own run ID and header. **Keep latest** writes `logs\Live-calibration.jsonl`.
 **Keep each run** writes `logs\<run>.<id>.calibration.live.jsonl`. When enabled, the text log shares that name up to `.calibration`.
 A calibration leaves the last stability recording available for recovery. Both **Menu → Calibrate** and the CLI

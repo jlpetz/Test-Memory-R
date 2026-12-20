@@ -8,21 +8,65 @@ use crate::constants::{BYTES_PER_GIB_F64, MB_F64};
 use crate::failing_bits::FailingBits;
 use crate::progress::TestSummary;
 
-/// Check a proposed log/result pair without retaining the run's per-cycle and per-thread data.
-pub fn has_run_id(path: &Path, id: &str) -> bool {
+/// The identity and final verdict needed to pair a recording without retaining the result's per-cycle and per-thread data.
+pub struct ResultFileIdentity {
+    pub run_id: String,
+    pub filename: Option<String>,
+    pub status: Option<crate::frontend::RunStatus>,
+}
+
+pub(crate) fn saved_status(in_progress: bool, outcome: Option<&str>, status: Option<&str>) -> Option<crate::frontend::RunStatus> {
+    if !in_progress && outcome.and_then(crate::progress::RunOutcome::from_key).is_some() {
+        status.and_then(crate::frontend::RunStatus::from_key)
+    } else {
+        None
+    }
+}
+
+pub fn result_file_identity(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<ResultFileIdentity, String> {
+    struct Source<'a>(fs::File, &'a dyn Fn() -> bool);
+    impl std::io::Read for Source<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if (self.1)() {
+                return Err(std::io::Error::other("Reading the result was cancelled."));
+            }
+            self.0.read(buf)
+        }
+    }
     #[derive(Deserialize)]
     struct Header {
         metadata: Identity,
+        #[serde(default)]
+        overall_stats: Verdict,
     }
     #[derive(Deserialize)]
     struct Identity {
-        run_id: String,
+        run_id: Option<String>,
+        filename: Option<String>,
     }
-    !id.is_empty()
-        && fs::File::open(path)
-            .ok()
-            .and_then(|file| serde_json::from_reader::<_, Header>(std::io::BufReader::new(file)).ok())
-            .is_some_and(|header| header.metadata.run_id == id)
+    #[derive(Default, Deserialize)]
+    struct Verdict {
+        #[serde(default)]
+        in_progress: bool,
+        outcome: Option<String>,
+        status: Option<String>,
+    }
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let header: Header =
+        serde_json::from_reader(std::io::BufReader::new(Source(file, cancelled))).map_err(|e| format!("{}: {e}", path.display()))?;
+    let run_id =
+        header.metadata.run_id.filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("{} has no saved run ID", path.display()))?;
+    let stats = header.overall_stats;
+    Ok(ResultFileIdentity {
+        run_id,
+        filename: header.metadata.filename,
+        status: saved_status(stats.in_progress, stats.outcome.as_deref(), stats.status.as_deref()),
+    })
+}
+
+/// Check a proposed log/result pair without retaining the run's per-cycle and per-thread data.
+pub fn has_run_id(path: &Path, id: &str) -> bool {
+    !id.is_empty() && result_file_identity(path, &|| false).is_ok_and(|header| header.run_id == id)
 }
 
 /// For `skip_serializing_if`: a count that is zero is left out, and reads back as zero.

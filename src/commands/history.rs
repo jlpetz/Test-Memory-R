@@ -18,6 +18,7 @@ use crate::run_context::{RunConfigSnapshot, RunIdentity};
 pub use crate::timeline::{FailureClass, FailureSummary};
 
 pub struct History {
+    pub run_id: Option<String>,
     pub saved: SavedRun,
     pub cycles: Vec<CycleResult>,
     pub config: RunConfigSnapshot,
@@ -47,6 +48,7 @@ pub fn load(path: &Path, keep_lines: usize) -> Result<History, String> {
     };
     Ok(History {
         saved: super::summarize(&result),
+        run_id: result.metadata.run_id,
         elapsed_secs: result.overall_stats.total_runtime_secs,
         cycles: result.cycles,
         config: result.run_config,

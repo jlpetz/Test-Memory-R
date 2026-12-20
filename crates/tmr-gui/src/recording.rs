@@ -1,0 +1,255 @@
+//! Read a finite, read-only snapshot on the viewer's background thread. All elapsed positions use suite milliseconds.
+mod errors;
+mod temperatures;
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek};
+use std::path::Path;
+
+use errors::Errors;
+use serde_json::Value;
+use temperatures::Sensors;
+
+const MAX_HEADER: u64 = 4 * 1024 * 1024;
+const MAX_ROW: u64 = 64 * 1024;
+pub(crate) const MAX_MARKERS: usize = 8192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerKind {
+    Start,
+    Step,
+    Error,
+    LogError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerOrigin {
+    Recorder,
+    Checked { cycle: Option<u64>, step: Option<u64>, worker: Option<u64> },
+    Setup,
+    Counter { since_ms: u64, count: u64 },
+    Transcript,
+    TranscriptSetup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ErrorClass {
+    Test,
+    Seal,
+    WheaCorrected,
+    WheaUncorrected,
+    Whea,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Marker {
+    pub ms: u64,
+    pub kind: MarkerKind,
+    pub label: String,
+    pub origin: MarkerOrigin,
+    pub class: Option<ErrorClass>,
+}
+
+impl Marker {
+    pub(crate) fn new(ms: u64, kind: MarkerKind, label: impl Into<String>) -> Self {
+        Self { ms, kind, label: label.into(), origin: MarkerOrigin::Recorder, class: None }
+    }
+
+    pub(crate) fn counter(since_ms: u64, ms: u64, class: ErrorClass, count: u64) -> Self {
+        let label = format!("{} count +{count} between {since_ms} and {ms} ms", class.label());
+        Self { ms, kind: MarkerKind::Error, label, origin: MarkerOrigin::Counter { since_ms, count }, class: Some(class) }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TemperaturePoint {
+    pub ms: u64,
+    pub value: Option<f64>,
+    pub age_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TemperatureSeries {
+    pub label: String,
+    pub source: String,
+    pub points: Vec<TemperaturePoint>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Recording {
+    pub run_id: String,
+    pub run_stem: Option<String>,
+    pub start_unix_ms: Option<i64>,
+    pub duration_ms: u64,
+    pub sample_count: u64,
+    pub period_ms: u64,
+    pub ended: bool,
+    pub incomplete: bool,
+    pub total_errors: u64,
+    pub error_counts: [u64; 4],
+    pub series: Vec<TemperatureSeries>,
+    pub markers: Vec<Marker>,
+    pub last_step: String,
+    pub omitted_markers: u64,
+    pub downsampled: bool,
+    snapshot_bytes: u64,
+    refined_ms: Option<u64>,
+}
+
+fn string<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or("")
+}
+
+fn count(row: &Value, key: &str) -> u64 {
+    row[key].as_u64().unwrap_or(0)
+}
+
+fn short(label: &str) -> String {
+    label.chars().filter(|c| !c.is_control()).take(120).collect()
+}
+
+fn line(reader: &mut impl BufRead, limit: u64, bytes: &mut Vec<u8>) -> Result<bool, String> {
+    bytes.clear();
+    reader.take(limit + 1).read_until(b'\n', bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("A recording row exceeds its {limit}-byte format limit."));
+    }
+    Ok(bytes.last() == Some(&b'\n'))
+}
+
+fn header(reader: &mut impl BufRead, expected_id: Option<&str>) -> Result<Value, String> {
+    let mut bytes = Vec::new();
+    if !line(reader, MAX_HEADER, &mut bytes)? {
+        return Err("The recording header is incomplete.".into());
+    }
+    let header: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid recording header: {e}"))?;
+    if header["format"] != "tmr.live" || !matches!(header["version"].as_u64(), Some(1..=3)) {
+        return Err("Open a version 1, 2 or 3 TMR flight recording.".into());
+    }
+    let id = string(&header, "run_id");
+    if id.is_empty() || expected_id.is_some_and(|expected| expected != id) {
+        return Err("The recording run ID is missing or belongs to another run.".into());
+    }
+    Ok(header)
+}
+
+#[cfg(test)]
+pub(crate) fn read(path: &Path) -> Result<Recording, String> {
+    read_matching(path, None, &|| false)
+}
+
+pub(crate) fn read_matching(path: &Path, expected_id: Option<&str>, cancelled: &dyn Fn() -> bool) -> Result<Recording, String> {
+    let mut recording = snapshot(path, expected_id, None, None, cancelled)?;
+    refine_first_error(path, &mut recording, cancelled)?;
+    Ok(recording)
+}
+
+/// Restore the actual observations immediately around the first error, including one first identified in the paired transcript.
+pub(crate) fn refine_first_error(path: &Path, recording: &mut Recording, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let Some(ms) = recording.markers.iter().filter(|m| m.kind == MarkerKind::Error).map(|m| m.ms).min() else { return Ok(()) };
+    if recording.downsampled && recording.refined_ms != Some(ms) {
+        let detailed = snapshot(path, Some(&recording.run_id), Some(ms), Some(recording.snapshot_bytes), cancelled)?;
+        for (original, source) in recording.series.iter_mut().zip(detailed.series) {
+            if original.source == source.source && original.label == source.label {
+                original.points = source.points;
+            }
+        }
+        recording.refined_ms = Some(ms);
+    }
+    Ok(())
+}
+
+fn snapshot(
+    path: &Path, expected_id: Option<&str>, focus: Option<u64>, original_len: Option<u64>, cancelled: &dyn Fn() -> bool,
+) -> Result<Recording, String> {
+    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let current = file.metadata().map_err(|e| e.to_string())?.len();
+    let len = original_len.unwrap_or(current);
+    if current < len {
+        return Err("The recording changed while opening it. Open it again.".into());
+    }
+    let mut recording = parse(BufReader::new((&mut file).take(len)), expected_id, focus, cancelled)?;
+    // Live.jsonl can be truncated and reused in place between runs. Reject a different generation even on the same handle.
+    recording.snapshot_bytes = len;
+    file.rewind().map_err(|e| e.to_string())?;
+    header(&mut BufReader::new(file), Some(&recording.run_id))?;
+    Ok(recording)
+}
+
+fn parse(
+    mut reader: impl BufRead, expected_id: Option<&str>, focus: Option<u64>, cancelled: &dyn Fn() -> bool,
+) -> Result<Recording, String> {
+    let head = header(&mut reader, expected_id)?;
+    let version = count(&head, "version");
+    let mut recording = Recording {
+        run_id: string(&head, "run_id").into(),
+        run_stem: head["run_stem"].as_str().map(str::to_owned),
+        period_ms: head["sample_period_ms"].as_u64().unwrap_or(2000).max(1),
+        markers: vec![Marker::new(0, MarkerKind::Start, "Run start")],
+        ..Default::default()
+    };
+    let mut sensors = Sensors::new(&head, focus)?;
+    let mut errors = Errors::default();
+    let mut prior_step = None;
+    let mut prior_seq = None;
+    let mut bytes = Vec::new();
+    let mut line_number = 1u64;
+    while line(&mut reader, MAX_ROW, &mut bytes)? {
+        if cancelled() {
+            return Err("Recording closed.".into());
+        }
+        line_number += 1;
+        let row: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid recording row {line_number}: {e}"))?;
+        if row["run_id"].as_str() != Some(&recording.run_id) {
+            continue;
+        }
+        match row["kind"].as_str() {
+            Some("failed_check") => errors.check(&row, false),
+            Some("failed_check_summary") => errors.check(&row, true),
+            Some("sensor_definition") if version == 2 => sensors.definition(&row)?,
+            Some("sensor_poll") if version == 2 => sensors.v2(&row, recording.start_unix_ms, recording.period_ms)?,
+            Some("lost_polls") if version == 2 => sensors.lost(),
+            Some("sample") | None => {
+                let ms = count(&row, "run_ms");
+                if recording.start_unix_ms.is_none() {
+                    recording.start_unix_ms = row["at_unix_ms"]
+                        .as_i64()
+                        .zip(row["run_ms"].as_u64())
+                        .and_then(|(utc, offset)| utc.checked_sub(i64::try_from(offset).ok()?));
+                }
+                let seq = row["seq"].as_u64();
+                let missed = seq.zip(prior_seq).is_some_and(|(new, old): (u64, u64)| new > old.saturating_add(1));
+                prior_seq = seq;
+                if version == 3 {
+                    sensors.v3(&row, ms, missed, recording.start_unix_ms, recording.period_ms)?;
+                }
+                errors.sample(&row, recording.duration_ms, ms);
+                recording.duration_ms = recording.duration_ms.max(ms);
+                recording.sample_count += 1;
+                recording.ended = row["ended"].as_bool().unwrap_or(false);
+                if let Some(step) = row["step"].as_u64() {
+                    let key = (count(&row, "cycle"), step, short(string(&row, "name")));
+                    if prior_step.as_ref() != Some(&key) {
+                        let start = ms.saturating_sub(count(&row, "step_ms"));
+                        recording.last_step = format!("Cycle {} · Step {step} · {}", key.0, key.2);
+                        if recording.markers.len() < MAX_MARKERS {
+                            recording.markers.push(Marker::new(start, MarkerKind::Step, &recording.last_step));
+                        } else {
+                            recording.omitted_markers += 1;
+                        }
+                        prior_step = Some(key);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    recording.incomplete = !bytes.is_empty() || !recording.ended;
+    sensors.finish(&mut recording);
+    errors.finish(&mut recording);
+    Ok(recording)
+}
+
+#[cfg(test)]
+mod tests;

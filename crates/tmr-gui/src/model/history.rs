@@ -13,6 +13,7 @@ use crate::report::{self, Block, Report};
 use crate::sections::Sections;
 
 pub(crate) struct HistoricalRun {
+    pub run_id: Option<String>,
     pub path: PathBuf,
     pub model: Model,
 }
@@ -132,7 +133,7 @@ impl HistoricalRun {
             }
             Err(reason) => model.log.extend(reason.lines().map(str::to_owned)),
         }
-        Ok(Self { path, model })
+        Ok(Self { path, model, run_id: history.run_id })
     }
 }
 
