@@ -912,6 +912,7 @@ dependencies = [
  "raw-cpuid",
  "serde",
  "serde_json",
+ "test-memory-r-recorder",
  "unic-langid",
  "windows",
 ]
@@ -925,9 +926,18 @@ dependencies = [
  "serde_json",
  "test-memory-r-cli",
  "test-memory-r-engine",
+ "test-memory-r-recorder",
  "windows",
  "windows-pickers",
  "windows-reactor",
+]
+
+[[package]]
+name = "test-memory-r-recorder"
+version = "0.1.4"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

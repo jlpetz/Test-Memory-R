@@ -1,0 +1,17 @@
+[package]
+name = "test-memory-r-recorder"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Append-only JSONL flight recordings with a fixed sensor catalogue, observation clocks and workload events"
+keywords = ["hardware", "monitoring", "telemetry", "jsonl"]
+categories = ["encoding", "hardware-support"]
+
+[lib]
+name = "tmr_recorder"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

@@ -7,7 +7,7 @@ it with `tmr_gui::main` on a double-click or `--gui`. It needs Windows 11 or Ser
 or later) and Windows App Runtime 2 (x64, version 2.6.4 or later).
 
 **To test memory, install TMR** from [GitHub Releases](https://github.com/jlpetz/Test-Memory-R/releases):
-an installer, or the bare `tmr.exe`. The crates (`test-memory-r-engine`, `test-memory-r-cli`, this
+an installer, or the bare `tmr.exe`. The crates (`test-memory-r-recorder`, `test-memory-r-engine`, `test-memory-r-cli`, this
 one and `test-memory-r`) are published so TMR's releases and its dependencies can be tracked, and to
 build on.
 

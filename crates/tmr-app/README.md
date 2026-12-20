@@ -8,7 +8,7 @@ configs: `tmr.exe`, with a console and a window. See the
 an installer (for all users, or for you only), or the bare `tmr.exe`; or with winget,
 `winget install Petz.TMR`, once its package is accepted. Those are the builds TMR is tested as.
 
-The crates (`test-memory-r-engine`, `test-memory-r-cli`, `test-memory-r-gui` and this one) are
+The crates (`test-memory-r-recorder`, `test-memory-r-engine`, `test-memory-r-cli`, `test-memory-r-gui` and this one) are
 published so TMR's releases and its dependencies can be tracked, and to build on. `cargo install`
 builds `tmr.exe` from them, but builds it as TMR's releases are only with the baseline and the
 release profile they're built with, which a package can't carry. A build without the baseline or

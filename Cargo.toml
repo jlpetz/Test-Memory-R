@@ -2,14 +2,13 @@
 # line `crates/tmr-cli`'s and the window `crates/tmr-gui`'s (TODO 29). `src/` stays where it is, so
 # every path to it in the docs holds.
 [workspace]
-members = [".", "crates/tmr-app", "crates/tmr-cli", "crates/tmr-gui"]
+members = [".", "crates/tmr-app", "crates/tmr-cli", "crates/tmr-gui", "crates/tmr-recorder"]
 # What a plain `cargo build`, `cargo run` or `cargo test` takes: the root is a package, so without
 # this they would take it alone, and build no tmr.exe. The window comes in through tmr-app's default
 # `gui` feature; `--workspace` adds tmr-gui's own tests.
 default-members = [".", "crates/tmr-app", "crates/tmr-cli"]
 
-# The four crates are released together, at one version (TODO 104): a new one moves this and the
-# three pins below
+# The workspace crates are released together. Update the exact workspace dependency pins with the version (TODO 104).
 [workspace.package]
 version = "0.1.4"
 edition = "2024"
@@ -19,13 +18,14 @@ repository = "https://github.com/jlpetz/Test-Memory-R"
 
 # On crates.io the crates are `test-memory-r-*` (`tmr` and `tmr-cli` are others'); each keeps the
 # name its code knows it by. Pinned exactly: the window's title and the console's banner read
-# different crates' versions, so a build takes the four from one release.
+# different crates' versions, so a build takes them from one release.
 [workspace.dependencies]
 # TMR consumes Windows APIs. The optional COM-authoring macros are unused by every workspace member.
 windows = { version = "0.101", default-features = false, features = ["std"] }
 tmr = { package = "test-memory-r-engine", version = "=0.1.4", path = "." }
 tmr-cli = { package = "test-memory-r-cli", version = "=0.1.4", path = "crates/tmr-cli" }
 tmr-gui = { package = "test-memory-r-gui", version = "=0.1.4", path = "crates/tmr-gui" }
+tmr-recorder = { package = "test-memory-r-recorder", version = "=0.1.4", path = "crates/tmr-recorder" }
 
 [package]
 name = "test-memory-r-engine"
@@ -53,6 +53,7 @@ default-target = "x86_64-pc-windows-msvc"
 targets = []
 
 [dependencies]
+tmr-recorder.workspace = true
 fluent-bundle = "0.16"
 unic-langid = { version = "0.9", features = ["likelysubtags"] }
 windows = { workspace = true, features = [

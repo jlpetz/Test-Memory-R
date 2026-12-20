@@ -143,6 +143,8 @@ the exe, and its parts, [`test-memory-r-engine`](https://crates.io/crates/test-m
 [`test-memory-r-gui`](https://crates.io/crates/test-memory-r-gui). Build from the repository for
 its release settings; the exe's crate page explains the limitations of `cargo install`.
 
+The workspace also contains `test-memory-r-recorder`, the local flight recording library shared by the engine and GUI.
+
 ## Not in the repository
 
 The repository holds the code and its documentation. These live beside it or in the user profile, so

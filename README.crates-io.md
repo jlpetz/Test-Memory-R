@@ -5,7 +5,7 @@ and runs its configs: the tests and their SIMD kernels, the memory they test (la
 per NUMA node), a session's setup and run, and the results files. In code it is `tmr`.
 
 **To test memory, install TMR** from [GitHub Releases](https://github.com/jlpetz/Test-Memory-R/releases):
-an installer, or the bare `tmr.exe`. This crate and its siblings, `test-memory-r-cli` (the console),
+an installer, or the bare `tmr.exe`. This crate and its siblings, `test-memory-r-recorder` (flight recordings), `test-memory-r-cli` (the console),
 `test-memory-r-gui` (the window) and `test-memory-r` (`tmr.exe`), are published so TMR's releases and
 its dependencies can be tracked, and to build on: another frontend runs a session through
 `tmr::session::run` and the `tmr::frontend::Frontend` it reports to.

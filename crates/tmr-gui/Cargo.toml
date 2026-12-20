@@ -18,6 +18,7 @@ targets = []
 
 [dependencies]
 tmr.workspace = true
+tmr-recorder.workspace = true
 # The console's text of each event, for the Log tab and the log file (TODO 109): the console's own words, one copy of them
 tmr-cli.workspace = true
 # A preview API (TODO 7): pinned, and migrations expected. No windows-canvas: the chart is XAML shapes.
@@ -46,6 +47,7 @@ windows = { workspace = true, features = [
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse", # Ctrl state for precision wheel input until Reactor exposes pointer wheel events
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

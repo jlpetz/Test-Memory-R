@@ -198,9 +198,9 @@ impl Monitor {
             if feed.requests.is_none() {
                 // No request at the boundary. Retain the original diagnostic for this missing or timings-only source.
                 if let Some(initial) = self.initial.as_mut()
-                    && let Some(slot) = frame.poll_for(feed.name)
+                    && let Some(slot) = frame.details.poll_for(feed.name)
                 {
-                    *slot = initial.poll_for(feed.name).and_then(Option::take);
+                    *slot = initial.details.poll_for(feed.name).and_then(Option::take);
                 }
                 continue;
             }
@@ -209,7 +209,7 @@ impl Monitor {
             feed.accepted_batch = None;
             let reply = reply.unwrap_or_else(|| Err(no_reply[index].unwrap_or("reader unavailable").into())).and_then(|mut reply| {
                 if let Some(proof) = &mut feed.preflight {
-                    let diag = frame.poll_for(feed.name).and_then(|slot| slot.as_ref()).expect("dispatched a registered reader");
+                    let diag = frame.details.poll_for(feed.name).and_then(|slot| slot.as_ref()).expect("dispatched a registered reader");
                     proof.revalidate(feed.name, &mut reply, diag)?;
                 }
                 Ok(reply)
@@ -285,7 +285,7 @@ impl Monitor {
             });
             for (i, (state, reply)) in states.iter_mut().zip(replies).enumerate() {
                 if state.pending() {
-                    let diagnostic = frame.poll_for(self.feeds[i].name).and_then(Option::take).unwrap_or_default();
+                    let diagnostic = frame.details.poll_for(self.feeds[i].name).and_then(Option::take).unwrap_or_default();
                     let reply = reply.unwrap_or_else(|| Err(no_reply[i].unwrap_or("reader unavailable").into()));
                     state.observe(self.feeds[i].name, reply, diagnostic);
                 }
@@ -326,7 +326,7 @@ impl Monitor {
         let mut frame = self.empty_frame();
         let mut remaining_live = states.iter().filter(|state| state.sample.is_some()).count();
         for (i, (feed, state)) in self.feeds.iter_mut().zip(states).enumerate() {
-            if let Some(slot) = frame.poll_for(feed.name) {
+            if let Some(slot) = frame.details.poll_for(feed.name) {
                 *slot = state.diagnostics;
             }
             if let Some(mut sample) = state.sample {
@@ -476,7 +476,7 @@ mod tests {
             assert_eq!(boundary.values, [(!changed).then_some(41.), None]);
             let runtime = monitor.sample_due(&progress, Instant::now());
             assert_eq!(runtime.values, [None, (!changed).then_some(60.)]);
-            assert_eq!(runtime.lhm_poll.is_some(), !changed);
+            assert_eq!(runtime.details.lhm_poll.is_some(), !changed);
         }
     }
 
@@ -526,10 +526,10 @@ mod tests {
             }
             let boundary = monitor.sample_due(&progress, Instant::now());
             assert_eq!(boundary.values, [None, Some(0.)]);
-            assert!(boundary.zen_poll.is_some() && boundary.lhm_poll.is_some());
+            assert!(boundary.details.zen_poll.is_some() && boundary.details.lhm_poll.is_some());
             if !strict {
                 let runtime = monitor.sample_due(&progress, Instant::now());
-                assert!(runtime.zen_poll.is_none() && runtime.lhm_poll.is_some());
+                assert!(runtime.details.zen_poll.is_none() && runtime.details.lhm_poll.is_some());
                 assert_eq!(zen_calls.load(Ordering::Relaxed), 2);
             }
         }
@@ -568,7 +568,7 @@ mod tests {
             let first = monitor.sample_due(&progress, Instant::now());
             assert_eq!(first.values, [if kind == "repeat" { Some(0.) } else { None }]);
             if kind == "repeat" {
-                assert_eq!(first.zen_poll.unwrap().refresh, Some(Refresh::Repeated));
+                assert_eq!(first.details.zen_poll.unwrap().refresh, Some(Refresh::Repeated));
                 assert_eq!(progress.hardware.lock().unwrap().sensors[ZEN]["sensor"].observations, 1);
             }
         }
@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(monitor.columns.len(), MAX_COLUMNS);
         let frame = monitor.sample_due(&p, Instant::now());
         let registered: Vec<_> =
-            monitor.columns.iter().zip(frame.values).filter_map(|(c, value)| Some((c.source, c.id.as_str(), value?))).collect();
+            monitor.columns.iter().zip(frame.values).filter_map(|(c, value)| Some((c.source.as_str(), c.id.as_str(), value?))).collect();
         assert_eq!(registered, [(ZEN, "sensor", 41.5), (LIBRE, "sensor", 0.0)]);
         assert!(monitor.feeds.iter().all(|f| f.discovery == "registered" && f.requests.is_some()));
     }
@@ -691,7 +691,7 @@ mod tests {
                 let _startup = first.sample_due(&progress, Instant::now());
                 for _ in 0..3 {
                     let tick = first.sample_due(&progress, Instant::now());
-                    assert!(tick.zen_poll.is_none() && tick.lhm_poll.is_some());
+                    assert!(tick.details.zen_poll.is_none() && tick.details.lhm_poll.is_some());
                 }
                 assert_eq!(attempts.load(Ordering::Relaxed), at_start);
                 drop(first);
@@ -705,7 +705,7 @@ mod tests {
                 assert_eq!(next.sample_due(&progress, Instant::now()).values[0], Some(0.));
                 online.store(false, Ordering::Relaxed);
                 let lost = next.sample_due(&progress, Instant::now());
-                assert!(lost.zen_poll.is_some() && lost.values[0].is_none());
+                assert!(lost.details.zen_poll.is_some() && lost.values[0].is_none());
                 online.store(true, Ordering::Relaxed);
                 assert_eq!(next.sample_due(&progress, Instant::now()).values[0], Some(0.));
                 assert_eq!(attempts.load(Ordering::Relaxed), at_start + 3 + 2 * usize::from(wait));
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(p.hardware.lock().unwrap().document, Some(serde_json::json!({"CL":34})));
         assert_eq!(monitor.sample_due(&p, Instant::now()).values, [Some(41.), Some(0.)]);
         assert_eq!(lhm_calls.load(Ordering::Relaxed), 1);
-        assert_eq!(monitor.columns.iter().map(|c| c.source).collect::<Vec<_>>(), [ZEN, LIBRE]);
+        assert_eq!(monitor.columns.iter().map(|c| c.source.as_str()).collect::<Vec<_>>(), [ZEN, LIBRE]);
     }
 
     #[test]

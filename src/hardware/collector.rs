@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tmr_recorder::{Column, FeedTime, MAX_COLUMNS};
 
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, Refresh, RefreshSource, micros};
 use super::{
@@ -20,27 +21,10 @@ pub(crate) const READER_BUDGET: Duration = Duration::from_millis(500);
 pub(crate) const LHM_RUN_READER_BUDGET: Duration = Duration::from_millis(900);
 const MAX_RETRY_TICKS: u8 = 3;
 const LHM_RESPONSE_TIMEOUT_RETRIES: u8 = 3;
-// Even 2048 longest round-trip f64 strings leave space for progress and both clocks in a 64 KiB sample.
-const MAX_COLUMNS: usize = 2048;
-
-#[derive(Clone, Serialize)]
-pub(crate) struct Column {
-    pub source: &'static str,
-    pub id: String,
-    pub label: String,
-    pub unit: &'static str,
-}
-
-/// One entry per source: TMR observation (suite ms and UTC ms), then the latest known provider refresh (UTC ms).
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct FeedTime(pub Option<u64>, pub Option<i64>, pub Option<i64>);
+pub(crate) type Frame = tmr_recorder::Frame<FrameDetails>;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Frame {
-    #[serde(default)]
-    pub feeds: Vec<FeedTime>,
-    #[serde(default)]
-    pub values: Vec<Option<f64>>,
+pub(crate) struct FrameDetails {
     #[serde(default)]
     feed_steps: Vec<FeedStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,7 +40,7 @@ struct FeedStep {
     place: Place,
 }
 
-impl Frame {
+impl FrameDetails {
     pub(crate) fn retain_step_changes(&mut self, cycle: u32, step: Option<u64>, name: &str) {
         self.feed_steps.retain(|s| s.place.cycle != cycle || s.place.step != step || s.place.name != name);
     }
@@ -213,7 +197,7 @@ impl Feed {
             let registered = &readings[..readings.len().min(room)];
             for r in registered {
                 self.columns.insert(r.id.clone(), catalog.len());
-                catalog.push(Column { source: self.name, id: r.id.clone(), label: r.label.clone(), unit: r.unit });
+                catalog.push(Column { source: self.name.into(), id: r.id.clone(), label: r.label.clone(), unit: r.unit.into() });
             }
             frame.values.resize(catalog.len(), None);
             self.discovery = if !fresh {
@@ -233,7 +217,7 @@ impl Feed {
         let mut repeated = sampled_at_unix_ms.zip(self.accepted_refresh).is_some_and(|(now, last)| now <= last);
         if fresh {
             if self.name == ZEN
-                && let Some(diag) = &mut frame.zen_poll
+                && let Some(diag) = &mut frame.details.zen_poll
             {
                 if let Some(batch) = &diag.provider_refresh {
                     let change = batch.change_since(self.accepted_batch.as_ref());
@@ -273,7 +257,7 @@ impl Feed {
                 }
             });
             if self.name == ZEN
-                && let Some(diag) = &mut frame.zen_poll
+                && let Some(diag) = &mut frame.details.zen_poll
             {
                 diag.numeric = Some(readings.iter().any(|r| r.value.is_some()));
             }
@@ -283,7 +267,7 @@ impl Feed {
         } else {
             readings.clear();
         }
-        frame.feed_steps.push(FeedStep { feed: index, place: place.clone() });
+        frame.details.feed_steps.push(FeedStep { feed: index, place: place.clone() });
         let poll = Poll { source: self.name, time, place, sampled_at_unix_ms, readings };
         let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((text, doc)) = timings {
@@ -307,7 +291,7 @@ impl Feed {
                 &poll.readings,
                 sampled_at_unix_ms,
                 time.at_unix_ms,
-                frame.zen_poll.as_ref().filter(|_| self.name == ZEN).and_then(|p| p.provider_refresh.as_ref()),
+                frame.details.zen_poll.as_ref().filter(|_| self.name == ZEN).and_then(|p| p.provider_refresh.as_ref()),
             );
         } else {
             live.missing(if startup { FeedStatus::Unavailable } else { FeedStatus::Delayed });
@@ -404,9 +388,7 @@ impl Monitor {
         Frame {
             feeds: self.feeds.iter().map(|f| FeedTime(None, None, f.refresh)).collect(),
             values: vec![None; self.columns.len()],
-            feed_steps: Vec::new(),
-            lhm_poll: None,
-            zen_poll: None,
+            details: FrameDetails::default(),
         }
     }
 
@@ -445,7 +427,7 @@ impl Monitor {
                     Err(mpsc::TrySendError::Disconnected(_)) => (Outcome::ReaderDisconnected, "reader disconnected"),
                 };
                 no_reply[index] = Some(reason);
-                if let Some(slot) = frame.poll_for(feed.name) {
+                if let Some(slot) = frame.details.poll_for(feed.name) {
                     *slot = Some(Diagnostics {
                         outcome,
                         dispatch_at_unix_ms: Some(dispatch_at),
@@ -454,7 +436,7 @@ impl Monitor {
                     });
                 }
             } else if phase == PollPhase::Discovery
-                && let Some(slot) = frame.poll_for(feed.name)
+                && let Some(slot) = frame.details.poll_for(feed.name)
             {
                 *slot = Some(Diagnostics { outcome: Outcome::ReaderUnavailable, ..Default::default() });
             }
@@ -463,7 +445,7 @@ impl Monitor {
         // Dispatch all readers first. Each has its own tick-scoped reply and absolute cutoff, even if another reader blocks.
         for (index, deadline, receive) in pending {
             if let Ok((reply, mut diagnostics)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                if let Some(Some(dispatch)) = frame.poll_for(self.feeds[index].name) {
+                if let Some(Some(dispatch)) = frame.details.poll_for(self.feeds[index].name) {
                     diagnostics.dispatch_at_unix_ms = dispatch.dispatch_at_unix_ms;
                     diagnostics.dispatch_late_us = dispatch.dispatch_late_us;
                     *dispatch = diagnostics;
@@ -496,7 +478,7 @@ impl Monitor {
                     }
                 } else {
                     let level = if feed.consecutive_misses == 0 { log::Level::Info } else { log::Level::Debug };
-                    let retry_ticks = feed.schedule_retry(frame.lhm_poll.as_ref());
+                    let retry_ticks = feed.schedule_retry(frame.details.lhm_poll.as_ref());
                     let reason = reply.and_then(Result::err).unwrap_or_else(|| no_reply[index].unwrap_or("reader unavailable").into());
                     log::log!(target: crate::logfile::FILE_ONLY_TARGET, level, "{} poll failed: {reason}, retry in {retry_ticks} collector tick(s)", feed.name);
                 }
@@ -542,7 +524,7 @@ mod tests {
         ] {
             let frame = monitor.sample_due(&p, Instant::now());
             assert_eq!(frame.values, [value]);
-            let diag = frame.zen_poll.unwrap();
+            let diag = frame.details.zen_poll.unwrap();
             assert_eq!(diag.refresh, Some(change));
             assert_eq!(diag.refresh_skipped, skipped);
         }
@@ -572,7 +554,7 @@ mod tests {
         let mut discovery = true;
         let mut record = |refresh, numeric| {
             let row = monitor.sample_due(&p, Instant::now());
-            let diag = row.zen_poll.unwrap();
+            let diag = row.details.zen_poll.unwrap();
             assert_eq!((diag.refresh, diag.numeric), (refresh, numeric));
             assert!(diag.reader_wait_us.is_some() && diag.dispatch_at_unix_ms.is_some());
             assert_eq!(diag.dispatch_late_us.is_none(), discovery);
@@ -620,7 +602,7 @@ mod tests {
         });
         let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
         let tick = || Instant::now() - Duration::from_millis(3);
-        let discovery = monitor.sample_due(&progress, tick()).lhm_poll.unwrap();
+        let discovery = monitor.sample_due(&progress, tick()).details.lhm_poll.unwrap();
         assert_eq!(discovery.outcome, Outcome::Ok);
         assert!(discovery.dispatch_at_unix_ms.is_some() && discovery.dispatch_late_us.is_none());
         assert!(discovery.reader_wait_us.is_some() && discovery.http_us.is_some() && discovery.parse_us.is_some());
@@ -629,22 +611,22 @@ mod tests {
         let json = serde_json::to_value(&failed).unwrap();
         assert_eq!(json["lhm_poll"]["outcome"], "read_body");
         assert!(json["lhm_poll"].get("parse_us").is_none());
-        let failed = failed.lhm_poll.unwrap();
+        let failed = failed.details.lhm_poll.unwrap();
         assert!(failed.dispatch_late_us.unwrap() >= 3000 && failed.reader_wait_us.is_some());
         assert_eq!(failed.http_us, Some(2));
-        let late = monitor.sample_due(&progress, tick()).lhm_poll.unwrap();
+        let late = monitor.sample_due(&progress, tick()).details.lhm_poll.unwrap();
         assert_eq!(late.outcome, Outcome::CollectorDeadline);
         assert!(late.reader_wait_us.is_none() && late.http_us.is_none() && late.parse_us.is_none());
         release.send(()).unwrap();
-        assert!(monitor.sample_due(&progress, tick()).lhm_poll.is_none()); // Backoff after the second consecutive miss.
+        assert!(monitor.sample_due(&progress, tick()).details.lhm_poll.is_none()); // Backoff after the second consecutive miss.
         let recovery = monitor.sample_due(&progress, tick());
         assert_eq!(recovery.values, [Some(4.0)]);
-        assert_eq!(recovery.lhm_poll.unwrap().http_us, Some(4));
+        assert_eq!(recovery.details.lhm_poll.unwrap().http_us, Some(4));
         progress.finish();
         let final_row = serde_json::to_value(monitor.sample_due(&progress, tick())).unwrap();
         assert!(final_row.get("lhm_poll").is_none());
         let older: Frame = serde_json::from_value(serde_json::json!({"feeds": [], "values": []})).unwrap();
-        assert!(older.lhm_poll.is_none() && older.zen_poll.is_none());
+        assert!(older.details.lhm_poll.is_none() && older.details.zen_poll.is_none());
     }
 
     #[test]
@@ -713,8 +695,8 @@ mod tests {
             let start = Instant::now();
             let row = monitor.sample_due(&progress, start);
             assert_eq!(row.values, [None, Some(42.0)]);
-            assert_eq!(row.zen_poll.unwrap().outcome, Outcome::CollectorDeadline);
-            let lhm = row.lhm_poll.unwrap();
+            assert_eq!(row.details.zen_poll.unwrap().outcome, Outcome::CollectorDeadline);
+            let lhm = row.details.lhm_poll.unwrap();
             assert_eq!(lhm.outcome, Outcome::Ok);
             if delayed {
                 assert!(lhm.http_us.unwrap() >= 600_000);
@@ -779,7 +761,7 @@ mod tests {
         ];
         for expected in on_tick {
             let row = monitor.sample_due(&progress, Instant::now());
-            assert_eq!(row.lhm_poll.map(|p| p.outcome), expected);
+            assert_eq!(row.details.lhm_poll.map(|p| p.outcome), expected);
         }
     }
 
@@ -801,13 +783,17 @@ mod tests {
         ];
         let mut monitor = Monitor::register(feeds, &p, ThreadPriority::Normal, Integrations::default());
         assert_eq!(monitor.sources(), [ZEN, LIBRE]);
-        assert_eq!(monitor.columns.iter().map(|c| (c.source, c.id.as_str())).collect::<Vec<_>>(), [(ZEN, "a"), (ZEN, "b"), (LIBRE, "a")]);
+        assert_eq!(monitor.columns.iter().map(|c| (c.source.as_str(), c.id.as_str())).collect::<Vec<_>>(), [
+            (ZEN, "a"),
+            (ZEN, "b"),
+            (LIBRE, "a")
+        ]);
         p.timeline.begin(Instant::now());
         let mut first = monitor.sample_due(&p, Instant::now());
         assert_eq!(first.values, [Some(38.25), None, Some(42.0)]);
         assert!(first.feeds[0].0.is_none() && first.feeds[0].1.is_some());
-        first.retain_step_changes(1, Some(1), "Read");
-        assert_eq!(first.feed_steps.len(), 2); // Discovery was during setup, even if first progress is already in step 1.
+        first.details.retain_step_changes(1, Some(1), "Read");
+        assert_eq!(first.details.feed_steps.len(), 2); // Discovery was during setup, even if first progress is already in step 1.
         let mut duplicate = monitor.sample_due(&p, Instant::now());
         assert_eq!(duplicate.values, [None, None, Some(42.0)]);
         assert!(duplicate.feeds[0].0.is_some() && duplicate.feeds[0].1.is_some());
@@ -821,8 +807,8 @@ mod tests {
         let ended = view.at_end(now + Duration::from_secs(6));
         let later = now + Duration::from_secs(60);
         assert_eq!((ended.zen.status(later), ended.libre.status(later)), (FeedStatus::Receiving, FeedStatus::Delayed));
-        duplicate.retain_step_changes(0, None, "");
-        assert!(duplicate.feed_steps.is_empty());
+        duplicate.details.retain_step_changes(0, None, "");
+        assert!(duplicate.details.feed_steps.is_empty());
         let missing = monitor.sample_due(&p, Instant::now());
         assert_eq!(missing.values, [None, None, Some(42.0)]);
         assert!(missing.feeds[0].1.is_none());
@@ -891,9 +877,9 @@ mod tests {
             assert_eq!(row.values, [value]);
             assert_eq!(polls.load(Ordering::Relaxed), expected_polls);
             if previous_polls == expected_polls {
-                assert!(row.zen_poll.is_none());
+                assert!(row.details.zen_poll.is_none());
             } else {
-                let diag = row.zen_poll.unwrap();
+                let diag = row.details.zen_poll.unwrap();
                 assert_eq!(diag.file_us, Some(87));
                 if value.is_some() {
                     assert_eq!((diag.outcome, diag.parse_us), (Outcome::Ok, Some(33)));
@@ -924,10 +910,10 @@ mod tests {
         assert_eq!(monitor.columns[0].id, "dimm");
         assert!(!monitor.has_live_readers());
         let discovery = monitor.sample_due(&progress, Instant::now());
-        assert_eq!(discovery.zen_poll.unwrap().outcome, Outcome::Stale);
+        assert_eq!(discovery.details.zen_poll.unwrap().outcome, Outcome::Stale);
         assert_eq!(discovery.values, [None]);
         let next = monitor.sample_due(&progress, Instant::now());
-        assert!(next.zen_poll.is_none() && next.feeds[0].1.is_none());
+        assert!(next.details.zen_poll.is_none() && next.feeds[0].1.is_none());
         assert_eq!(next.values, [None]);
         assert!(Recorder::start(Record::Off, Some(false), None, &progress, None, monitor, (Instant::now(), |_| {})).unwrap().is_none());
     }
@@ -968,12 +954,12 @@ mod tests {
         assert_eq!(monitor.discovery()[ZEN], "timings_only");
         let first = monitor.sample_due(&p, Instant::now());
         assert!(monitor.columns.is_empty() && first.values.is_empty());
-        let diag = first.zen_poll.unwrap();
+        let diag = first.details.zen_poll.unwrap();
         assert_eq!((diag.outcome, diag.numeric, diag.refresh), (Outcome::Ok, Some(false), Some(Refresh::First)));
         assert_eq!(diag.refresh_at_unix_ms, first.feeds[0].2);
         assert!(diag.file_us.is_some() && diag.parse_us.is_some());
         let next = monitor.sample_due(&p, Instant::now());
-        assert!(next.feeds[0].1.is_none() && next.zen_poll.is_none());
+        assert!(next.feeds[0].1.is_none() && next.details.zen_poll.is_none());
         let view = p.hardware_view();
         assert_eq!((view.timings, view.zen.status(Instant::now())), (FeedStatus::Captured, FeedStatus::Off));
     }
@@ -1022,14 +1008,14 @@ mod tests {
             let row = monitor.sample_due(&p, Instant::now());
             assert_eq!(row.values, [Some(41.0)]);
             assert!(row.feeds[0].1.is_none() && row.feeds[1].1.is_some());
-            assert_eq!(row.lhm_poll.unwrap().outcome, Outcome::Ok);
+            assert_eq!(row.details.lhm_poll.unwrap().outcome, Outcome::Ok);
             if start {
-                let diag = row.zen_poll.unwrap();
+                let diag = row.details.zen_poll.unwrap();
                 assert_eq!(diag.outcome, Outcome::CollectorDeadline);
                 assert!(diag.dispatch_at_unix_ms.is_some() && diag.dispatch_late_us.is_none());
                 assert!(diag.reader_wait_us.is_none() && diag.file_us.is_none());
             } else {
-                assert!(row.zen_poll.is_none());
+                assert!(row.details.zen_poll.is_none());
             }
         }
     }
@@ -1049,7 +1035,7 @@ mod tests {
         assert_eq!(monitor.discovery()[ZEN], "no_numeric_readings");
         assert!(monitor.feeds[0].requests.is_none() && monitor.feeds[1].requests.is_some());
         let last = monitor.columns.last().unwrap();
-        assert_eq!((last.source, last.id.as_str()), (LIBRE, "a"));
+        assert_eq!((last.source.as_str(), last.id.as_str()), (LIBRE, "a"));
         let row = monitor.sample_due(&p, Instant::now());
         assert_eq!(row.values.len(), MAX_COLUMNS);
         assert_eq!(row.values[MAX_COLUMNS - 1], Some(0.0));

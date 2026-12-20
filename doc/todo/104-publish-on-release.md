@@ -112,7 +112,7 @@ closed one: resubmit by hand, `--skip-pr-check`).
 
 ## Each release, in order (from 0.1.3; the owner, 2026-11-29)
 
-1. **The version bump and the release notes, one commit:** `[workspace.package] version` and the three `=` pins in
+1. **The version bump and the release notes, one commit:** `[workspace.package] version` and all workspace `=` pins in
    `[workspace.dependencies]`, `TMR_BLESS=1 cargo nextest run --workspace --all-targets` for the goldens' version lines, and
    `dist/release-notes/<version>.md`, the release page's text (what goes in it: `dist/release-notes/README.md`). The build-tool check
    (`ci_local.py --quick` and every CI run) fails while the version has no notes, so a bump without them is caught at the bump.
@@ -126,6 +126,10 @@ closed one: resubmit by hand, `--skip-pr-check`).
    `MinimumVersion: 2.6.4` if Komac copied `2.4.0` from the previous catalog entry. Later PRs inherit
    the corrected minimum once that entry merges. `python tools/winget_manifest.py <version>` applies
    the minimum when generating a local submission.
+
+For the first release with `test-memory-r-recorder`, arrange publishing access for that package before running the
+workspace publish job. Use the existing first-publication and trusted-publisher procedure above. The recorder is an
+engine and GUI dependency and shares the workspace version.
 
 ## 0.1.4 signing and winget planning (2026-12-04)
 

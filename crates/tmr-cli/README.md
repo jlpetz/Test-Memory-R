@@ -6,7 +6,7 @@ end-of-run summary, its log file and Ctrl+C. In code it is `tmr_cli`; `tmr.exe` 
 `tmr_cli::main`.
 
 **To test memory, install TMR** from [GitHub Releases](https://github.com/jlpetz/Test-Memory-R/releases):
-an installer, or the bare `tmr.exe`. The crates (`test-memory-r-engine`, this one,
+an installer, or the bare `tmr.exe`. The crates (`test-memory-r-recorder`, `test-memory-r-engine`, this one,
 `test-memory-r-gui` and `test-memory-r`) are published so TMR's releases and its dependencies can be
 tracked, and to build on.
 

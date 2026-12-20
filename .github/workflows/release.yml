@@ -75,7 +75,7 @@ jobs:
     - name: 🧪 Run tests
       run: cargo +nightly nextest run --workspace --all-targets --locked --no-fail-fast
 
-    # crates.io's check of the four crates (TODO 104), before anything is uploaded: each packaged, then built from its package against
+    # crates.io's check of the workspace crates (TODO 104), before anything is uploaded: each packaged, then built from its package against
     # the others' packages, as crates.io takes them. A crate that won't package stops the release here, and the crates-io job publishes
     # these packages unbuilt. At the repo root, so .cargo/config.toml's x86-64-v3 baseline applies (src/lib.rs stops a build without it).
     # A pre-release is checked too; a dry run publishes nothing.
@@ -312,10 +312,10 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # The four crates on crates.io (TODO 104), once the release is up: a version there can't be replaced, only yanked, so it comes after
+  # The workspace crates on crates.io (TODO 104), once the release is up: a version there can't be replaced, only yanked, so it comes after
   # everything that can fail and be fixed. Trusted publishing, so no stored token: crates.io swaps this job's OIDC token for one that
-  # lasts 30 minutes and covers every crate whose trusted publisher names this repository, release.yml and the release environment, all
-  # four in one `cargo publish`. Off until the owner sets the PUBLISH_CRATES variable, once each crate has its trusted publisher (which
+  # lasts 30 minutes and covers every crate whose trusted publisher names this repository, release.yml and the release environment,
+  # all in one `cargo publish`. Off until the owner sets the PUBLISH_CRATES variable, once each crate has its trusted publisher (which
   # needs the crate published by hand first: trusted publishing can't create one); a pre-release (a '-' in the tag) stays off crates.io.
   crates-io:
     needs: publish
@@ -351,12 +351,16 @@ jobs:
         CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
       run: |
         $version = $env:GITHUB_REF_NAME.Substring(1)
-        $exclude = @(foreach ($name in 'test-memory-r-engine', 'test-memory-r-cli', 'test-memory-r-gui', 'test-memory-r') {
-          $index = (Invoke-WebRequest "https://index.crates.io/$($name.Substring(0, 2))/$($name.Substring(2, 2))/$name").Content
-          $versions = $index -split "`n" | Where-Object { $_ } | ForEach-Object { ($_ | ConvertFrom-Json).vers }
+        $packages = (cargo +nightly metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages.name
+        if ($LASTEXITCODE -ne 0 -or !$packages) { throw 'Could not read the workspace package list' }
+        $exclude = @(foreach ($name in $packages) {
+          $index = Invoke-WebRequest "https://index.crates.io/$($name.Substring(0, 2))/$($name.Substring(2, 2))/$name" -SkipHttpErrorCheck
+          if ($index.StatusCode -eq 404) { continue }
+          if ($index.StatusCode -ne 200) { throw "Cannot check $name on crates.io: HTTP $($index.StatusCode)" }
+          $versions = $index.Content -split "`n" | Where-Object { $_ } | ForEach-Object { ($_ | ConvertFrom-Json).vers }
           if ($versions -contains $version) { '--exclude'; $name }
         })
-        if ($exclude.Count -eq 8) { "crates.io has all four at $version"; exit 0 }
+        if ($exclude.Count -eq 2 * $packages.Count) { "crates.io has all workspace packages at $version"; exit 0 }
         cargo +nightly publish --workspace --no-verify @exclude
         if ($LASTEXITCODE -ne 0) { throw "cargo publish failed" }
 
