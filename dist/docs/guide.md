@@ -364,7 +364,7 @@ The Memory report's 4 KB column says which kind a run took.
   creates no run log or results file.
 - **Read the header** to see this PC's CPU busy percentage and how much physical RAM Windows has available.
   The **Free** needle points left as memory runs low and right as more becomes available. Its percentage is
-  relative to the physical RAM Windows can use. The gauge shows the amount available in GiB, switching to MiB below 1 GiB.
+  relative to the physical RAM Windows can use. The gauge uses MiB below 1 GiB and scales to TiB for large systems.
   The gauges refresh about every three seconds, including
   before Start and during a demo. Click the gauges to cycle between gauges and text, text only,
   and gauges only. Settings offers the same choice. Display changes during a test are saved when
@@ -481,8 +481,9 @@ window gauges and recorder share the same observations. The recording stores ava
 | `record=off` | No | No | Off |
 | `record=off live=on` | No | No | On |
 
-**Menu → Settings → General → Record live history** sets the preference for full and compact runs in both
-frontends. A TMR JSON test plan can set `"live": true` or `false` under `"system"`. A `live=on` or
+**Flight recorder** in **Settings → General** and **Settings → Integrations** controls the same preference for full and compact runs in both
+frontends. The `.log` and result `.json` follow the separate `record=` setting above.
+A TMR JSON test plan can set `"live": true` or `false` under `"system"`. A `live=on` or
 `live=off` argument overrides the plan and saved preference. With `record=off`, only an explicit
 `live=on` or `"live": true` enables history. After an interrupted history-only GUI run, the window
 offers the last sample and opens the logs folder.
@@ -517,7 +518,7 @@ one repeat and the range of repeat medians at its size. For shared probes each s
 To share a Performance run with its calibration, keep the curve beside the results JSON. Delete the curve to remove
 the probe history. The performance result still contains its original tier sizes and calibration ID.
 
-In Settings, **Keep a separate history for each run** selects paired retention for both frontends.
+In Settings, **Keep a dated recording for each run** selects paired retention for both frontends.
 A plan can set `"live_keep": "latest"` or `"paired"` under `"system"`. The command line takes
 precedence. Disabling live history leaves previous recordings in place. If TMR cannot reuse
 `Live.jsonl`, for example because another run is writing it, TMR reports why and tries the paired name.
@@ -711,7 +712,7 @@ Each of the four events has independent **Sound** and **Command** choices for th
   Stop for the first error or a failed run, Asterisk for a pass, and Exclamation for a clean
   user stop or a run that could not start testing. A clean time limit passes. Stopping after
   an error still fails. Preflight, standalone calibration and Demo leave real-run actions idle.
-- **Sound** accepts a built-in chime or a local recording. **Select audio file** offers WAV, MP3,
+- **Sound** accepts a built-in chime or a local recording. Its **Choose…** button offers WAV, MP3,
   FLAC, AAC (`.aac` or `.m4a`), WMA and other common formats. **All files** lets you try
   another extension. Windows needs a decoder for the audio and a reader for its container.
   **Play sound** lets you hear the file on this PC without running the command.

@@ -1671,6 +1671,39 @@ public static class TmrFixtureLayout {
                     $save.BoundingRectangle.Right - $skin.BoundingRectangle.Left -ge 0.7 * $frame.Width
             }
         }
+        function Assert-SettingsOrder([string[]]$names) {
+            $null = Wait-For "Settings entries in order: $($names -join ', ')" {
+                $page = Find $element::AutomationIdProperty 'tmr-settings-layout'
+                if (!$page) { return $false }
+                $next = 0
+                foreach ($node in $page.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text))) {
+                    if ($node.Current.Name -ceq $names[$next]) {
+                        $next++
+                        if ($next -eq $names.Count) { return $true }
+                    }
+                }
+                return $false
+            }
+        }
+        function On-SameRow($label, $action) {
+            if (!$label -or !$action -or $label.Current.IsOffscreen -or $action.Current.IsOffscreen) { return $false }
+            $left = $label.Current.BoundingRectangle
+            $right = $action.Current.BoundingRectangle
+            $frame = Client-Frame
+            return !$left.IsEmpty -and !$right.IsEmpty -and $left.Width -gt 0 -and $right.Width -gt 0 -and
+                $frame.Contains($left) -and $frame.Contains($right) -and $left.Right -le $right.Left + 1 -and
+                $left.Top -lt $right.Bottom -and $right.Top -lt $left.Bottom
+        }
+        function Set-SettingsScroll($percent) {
+            $page = Id 'tmr-settings-layout'
+            foreach ($node in $page.FindAll($scope, (Condition $element::IsScrollPatternAvailableProperty $true))) {
+                $scroll = $node.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+                if ($scroll.Current.VerticallyScrollable) {
+                    $scroll.SetScrollPercent(-1, $percent)
+                    return
+                }
+            }
+        }
         # The normal launch size is 860 x 960 DIPs and can extend below a hosted desktop. Maximize to its actual work area.
         $presenter = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
         $presenter.SetWindowVisualState('Maximized')
@@ -1701,6 +1734,8 @@ public static class TmrFixtureLayout {
         Assert-PanelBounds 'at the minimum size'
         Assert-SkinRow
         Select-MainTab 'General'
+        Assert-SettingsOrder @('Startup', 'Add TMR to Windows Startup apps', "Start the run as the window opens, with the parameters given or the last run's",
+            'Display', 'Language', 'Run preferences', 'Recording', 'Updates', 'Restore defaults')
         $null = Wait-For 'the Windows sign-in switch fully visible above Language at the minimum size, before scrolling' {
             $panel = Find $element::AutomationIdProperty 'tmr-settings-layout'
             if (!$panel) { return $false }
@@ -1722,7 +1757,60 @@ public static class TmrFixtureLayout {
             }
             return $false
         }
+        $null = Wait-For 'all three meter choices alongside their label at the minimum window width' {
+            $label = Find $element::NameProperty 'CPU and memory' $type::Text
+            $both = Find $element::NameProperty 'Gauges and text' $type::RadioButton
+            $textOnly = Find $element::NameProperty 'Text only' $type::RadioButton
+            $gauges = Find $element::NameProperty 'Gauges only' $type::RadioButton
+            (On-SameRow $label $both) -and (On-SameRow $both $textOnly) -and (On-SameRow $textOnly $gauges)
+        }
+        Select-MainTab 'Integrations'
+        Assert-SettingsOrder @('Sensor feeds', 'Auto-detect companions', "ZenTimings${dot}timings at run start", "ZenTimings${dot}live temperatures and voltages",
+            "LibreHardwareMonitor${dot}live temperatures and voltages", 'Recording', 'Flight recorder', 'Keep a dated recording for each run', 'Sensor and recorder interval',
+            'Run startup', 'Wait for enabled feeds before starting', 'Maximum wait (seconds)', 'Fail startup if a feed times out or the recording cannot start',
+            'ZenTimings', 'ZenTimings connection', "ZenTimings snapshot file${dot}Use standard locations", 'Expected ZenTimings export interval',
+            'LibreHardwareMonitor', 'LibreHardwareMonitor connection')
+        Set-SettingsScroll 50
+        $null = Wait-For 'the shared interval label and selector side by side' {
+            $name = 'Sensor and recorder interval'
+            On-SameRow (Find $element::NameProperty $name $type::Text) (Find $element::NameProperty $name $type::ComboBox)
+        }
+        Set-SettingsScroll 100
+        $null = Wait-For 'the snapshot path, file actions and provider intervals to fit their rows at minimum size' {
+            $path = Find $element::NameProperty "ZenTimings snapshot file${dot}Use standard locations" $type::Text
+            $choose = Find $element::NameProperty "Choose$([char]0x2026)" $type::Button
+            $standard = Find $element::NameProperty 'Use standard locations' $type::Button
+            $name = 'Expected ZenTimings export interval'
+            (On-SameRow $path $choose) -and (On-SameRow $choose $standard) -and
+                (On-SameRow (Find $element::NameProperty $name $type::Text) (Find $element::NameProperty $name $type::ComboBox))
+        }
+        # Change both recording preferences here, then read and restore the same controls on General.
+        Assert-Toggle 'Flight recorder' $true $true
+        Assert-Toggle 'Keep a dated recording for each run' $false $true
+        Toggle 'Keep a dated recording for each run'
+        Assert-Toggle 'Keep a dated recording for each run' $true $true
+        Toggle 'Flight recorder'
+        Assert-Toggle 'Flight recorder' $false $true
+        Select-MainTab 'General'
+        Assert-Toggle 'Flight recorder' $false $true
+        Toggle 'Flight recorder'
+        Assert-Toggle 'Keep a dated recording for each run' $true $true
+        Toggle 'Keep a dated recording for each run'
+        Select-MainTab 'Integrations'
+        Assert-Toggle 'Flight recorder' $true $true
+        Assert-Toggle 'Keep a dated recording for each run' $false $true
+        Select-MainTab 'Run notifications'
+        Assert-SettingsOrder @('When TMR starts', 'When a test plan starts', 'First error', 'End of run', 'Passed', 'Failed')
+        $null = Wait-For 'sound selector, Choose and Play sharing one compact row at the minimum width' {
+            $combo = Find $element::NameProperty "When TMR starts${dot}Sound" $type::ComboBox
+            $choose = Find $element::NameProperty "When TMR starts${dot}Select audio file$([char]0x2026)" $type::Button
+            $play = Find $element::NameProperty "When TMR starts${dot}Play sound" $type::Button
+            $maxActionWidth = (Client-Frame).Width / 5
+            (On-SameRow $combo $choose) -and (On-SameRow $choose $play) -and
+                $choose.Current.BoundingRectangle.Width -le $maxActionWidth -and $play.Current.BoundingRectangle.Width -le $maxActionWidth
+        }
         Select-MainTab 'Appearance'
+        $null = Named 'Skin and display' $type::Text
         Assert-SkinRow
         $titleBounds = (Named 'Settings' $type::Text).Current.BoundingRectangle
         $footerBounds = (Id 'tmr-panel-close').Current.BoundingRectangle
@@ -1758,10 +1846,21 @@ public static class TmrFixtureLayout {
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
         Choose-MainMenu 'About TMR'
+        $presenter.SetWindowVisualState('Normal')
+        $null = Wait-For 'About restored to the minimum client size' {
+            $r = Client-Frame
+            [Math]::Abs($r.Width - $minWidth) -le 1 -and [Math]::Abs($r.Height - $minHeight) -le 1
+        }
         Assert-PanelBounds 'when reading build details' 'tmr-about-layout'
-        $null = Named 'Copy version/build info' $type::Button
+        $build = Id 'tmr-about-build'
+        $null = Wait-For 'the build heading and Copy action sharing a row in About' {
+            On-SameRow (Find $element::NameProperty 'Build information' $type::Text $build) (Find $element::NameProperty 'Copy version/build info' $type::Button $build)
+        }
+        $null = Text-Matching '(?s)Version .+Licence:' $build
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu after About' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
+        $presenter.SetWindowVisualState('Maximized')
+        $null = Wait-For 'the maximized dashboard before opening Word bits' { $presenter.Current.WindowVisualState -eq 'Maximized' }
         $strip = Wait-For 'the visible Word bits button' {
             $node = Find $element::AutomationIdProperty 'tmr-word-bits' $type::Button
             if ($node -and $node.Current.IsEnabled -and !$node.Current.IsOffscreen) { return $node }
@@ -1777,9 +1876,9 @@ public static class TmrFixtureLayout {
     $null = Named 'Start' $type::Button
     $originalHeading = (Id 'tmr-app-heading').Current.BoundingRectangle
     Choose-MainMenu 'Settings'
-    Assert-Toggle 'Record live history' $true $true
-    Toggle 'Record live history'
-    Assert-Toggle 'Record live history' $false $true
+    Assert-Toggle 'Flight recorder' $true $true
+    Toggle 'Flight recorder'
+    Assert-Toggle 'Flight recorder' $false $true
     Select-MainTab 'Appearance'
     if ((Margin-Range).Current.Value -ne 8) { throw 'The fresh window did not start with the compact margin' }
     (Margin-Range).SetValue(24)
@@ -1903,7 +2002,7 @@ public static class TmrFixtureCaption {
             [IO.File]::Delete($themePath)
         }
         Select-MainTab 'General'
-        Assert-Toggle 'Record live history' $false $true
+        Assert-Toggle 'Flight recorder' $false $true
         Select-MainTab 'Appearance'
         Open-FixtureFile $themePath -CloseOwner  # Deleted above, so the Shell opens an owned missing-file prompt.
         return
@@ -1946,7 +2045,7 @@ public static class TmrFixtureCaption {
     $null = Wait-For 'restored outer margin' { (Margin-Range).Current.Value -eq 8 }
     $null = Wait-For 'restored sample clock size' { [Math]::Abs($clock.Current.BoundingRectangle.Height - $clockHeight) -le 1 }
     Select-MainTab 'General'
-    Assert-Toggle 'Record live history' $false $true
+    Assert-Toggle 'Flight recorder' $false $true
     Close-MainDialog
     $null = Wait-For 'original heading position after appearance reset' {
         $restored = (Id 'tmr-app-heading').Current.BoundingRectangle
@@ -1959,13 +2058,13 @@ public static class TmrFixtureCaption {
     Click (Named 'Cancel' $type::Button)
     $null = Wait-For 'reset confirmation to close' { -not (Find $element::AutomationIdProperty 'CloseButton') }
     Choose-MainMenu 'Settings'
-    Assert-Toggle 'Record live history' $false $true
+    Assert-Toggle 'Flight recorder' $false $true
     Click (Named $restore $type::Button)
     Click (Named 'Restore defaults' $type::Button)
     $null = Text-Matching 'Default settings restored'
     Close-MainDialog
     Choose-MainMenu 'Settings'
-    Assert-Toggle 'Record live history' $true $true
+    Assert-Toggle 'Flight recorder' $true $true
     Close-MainDialog
     Choose-MainMenu 'About TMR'
     $null = Named 'Copy version/build info' $type::Button
@@ -2044,9 +2143,12 @@ Toggle 'Notifications'
 Assert-Toggle 'Notifications' $true $true
 $null = Named "First error${dot}Sound" $type::ComboBox
 $null = Named "End of run${dot}Play stop chime" $type::Button
+$clearCommand = "First error${dot}Turn command off"
+if (Find $element::NameProperty $clearCommand $type::Button) { throw 'The empty first-error command has a Clear button' }
 Click (Id 'test-next')
 $null = Named 'C:\TMR alerts\alarm.mp3' $type::Text
 $null = Named "Command${dot}C:\Hooks\first.ps1" $type::Text
+if (!(Named $clearCommand $type::Button).Current.IsEnabled) { throw 'The configured first-error command cannot be cleared' }
 $playing = Named "Failed${dot}Playing$([char]0x2026)" $type::Button
 if ($playing.Current.IsEnabled) { throw 'The playing sound still offers Play' }
 Click (Id 'test-next')
@@ -2085,13 +2187,13 @@ Toggle $auto
 Assert-Toggle $zen $false $true
 Toggle $zen
 Assert-Toggle $zen $true $true
-$null = Named 'TMR sensor and live history interval' $type::ComboBox
+$null = Named 'Sensor and recorder interval' $type::ComboBox
 Close-Page
 
 Open-Page General
-Assert-Toggle 'Record live history' $true $true
+Assert-Toggle 'Flight recorder' $true $true
 Click (Id 'test-next')
-Assert-Toggle 'Guardar el historial en vivo' $false $true
+Assert-Toggle 'Grabadora de vuelo' $false $true
 $null = Named 'Idioma' $type::ComboBox
 Close-Page
 

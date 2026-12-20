@@ -95,7 +95,7 @@ impl Fixture {
                     (lang, self.settings.language, Language::English),
                     (ToggleSwitch::new(), None),
                     (self.settings.auto_update, false),
-                    (StackPanel::new().children((general, history)).into(), Button::new().content(lang.text(P::RestoreDefaults)).into()),
+                    (general, history, Button::new().content(lang.text(P::RestoreDefaults)).into()),
                     |_: Option<usize>| {},
                     (|_: bool| {}, || {}),
                 )
@@ -105,7 +105,12 @@ impl Fixture {
                 lang,
                 P::Integrations,
                 |_: Option<std::rc::Rc<str>>| {},
-                integrations::fixture_controls(s, &self.feeds, ctx.callback(Msg::Edit)),
+                integrations::fixture_controls(
+                    s,
+                    &self.feeds,
+                    super::history_controls(s, lang, &self.settings, true, |_: bool| {}, |_: bool| {}),
+                    ctx.callback(Msg::Edit),
+                ),
             ),
             Some(Page::Alerts) => {
                 let master = notifications::fixture_control(s, self.notify, self.demo, false, ctx.callback(Msg::Notify));

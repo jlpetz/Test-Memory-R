@@ -215,7 +215,14 @@ impl Window {
     }
 
     pub(super) fn integration_settings(&self, context: &ViewContext<Self>) -> View {
-        settings_content(self.style(), self.language, &self.settings.integrations, self.can_edit(), context.callback(Message::Integration))
+        settings_content(
+            self.style(),
+            self.language,
+            &self.settings.integrations,
+            self.can_edit(),
+            self.recorder_settings(context),
+            context.callback(Message::Integration),
+        )
     }
 
     pub(super) fn integration_indicators(&self, context: &ViewContext<Self>, view: &HardwareView, now: Instant) -> (View, View) {
@@ -327,7 +334,9 @@ fn feed_dot(state: FeedStatus, finished: bool, palette: &Palette) -> (Dot, Color
     }
 }
 
-fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, editable: bool, edit: Callback<Edit>) -> View {
+fn settings_content(
+    s: Style<'_>, language: Language, settings: &Integrations, editable: bool, recorder: View, edit: Callback<Edit>,
+) -> View {
     let tr = |p| language.text(p);
     let toggle = |key, on, enabled, change: fn(bool) -> Edit| {
         let edit = edit.clone();
@@ -348,19 +357,22 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
             edit.call(change());
         })
     };
-    let path = settings.zen_file.as_ref().map_or_else(|| tr(P::AutomaticPath).into(), |p| p.display().to_string());
+    let path = settings.zen_file.as_ref().map_or_else(|| tr(P::AutomaticPath).to_owned(), |p| p.display().to_string());
+    let file_label =
+        s.text().text(format!("{} · {path}", tr(P::SnapshotFile))).text_trimming(TextTrimming::CharacterEllipsis).tooltip(path);
     let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing).children((
         action(P::Choose, file_enabled, || Edit::Browse),
         action(P::AutomaticPath, file_enabled && settings.zen_file.is_some(), || Edit::AutomaticPath),
     ));
+    let period_edit = edit.clone();
     let period = ComboBox::new()
         .automation_name(tr(P::IntegrationInterval))
         .is_enabled(editable)
         .items_source(Integrations::INTERVALS.map(|s| format!("{s} s")))
-        .selected_index(Integrations::INTERVALS.iter().position(|s| *s == settings.sample_seconds).unwrap_or(1));
+        .selected_index(Integrations::INTERVALS.iter().position(|s| *s == settings.sample_seconds).unwrap_or(1))
+        .on_selection_changed(move |i| period_edit.call(Edit::Interval(i)));
     let zen_edit = edit.clone();
     let zen_transport = ComboBox::new()
-        .header(s.text().text(tr(P::ZenTransport)))
         .automation_name(tr(P::ZenTransport))
         .is_enabled(zen_enabled)
         .items_source([tr(P::SnapshotFile).to_owned(), tr(P::LocalNamedPipe).to_owned()])
@@ -372,7 +384,6 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
         });
     let transport_edit = edit.clone();
     let transport = ComboBox::new()
-        .header(s.text().text(tr(P::LibreTransport)))
         .automation_name(tr(P::LibreTransport))
         .is_enabled(enabled && settings.libre_sensors)
         .items_source(["HTTP".to_owned(), tr(P::LocalNamedPipe).to_owned()])
@@ -401,7 +412,6 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
     let waiting = editable && settings.wait_for_feeds;
     let timeout_edit = edit.clone();
     let timeout = NumberBox::new()
-        .header(s.text().text(tr(P::FeedWaitSeconds)).text_wrapping(TextWrapping::Wrap))
         .automation_name(tr(P::FeedWaitSeconds))
         .automation_id("tmr-feed-wait-seconds")
         .is_enabled(waiting)
@@ -415,41 +425,43 @@ fn settings_content(s: Style<'_>, language: Language, settings: &Integrations, e
                 timeout_edit.call(Edit::WaitSeconds(seconds.round() as u32));
             }
         });
-    let startup = StackPanel::new().spacing(s.appearance.item_spacing).children((
-        toggle(P::WaitForFeeds, settings.wait_for_feeds, editable, Edit::Wait),
-        s.native_surface(timeout),
-        toggle(P::FailStartup, settings.fail_on_timeout, waiting, Edit::Fail),
-    ));
-    let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
-        s.text().text(tr(P::IntegrationHelp)).text_wrapping(TextWrapping::Wrap),
-        s.text()
-            .automation_id("tmr-integrations-priority-hint")
-            .text(tr(P::IntegrationWorkerPriorityHint))
-            .text_wrapping(TextWrapping::Wrap),
+    let label = |key| s.text().text(tr(key)).text_wrapping(TextWrapping::Wrap);
+    let rows = || StackPanel::new().spacing(s.appearance.item_spacing);
+    let feeds = rows().children((
+        label(P::IntegrationHelp),
         toggle(P::AutoDetect, settings.auto_detect, editable, Edit::Detect),
         toggle(P::ZenTimingsStart, settings.zen_timings, enabled, Edit::Timings),
-        StackPanel::new()
-            .spacing(s.appearance.item_spacing)
-            .children((toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen), s.native_surface(zen_transport))),
-        StackPanel::new()
-            .spacing(s.appearance.item_spacing)
-            .children((toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre), s.native_surface(transport))),
-        startup,
-        s.text().text(format!("{} · {path}", tr(P::SnapshotFile))).text_wrapping(TextWrapping::Wrap),
-        buttons,
-        s.text().text(tr(P::IntegrationInterval)).text_wrapping(TextWrapping::Wrap),
-        s.native_surface(period.on_selection_changed(move |i| {
-            edit.call(Edit::Interval(i));
-        })),
-        s.text().text(tr(P::ZenExpectedInterval)).text_wrapping(TextWrapping::Wrap),
-        s.native_surface(expected),
+        toggle(P::ZenSensors, settings.zen_sensors, enabled, Edit::Zen),
+        toggle(P::LibreSensors, settings.libre_sensors, enabled, Edit::Libre),
+        label(P::IntegrationWorkerPriorityHint).automation_id("tmr-integrations-priority-hint"),
+    ));
+    let startup = rows().children((
+        toggle(P::WaitForFeeds, settings.wait_for_feeds, editable, Edit::Wait),
+        settings_row(s, label(P::FeedWaitSeconds), s.native_surface(timeout)),
+        toggle(P::FailStartup, settings.fail_on_timeout, waiting, Edit::Fail),
+    ));
+    let zen = rows().children((
+        settings_row(s, label(P::ZenTransport), s.native_surface(zen_transport)),
+        settings_row(s, file_label, buttons),
+        settings_row(s, label(P::ZenExpectedInterval), s.native_surface(expected)),
+    ));
+    let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
+        settings_section(s, tr(P::SensorFeeds), feeds),
+        settings_section(
+            s,
+            tr(P::Recording),
+            rows().children((recorder, settings_row(s, label(P::IntegrationInterval), s.native_surface(period)))),
+        ),
+        settings_section(s, tr(P::RunStartup), startup),
+        settings_section(s, "ZenTimings", zen),
+        settings_section(s, "LibreHardwareMonitor", settings_row(s, label(P::LibreTransport), s.native_surface(transport))),
     ));
     ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls).into()
 }
 
 #[cfg(test)]
-pub(super) fn fixture_controls(s: Style<'_>, settings: &Integrations, edit: Callback<Edit>) -> View {
-    settings_content(s, Language::English, settings, true, edit)
+pub(super) fn fixture_controls(s: Style<'_>, settings: &Integrations, recorder: View, edit: Callback<Edit>) -> View {
+    settings_content(s, Language::English, settings, true, recorder, edit)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Connecting ZenTimings and LibreHardwareMonitor
 
-For crash recovery alone, leave **Menu → Settings → General → Record live history** on. Full and compact runs write test progress,
+For crash recovery alone, leave **Flight recorder** on in **Settings → Integrations** or **General**. Full and compact runs write test progress,
 error counts, CPU use and available memory every two seconds by default, even on a PC with no sensors. **Rec** beside **Notify**
 turns green when TMR has written the JSONL header. [Recording locations, retention and recovery](guide.md#live-history)
 
@@ -140,7 +140,7 @@ With **Rec** off, connected feeds still supply the display and saved sensor mini
 feeds and **Rec** off, the sensor sampler stays off. With **Rec** on, TMR can still record the test’s progress.
 **Menu → Demo** shows simulated readings.
 
-**TMR sensor and live history interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. For readings
+**Sensor and recorder interval** sets both polling and recording to 1, 2 (default), 5 or 10 seconds. For readings
 about every two seconds with ZenTimings v143.791, set **Auto Refresh** to **2000 ms**, Live Snapshot **Write at most every**
 to **1 second** and TMR to **2 seconds**. The write setting is a minimum interval checked on each refresh. With both
 ZenTimings settings at two seconds, the next refresh can arrive just before the write is due and skip that export. On an
@@ -154,7 +154,8 @@ status indicator only. ZenTimings controls its export rate. Occasional repeats a
 An amber dot keeps showing temperatures. Compare the observed interval and target in its tooltip before adjusting ZenTimings.
 
 The GUI shows the current CPU core average, hottest core and DIMM temperatures where available. With only die, CCD or package
-readings it names the measurement. These live values also work with recording off. To examine temperatures and voltages
+readings it names the measurement. With the flight recorder off, the GUI still shows live values, and a saved result includes
+available startup timings, sensor minima, maxima and observation counts. To examine temperatures and voltages
 around the first error, keep a paired recording. To compare a timing change against throughput or measured latency, open the
 two results files in **Compare**. [Reading the hardware data and locating the first error](guide.md#memory-timings-temperatures-and-voltages)
 

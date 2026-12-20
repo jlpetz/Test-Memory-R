@@ -381,15 +381,11 @@ impl Window {
         let load = style
             .button_when(Button::new(), self.tr(P::LoadTheme), ButtonStyle::Default, available)
             .automation_id("tmr-appearance-load")
-            .grid_column(2)
-            .vertical_alignment(VerticalAlignment::Bottom)
             .on_click(context.callback(|()| Message::Appearance(Edit::ThemeFile(ThemeFile::Load))))
             .tooltip(self.tr(P::SkinHint));
         let save = style
             .button_when(Button::new(), self.tr(P::SaveTheme), ButtonStyle::Default, available)
             .automation_id("tmr-appearance-save")
-            .grid_column(3)
-            .vertical_alignment(VerticalAlignment::Bottom)
             .on_click(context.callback(|()| Message::Appearance(Edit::ThemeFile(ThemeFile::Save))));
         let mode = ComboBox::new()
             .automation_id("tmr-appearance-display-mode")
@@ -398,22 +394,40 @@ impl Window {
             .items_source([P::AsWindows, P::Light, P::Dark].map(|phrase| self.tr(phrase)))
             .selected_index(self.settings.theme.index())
             .on_selection_changed(context.callback(|index| Message::Appearance(Edit::DisplayMode(index))));
-        let row = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto, GridLength::Auto])
-            .column_spacing(style.appearance.item_spacing)
-            .children((style.native_surface(skin), style.native_surface(mode).grid_column(1), load, save));
+        let appearance = style.appearance;
+        let spacing = appearance.item_spacing;
+        let wrap_files = self.appearance_editor_width() < 560. * appearance.ui_size / 14. + 3. * spacing;
+        let grid = if wrap_files {
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).rows([GridLength::Auto, GridLength::Auto])
+        } else {
+            Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+        };
+        let files = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(spacing)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .grid_row(i32::from(wrap_files))
+            .grid_column(if wrap_files { 0 } else { 2 })
+            .grid_column_span(if wrap_files { 2 } else { 1 })
+            .children((load, save));
+        let row = grid.column_spacing(spacing).row_spacing(spacing).children((
+            style.native_surface(skin),
+            style.native_surface(mode).grid_column(1),
+            files,
+        ));
         let level = self.settings.vibrance;
         let vibrance = Slider::new()
             .automation_id("tmr-appearance-vibrance")
             .automation_name(self.tr(P::Vibrance))
-            .header(style.text().text(format!("{} · {level}%", self.tr(P::Vibrance))))
             .minimum(0.)
             .maximum(100.)
             .step_frequency(1.)
             .value(f64::from(level))
             .on_value_changed(context.callback(|value| Message::Appearance(Edit::Vibrance(value))))
             .tooltip(self.tr(P::VibranceHint));
-        let mut parts = vec![keyed("choose", row), keyed("vibrance", style.native_surface(vibrance))];
+        let vibrance = appearance_field(style, &format!("{} · {level}%", self.tr(P::Vibrance)), style.native_surface(vibrance));
+        let mut parts = vec![keyed("choose", row), keyed("vibrance", vibrance)];
         if let Some((task, feedback)) = &self.appearance_page.theme_feedback {
             let phrase = task.feedback(feedback.is_ok());
             let (detail, colour) = match feedback {
@@ -430,11 +444,7 @@ impl Window {
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }
-        // Keep the preview beside the skin picker when browsing presets, and beside the colour picker while editing.
-        if !self.appearance_page.expanded[2] {
-            parts.push(keyed("chart", self.chart_sample(context)));
-        }
-        StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(parts).into()
+        settings_section(style, self.tr(P::SkinAndDisplay), StackPanel::new().spacing(spacing).keyed_children(parts))
     }
 
     pub(super) fn appearance_settings(&self, context: &ViewContext<Self>) -> View {
@@ -446,7 +456,13 @@ impl Window {
                 .horizontal_content_alignment(HorizontalAlignment::Stretch)
                 .is_expanded(self.appearance_page.expanded[index])
                 .on_is_expanded_changed(context.callback(move |expanded| Message::Appearance(Edit::Section(index, expanded))))
-                .header(style.text().text(self.tr(title)).font_weight(FontWeight::SEMI_BOLD))
+                .header(
+                    style
+                        .text()
+                        .text(self.tr(title))
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .automation_heading_level(AutomationHeadingLevel::Level2),
+                )
                 .content(content)
         };
         let layout = StackPanel::new().spacing(style.appearance.item_spacing).children((
@@ -466,13 +482,18 @@ impl Window {
             self.tr(P::RestoreAppearance),
             ButtonStyle::Default,
         );
-        let controls = StackPanel::new().spacing(style.appearance.group_spacing).children((
-            self.skin_controls(context),
-            section(0, "tmr-appearance-layout", P::AppearanceSpacing, layout.into()),
-            section(1, "tmr-appearance-fonts", P::AppearanceFonts, fonts.into()),
-            section(2, "tmr-appearance-colours", P::AppearanceColours, self.colour_controls(context)),
-            restore,
-        ));
+        let mut sections = vec![keyed("skin", self.skin_controls(context))];
+        // The chart follows the colour picker while editing, or the skin picker while browsing presets.
+        if !self.appearance_page.expanded[2] {
+            sections.push(keyed("chart", self.chart_sample(context)));
+        }
+        sections.extend([
+            keyed("spacing", section(0, "tmr-appearance-layout", P::AppearanceSpacing, layout.into())),
+            keyed("fonts", section(1, "tmr-appearance-fonts", P::AppearanceFonts, fonts.into())),
+            keyed("colours", section(2, "tmr-appearance-colours", P::AppearanceColours, self.colour_controls(context))),
+            keyed("restore", restore.horizontal_alignment(HorizontalAlignment::Right)),
+        ]);
+        let controls = StackPanel::new().spacing(style.appearance.group_spacing).keyed_children(sections);
         Grid::new()
             .row_spacing(style.appearance.group_spacing)
             .rows([GridLength::Auto, GridLength::STAR])
@@ -483,6 +504,11 @@ impl Window {
             .into()
     }
 
+    fn appearance_editor_width(&self) -> f64 {
+        let a = self.settings.active_appearance();
+        self.width - 2. * a.outer_margin - 4. * a.group_spacing
+    }
+
     fn appearance_slider(&self, context: &ViewContext<Self>, setting: AppearanceNumber, phrase: P) -> View {
         let style = self.style();
         let label = self.tr(phrase);
@@ -491,13 +517,12 @@ impl Window {
         let slider = Slider::new()
             .automation_id(setting.key())
             .automation_name(label)
-            .header(style.text().text(format!("{label} · {value}")))
             .minimum(minimum)
             .maximum(maximum)
             .step_frequency(1.)
             .value(value)
             .on_value_changed(context.callback(move |v| Message::Appearance(Edit::Number(setting, v))));
-        style.native_surface(slider).into()
+        appearance_field(style, &format!("{label} · {value}"), style.native_surface(slider))
     }
 
     fn font_picker(&self, context: &ViewContext<Self>, group: FontGroup, phrase: P) -> View {
@@ -523,16 +548,14 @@ impl Window {
             items.len() - 1
         };
         let enabled = self.appearance_page.fonts.is_some();
-        let header = if enabled { style.text() } else { style.label() };
         let picker = ComboBox::new()
-            .header(header.text(label))
             .automation_name(label)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .items_source(items)
             .selected_index(index)
             .is_enabled(enabled)
             .on_selection_changed(context.callback(move |index| Message::Appearance(Edit::Font(group, index))));
-        style.native_surface(picker).into()
+        appearance_field(style, label, style.native_surface(picker))
     }
 
     fn colour_controls(&self, context: &ViewContext<Self>) -> View {
@@ -544,6 +567,7 @@ impl Window {
         let roles = ComboBox::new()
             .header(style.text().text(self.tr(P::ColourRole)))
             .automation_name(self.tr(P::ColourRole))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
             .items_source(COLOURS.iter().map(|(_, role)| self.tr(*role)))
             .selected_index(page.role)
             .on_selection_changed(context.callback(|i| Message::Appearance(Edit::Role(i))));
@@ -559,13 +583,26 @@ impl Window {
             ButtonStyle::Default,
             palette.is_overridden(key),
         );
-        let mut fields = vec![keyed("role", style.native_surface(roles))];
+        let spacing = style.appearance.item_spacing;
+        let role = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(spacing)
+            .children((style.native_surface(roles), reset.grid_column(1).vertical_alignment(VerticalAlignment::Bottom)));
+        // Leave the native picker its natural width and give the chart enough space for the scaled labels.
+        let side_by_side = self.appearance_editor_width() >= 360. + 560. * style.appearance.ui_size / 14.;
+        let mut editor = vec![keyed("picker", style.native_surface(picker))];
         if page.expanded[2] {
-            fields.push(keyed("chart", self.chart_sample(context)));
+            let chart =
+                Border::new().grid_column(i32::from(side_by_side)).grid_row(i32::from(!side_by_side)).content(self.chart_sample(context));
+            editor.push(keyed("chart", chart));
         }
-        fields.push(keyed("picker", style.native_surface(picker)));
-        fields.push(keyed("reset", reset));
-        StackPanel::new().spacing(style.appearance.item_spacing).keyed_children(fields).into()
+        let grid = if side_by_side {
+            Grid::new().columns([GridLength::Auto, GridLength::STAR])
+        } else {
+            Grid::new().rows([GridLength::Auto, GridLength::Auto])
+        };
+        let editor = grid.column_spacing(spacing).row_spacing(spacing).keyed_children(editor);
+        StackPanel::new().spacing(spacing).children((role, editor)).into()
     }
 
     fn chart_sample(&self, context: &ViewContext<Self>) -> View {
@@ -651,6 +688,7 @@ impl Window {
             .border_thickness(1.)
             .border_brush(brush(style.card_stroke))
             .background(brush(style.card_background))
+            .corner_radius(8.)
             .padding(appearance.item_spacing)
             .content(StackPanel::new().spacing(appearance.item_spacing).keyed_children(sample));
         Border::new()
@@ -698,6 +736,18 @@ impl Window {
             ))
             .into()
     }
+}
+
+/// Give adjustable values and font families a common control column, keeping the full label readable at larger font sizes.
+fn appearance_field(style: Style<'_>, label: &str, control: impl Into<View>) -> View {
+    Grid::new()
+        .columns([GridLength::Star(2.), GridLength::Star(3.)])
+        .column_spacing(style.appearance.item_spacing)
+        .children((
+            style.text().text(label).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+            Border::new().grid_column(1).content(control),
+        ))
+        .into()
 }
 
 #[cfg(test)]

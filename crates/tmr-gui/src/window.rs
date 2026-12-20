@@ -1014,7 +1014,7 @@ impl Component for Window {
             }
             Message::LiveHistory(on) => {
                 let editable = match self.panel {
-                    Some(Panel::Settings) => self.settings_page == P::GeneralSettings && self.settings_writable(),
+                    Some(Panel::Settings) => matches!(self.settings_page, P::GeneralSettings | P::Integrations) && self.settings_writable(),
                     None => self.can_edit(),
                     _ => false,
                 };
@@ -2748,7 +2748,13 @@ impl Window {
             let controls = if self.demo.is_some() {
                 self.style().text().text(self.tr(P::NotifyDemoScope)).text_wrapping(TextWrapping::Wrap).into()
             } else {
-                self.notifications.content(self.style(), self.language, tmr::home::elevated(), context.callback(Message::Notification))
+                self.notifications.content(
+                    self.style(),
+                    self.width,
+                    self.language,
+                    tmr::home::elevated(),
+                    context.callback(Message::Notification),
+                )
             };
             notifications::notification_page(self.style(), self.notification_switch(context, false), controls)
         } else {
@@ -2786,10 +2792,10 @@ impl Window {
             .min_width(96.)
             .automation_id("tmr-panel-close")
             .on_click(close.clone());
-        Border::new()
+        let surface = if panel == Panel::WordBits { Border::new().background(brush(style.card_background)) } else { Border::new() };
+        surface
             .automation_id(id)
             .automation_name(self.tr(name))
-            .background(brush(style.card_background))
             .border_brush(brush(style.card_stroke))
             .border_thickness(1.)
             .corner_radius(8.)
@@ -2820,17 +2826,7 @@ impl Window {
             context.callback(Message::Meters),
             (self.settings_writable() && self.settings.can_save(), context.callback(Message::Priority)),
         );
-        let content = StackPanel::new().spacing(self.settings.active_appearance().item_spacing).children((
-            general,
-            history_controls(
-                self.style(),
-                self.language,
-                &self.settings,
-                self.settings_writable(),
-                context.callback(Message::LiveHistory),
-                context.callback(Message::KeepEachRun),
-            ),
-        ));
+        let history = self.recorder_settings(context);
         let restore = self
             .style()
             .button_when(
@@ -2849,9 +2845,20 @@ impl Window {
             (self.language, self.settings.language, self.windows_language.unwrap_or_default()),
             (startup, self.startup_error.as_deref()),
             (self.settings.auto_update, matches!(self.version, update::Status::Checking)),
-            (content.into(), restore.into()),
+            (general, history, restore.into()),
             context.callback(Message::Language),
             (context.callback(Message::AutoUpdate), context.callback(|()| Message::CheckVersion)),
+        )
+    }
+
+    fn recorder_settings(&self, context: &ViewContext<Self>) -> View {
+        history_controls(
+            self.style(),
+            self.language,
+            &self.settings,
+            self.settings_writable(),
+            context.callback(Message::LiveHistory),
+            context.callback(Message::KeepEachRun),
         )
     }
 
@@ -3422,8 +3429,8 @@ fn dialog_content(
 /// General preferences and links to release information.
 fn preference_panel(
     p: Style<'_>, languages: (Language, LanguagePreference, Language), (startup, startup_error): (ToggleSwitch, Option<&str>),
-    (auto_update, checking): (bool, bool), (general, restore): (View, View), on_language: impl IntoPayloadCallback<Option<usize>>,
-    (on_auto, on_check): (impl IntoPayloadCallback<bool>, impl IntoUnitCallback),
+    (auto_update, checking): (bool, bool), (general, history, restore): (GeneralControls, View, View),
+    on_language: impl IntoPayloadCallback<Option<usize>>, (on_auto, on_check): (impl IntoPayloadCallback<bool>, impl IntoUnitCallback),
 ) -> View {
     let (language, saved, system) = languages;
     let selector = ComboBox::new()
@@ -3442,18 +3449,33 @@ fn preference_panel(
             .expect("fixed HTTPS release page")
             .content(p.label().text(language.text(P::OpenRelease))),
     );
-    let actions = StackPanel::new().orientation(Orientation::Horizontal).spacing(p.appearance.item_spacing).children((check, release));
+    let actions = Grid::new().columns([GridLength::STAR, GridLength::STAR]).column_spacing(p.appearance.item_spacing).children((
+        check.horizontal_alignment(HorizontalAlignment::Left),
+        release.grid_column(1).horizontal_alignment(HorizontalAlignment::Right),
+    ));
+    let stack = || StackPanel::new().spacing(p.appearance.item_spacing);
+    let startup = stack().children((
+        switch_row(p, language.text(P::OpenAtSignIn), startup.automation_id("tmr-windows-startup")),
+        selectable_dialog_text(p, startup_error.unwrap_or_else(|| language.text(P::OpenAtSignInHint))),
+        general.start_on_open,
+    ));
+    let display = stack().children((
+        settings_row(p, p.text().text(language.text(P::LanguageLabel)).text_wrapping(TextWrapping::Wrap), p.native_surface(selector)),
+        general.meters,
+    ));
     ScrollViewer::new()
         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-        .content(StackPanel::new().spacing(p.appearance.item_spacing).children((
-            switch_row(p, language.text(P::OpenAtSignIn), startup.automation_id("tmr-windows-startup")),
-            selectable_dialog_text(p, startup_error.unwrap_or_else(|| language.text(P::OpenAtSignInHint))),
-            p.text().text(language.text(P::LanguageLabel)),
-            p.native_surface(selector),
-            general,
-            auto,
-            actions,
-            restore,
+        .content(StackPanel::new().spacing(p.appearance.group_spacing).children((
+            settings_section(p, language.text(P::Startup), startup),
+            settings_section(p, language.text(P::Display), display),
+            settings_section(p, language.text(P::RunPreferences), general.run),
+            settings_section(p, language.text(P::Recording), history),
+            settings_section(p, language.text(P::Updates), stack().children((auto, actions))),
+            settings_section(
+                p,
+                language.text(P::RestoreDefaults),
+                settings_row(p, p.text().text(language.text(P::RestoreSummary)).text_wrapping(TextWrapping::Wrap), restore),
+            ),
         )))
         .into()
 }
@@ -3462,29 +3484,41 @@ fn history_controls(
     p: Style<'_>, language: Language, settings: &crate::settings::Settings, editable: bool, enable: impl IntoPayloadCallback<bool>,
     keep: impl IntoPayloadCallback<bool>,
 ) -> View {
-    let control = || ToggleSwitch::new().is_enabled(editable);
     StackPanel::new()
         .spacing(p.appearance.item_spacing)
         .children((
-            switch_row(p, language.text(P::LiveHistory), control().is_on(settings.live_history).on_toggled(enable)),
+            switch_row(
+                p,
+                language.text(P::LiveHistory),
+                ToggleSwitch::new().is_enabled(editable).is_on(settings.live_history).on_toggled(enable),
+            ),
             switch_row(
                 p,
                 language.text(P::KeepEachRun),
-                control().is_on(settings.live_keep == tmr::live_history::Retention::Paired).on_toggled(keep),
+                ToggleSwitch::new().is_enabled(editable).is_on(settings.live_keep == tmr::live_history::Retention::Paired).on_toggled(keep),
             ),
+            p.text_at(12.).text(language.text(P::RecorderRetentionHint)).text_wrapping(TextWrapping::Wrap),
         ))
         .into()
 }
 
 fn switch_row(p: Style<'_>, words: &str, switch: ToggleSwitch) -> View {
-    Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
-        .column_spacing(p.appearance.group_spacing)
-        .children((
-            p.text().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-            p.native_surface(switch.automation_name(words)).grid_column(1),
-        ))
-        .into()
+    settings_row(p, p.text().text(words).text_wrapping(TextWrapping::Wrap), p.native_surface(switch.automation_name(words))).into()
+}
+
+fn settings_row(p: Style<'_>, label: impl Into<View>, control: impl Into<View>) -> Grid {
+    Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.group_spacing).children((
+        Border::new().vertical_alignment(VerticalAlignment::Center).content(label),
+        Border::new()
+            .grid_column(1)
+            .vertical_alignment(VerticalAlignment::Center)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .content(control),
+    ))
+}
+
+fn settings_section(p: Style<'_>, title: &str, content: impl Into<View>) -> View {
+    card(0, p, card_title(title.into(), p).automation_heading_level(AutomationHeadingLevel::Level2), content)
 }
 
 pub(crate) enum PriorityEdit {
@@ -3512,10 +3546,11 @@ fn priority_controls(p: Style<'_>, lang: Language, priorities: Priorities, edita
     let index = |priority| OPTIONS.iter().position(|(value, _)| *value == priority).expect("listed thread priority");
     let row = |id: &'static str, label, combo: ComboBox| {
         let words = lang.text(label);
-        Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(p.appearance.group_spacing).children((
-            p.text().text(words).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-            p.native_surface(combo.is_enabled(editable).automation_name(words).automation_id(id)).grid_column(1),
-        ))
+        settings_row(
+            p,
+            p.text().text(words).text_wrapping(TextWrapping::Wrap),
+            p.native_surface(combo.is_enabled(editable).automation_name(words).automation_id(id)),
+        )
     };
     let worker_edit = edit.clone();
     let worker =
@@ -3541,32 +3576,44 @@ fn priority_controls(p: Style<'_>, lang: Language, priorities: Priorities, edita
         .into()
 }
 
+struct GeneralControls {
+    start_on_open: View,
+    meters: View,
+    run: View,
+}
+
 fn settings_content(
     p: Style<'_>, (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
     on_serials: impl IntoPayloadCallback<bool>, (elevated, on_admin): (bool, impl IntoPayloadCallback<bool>),
     on_meters: impl IntoPayloadCallback<Option<usize>>, (editable, on_priority): (bool, Callback<PriorityEdit>),
-) -> View {
+) -> GeneralControls {
     let start = switch_row(p, lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
     let serials = switch_row(p, lang.text(P::Serials), ToggleSwitch::new().is_on(settings.keep_serials).on_toggled(on_serials));
-    let meters = StackPanel::new().spacing(p.appearance.item_spacing / 2.).children((
-        p.text().text(lang.text(P::Meters)),
+    // Give the native radio group the remaining width so it can wrap its three options at larger text sizes.
+    let meters = Grid::new().columns([GridLength::Auto, GridLength::STAR]).column_spacing(p.appearance.group_spacing).children((
+        p.text().text(lang.text(P::Meters)).vertical_alignment(VerticalAlignment::Center),
         p.native_surface(
             RadioButtons::new()
+                .automation_name(lang.text(P::Meters))
                 .items_source([P::Both, P::TextOnly, P::Gauges].map(|p| lang.text(p)))
                 .max_columns(3)
                 .selected_index(settings.meters.index())
                 .on_selection_changed(on_meters),
-        ),
+        )
+        .grid_column(1)
+        .horizontal_alignment(HorizontalAlignment::Right),
     ));
-    let kept = p.text().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
     let priorities = priority_controls(p, lang, settings.priorities, editable, on_priority);
-    let panel = StackPanel::new().spacing(p.appearance.group_spacing);
-    if elevated {
+    let panel = StackPanel::new().spacing(p.appearance.item_spacing);
+    let run = if elevated {
         let admin = switch_row(p, lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
-        panel.children((priorities, start, serials, admin, meters, kept)).into()
+        panel.children((priorities, serials, admin))
     } else {
-        panel.children((priorities, start, serials, meters, kept)).into()
-    }
+        panel.children((priorities, serials))
+    };
+    let hint = p.text().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
+    let run = StackPanel::new().spacing(p.appearance.item_spacing).children((run, hint));
+    GeneralControls { start_on_open: start, meters: meters.into(), run: run.into() }
 }
 
 /// A single selection can span all lines. WinUI supplies the selection's right-click Copy and Ctrl+C.

@@ -1,7 +1,7 @@
 TMR notification sounds
 
-In Settings > Run notifications, open Select audio file for the event you
-want, choose a recording, then use Play sound to hear it. Turn on the
+In Settings > Run notifications, use Choose… on the event's Sound row
+to pick a recording, then use Play sound to hear it. Turn on the
 Notifications switch beside the gauges to use your choices during a run.
 
 Failure-siren.flac (9 seconds, mono FLAC)

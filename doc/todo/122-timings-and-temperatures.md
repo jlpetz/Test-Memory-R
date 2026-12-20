@@ -528,7 +528,7 @@ The following procedure reproduces the single- and dual-provider checks. The con
 timings-only plus LHM recording remain outstanding.
 
 1. To reproduce the **LHM-only** reference on the 8600G, run LibreHardwareMonitor with ZenTimings closed. In TMR enable
-   **LHM**, turn off **ZT-T** and **ZT-S**, and use **Record live history** and **Keep a separate history for each run**.
+   **LHM**, turn off **ZT-T** and **ZT-S**, and use **Flight recorder** and **Keep a dated recording for each run**.
    Save an inventory of the live LHM feed and compare its sensor labels, IDs and units with the columns TMR records.
 2. Repeat the same workload and TMR polling interval with both companions open and populated. Enable **ZT-T** for startup
    timings and **ZT-S** for live readings alongside **LHM**. Compare the results with the archived ZenTimings-only

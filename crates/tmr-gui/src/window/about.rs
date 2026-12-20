@@ -5,7 +5,7 @@ use windows::ApplicationModel::DataTransfer::{Clipboard, DataPackage};
 use windows::core::HSTRING;
 use windows_reactor::*;
 
-use super::Style;
+use super::{Style, card, card_title, settings_row};
 
 const NAME: &str = "Test Memory R (TMR)";
 
@@ -31,28 +31,38 @@ pub(super) fn copy(text: &str) -> windows::core::Result<()> {
 
 pub(super) fn content(s: Style<'_>, language: Language, feedback: Option<P>, on_copy: impl IntoPayloadCallback<String>) -> View {
     let center = HorizontalAlignment::Center;
-    let mut parts = Vec::new();
+    let mut project = Vec::new();
     if let Some(png) = crate::ICON.get().and_then(|ico| super::largest_png(ico)) {
         let logo = Image::new().source_data(EncodedImage::new(png)).width(128.0).height(128.0);
-        parts.push(keyed(0u64, logo.horizontal_alignment(center)));
+        project.push(keyed(0u64, logo.horizontal_alignment(center)));
     }
     let title = s.text_at(20.).text(NAME).horizontal_alignment(center).font_weight(FontWeight::SEMI_BOLD);
-    parts.push(keyed(1u64, title));
-    let details = details(language, &tmr::frontend::WindowsVersion::detected_label(), &tmr::runtime_versions::summary());
-    parts.push(keyed(2u64, super::selectable_dialog_text(s, &details)));
-    let on_copy = on_copy.into_payload_callback();
-    let button = Button::new().horizontal_alignment(center).on_click(move || {
-        on_copy.call(format!("{NAME}\r\n{details}"));
-    });
-    parts.push(keyed(3u64, s.button(button, language.text(P::CopyBuildInfo), ButtonStyle::Default)));
-    if let Some(feedback) = feedback {
-        parts.push(keyed(4u64, s.text().text(language.text(feedback)).text_wrapping(TextWrapping::Wrap).horizontal_alignment(center)));
-    }
+    project.push(keyed(1u64, title));
     if let Ok(link) = HyperlinkButton::new().navigate_uri(env!("CARGO_PKG_REPOSITORY")) {
         let label = language.text(P::Project);
-        parts.push(keyed(5u64, s.native_surface(link.automation_name(label).content(s.label().text(label))).horizontal_alignment(center)));
+        project
+            .push(keyed(2u64, s.native_surface(link.automation_name(label).content(s.label().text(label))).horizontal_alignment(center)));
     }
-    StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(parts).into()
+    let details = details(language, &tmr::frontend::WindowsVersion::detected_label(), &tmr::runtime_versions::summary());
+    let mut report = vec![keyed(0u64, super::selectable_dialog_text(s, &details))];
+    let on_copy = on_copy.into_payload_callback();
+    let button = Button::new().on_click(move || {
+        on_copy.call(format!("{NAME}\r\n{details}"));
+    });
+    if let Some(feedback) = feedback {
+        report.push(keyed(1u64, s.text().text(language.text(feedback)).text_wrapping(TextWrapping::Wrap)));
+    }
+    let build = language.text(P::BuildInformation);
+    let heading = card_title(build.into(), s).automation_heading_level(AutomationHeadingLevel::Level2);
+    let header = settings_row(s, heading, s.button(button, language.text(P::CopyBuildInfo), ButtonStyle::Default));
+    let section = card(0, s, header, StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(report));
+    StackPanel::new()
+        .spacing(s.appearance.group_spacing)
+        .children((
+            StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(project),
+            Border::new().automation_id("tmr-about-build").automation_name(build).content(section),
+        ))
+        .into()
 }
 
 #[cfg(test)]

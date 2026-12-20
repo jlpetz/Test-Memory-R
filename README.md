@@ -90,7 +90,7 @@ and how to leave identifiers out before you post one.
 
 On full and compact runs, TMR writes progress, error counts, CPU use and available memory to `logs\Live.jsonl` every
 two seconds by default. This works with TMR alone. After a crash, the last complete entry shows how far the test got.
-To keep a recording for each run, select **Menu → Settings → General → Keep a separate history for each run**, or use
+To keep dated recordings, turn on **Keep a dated recording for each run** in **Settings → General** or **Settings → Integrations**, or use
 `live-keep=paired` on the CLI. The recorder and the Integrations tab are available from `v0.1.3`.
 
 To see whether a DIMM warmed up before the first error, start the companion you want before pressing **Start**.

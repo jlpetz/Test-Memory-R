@@ -267,8 +267,11 @@ impl Page {
         }
     }
 
-    pub(super) fn content(&self, s: Style<'_>, language: Language, elevated: bool, on_edit: Callback<Edit>) -> View {
+    pub(super) fn content(&self, s: Style<'_>, width: f64, language: Language, elevated: bool, on_edit: Callback<Edit>) -> View {
         let scope = language.text(if elevated { P::NotifyAdminProfile } else { P::NotifyAccountProfile });
+        // Allow the longest translated sound selector, file picker and preview button to share a row.
+        let inner_width = width - 2. * (s.appearance.outer_margin + s.appearance.group_spacing) - 18.;
+        let wide = inner_width >= 550. * s.appearance.ui_size / 14. + 3. * s.appearance.item_spacing;
         let mut rows = vec![keyed(0u64, s.text().text(scope).text_wrapping(TextWrapping::Wrap))];
         if self.running {
             rows.push(keyed(7u64, s.text().text(language.text(P::NotifyRunning)).text_wrapping(TextWrapping::Wrap)));
@@ -276,14 +279,15 @@ impl Page {
         if let Some(error) = &self.error {
             rows.push(keyed(1u64, selectable_dialog_text(s, error)));
         }
-        if !self.unavailable.is_empty() {
-            let reasons = self
-                .unavailable
-                .iter()
-                .map(|(action, reason)| format!("{} · {reason}", language.text(power_label(*action))))
-                .collect::<Vec<_>>()
-                .join("\n");
-            rows.push(keyed(10u64, selectable_dialog_text(s, &reasons)));
+        let mut reasons: Vec<_> =
+            self.unavailable.iter().map(|(action, reason)| format!("{} · {reason}", language.text(power_label(*action)))).collect();
+        if let Some(reason) = &self.uefi_unavailable
+            && !self.unavailable.iter().any(|(action, message)| *action == PowerAction::Firmware && message == reason)
+        {
+            reasons.push(format!("{} · {reason}", language.text(P::NotifyNextBoot)));
+        }
+        if !reasons.is_empty() {
+            rows.push(keyed(10u64, selectable_dialog_text(s, &reasons.join("\n"))));
         }
         if let Some(profile) = &self.profile {
             for (key, slot) in [
@@ -294,7 +298,7 @@ impl Page {
                 (4, SoundSlot::Passed),
                 (5, SoundSlot::Failed),
             ] {
-                rows.push(keyed(key as u64, self.controls(s, slot, profile, language, &on_edit)));
+                rows.push(keyed(key as u64, self.controls(s, slot, profile, language, wide, &on_edit)));
             }
         } else {
             rows.push(keyed(
@@ -311,26 +315,30 @@ impl Page {
     }
 
     fn controls(
-        &self, s: Style<'_>, slot: SoundSlot, profile: &NotificationSettings, language: Language, on_edit: &Callback<Edit>,
+        &self, s: Style<'_>, slot: SoundSlot, profile: &NotificationSettings, language: Language, wide: bool, on_edit: &Callback<Edit>,
     ) -> View {
         let title = language.text(slot.title());
-        let action = |label: P, enabled: bool, edit: Edit| -> View {
+        let action = |caption: P, description: P, enabled: bool, edit: Edit| -> View {
             let on_edit = on_edit.clone();
-            let text = language.text(label);
-            s.button_when(Button::new(), text, ButtonStyle::Default, enabled && self.picking.is_none())
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .automation_name(format!("{title} · {text}"))
+            let name = format!("{title} · {}", language.text(description));
+            s.button_when(Button::new(), language.text(caption), ButtonStyle::Default, enabled && self.picking.is_none())
+                .padding(Thickness::xy(8., 2.))
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .automation_name(&name)
                 .on_click(move || {
                     on_edit.call(edit.clone());
                 })
-                .into()
+                .tooltip(name)
         };
-        let pair = |left: View, right: View| {
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::STAR])
-                .column_spacing(s.appearance.item_spacing)
-                .children((left, Border::new().grid_column(1).content(right)))
+        let actions = |items: Vec<View>| {
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .spacing(s.appearance.item_spacing)
+                .children(items)
         };
+        let label =
+            |phrase| s.text().text(language.text(phrase)).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center);
         let chosen = slot.chosen(profile);
         let mut modes = vec![Some(SoundChoice::BuiltIn), Some(SoundChoice::Off)];
         if matches!(slot, SoundSlot::Passed | SoundSlot::Failed) {
@@ -352,7 +360,7 @@ impl Page {
         let sound_label = if slot == SoundSlot::End { P::NotifyCommonEndSound } else { P::NotifySound };
         let change = on_edit.clone();
         let selector = ComboBox::new()
-            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .max_width(235. * s.appearance.ui_size / 14.)
             .automation_name(format!("{title} · {}", language.text(sound_label)))
             .is_enabled(self.picking.is_none())
             .items_source(labels)
@@ -373,26 +381,25 @@ impl Page {
         } else {
             P::NotifyPlay
         };
-        let mut rows = vec![
-            keyed(0u64, s.text_at(17.).font_weight(FontWeight::SEMI_BOLD).text(title)),
-            keyed(
-                1u64,
-                pair(
-                    s.text().text(language.text(sound_label)).vertical_alignment(VerticalAlignment::Center).into(),
-                    s.native_surface(selector).into(),
-                ),
-            ),
-        ];
-        if let SoundChoice::File(path) = effective {
-            rows.push(keyed(2u64, selectable_dialog_text(s, &path.display().to_string())));
+        let sound_actions = actions(vec![
+            action(P::Choose, P::NotifyChooseSound, true, Edit::Browse(Target::Sound(slot))),
+            action(preview, preview, self.playing.is_none() && *effective != SoundChoice::Off, Edit::Play(slot)),
+        ]);
+        let mut rows = Vec::new();
+        if wide {
+            let tools = StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(s.appearance.item_spacing)
+                .children((s.native_surface(selector), sound_actions));
+            rows.push(keyed(1u64, settings_row(s, label(sound_label), tools)));
+        } else {
+            rows.push(keyed(1u64, settings_row(s, label(sound_label), s.native_surface(selector))));
+            rows.push(keyed(3u64, sound_actions));
         }
-        rows.push(keyed(
-            3u64,
-            pair(
-                action(P::NotifyChooseSound, true, Edit::Browse(Target::Sound(slot))),
-                action(preview, self.playing.is_none() && *effective != SoundChoice::Off, Edit::Play(slot)),
-            ),
-        ));
+        if let SoundChoice::File(path) = effective {
+            let path = path.display().to_string();
+            rows.push(keyed(2u64, notification_path(s, &path, &path)));
+        }
         let command = match slot {
             SoundSlot::AppStart => Some(Target::AppCommand),
             SoundSlot::TestStart => Some(Target::TestCommand),
@@ -402,15 +409,21 @@ impl Page {
         };
         if let Some(command) = command {
             let path = command.path(profile);
-            let name = path.map_or_else(|| language.text(P::NotifyOff).to_owned(), |p| p.display().to_string());
-            rows.push(keyed(4u64, selectable_dialog_text(s, &format!("{} · {name}", language.text(P::NotifyCommand)))));
-            rows.push(keyed(
-                5u64,
-                pair(
-                    action(P::NotifyChooseCommand, true, Edit::Browse(command)),
-                    action(P::NotifyCommandOff, path.is_some(), Edit::Clear(command)),
-                ),
-            ));
+            let mut buttons = vec![action(P::Choose, P::NotifyChooseCommand, true, Edit::Browse(command))];
+            let command_label = if let Some(path) = path {
+                buttons.push(action(P::ClearFile, P::NotifyCommandOff, true, Edit::Clear(command)));
+                let path = path.display().to_string();
+                notification_path(s, &format!("{} · {path}", language.text(P::NotifyCommand)), &path)
+            } else {
+                s.text().text(format!("{} · {}", language.text(P::NotifyCommand), language.text(P::NotifyOff))).into()
+            };
+            let command_actions = actions(buttons);
+            if wide {
+                rows.push(keyed(4u64, settings_row(s, command_label, command_actions)));
+            } else {
+                rows.push(keyed(4u64, command_label));
+                rows.push(keyed(5u64, command_actions));
+            }
         }
         let power = match slot {
             SoundSlot::FirstError => Some(profile.first_error_power),
@@ -428,7 +441,7 @@ impl Page {
             let selector = system_selector(s, language, slot, P::NotifyPower, power, options, move |p| {
                 change.call(Edit::Power(slot, p));
             });
-            rows.push(keyed(6u64, pair(s.text().text(language.text(P::NotifyPower)).into(), selector)));
+            rows.push(keyed(6u64, settings_row(s, label(P::NotifyPower), selector)));
         }
         if matches!(slot, SoundSlot::AppStart | SoundSlot::TestStart) {
             let (mode, scoped) =
@@ -440,16 +453,14 @@ impl Page {
                 .collect();
             let selector =
                 system_selector(s, language, slot, P::NotifyNextBoot, mode, options, move |m| change.call(Edit::NextBoot(slot, m)));
-            rows.push(keyed(
-                6u64,
-                pair(s.text().text(language.text(P::NotifyNextBoot)).text_wrapping(TextWrapping::Wrap).into(), selector),
-            ));
-            if let Some(reason) = &self.uefi_unavailable {
-                rows.push(keyed(7u64, selectable_dialog_text(s, reason)));
-            }
+            rows.push(keyed(6u64, settings_row(s, label(P::NotifyNextBoot), selector)));
         }
-        StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(rows).into()
+        settings_section(s, title, StackPanel::new().spacing(s.appearance.item_spacing).keyed_children(rows))
     }
+}
+
+fn notification_path(s: Style<'_>, text: &str, path: &str) -> View {
+    s.text().text(text).text_trimming(TextTrimming::CharacterEllipsis).is_text_selection_enabled(true).tooltip(path)
 }
 
 pub(super) fn power_label(action: PowerAction) -> P {
@@ -471,7 +482,8 @@ fn system_selector<T: Copy + Eq + 'static>(
     style
         .native_surface(
             ComboBox::new()
-                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .max_width(235. * style.appearance.ui_size / 14.)
+                .horizontal_alignment(HorizontalAlignment::Right)
                 .automation_name(format!("{} · {}", lang.text(slot.title()), lang.text(label)))
                 .is_enabled(options.len() > 1)
                 .items_source(labels)
@@ -676,7 +688,8 @@ pub(super) fn fixture_actions(s: Style<'_>, revision: usize) -> View {
         page.profile = None;
         page.error = Some("Fixture settings error".into());
     }
-    page.content(s, Language::English, true, Callback::new(|_| {}))
+    // The fixture hosts its controls inside a compact ContentDialog.
+    page.content(s, 400., Language::English, true, Callback::new(|_| {}))
 }
 
 #[cfg(test)]
