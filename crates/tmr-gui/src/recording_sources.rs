@@ -37,17 +37,23 @@ pub(crate) fn load(
     let (path, recording) = match (recording, result.zip(identity.as_ref())) {
         (Some(path), _) => (path.to_owned(), recording::read_matching(path, id, cancelled)?),
         (None, Some((path, identity))) => {
-            let mut stems = Vec::new();
-            push_stem(&mut stems, path.file_stem());
-            push_stem(&mut stems, identity.filename.as_deref().and_then(|f| Path::new(f).file_stem()));
-            let dirs = companion_dirs(path, "results", "logs");
-            let mut candidates = neighbors(&dirs, &stems, "live.jsonl");
-            candidates.extend(dirs.iter().map(|d| d.join(tmr::live_history::LATEST_FILE)));
-            discover(candidates, &identity.run_id, cancelled)?
+            let (recordings, _) = result_neighbors(path, identity);
+            discover(recordings, &identity.run_id, cancelled)?
         }
         (None, None) => return Err("Choose a result or flight recording.".into()),
     };
     finish(path, recording, result, identity, cancelled)
+}
+
+/// Nearby filenames only. A caller must verify identities again after opening its chosen files.
+pub(crate) fn result_neighbors(path: &Path, identity: &ResultFileIdentity) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut stems = Vec::new();
+    push_stem(&mut stems, path.file_stem());
+    push_stem(&mut stems, identity.filename.as_deref().and_then(|f| Path::new(f).file_stem()));
+    let dirs = companion_dirs(path, "results", "logs");
+    let mut recordings = neighbors(&dirs, &stems, "live.jsonl");
+    recordings.extend(dirs.iter().map(|d| d.join(tmr::live_history::LATEST_FILE)));
+    (recordings, neighbors(&dirs, &stems, "log"))
 }
 
 /// A completed run with recording enabled can have no saved result or transcript. Its captured ID still identifies its history.

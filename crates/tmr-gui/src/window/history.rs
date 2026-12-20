@@ -93,7 +93,11 @@ impl Window {
         self.history_load.cancel();
         self.history_load.loading = true;
         let generation = self.history_load.generation;
-        context.spawn_background(move |_| Message::Inspected(generation, HistoricalRun::load(path).map(Box::new)));
+        let archive = self.archive_for_result(&path);
+        context.spawn_background(move |_| {
+            let _archive = archive;
+            Message::Inspected(generation, HistoricalRun::load(path).map(Box::new))
+        });
     }
 
     pub(super) fn inspected(&mut self, generation: u64, result: Result<Box<HistoricalRun>, String>) {
@@ -105,6 +109,7 @@ impl Window {
             Ok(run) => {
                 self.calibration_curve.reset();
                 self.history = Some(Inspection { selected: run.model.opened, run, output: OutputViews::default(), page: 0 });
+                self.forget_closed_archives();
                 self.tab = Tab::Run;
                 self.copy_feedback = None;
             }
@@ -116,6 +121,7 @@ impl Window {
         self.calibration_curve.reset();
         self.history_load.cancel();
         self.history = None;
+        self.forget_closed_archives();
         self.copy_feedback = None;
     }
 }

@@ -370,10 +370,20 @@ impl Window {
                 .automation_id("tmr-run-recording")
                 .grid_column(1)
                 .on_click(context.callback(|()| Message::Recording(recording_viewer::Action::Run)));
+            let mut actions: Vec<View> = vec![title, open.into()];
+            if self.recorded_result_path().is_some() {
+                actions.push(
+                    title_button(p.button(Button::new(), self.tr(P::ShareRun), ButtonStyle::Default))
+                        .automation_id("tmr-run-share")
+                        .grid_column(2)
+                        .on_click(context.callback(|()| Message::Share(sharing::Action::Run)))
+                        .into(),
+                );
+            }
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(p.appearance.item_spacing)
-                .children((title, open))
+                .children(actions)
                 .into()
         } else {
             title

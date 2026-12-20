@@ -56,6 +56,7 @@ pub struct Palette {
     pub accent: Color,
     pub chart_seal: Color,
     pub chart_grid: Color,
+    pub chart_transition: Color,
     pub chart_series_1: Color,
     pub chart_series_2: Color,
     pub chart_series_3: Color,
@@ -92,6 +93,7 @@ pub const KEYS: &[(&str, Field)] = &[
     ("accent", |p| &mut p.accent),
     ("chart_seal", |p| &mut p.chart_seal),
     ("chart_grid", |p| &mut p.chart_grid),
+    ("chart_transition", |p| &mut p.chart_transition),
     ("chart_series_1", |p| &mut p.chart_series_1),
     ("chart_series_2", |p| &mut p.chart_series_2),
     ("chart_series_3", |p| &mut p.chart_series_3),
@@ -132,6 +134,7 @@ impl Palette {
         // A violet, apart from the throughput's blue and the errors' red
         chart_seal: rgb(0xB1, 0x96, 0xE6),
         chart_grid: rgb(0x3D, 0x3D, 0x3D),
+        chart_transition: rgb(0xDE, 0xAE, 0x73),
         chart_series_1: rgb(0x65, 0xB8, 0xF1),
         chart_series_2: rgb(0xF3, 0xAC, 0x63),
         chart_series_3: rgb(0x65, 0xC9, 0xAC),
@@ -163,6 +166,7 @@ impl Palette {
         accent: rgb(0x2A, 0x78, 0xD6),
         chart_seal: rgb(0x6B, 0x4F, 0xBB),
         chart_grid: rgb(0xE3, 0xE3, 0xE3),
+        chart_transition: rgb(0x85, 0x52, 0x16),
         chart_series_1: rgb(0x09, 0x68, 0xAA),
         chart_series_2: rgb(0xA9, 0x54, 0x0C),
         chart_series_3: rgb(0x02, 0x75, 0x5B),
@@ -201,9 +205,9 @@ impl Palette {
     pub(crate) fn with_vibrance(mut self, level: u8) -> Self {
         if level != 0 {
             for colour in [
-                &mut self.accent, &mut self.chart_seal, &mut self.progress_fill, &mut self.chart_series_1, &mut self.chart_series_2,
-                &mut self.chart_series_3, &mut self.chart_series_4, &mut self.chart_series_5, &mut self.chart_series_6,
-                &mut self.chart_series_7, &mut self.chart_series_8,
+                &mut self.accent, &mut self.chart_seal, &mut self.chart_transition, &mut self.progress_fill, &mut self.chart_series_1,
+                &mut self.chart_series_2, &mut self.chart_series_3, &mut self.chart_series_4, &mut self.chart_series_5,
+                &mut self.chart_series_6, &mut self.chart_series_7, &mut self.chart_series_8,
             ] {
                 *colour = vibrant(*colour, level);
             }
@@ -352,7 +356,7 @@ pub fn parse_colour(text: &str) -> Option<Color> {
 
 /// What each key colours, for the example file (same order as `KEYS`).
 #[cfg(test)]
-const ABOUT: [&str; 27] = [
+const ABOUT: [&str; 28] = [
     "window and title bar background, transparent for the Windows backdrop",
     "button and input background",
     "most text: title, table cells, error lines, card titles, CPU name",
@@ -366,6 +370,7 @@ const ABOUT: [&str; 27] = [
     "the throughput line, selected tabs, slider range and selected controls",
     "the chart's line where the figures are the seal's work",
     "the chart's gridlines, the header divider",
+    "flight recorder test boundaries and their labels",
     "current run in performance charts",
     "baseline run in performance charts",
     "first additional chart reference",

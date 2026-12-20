@@ -7,6 +7,7 @@ mod about;
 mod appearance;
 mod appearance_style;
 mod calibration_curve;
+mod compare_files;
 mod configuration;
 mod cpus;
 mod heatmap;
@@ -19,10 +20,12 @@ mod plan_builder;
 pub(crate) use notifications::PendingMaster;
 mod recording_chart;
 mod recording_viewer;
+mod recording_wheel;
 mod replay;
 mod reset;
 mod resources;
 mod results;
+mod sharing;
 mod startup;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -80,6 +83,7 @@ pub(crate) enum Message {
     FixtureResults(ui_fixture::ResultsAction),
     CalibrationCurve(calibration_curve::Action),
     Recording(recording_viewer::Action),
+    Share(sharing::Action),
     PickerStarted,
     PickerFinished(Box<Message>),
     Feed(Box<Batch>),
@@ -152,6 +156,8 @@ pub(crate) enum Message {
     /// Its This run: the run's own results file, once saved
     ThisRun(Slot),
     ClearSlot(Slot),
+    CopyComparePath(Slot, compare_files::PathPart),
+    ShareCompareResult(Slot),
     InspectFile(Slot),
     Inspected(u64, Result<Box<HistoricalRun>, String>),
     HistoryPage(usize),
@@ -295,6 +301,7 @@ pub(crate) struct Window {
     admin_answer: Option<mpsc::SyncSender<bool>>,
     calibration_curve: calibration_curve::Page,
     recorder_viewer: recording_viewer::Page,
+    sharing: sharing::Page,
     live_recording: Option<(String, PathBuf)>,
     calibration_question: Option<(String, mpsc::SyncSender<bool>)>,
     calibration_stopping: bool,
@@ -716,6 +723,8 @@ impl Window {
 
     /// Read the selected results on a pool thread while the file pickers remain available.
     fn compare(&mut self, context: &ComponentContext<Self>) {
+        self.sharing.generation = self.sharing.generation.wrapping_add(1);
+        self.forget_closed_archives();
         self.history_load.cancel();
         let view = &mut self.output.reports[Tab::Compare as usize];
         view.chart = true;
@@ -726,7 +735,9 @@ impl Window {
         }
         self.copy_feedback = None;
         if let Some((generation, selection)) = self.model.compare.next() {
+            let archives = self.archives_in_selection();
             context.spawn_background(move |_| {
+                let _archives = archives;
                 let result = crate::model::compare(&selection).map(Box::new);
                 Message::Compared(generation, result)
             });
@@ -801,7 +812,7 @@ impl Window {
 }
 
 /// The Open dialog's filter for results files
-const RESULTS_FILES: (&str, &str) = ("TMR results", "*.json");
+const RESULTS_FILES_PATTERN: &str = "*.json;*.zip";
 
 const MENU_ACTIONS: [P; 11] = [
     P::Demo,
@@ -919,6 +930,7 @@ impl Component for Window {
             admin_answer: None,
             calibration_curve: Default::default(),
             recorder_viewer: Default::default(),
+            sharing: Default::default(),
             live_recording: None,
             calibration_question: None,
             calibration_stopping: false,
@@ -1095,6 +1107,7 @@ impl Component for Window {
                 resources::sample(sampler, Duration::from_secs(3), context);
             }
             Message::Recording(action) => self.recorder_action(action, context),
+            Message::Share(action) => self.share_action(action, context),
             Message::CalibrationCurve(action) => self.curve_action(action, context),
             Message::OpenWordBits => self.panel = Some(Panel::WordBits),
             Message::Meters(index) => {
@@ -1253,9 +1266,17 @@ impl Component for Window {
             Message::CopyOutput => {
                 if let Some(text) = self.output_text() {
                     let result = copy_to_clipboard(&text);
-                    self.copy_feedback = Some((result, context.set_timeout(Duration::from_secs(3), Message::ClearCopyFeedback)));
+                    self.report_copy_feedback(result, context);
                 }
             }
+            Message::CopyComparePath(slot, part) => {
+                if let Some(path) = self.model.compare.path(slot)
+                    && let Some(text) = part.value(self.source_path_for_result(path))
+                {
+                    self.report_copy_feedback(copy_to_clipboard(&text), context);
+                }
+            }
+            Message::ShareCompareResult(slot) => self.share_compare_result(slot, context),
             Message::ClearCopyFeedback => self.copy_feedback = None,
             // Only while the parameters box takes one
             Message::LoadConfig if self.can_edit() => {
@@ -1286,29 +1307,29 @@ impl Component for Window {
             Message::ConfigChosen(Err(e)) => self.model.errors.push(format!("Load config: the Open dialog failed: {e}")),
             Message::Choose(slot) => {
                 let title = self.tr(if slot == Slot::Baseline { P::CompareBaseline } else { P::CompareOther });
-                let ask = Open { title, filters: vec![RESULTS_FILES], folder: tmr::home::results(), multiple: false };
+                let ask = Open {
+                    title,
+                    filters: vec![(self.tr(P::ResultsAndBundlesFilter), RESULTS_FILES_PATTERN)],
+                    folder: tmr::home::results(),
+                    multiple: false,
+                };
                 dialogs::open(context, ask, move |paths| Message::Chosen(slot, paths));
             }
             Message::Chosen(slot, Ok(paths)) => {
-                if let Some(path) = paths.into_iter().next() {
-                    self.model.compare.set(slot, path);
-                    self.compare(context);
-                }
+                self.pick_comparison(Some(slot), paths, context);
             }
             Message::ToggleCompareFiles => self.compare_files_open = !self.compare_files_open,
             Message::ChooseFiles => {
                 let ask = Open {
                     title: self.tr(P::CompareFilesTitle),
-                    filters: vec![RESULTS_FILES],
+                    filters: vec![(self.tr(P::ResultsAndBundlesFilter), RESULTS_FILES_PATTERN)],
                     folder: tmr::home::results(),
                     multiple: true,
                 };
                 dialogs::open(context, ask, Message::ChosenFiles);
             }
             Message::ChosenFiles(Ok(files)) => {
-                if self.model.compare.set_files(files) {
-                    self.compare(context);
-                }
+                self.pick_comparison(None, files, context);
             }
             Message::Chosen(_, Err(e)) | Message::ChosenFiles(Err(e)) => {
                 self.model.errors.push(format!("Compare: the Open dialog failed: {e}"))
@@ -1616,6 +1637,7 @@ impl Component for Window {
             dialog_host(self.calibration_dialog(context)),
             dialog_host(self.reset_dialog(context)),
             dialog_host(self.sanitized_dialog(context)),
+            dialog_host(self.share_dialog(context)),
         ));
         #[cfg(test)]
         let content = if _args.0.first().is_some_and(|arg| arg == ui_fixture::RESULTS_FIXTURE) {
@@ -1840,7 +1862,10 @@ impl Window {
         };
         let details = format!("{}\n{}", model.position, count.text);
         let (heading_id, details) = match &self.history {
-            Some(history) => ("tmr-history-heading", format!("{} · {}\n{details}", self.tr(P::SavedRunTitle), history.run.path.display())),
+            Some(history) => (
+                "tmr-history-heading",
+                format!("{} · {}\n{details}", self.tr(P::SavedRunTitle), self.source_path_for_result(&history.run.path).display()),
+            ),
             None => ("tmr-live-results-heading", details),
         };
         let heading = p
@@ -2899,150 +2924,6 @@ impl Window {
             .is_open(open)
             .on_closed(context.callback(|_: ContentDialogResult| Message::SanitizedClosed))
             .content(self.style().surface(selectable_dialog_text(self.style(), &text)))
-    }
-
-    /// Only build the editable rows while Selected files is open. A and B can be set individually even in an empty comparison.
-    fn compare_files_panel(&self, context: &ViewContext<Self>) -> View {
-        let p = self.style();
-        let tab = &self.model.compare;
-        let this_run = self.display_model().results_path().is_some();
-        let baseline = Slot::ALL.into_iter().find(|&slot| tab.path(slot).is_some()).unwrap_or(Slot::Baseline);
-        let mut cells = Vec::new();
-        let mut rows = 0;
-        for slot in Slot::ALL {
-            let path = tab.path(slot);
-            let extra = slot.index() >= 2;
-            if path.is_none() && extra {
-                continue;
-            }
-            let r = rows;
-            rows += 1;
-            let letter = slot.letter();
-            let id = letter.to_ascii_lowercase();
-            let role = self.compare_role(slot, baseline);
-            let label = if role == letter { letter.to_owned() } else { format!("{letter} · {role}") };
-            let name = path.map_or(self.tr(P::NoSelection).to_string(), |path| path.display().to_string());
-            let colour = if path.is_some() { p.text_primary } else { p.text_secondary };
-            let key = |column: u64| slot.index() as u64 * 10 + column;
-            cells.extend([
-                keyed(key(0), card_title(label.clone(), p).vertical_alignment(VerticalAlignment::Center).grid_row(r).grid_column(0)),
-                keyed(
-                    key(1),
-                    p.text()
-                        .text(name.clone())
-                        .foreground(brush(colour))
-                        .text_trimming(TextTrimming::CharacterEllipsis)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .grid_row(r)
-                        .grid_column(1)
-                        .automation_id(format!("tmr-compare-path-{id}"))
-                        .tooltip(name),
-                ),
-                keyed(
-                    key(2),
-                    p.button(Button::new(), self.tr(P::Choose), ButtonStyle::Default)
-                        .grid_row(r)
-                        .grid_column(2)
-                        .automation_id(format!("tmr-compare-choose-{id}"))
-                        .on_click(context.callback(move |()| Message::Choose(slot))),
-                ),
-                keyed(
-                    key(3),
-                    p.button_when(Button::new(), self.tr(P::ThisRun), ButtonStyle::Default, this_run)
-                        .grid_row(r)
-                        .grid_column(3)
-                        .on_click(context.callback(move |()| Message::ThisRun(slot))),
-                ),
-                keyed(
-                    key(4),
-                    p.button_when(
-                        Button::new(),
-                        self.tr(P::ViewSavedRun),
-                        ButtonStyle::Default,
-                        path.is_some() && !self.history_load.loading,
-                    )
-                    .grid_row(r)
-                    .grid_column(4)
-                    .automation_id(match slot {
-                        Slot::Baseline => "tmr-baseline-inspect".into(),
-                        Slot::Compared => "tmr-current-inspect".into(),
-                        _ => format!("tmr-compare-inspect-{id}"),
-                    })
-                    .on_click(context.callback(move |()| Message::InspectFile(slot))),
-                ),
-                keyed(
-                    key(7),
-                    title_button(p.button_when(Button::new(), self.tr(P::LiveHistory), ButtonStyle::Default, path.is_some()))
-                        .automation_id(format!("tmr-compare-recording-{id}"))
-                        .grid_row(r)
-                        .grid_column(5)
-                        .on_click(context.callback(move |()| Message::Recording(recording_viewer::Action::Compare(slot)))),
-                ),
-                keyed(
-                    key(5),
-                    p.button_when(Button::new(), "×", ButtonStyle::Subtle, path.is_some())
-                        .automation_id(format!("tmr-compare-clear-{id}"))
-                        .automation_name(format!("{} · {label}", self.tr(P::ClearFile)))
-                        .grid_row(r)
-                        .grid_column(7)
-                        .on_click(context.callback(move |()| Message::ClearSlot(slot)))
-                        .tooltip(self.tr(P::ClearFile)),
-                ),
-            ]);
-            if slot == Slot::Compared {
-                cells.push(keyed(
-                    key(6),
-                    title_button(p.button_when(
-                        Button::new(),
-                        self.tr(P::Swap),
-                        ButtonStyle::Default,
-                        tab.path(Slot::Baseline).is_some() && path.is_some(),
-                    ))
-                    .grid_row(r)
-                    .grid_column(6)
-                    .automation_id("tmr-compare-swap")
-                    .on_click(context.callback(|()| Message::MakeBaseline(Slot::Compared))),
-                ));
-            } else if extra {
-                cells.push(keyed(
-                    key(6),
-                    p.button(Button::new(), self.tr(P::MakeBaseline), ButtonStyle::Default)
-                        .grid_row(r)
-                        .grid_column(6)
-                        .automation_id(format!("tmr-compare-promote-{id}"))
-                        .automation_name(format!("{} · {letter}", self.tr(P::MakeBaseline)))
-                        .on_click(context.callback(move |()| Message::MakeBaseline(slot))),
-                ));
-            }
-        }
-        let files = Grid::new()
-            .grid_row(0)
-            .column_spacing(p.appearance.group_spacing)
-            .row_spacing(p.appearance.item_spacing)
-            .columns([
-                GridLength::Auto,
-                GridLength::STAR,
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::Auto,
-                GridLength::Auto,
-            ])
-            .rows(std::iter::repeat_n(GridLength::Auto, rows as usize))
-            .keyed_children(cells);
-        if rows > 4 {
-            // Let the file list scroll independently while leaving the chart visible at the minimum window height.
-            ScrollViewer::new()
-                .automation_id("tmr-compare-files")
-                .max_height(3.5 * (32. * p.appearance.ui_size / 14. + p.appearance.item_spacing))
-                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(files)
-                .into()
-        } else {
-            files.into()
-        }
     }
 
     fn compare_card(&self, row: i32, context: &mut ViewContext<Self>) -> View {

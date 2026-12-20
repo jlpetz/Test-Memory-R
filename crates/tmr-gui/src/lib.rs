@@ -31,6 +31,7 @@ mod recording;
 mod recording_sources;
 mod recovery;
 mod report;
+mod run_bundle;
 mod runtime_version;
 mod sections;
 mod settings;

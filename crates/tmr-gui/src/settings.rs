@@ -164,6 +164,7 @@ pub struct Settings {
     /// The run's output, log and results keep the DIMMs' serials, the system's UUID and the machine's fingerprints: the window runs with
     /// `--serials`. Off by default, as a run without `--serials` leaves them out (the owner, 2026-11-23)
     pub keep_serials: bool,
+    pub sanitize_bundles: bool,
     pub parameters: Option<String>,
     pub size: Option<(f64, f64)>,
     /// Its frame's top-left in screen pixels, and whether it was maximized, as it last closed (`placement.rs`)
@@ -202,6 +203,7 @@ impl Default for Settings {
             start_on_open: false,
             allow_admin: false,
             keep_serials: false,
+            sanitize_bundles: true,
             parameters: None,
             size: None,
             position: None,
@@ -351,6 +353,10 @@ impl Settings {
                     Some(keep) => settings.keep_serials = keep,
                     None => problems.push(wrong("true or false")),
                 },
+                "sanitize_bundles" => match value.as_bool() {
+                    Some(enabled) => settings.sanitize_bundles = enabled,
+                    None => problems.push(wrong("true or false")),
+                },
                 "theme" => match Theme::parse(value) {
                     Some(theme) => settings.theme = theme,
                     None => problems.push(wrong("\"system\", \"light\" or \"dark\"")),
@@ -426,6 +432,7 @@ impl Settings {
         write_bar_preference(&mut file, "bar_edge_highlight", self.bar_edge_highlight);
         file.insert("start_on_open".to_string(), Value::Bool(self.start_on_open));
         file.insert("keep_serials".to_string(), Value::Bool(self.keep_serials));
+        file.insert("sanitize_bundles".into(), Value::Bool(self.sanitize_bundles));
         file.insert("parameters".to_string(), self.parameters.clone().map_or(Value::Null, Value::String));
         if let Some((width, height)) = self.size {
             file.insert("size".to_string(), serde_json::json!([width, height]));
@@ -760,7 +767,7 @@ mod tests {
              \"wait_for_feeds\": false,\n    \"wait_seconds\": 30,\n    \"fail_on_timeout\": false\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
              \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \"custom_slots\": {{}},\n  \
-             \"start_on_open\": false,\n  \"keep_serials\": false,\n  \
+             \"start_on_open\": false,\n  \"keep_serials\": false,\n  \"sanitize_bundles\": true,\n  \
              \"parameters\": null,\n  \
              \"maximized\": false,\n  \"appearance\": {{\n    \"ui_font\": \"\",\n    \"mono_font\": \"\",\n    \
              \"ui_size\": 14,\n    \"mono_size\": 12,\n    \"timer_size\": 20,\n    \

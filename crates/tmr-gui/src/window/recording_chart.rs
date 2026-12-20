@@ -1,15 +1,19 @@
-//! Post-run temperature and event timeline. Positions are elapsed milliseconds in the recorder's clock.
+//! Post-run sensor and event timelines on the recorder's elapsed clock.
 
+mod sensors;
+mod traces;
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::time::Duration;
 
+use sensors::{Channels, SensorAction};
+use traces::{TraceAppearance, render_trace};
 use windows_reactor::*;
 
 use super::Style;
 use crate::model::hms;
 use crate::palette::brush;
-use crate::recording::{MarkerKind, MarkerOrigin, Recording, TemperaturePoint, TemperatureSeries};
+use crate::recording::{MarkerKind, MarkerOrigin, Recording, SensorPoint, SensorSeries, SensorUnit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
@@ -45,7 +49,7 @@ pub(crate) enum Surface {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Action {
-    Press(Surface, u32, f64),
+    Press(Surface, u32, f64, f64),
     Move(u32, f64),
     Release(u32, f64),
     Cancel,
@@ -53,6 +57,10 @@ pub(crate) enum Action {
     Pan(bool),
     Fit,
     FirstError,
+    Back,
+    Wheel(Surface, f64, i32),
+    Trace(TraceAppearance),
+    Sensors(SensorAction),
 }
 
 #[derive(Clone, Copy)]
@@ -62,21 +70,24 @@ struct Drag {
     anchor: f64,
     current: f64,
     original: Span,
+    edge_tolerance: f64,
 }
 
 // WinUI positions are in DIPs; pointer coordinates below are normalized to the plot itself.
 const CLICK_TOLERANCE: f64 = 0.006;
 
-/// Cache the two numeric images separately. Picking a sample or painting a selection must not rebuild either trace.
+/// Cache the unit panels and overview separately. Moving the cursor does not rebuild their traces.
 #[derive(PartialEq)]
 struct ImageKey {
     span: Span,
+    unit: SensorUnit,
     width: f64,
     height: f64,
     series: [Color; 8],
     steps: Color,
     errors: Color,
     diagnostic: Color,
+    trace: TraceAppearance,
 }
 
 type ImageCache = RefCell<Option<(ImageKey, EncodedImage)>>;
@@ -84,39 +95,33 @@ type ImageCache = RefCell<Option<(ImageKey, EncodedImage)>>;
 pub(crate) struct Viewport {
     span: Span,
     total: u64,
+    previous: Vec<Span>,
+    wheel_remainder: i32,
     minimum: u64,
     cursor: Option<u64>,
+    trace: TraceAppearance,
     drag: Option<Drag>,
-    temperatures: Option<(f64, f64)>,
+    channels: Channels,
     first_error: Option<usize>,
     has_log_error: bool,
     steps: Vec<usize>,
-    detail_image: ImageCache,
+    detail_images: [ImageCache; 3],
     overview_image: ImageCache,
 }
 
 impl Viewport {
     pub(crate) fn new(recording: &Recording) -> Self {
         let total = recording.duration_ms.max(1);
-        let mut low = f64::INFINITY;
-        let mut high = f64::NEG_INFINITY;
-        for value in recording.series.iter().flat_map(|s| &s.points).filter_map(|p| p.value).filter(|v| v.is_finite()) {
-            low = low.min(value);
-            high = high.max(value);
-        }
-        // Keep the vertical scale constant when navigating. Allow room for a flat or single-sample series.
-        let temperatures = (low <= high).then(|| {
-            let bottom = (low / 5.).floor() * 5.;
-            let top = ((high / 5.).ceil() * 5.).max(bottom + 5.);
-            if bottom.is_finite() && top.is_finite() && (top - bottom).is_finite() && bottom < top { (bottom, top) } else { (low, high) }
-        });
         Self {
             span: Span { from: 0, to: total },
             total,
+            previous: Vec::new(),
+            wheel_remainder: 0,
             minimum: recording.period_ms.max(1).min(total),
             cursor: None,
+            trace: TraceAppearance::default(),
             drag: None,
-            temperatures,
+            channels: Channels::new(recording),
             first_error: recording.markers.iter().position(|m| m.kind == MarkerKind::Error),
             has_log_error: recording.markers.iter().any(|m| m.kind == MarkerKind::LogError),
             steps: recording
@@ -125,15 +130,25 @@ impl Viewport {
                 .enumerate()
                 .filter_map(|(i, m)| matches!(m.kind, MarkerKind::Start | MarkerKind::Step).then_some(i))
                 .collect(),
-            detail_image: RefCell::default(),
+            detail_images: Default::default(),
             overview_image: RefCell::default(),
         }
     }
 
     pub(crate) fn apply(&mut self, action: Action, recording: &Recording) {
+        let before = self.span;
         match action {
-            Action::Press(surface, pointer, fraction) => {
-                self.drag = Some(Drag { surface, pointer, anchor: fraction, current: fraction, original: self.span });
+            Action::Trace(appearance) => self.trace = appearance,
+            Action::Sensors(action) => {
+                if self.channels.apply(action, recording) {
+                    for cache in &mut self.detail_images {
+                        cache.get_mut().take();
+                    }
+                    self.overview_image.get_mut().take();
+                }
+            }
+            Action::Press(surface, pointer, fraction, edge_tolerance) => {
+                self.drag = Some(Drag { surface, pointer, anchor: fraction, current: fraction, original: self.span, edge_tolerance });
             }
             Action::Move(pointer, fraction) => {
                 if let Some(drag) = &mut self.drag
@@ -197,21 +212,69 @@ impl Viewport {
                     self.cursor = Some(m.ms);
                 }
             }
+            Action::Back => {
+                self.drag = None;
+                if let Some(span) = self.previous.pop() {
+                    self.span = span;
+                }
+                self.wheel_remainder = 0;
+                return;
+            }
+            Action::Wheel(surface, fraction, delta) => {
+                if self.drag.is_some() {
+                    return;
+                }
+                self.wheel_remainder = self.wheel_remainder.saturating_add(delta);
+                let ticks = (self.wheel_remainder / 120).clamp(-12, 12);
+                self.wheel_remainder %= 120;
+                if ticks == 0 {
+                    return;
+                }
+                let anchor = match surface {
+                    Surface::Detail => before.at(fraction),
+                    Surface::Overview => Span { from: 0, to: self.total }.at(fraction),
+                };
+                let ratio = before.fraction(anchor);
+                let width = ((before.width() as f64 * 1.5_f64.powi(-ticks)).round() as u64).clamp(self.minimum, self.total);
+                let from = anchor.saturating_sub((width as f64 * ratio).round() as u64).min(self.total - width);
+                self.span = Span { from, to: from + width };
+            }
+        }
+        if before != self.span {
+            if self.previous.len() == 64 {
+                self.previous.remove(0);
+            }
+            self.previous.push(before);
         }
     }
 
-    /// A drag inside the overview selection moves it by the distance grabbed. A click outside moves it to that point.
-    /// At full extent the overview also permits directly selecting a smaller time range.
+    /// Distinguish resizing an edge, moving the selected body, and drawing a fresh range in the empty track.
     fn overview_selection(&self, d: Drag, fraction: f64) -> Span {
         let full = Span { from: 0, to: self.total };
         let anchor = full.at(d.anchor);
         let target = full.at(fraction);
-        if d.original == full && (fraction - d.anchor).abs() >= CLICK_TOLERANCE {
+        let dragged = (fraction - d.anchor).abs() >= (d.edge_tolerance / 2.).min(CLICK_TOLERANCE);
+        if d.original != full && dragged {
+            let left = (d.anchor - full.fraction(d.original.from)).abs();
+            let right = (d.anchor - full.fraction(d.original.to)).abs();
+            // Leave a centre target for moving even a very narrow selection.
+            let inside = (d.original.from..=d.original.to).contains(&anchor);
+            let edge = if inside { d.edge_tolerance.min(d.original.width() as f64 / self.total as f64 / 3.) } else { d.edge_tolerance };
+            if left.min(right) <= edge {
+                return if left <= right {
+                    Span { from: target.min(d.original.to - self.minimum), to: d.original.to }
+                } else {
+                    Span { from: d.original.from, to: target.max(d.original.from + self.minimum) }
+                };
+            }
+        }
+        let inside = (d.original.from..=d.original.to).contains(&anchor);
+        if dragged && (d.original == full || !inside) {
             let width = target.abs_diff(anchor);
             return Span::centered(anchor.min(target) + width / 2, width.max(self.minimum), self.total);
         }
         let width = d.original.width();
-        let center = if (d.original.from..=d.original.to).contains(&anchor) {
+        let center = if inside {
             let center = d.original.from + width / 2;
             if target >= anchor { center.saturating_add(target - anchor) } else { center.saturating_sub(anchor - target) }
         } else {
@@ -234,40 +297,36 @@ fn stroke(c: Color) -> String {
 }
 
 /// Project only the visible samples and one neighbour either side, allowing the SVG viewport to clip crossing segments.
-/// A single observed point gets a small stroke. Each missing observation ends the current path.
-fn series_path(series: &TemperatureSeries, span: Span, width: f64, height: f64, limits: (f64, f64)) -> String {
+/// The second path marks actual observations with round-capped strokes. Missing observations break only the connecting line.
+fn series_paths(series: &SensorSeries, span: Span, width: f64, height: f64, limits: (f64, f64)) -> (String, String) {
     let pts = &series.points;
     let first = pts.partition_point(|p| p.ms < span.from).saturating_sub(1);
     let last = (pts.partition_point(|p| p.ms <= span.to) + 1).min(pts.len());
+    let scale = traces::PlotScale::new(span, width, height, limits);
+    observation_paths(&pts[first..last], scale)
+}
+
+fn observation_paths(pts: &[SensorPoint], scale: traces::PlotScale) -> (String, String) {
     let mut path = String::new();
-    // Normalize before subtraction so even values far outside the physically meaningful range stay finite.
-    let magnitude = limits.0.abs().max(limits.1.abs()).max(1.);
-    let bottom = limits.0 / magnitude;
-    let top = limits.1 / magnitude;
-    let mut run = 0usize;
-    for point in &pts[first..last] {
+    let mut markers = String::new();
+    let mut start = true;
+    for point in pts {
         let Some(v) = point.value.filter(|v| v.is_finite()) else {
-            if run == 1 {
-                path.push_str("h0.1");
-            }
-            run = 0;
+            start = true;
             continue;
         };
-        let x = (point.ms as f64 - span.from as f64) / span.width() as f64 * width;
-        let ratio = if top > bottom { (v / magnitude - bottom) / (top - bottom) } else { 0.5 };
-        let y = 1.5 + (height - 3.) * (1. - ratio.clamp(0., 1.));
-        let command = if run == 0 { 'M' } else { 'L' };
+        let x = scale.x(point.ms);
+        let y = scale.y(v);
+        let command = if start { 'M' } else { 'L' };
         let _ = write!(path, "{command}{x:.2} {y:.2}");
-        run += 1;
+        let _ = write!(markers, "M{x:.2} {y:.2}h0.01");
+        start = false;
     }
-    if run == 1 {
-        path.push_str("h0.1");
-    }
-    path
+    (path, markers)
 }
 
 fn plot_image(view: &Viewport, r: &Recording, key: ImageKey, overview: bool) -> EncodedImage {
-    let cell = if overview { &view.overview_image } else { &view.detail_image };
+    let cell = if overview { &view.overview_image } else { &view.detail_images[key.unit as usize] };
     let mut cached = cell.borrow_mut();
     if let Some((prior, image)) = &*cached
         && *prior == key
@@ -293,19 +352,14 @@ fn plot_image(view: &Viewport, r: &Recording, key: ImageKey, overview: bool) -> 
         }
         if !path.is_empty() {
             let thick = if kind == MarkerKind::Step { 1. } else { 2. };
-            let _ = write!(svg, r#"<path d="{path}" {} stroke-width="{thick}"/>"#, stroke(colour));
+            let dash = if kind == MarkerKind::Step { r#" stroke-dasharray="5 4""# } else { "" };
+            let _ = write!(svg, r#"<path d="{path}" {} stroke-width="{thick}"{dash}/>"#, stroke(colour));
         }
     }
-    if let Some(limits) = view.temperatures {
-        for (i, s) in r.series.iter().enumerate() {
-            let path = series_path(s, span, w, h, limits);
-            let colour = key.series[i % key.series.len()];
-            let thick = if overview { 1.25 } else { 2. };
-            let _ = write!(
-                svg,
-                r#"<path d="{path}" {} stroke-width="{thick}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-                stroke(colour)
-            );
+    if let Some(limits) = view.channels.ranges[key.unit as usize] {
+        for (i, s) in r.series.iter().enumerate().filter(|(i, s)| view.channels.selected[*i] && s.unit == key.unit) {
+            let colour = key.series[view.channels.slots[i] % key.series.len()];
+            render_trace(&mut svg, s, (span, w, h, limits), colour, key.trace, overview);
         }
     }
     svg.push_str("</svg>");
@@ -330,7 +384,7 @@ fn line(x1: f64, y1: f64, x2: f64, y2: f64, colour: Color) -> View {
     Line::new().x1(x1).y1(y1).x2(x2).y2(y2).stroke(brush(colour)).stroke_thickness(1.).into()
 }
 
-fn pointer_surface(area: Surface, plot: Plot, callback: &Callback<Action>) -> View {
+fn pointer_surface((area, unit): (Surface, SensorUnit), plot: Plot, callback: &Callback<Action>) -> View {
     let (press, mov, release, cancel) = (callback.clone(), callback.clone(), callback.clone(), callback.clone());
     let position = move |x: f64| (x / plot.width).clamp(0., 1.);
     let overview = area == Surface::Overview;
@@ -340,39 +394,53 @@ fn pointer_surface(area: Surface, plot: Plot, callback: &Callback<Action>) -> Vi
         .height(plot.height)
         .canvas_left(plot.left)
         .canvas_top(plot.top)
-        .automation_id(if overview { "tmr-overview-selection" } else { "tmr-recording-selection" })
-        .automation_name(if overview { "Recording overview timeline" } else { "Temperature and event timeline" })
+        .automation_id(match (area, unit) {
+            (Surface::Overview, _) => "tmr-overview-selection",
+            (_, SensorUnit::Temperature) => "tmr-recording-selection",
+            (_, SensorUnit::Voltage) => "tmr-recording-voltage-selection",
+            (_, SensorUnit::Fan) => "tmr-recording-fan-selection",
+        })
+        .automation_name(if overview { "Recording overview timeline".into() } else { format!("{} and event timeline", unit.title()) })
         .pointer_cursor(if overview { InputSystemCursorShape::SizeWestEast } else { InputSystemCursorShape::Cross })
         .capture_pointer_on_press(true)
         .on_pointer_pressed(move |p: PointerEventInfo| {
-            if p.is_left_button_pressed {
-                press.call(Action::Press(area, p.pointer_id, position(p.x)));
+            if p.is_right_button_pressed {
+                press.call(Action::Back);
+            } else if p.is_left_button_pressed {
+                press.call(Action::Press(area, p.pointer_id, position(p.x), 7. / plot.width));
             }
         })
-        .on_pointer_moved(move |p: PointerEventInfo| {
+        .on_pointer_moved(RoutedCallback::new(move |p: PointerEventInfo| {
             if p.is_left_button_pressed && p.is_captured {
                 mov.call(Action::Move(p.pointer_id, position(p.x)));
             }
-        })
+            false
+        }))
         .on_pointer_released(move |p: PointerEventInfo| release.call(Action::Release(p.pointer_id, position(p.x))))
         .on_pointer_canceled(move || cancel.call(Action::Cancel))
         .into()
 }
 
+fn horizontal_plot(width: f64, scale: f64) -> (f64, f64) {
+    let left = (50. * scale).min(width * 0.18);
+    (left, (width - left - 6.).max(3.))
+}
+
 fn timeline(
-    area: Surface, p: Style<'_>, recording: &Recording, state: &Viewport, width: f64, height: f64, callback: &Callback<Action>,
+    (area, unit): (Surface, SensorUnit), p: Style<'_>, recording: &Recording, state: &Viewport, width: f64, height: f64,
+    callback: &Callback<Action>,
 ) -> View {
     let overview = area == Surface::Overview;
     let scale = p.appearance.ui_size / 14.;
     let span = if overview { Span { from: 0, to: state.total } } else { state.span };
-    let left = (50. * scale).min(width * 0.18);
-    let plot = Plot { left, top: if overview { 1. } else { 22. * scale }, width: (width - left - 6.).max(3.), height };
+    let (left, plot_width) = horizontal_plot(width, scale);
+    let plot = Plot { left, top: if overview { 1. } else { 22. * scale }, width: plot_width, height };
     let bottom = plot.top + plot.height;
     let right = plot.left + plot.width;
     let mut layers: Vec<View> = vec![
         Rectangle::new().canvas_left(left).canvas_top(plot.top).width(plot.width).height(height).fill(brush(p.control_background)).into(),
     ];
-    if !overview && let Some((lo, hi)) = state.temperatures {
+    if !overview && let Some((lo, hi)) = state.channels.ranges[unit as usize] {
         for tick in 0..=4 {
             let frac = f64::from(tick) / 4.;
             let y = plot.top + (height - 1.) * (1. - frac);
@@ -380,7 +448,7 @@ fn timeline(
             layers.push(line(left, y, right, y, p.chart_grid));
             layers.push(
                 p.text_at(11.)
-                    .text(format!("{value:.1}°"))
+                    .text(sensors::amount(unit, value))
                     .width((left - 5.).max(1.))
                     .text_alignment(TextAlignment::Right)
                     .canvas_top(y - 8. * scale)
@@ -391,12 +459,14 @@ fn timeline(
     }
     let key = ImageKey {
         span,
+        unit,
         width: plot.width,
         height,
         series: p.chart_series(),
-        steps: tint(p.text_secondary, 130),
+        steps: p.chart_transition,
         errors: p.error,
         diagnostic: p.warning,
+        trace: state.trace,
     };
     layers.push(
         Image::new()
@@ -446,7 +516,7 @@ fn timeline(
                     .text_trimming(TextTrimming::CharacterEllipsis)
                     .width((right - pixel - 3.).clamp(1., 140. * scale))
                     .canvas_left(pixel + 2.)
-                    .foreground(brush(p.text_secondary))
+                    .foreground(brush(p.chart_transition))
                     .into(),
             );
             let next = m.ms.saturating_add(room);
@@ -476,42 +546,68 @@ fn timeline(
                 .stroke_thickness(1.5)
                 .into(),
         );
+        if overview && selection.width() < state.total {
+            for edge in [selection.from, selection.to] {
+                layers.push(
+                    Rectangle::new()
+                        .width(4.)
+                        .height(height * 0.65)
+                        .canvas_left((x(edge) - 2.).max(left).min(right - 2.))
+                        .canvas_top(plot.top + height * 0.175)
+                        .fill(brush(p.accent))
+                        .into(),
+                );
+            }
+        }
     }
     // Keep the capturing Border at a stable child index when the selection rectangle first appears during a drag.
     Grid::new()
         .width(width)
         .height(bottom + 23. * scale)
         .horizontal_alignment(HorizontalAlignment::Left)
-        .children((Canvas::new().children(layers), Canvas::new().children(vec![pointer_surface(area, plot, callback)])))
+        .children((Canvas::new().children(layers), Canvas::new().children(vec![pointer_surface((area, unit), plot, callback)])))
         .into()
 }
 
-fn legend(p: Style<'_>, r: &Recording, state: &Viewport, width: f64) -> View {
+fn legend(p: Style<'_>, r: &Recording, state: &Viewport, width: f64, unit: Option<SensorUnit>) -> View {
     let colours = p.chart_series();
-    let mut entries: Vec<(&str, Color)> =
-        r.series.iter().enumerate().map(|(i, s)| (s.label.as_str(), colours[i % colours.len()])).collect();
-    entries.push(("Test transition", p.text_secondary));
-    if state.first_error.is_some() {
-        entries.push(("Test / seal / WHEA error", p.error));
-    }
-    if state.has_log_error {
-        entries.push(("Log error", p.warning));
+    let mut entries: Vec<(&str, String, Color)> = Vec::new();
+    if let Some(unit) = unit {
+        for (i, s) in r.series.iter().enumerate().filter(|(i, s)| state.channels.selected[*i] && s.unit == unit) {
+            let tooltip = format!("{} ({}) · {} · {}", s.label, unit.symbol(), s.source, s.id);
+            entries.push((&s.label, tooltip, colours[state.channels.slots[i] % colours.len()]));
+        }
+    } else {
+        entries.push(("Test transition", "Test start or step change".into(), p.chart_transition));
+        if state.first_error.is_some() {
+            entries.push(("Test / seal / WHEA error", "Test / seal / WHEA error".into(), p.error));
+        }
+        if state.has_log_error {
+            entries.push(("Log error", "Log error".into(), p.warning));
+        }
     }
     let columns = ((width / (185. * p.appearance.ui_size / 14.)).floor() as usize).clamp(1, entries.len());
     let rows = entries.len().div_ceil(columns);
     let items: Vec<View> = entries
         .into_iter()
         .enumerate()
-        .map(|(i, (label, colour))| {
+        .map(|(i, (label, tip, colour))| {
+            let sample: View = if unit.is_none() && i == 0 {
+                Canvas::new()
+                    .width(12.)
+                    .height(3.)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children(vec![line(0., 1.5, 5., 1.5, colour), line(8., 1.5, 12., 1.5, colour)])
+                    .into()
+            } else {
+                Rectangle::new().width(12.).height(3.).fill(brush(colour)).vertical_alignment(VerticalAlignment::Center).into()
+            };
             Grid::new()
                 .grid_row((i / columns) as i32)
                 .grid_column((i % columns) as i32)
                 .columns([GridLength::Auto, GridLength::STAR])
                 .column_spacing(5.)
-                .children((
-                    Rectangle::new().width(12.).height(3.).fill(brush(colour)).vertical_alignment(VerticalAlignment::Center),
-                    p.text_at(12.).grid_column(1).text(label).text_trimming(TextTrimming::CharacterEllipsis).tooltip(label),
-                ))
+                .children((sample, p.text_at(12.).grid_column(1).text(label).text_trimming(TextTrimming::CharacterEllipsis).tooltip(tip)))
                 .into()
         })
         .collect();
@@ -523,17 +619,17 @@ fn legend(p: Style<'_>, r: &Recording, state: &Viewport, width: f64) -> View {
         .into()
 }
 
-fn reading(p: Option<&TemperaturePoint>) -> String {
+fn reading(p: Option<&SensorPoint>, unit: SensorUnit) -> String {
     let Some(p) = p else { return "—".into() };
     let Some(value) = p.value else { return "No reading".into() };
-    let mut text = format!("{value:.1} °C · {}", precise_time(p.ms));
+    let mut text = format!("{} {} · {}", sensors::amount(unit, value), unit.symbol(), precise_time(p.ms));
     if let Some(age) = p.age_ms {
         let _ = write!(text, " · feed age {:.1} s", age as f64 / 1000.);
     }
     text
 }
 
-fn inspector(p: Style<'_>, r: &Recording, state: &Viewport, at: u64) -> View {
+fn inspector(p: Style<'_>, r: &Recording, state: &Viewport, at: u64, plot_width: f64) -> View {
     let first = r.markers.partition_point(|m| m.ms < at);
     let end = r.markers.partition_point(|m| m.ms <= at);
     let setup = r.markers[first..end].iter().any(|m| matches!(m.origin, MarkerOrigin::Setup | MarkerOrigin::TranscriptSetup));
@@ -562,31 +658,44 @@ fn inspector(p: Style<'_>, r: &Recording, state: &Viewport, at: u64) -> View {
     if setup {
         rows.push(
             p.text()
-                .text("Temperature samples use the suite clock, which started after the setup event.")
+                .text("Sensor readings use the suite clock, which started after the setup event.")
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
         );
-    } else if !r.series.is_empty() {
+    } else if state.channels.selected.iter().any(|&show| show) {
         let mut cells: Vec<View> = Vec::new();
-        for (i, head) in ["Temperature", "Last before cursor", "First at / after cursor"].into_iter().enumerate() {
+        for (i, head) in ["Sensor", "Last before cursor", "First at / after cursor"].into_iter().enumerate() {
             cells.push(p.text_at(12.).text(head).grid_column(i as i32).font_weight(FontWeight::SEMI_BOLD).into());
         }
-        for (idx, series) in r.series.iter().enumerate() {
+        let selected = r.series.iter().zip(&state.channels.selected).filter_map(|(s, &show)| show.then_some(s));
+        let mut row = 1;
+        for series in selected {
             let i = series.points.partition_point(|v| v.ms < at);
             let before = i.checked_sub(1).and_then(|i| series.points.get(i));
-            let row = idx as i32 + 1;
             cells.push(
                 p.text_at(12.).grid_row(row).text(format!("{} · {}", series.label, series.source)).text_wrapping(TextWrapping::Wrap).into(),
             );
-            cells.push(p.text_at(12.).grid_row(row).grid_column(1).text(reading(before)).text_wrapping(TextWrapping::Wrap).into());
             cells.push(
-                p.text_at(12.).grid_row(row).grid_column(2).text(reading(series.points.get(i))).text_wrapping(TextWrapping::Wrap).into(),
+                p.text_at(12.).grid_row(row).grid_column(1).text(reading(before, series.unit)).text_wrapping(TextWrapping::Wrap).into(),
             );
+            cells.push(
+                p.text_at(12.)
+                    .grid_row(row)
+                    .grid_column(2)
+                    .text(reading(series.points.get(i), series.unit))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+            row += 1;
+            if let Some(detail) = state.trace.range_at(series, state.span, plot_width, at) {
+                cells.push(p.text_at(12.).grid_row(row).grid_column_span(3).text(detail).text_wrapping(TextWrapping::Wrap).into());
+                row += 1;
+            }
         }
         rows.push(
             Grid::new()
                 .columns([GridLength::STAR; 3])
-                .rows(vec![GridLength::Auto; r.series.len() + 1])
+                .rows(vec![GridLength::Auto; row as usize])
                 .column_spacing(p.appearance.group_spacing)
                 .children(cells)
                 .into(),
@@ -619,7 +728,7 @@ pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Recording, sta
         ("Later", Action::Pan(true), state.span.to < state.total),
         ("Full run", Action::Fit, state.span.width() < state.total || state.cursor.is_some()),
     ];
-    let controls: Vec<View> = buttons
+    let mut controls: Vec<View> = buttons
         .into_iter()
         .map(|(name, action, enabled)| {
             let change = callback.clone();
@@ -630,28 +739,45 @@ pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Recording, sta
                 .into()
         })
         .collect();
+    if !r.series.is_empty() {
+        controls.push(traces::style_menu(p, state.trace, &callback));
+    }
     let header = StackPanel::new().spacing(p.appearance.item_spacing).children((
         p.text().text(info).text_wrapping(TextWrapping::Wrap),
         VariableSizedWrapGrid::new().orientation(Orientation::Horizontal).item_width(90. * scale).children(controls),
     ));
-    let mut body = vec![legend(p, r, state, width)];
-    if state.temperatures.is_none() {
-        body.push(p.text().text("No CPU or DIMM temperatures were recorded.").text_wrapping(TextWrapping::Wrap).into());
+    let mut body = vec![sensors::controls(p, r, &state.channels, &callback), legend(p, r, state, width, None)];
+    let mut panels: Vec<_> = SensorUnit::ALL.into_iter().filter(|&unit| state.channels.ranges[unit as usize].is_some()).collect();
+    let has_readings = !panels.is_empty();
+    if !has_readings {
+        panels.push(SensorUnit::Temperature);
+        let message = if r.series.iter().any(|s| s.bounds.is_some()) {
+            "Select a recorded channel under Sensors to display its readings."
+        } else {
+            "No sensor readings were recorded."
+        };
+        body.push(p.text().text(message).text_wrapping(TextWrapping::Wrap).into());
     }
-    let heading = if state.temperatures.is_some() { "Temperature (°C) · Elapsed time" } else { "Events · Elapsed time" };
-    body.push(p.text().text(heading).font_weight(FontWeight::SEMI_BOLD).into());
     let allowance = if state.cursor.is_some() { 384. } else { 300. };
-    let plot_height = (height - allowance * scale).max(155. * scale);
-    body.push(timeline(Surface::Detail, p, r, state, width, plot_height, &callback));
+    let plot_height = ((height - allowance * scale) / panels.len() as f64).max(155. * scale);
+    for &unit in &panels {
+        let heading =
+            if has_readings { format!("{} ({}) · Elapsed time", unit.title(), unit.symbol()) } else { "Events · Elapsed time".into() };
+        body.push(p.text().text(heading).font_weight(FontWeight::SEMI_BOLD).into());
+        if has_readings {
+            body.push(legend(p, r, state, width, Some(unit)));
+        }
+        body.push(timeline((Surface::Detail, unit), p, r, state, width, plot_height, &callback));
+    }
     body.push(
         p.text_at(12.)
-            .text("Drag across the chart to zoom. Click to inspect a reading or an event.")
+            .text("Click to inspect · Drag to zoom · Ctrl+wheel to zoom at the pointer · Right-click to go back")
             .foreground(brush(p.text_secondary))
             .text_wrapping(TextWrapping::Wrap)
             .into(),
     );
     if let Some(at) = state.cursor {
-        body.push(inspector(p, r, state, at));
+        body.push(inspector(p, r, state, at, horizontal_plot(width, scale).1));
     }
     let selected = if state.span.width() < 10_000 { precise_time } else { time };
     let overview = Border::new()
@@ -666,9 +792,9 @@ pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Recording, sta
                 p.text()
                     .text(format!("Overview · {} – {}", selected(state.span.from), selected(state.span.to)))
                     .font_weight(FontWeight::SEMI_BOLD),
-                timeline(Surface::Overview, p, r, state, width, 36. * scale, &callback),
+                timeline((Surface::Overview, panels[0]), p, r, state, width, 36. * scale, &callback),
                 p.text_at(12.)
-                    .text("Drag on the overview to select a range. When zoomed, drag the selection or click elsewhere to move it.")
+                    .text("Drag an edge to resize or the middle to pan. Outside the selection, click to recenter or drag a new range.")
                     .foreground(brush(p.text_secondary))
                     .text_wrapping(TextWrapping::Wrap),
             )),
@@ -680,6 +806,7 @@ pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Recording, sta
             header,
             ScrollViewer::new()
                 .grid_row(1)
+                .automation_id("tmr-recording-detail-scroll")
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                 .content(StackPanel::new().spacing(p.appearance.item_spacing).children(body)),
@@ -709,7 +836,7 @@ mod tests {
     }
 
     fn drag(v: &mut Viewport, r: &Recording, surface: Surface, start: f64, end: f64) {
-        v.apply(Action::Press(surface, 1, start), r);
+        v.apply(Action::Press(surface, 1, start, 0.007), r);
         v.apply(Action::Move(1, end), r);
         v.apply(Action::Release(1, end), r);
     }
@@ -739,10 +866,33 @@ mod tests {
     }
 
     #[test]
+    fn overview_handles_new_ranges_and_wheel_anchor_follow_the_visible_time() {
+        let r = trace();
+        let mut v = Viewport::new(&r);
+        drag(&mut v, &r, Surface::Detail, 0.20, 0.60);
+        drag(&mut v, &r, Surface::Overview, 0.601, 0.72);
+        assert_eq!(v.span, Span { from: 20_000, to: 72_000 });
+        drag(&mut v, &r, Surface::Overview, 0.199, 0.40);
+        assert_eq!(v.span, Span { from: 40_000, to: 72_000 });
+        drag(&mut v, &r, Surface::Overview, 0.18, 0.1);
+        let selected = Span { from: 10_000, to: 18_000 };
+        assert_eq!(v.span, selected);
+        v.apply(Action::Wheel(Surface::Detail, 0.75, 60), &r);
+        assert_eq!(v.span, selected);
+        v.apply(Action::Wheel(Surface::Detail, 0.75, 60), &r);
+        assert!(v.span.width() < selected.width());
+        assert_eq!(v.span.at(0.75), selected.at(0.75));
+        v.apply(Action::Back, &r);
+        assert_eq!(v.span, selected);
+        v.apply(Action::Back, &r);
+        assert_eq!(v.span, Span { from: 40_000, to: 72_000 });
+    }
+
+    #[test]
     fn recording_chart_snaps_to_log_events_and_preserves_first_failure_interval() {
         let r = trace();
         let mut v = Viewport::new(&r);
-        v.apply(Action::Press(Surface::Detail, 1, 0.3), &r);
+        v.apply(Action::Press(Surface::Detail, 1, 0.3, 0.007), &r);
         v.apply(Action::Release(2, 0.8), &r);
         assert!(v.drag.is_some());
         v.apply(Action::Cancel, &r);
@@ -758,15 +908,16 @@ mod tests {
 
     #[test]
     fn recording_chart_draws_gaps_and_single_observations_at_their_elapsed_times() {
-        let series = TemperatureSeries {
+        let series = SensorSeries {
             points: [(0, Some(20.)), (100, Some(30.)), (750, None), (800, Some(20.)), (900, None)]
-                .map(|(ms, value)| TemperaturePoint { ms, value, age_ms: None })
+                .map(|(ms, value)| SensorPoint { ms, value, age_ms: None })
                 .into(),
             ..Default::default()
         };
-        let path = series_path(&series, Span { from: 0, to: 1000 }, 100., 43., (20., 30.));
-        assert_eq!(path, "M0.00 41.50L10.00 1.50M80.00 41.50h0.1");
-        let zoomed = series_path(&series, Span { from: 40, to: 80 }, 100., 43., (20., 30.));
+        let (path, markers) = series_paths(&series, Span { from: 0, to: 1000 }, 100., 43., (20., 30.));
+        assert_eq!(path, "M0.00 41.50L10.00 1.50M80.00 41.50");
+        assert_eq!(markers, "M0.00 41.50h0.01M10.00 1.50h0.01M80.00 41.50h0.01");
+        let (zoomed, _) = series_paths(&series, Span { from: 40, to: 80 }, 100., 43., (20., 30.));
         assert_eq!(zoomed, "M-100.00 41.50L150.00 1.50");
     }
 }

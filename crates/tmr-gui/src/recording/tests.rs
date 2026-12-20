@@ -95,10 +95,14 @@ fn fixed_schema_uses_source_times_and_physical_temperatures_with_visible_breaks(
         rows.push(row);
     }
     let rec = load(&rows);
-    assert_eq!(rec.series.len(), 2);
+    assert_eq!(rec.series.len(), 7);
+    assert_eq!(rec.series.iter().filter(|s| s.preferred).count(), 2);
+    let core = rec.series.iter().find(|s| s.id == "/intelcpu/0/temperature/0").unwrap();
+    assert_eq!(core.bounds, Some((50., 50.)));
+    assert!(!core.preferred);
     let cpu = &rec.series[0];
     assert_eq!(cpu.label, "CPU #0 package");
-    assert_eq!(cpu.points[0], TemperaturePoint { ms: 999, value: Some(60.), age_ms: Some(9) });
+    assert_eq!(cpu.points[0], SensorPoint { ms: 999, value: Some(60.), age_ms: Some(9) });
     assert_eq!(cpu.points.iter().map(|p| p.value).collect::<Vec<_>>(), [Some(60.), None, None, Some(70.)]);
     let dimm = &rec.series[1];
     assert_eq!(dimm.label, "A1 SPD hub");
@@ -123,10 +127,11 @@ fn v2_assembles_split_polls_rejects_partial_values_and_derives_one_cpu_average()
     definitions.extend([poll(1, 100, 1, 2, 0, 40), poll(1, 100, 2, 2, 1, 60), poll(3, 300, 1, 2, 0, 80)]);
     let rec = load(&definitions);
     assert!(rec.incomplete);
-    assert_eq!(rec.series.len(), 1);
+    assert_eq!(rec.series.len(), 3);
+    assert_eq!(rec.series.iter().filter(|s| s.preferred).count(), 1);
     let series = &rec.series[0];
     assert_eq!(series.label, "CPU #0 core average");
-    assert_eq!(series.points[0], TemperaturePoint { ms: 100, value: Some(50.), age_ms: Some(10) });
+    assert_eq!(series.points[0], SensorPoint { ms: 100, value: Some(50.), age_ms: Some(10) });
     assert_eq!(series.points.last().unwrap().value, None);
     assert_eq!(rec.duration_ms, 300);
 }
@@ -158,6 +163,74 @@ fn long_trace_is_bounded_and_preserves_extrema_gaps_and_exact_error_neighbours()
     assert!(points.iter().any(|p| p.value == Some(98.)) && points.iter().any(|p| p.value == Some(10.)));
     assert!(points.iter().any(|p| p.value.is_none() && (202000..=205000).contains(&p.ms)));
     assert!(points.iter().any(|p| p.ms == 6173000) && points.iter().any(|p| p.ms == 6174000));
+    let buckets = &rec.series[0].buckets;
+    assert!(buckets.len() <= 1024 && buckets.iter().any(|b| b.has_gap));
+    let count: u64 = buckets.iter().map(|b| b.count).sum();
+    assert_eq!(count, 14500 - 4);
+    let sum: f64 = buckets.iter().map(|b| b.mean * b.count as f64).sum();
+    assert!((sum - (count as f64 * 40. + 28.)).abs() < 1e-6);
+}
+
+#[test]
+fn sensor_catalog_preserves_rails_rpm_and_channels_without_values() {
+    let mut header = head();
+    header["sources"] = json!(["ZenTimings", "LibreHardwareMonitor"]);
+    header["sensors"] = json!([
+        {"source":"ZenTimings","id":"dimm/a/vdd","label":"A VDD","unit":"V"},
+        {"source":"ZenTimings","id":"dimm/a/vpp","label":"A VPP","unit":"V"},
+        {"source":"LibreHardwareMonitor","id":"fan/0","label":"Case fan","unit":"RPM"}
+    ]);
+    let mut tick = sample(1000, 1);
+    tick["feeds"] = json!([[999, 100999, 100990], [995, 100995, 100980]]);
+    tick["values"] = json!([1.35, null, 0]);
+    let rec = load(&[header, tick]);
+    assert_eq!(rec.series.iter().map(|s| (s.unit, s.bounds)).collect::<Vec<_>>(), [
+        (SensorUnit::Voltage, Some((1.35, 1.35))),
+        (SensorUnit::Voltage, None),
+        (SensorUnit::Fan, Some((0., 0.)))
+    ]);
+    assert!(rec.series.iter().all(|s| !s.preferred));
+}
+
+#[test]
+fn healthy_repeated_exports_join_but_stale_and_unobserved_ticks_break_the_line() {
+    let mut header = head();
+    header["sources"] = json!(["ZenTimings"]);
+    header["sensors"] = json!([column("ZenTimings", "cpu/tdie", "CPU Tctl/Tdie")]);
+    header["sample_period_ms"] = json!(2000);
+    header["zen_expected_period_ms"] = json!(4000);
+    let mut rows = vec![header];
+    for (i, (ms, refresh, value, connected)) in [
+        (2000, 98000, Some(46.5), true),
+        (4000, 98000, None, true),
+        (6000, 102000, Some(47.), true),
+        (8000, 102000, None, false),
+        (10000, 106000, Some(48.), true),
+        (12000, 106000, None, true),
+        (14000, 106000, None, true),
+        (16000, 106000, None, true),
+        (18000, 106000, None, true),
+        (20000, 106000, None, true),
+        (22000, 120000, Some(49.), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = sample(ms, i as u64 + 1);
+        row["feeds"] = if connected { json!([[ms, 100000 + ms, refresh]]) } else { json!([[null, null, refresh]]) };
+        row["values"] = json!([value]);
+        rows.push(row);
+    }
+    let rec = load(&rows);
+    let trace = &rec.series[0].points;
+    assert_eq!(trace.iter().map(|p| (p.ms, p.value)).collect::<Vec<_>>(), [
+        (2000, Some(46.5)),
+        (6000, Some(47.)),
+        (8000, None),
+        (10000, Some(48.)),
+        (20000, None),
+        (22000, Some(49.))
+    ]);
 }
 
 /// Supply one archived JSONL or its containing directory. Runs on the test thread without creating a window.
@@ -176,7 +249,7 @@ fn archived_flight_recordings() {
             assert!(rec.markers.windows(2).all(|p| p[0].ms <= p[1].ms));
             assert!(rec.series.iter().all(|s| s.points.windows(2).all(|p| p[0].ms <= p[1].ms)));
             eprintln!(
-                "{}: {} samples, {} temperature series, {} markers, {} errors, ended={}",
+                "{}: {} samples, {} sensor series, {} markers, {} errors, ended={}",
                 path.display(),
                 rec.sample_count,
                 rec.series.len(),

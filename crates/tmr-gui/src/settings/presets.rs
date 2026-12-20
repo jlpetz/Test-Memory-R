@@ -378,6 +378,10 @@ fn themed(colours: &[ColourPair]) -> Appearance {
             appearance.palettes.set_colour(is_dark, role, Some(Color::rgb(red, green, blue)));
         }
     }
+    for dark in [false, true] {
+        let marker = appearance.palettes.get(dark).chart_series_8;
+        appearance.palettes.set_colour(dark, "chart_transition", Some(marker));
+    }
     appearance
 }
 

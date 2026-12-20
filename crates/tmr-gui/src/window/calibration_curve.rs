@@ -123,8 +123,16 @@ impl Window {
         self.calibration_curve.begin(slot);
         self.calibration_curve.loading = Some(slot);
         let generation = self.calibration_curve.generation;
+        let bundle = self.history.as_ref().is_some_and(|h| crate::run_bundle::is_staged_result(&h.run.path));
         context.spawn_background(move |_| {
             let path = match &expected {
+                Some(_) if bundle && !path.exists() => {
+                    return Message::CalibrationCurve(Action::Loaded(
+                        generation,
+                        slot,
+                        Err("This run bundle does not include its calibration curve.".into()),
+                    ));
+                }
                 Some(id) if !path.exists() => Capture::path_for_id(id).unwrap_or(path),
                 _ => path,
             };

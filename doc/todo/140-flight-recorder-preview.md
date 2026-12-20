@@ -29,6 +29,38 @@ error entries. Keep the first real paired hardware-failure capture for a field c
 [Recorder design and hardware captures](122-timings-and-temperatures.md#hardware-captures-before-the-preview) ·
 [User guide](../../dist/docs/guide.md#inspect-a-flight-recording)
 
+## Recorder channels, navigation and run sharing
+
+The workspace crate `test-memory-r-recorder` owns the JSONL format, bounded line reader and local writer. TMR supplies the
+run metadata and provider samples. Existing recordings open directly. Keep collection local for this release. A separate collector
+CLI or network receiver can reuse the crate if a second consumer emerges. The viewer reads a snapshot on a background thread and
+retains bounded sensor traces with real extrema, counts and means. Reconsider a query engine when measured capture sizes or queries justify it.
+
+Line with observation markers is the initial trace style. Points, plain lines, width and a min–max band with a sample-weighted
+mean are viewer controls. The shaded interval and mean come from real readings. Partially visible retained intervals use their
+available observations. An inspector shows the contributing count or the nearest observation. The charts separate temperature,
+voltage and fan speed onto synchronized panels. Fan speed is available when present in the input. The default selection shows
+representative CPU and DIMM temperatures. All channels retain their source identity. Test boundaries use a dashed, editable
+theme colour. The overview supports new selections, panning and dragging either edge. Right-click restores the previous view.
+
+In the Petz007 08-35-46 capture, 138 recorder ticks produced 63 measurements on each of two DIMM temperature channels and eight
+voltage rails. The repeated successful polls connect adjacent measurements. The 18.090 s and 18.065 s gaps remain visible.
+
+`Share run…` bundles a saved result, matching transcript, flight recording and primary calibration when available, with sanitizing
+enabled by default. Compare opens the ZIP after validating archive entries, digests and run/calibration IDs. Temporary extraction is
+scoped to the selected or reopened run. Keep recovery of a recorder-only interrupted run below as a separate task. A future network
+receiver would need independent stream identity, an opt-in host identifier, buffering and a retention policy. The current local header
+and run-ID matching suffice for TMR.
+
+A synthetic 24-hour, 16-channel capture at two-second intervals produced 43,200 rows (12.8 MiB). On the development Xeon VM,
+the debug viewer reader opened and checked it in 1.19 s, including process startup, with a measured peak process working set of
+14.4 MiB. The input was generated immediately before the read. This check covers parsing and retention. Rendering time and
+disk performance on a cold cache are separate measurements.
+
+The desktop fixture used **Share run…** to export a sanitized ZIP and reopened it in Compare. With the recording open, it
+verified wheel zoom, drag selection, overview pan and edge resize, right-click history, and a second sensor panel after reopening
+the result in Run. The eight-file Compare fixture also exercised the compact badges at minimum width and copied a selected folder.
+
 ## Recovery after an unexpected shutdown
 
 Use **Previous run ended unexpectedly** when a session started and its process disappeared without recording a known shutdown.

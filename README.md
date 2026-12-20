@@ -282,8 +282,10 @@ can still compare the CPU, cache sizes, BIOS, DIMM part numbers and speeds.
 system UUID from run output, but the fingerprints remained. In 0.1.2, the same option also hid the
 fingerprints. Check older files before sharing them.
 
-**Sharing a flight recording.** The JSONL file can contain test names, sensor labels and a hardware snapshot. Review it
-before sharing. TMR’s **Sanitize** commands process the ordinary log and results. [Flight recorder and optional sensors](#flight-recorder-and-optional-sensors)
+**Sharing a flight recording.** The JSONL file can contain test names, sensor labels and a hardware snapshot. The GUI’s **Share run…**
+packages the result with its matching log, recording and calibration when available. Sanitizing starts enabled and applies to the copies
+in the ZIP. Hardware models, measurements, timestamps and run IDs are retained. Review custom labels before sharing. The standalone
+**Sanitize** commands cover the ordinary log and results. [Run bundles and privacy controls](dist/docs/guide.md#share-or-open-a-run-bundle)
 
 **Recording controls in 0.1.3 and later.** `record=off` disables the results file, run log and live history. An explicit
 `record=off live=on` keeps just the history. The console still shows the run. `calibrate=off` also

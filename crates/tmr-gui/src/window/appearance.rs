@@ -28,6 +28,7 @@ const COLOURS: &[(&str, P)] = &[
     ("accent", P::ColourAccent),
     ("chart_seal", P::ColourSeal),
     ("chart_grid", P::ColourGrid),
+    ("chart_transition", P::ColourTransition),
     ("chart_series_1", P::ColourChartCurrent),
     ("chart_series_2", P::ColourChartBaseline),
     ("chart_series_3", P::ChartReference1),

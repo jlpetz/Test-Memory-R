@@ -1574,6 +1574,14 @@ impl CompareTab {
     pub fn result(&self) -> Option<&Result<FileReport, String>> {
         self.done.as_ref()
     }
+
+    /// Context for the file in this slot, including after a preceding slot was removed.
+    pub fn chart(&self, slot: Slot) -> Option<&ChartRun> {
+        match self.result()?.as_ref().ok()? {
+            FileReport::One { slot: found, chart, .. } => (*found == slot).then_some(chart),
+            FileReport::Many { slots, charts, .. } => slots.iter().zip(charts).find(|(s, _)| **s == slot).map(|(_, chart)| chart),
+        }
+    }
 }
 
 /// Use the same saved results and summaries as the CLI.
@@ -2818,6 +2826,10 @@ mod tests {
         tab.expanded = Some(false);
         tab.clear(Slot::Baseline);
         finish(&mut tab);
+        assert!(
+            tab.chart(Slot::Baseline).is_none() && tab.chart(Slot::Compared).is_some(),
+            "the file badge shows its own run after clearing A"
+        );
         assert_eq!(tab.expanded, Some(false), "refining or cancelling keeps the chosen layout");
         assert!(!tab.set_files(vec![]));
         assert_eq!(tab.expanded, Some(false));

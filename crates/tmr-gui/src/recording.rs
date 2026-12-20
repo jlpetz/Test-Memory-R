@@ -1,17 +1,15 @@
 //! Read a finite, read-only snapshot on the viewer's background thread. All elapsed positions use suite milliseconds.
 mod errors;
-mod temperatures;
+mod sensors;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use errors::Errors;
+use sensors::Sensors;
 use serde_json::Value;
-use temperatures::Sensors;
-
-const MAX_HEADER: u64 = 4 * 1024 * 1024;
-const MAX_ROW: u64 = 64 * 1024;
+use tmr_recorder::{FORMAT, MAX_HEADER, MAX_RECORD, VERSION, read_line};
 pub(crate) const MAX_MARKERS: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,17 +61,61 @@ impl Marker {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TemperaturePoint {
+pub(crate) struct SensorPoint {
     pub ms: u64,
     pub value: Option<f64>,
     pub age_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SensorUnit {
+    #[default]
+    Temperature,
+    Voltage,
+    Fan,
+}
+
+impl SensorUnit {
+    pub const ALL: [Self; 3] = [Self::Temperature, Self::Voltage, Self::Fan];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Temperature => "Temperature",
+            Self::Voltage => "Voltage",
+            Self::Fan => "Fan speed",
+        }
+    }
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Temperature => "°C",
+            Self::Voltage => "V",
+            Self::Fan => "RPM",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ObservationBucket {
+    pub from: u64,
+    pub to: u64,
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    pub count: u64,
+    pub has_gap: bool,
+}
+
 #[derive(Debug, Default, Clone)]
-pub(crate) struct TemperatureSeries {
+pub(crate) struct SensorSeries {
+    pub id: String,
     pub label: String,
     pub source: String,
-    pub points: Vec<TemperaturePoint>,
+    pub unit: SensorUnit,
+    pub preferred: bool,
+    pub bounds: Option<(f64, f64)>,
+    pub buckets: Vec<ObservationBucket>,
+    pub points: Vec<SensorPoint>,
 }
 
 #[derive(Debug, Default)]
@@ -88,7 +130,7 @@ pub(crate) struct Recording {
     pub incomplete: bool,
     pub total_errors: u64,
     pub error_counts: [u64; 4],
-    pub series: Vec<TemperatureSeries>,
+    pub series: Vec<SensorSeries>,
     pub markers: Vec<Marker>,
     pub last_step: String,
     pub omitted_markers: u64,
@@ -109,22 +151,13 @@ fn short(label: &str) -> String {
     label.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
-fn line(reader: &mut impl BufRead, limit: u64, bytes: &mut Vec<u8>) -> Result<bool, String> {
-    bytes.clear();
-    reader.take(limit + 1).read_until(b'\n', bytes).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("A recording row exceeds its {limit}-byte format limit."));
-    }
-    Ok(bytes.last() == Some(&b'\n'))
-}
-
 fn header(reader: &mut impl BufRead, expected_id: Option<&str>) -> Result<Value, String> {
     let mut bytes = Vec::new();
-    if !line(reader, MAX_HEADER, &mut bytes)? {
+    if !read_line(reader, MAX_HEADER, &mut bytes).map_err(|e| e.to_string())? {
         return Err("The recording header is incomplete.".into());
     }
     let header: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid recording header: {e}"))?;
-    if header["format"] != "tmr.live" || !matches!(header["version"].as_u64(), Some(1..=3)) {
+    if header["format"] != FORMAT || !header["version"].as_u64().is_some_and(|v| (1..=u64::from(VERSION)).contains(&v)) {
         return Err("Open a version 1, 2 or 3 TMR flight recording.".into());
     }
     let id = string(&header, "run_id");
@@ -139,6 +172,10 @@ pub(crate) fn read(path: &Path) -> Result<Recording, String> {
     read_matching(path, None, &|| false)
 }
 
+pub(crate) fn has_run_id(path: &Path, run_id: &str) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| header(&mut std::io::BufReader::new(file), Some(run_id)).is_ok())
+}
+
 pub(crate) fn read_matching(path: &Path, expected_id: Option<&str>, cancelled: &dyn Fn() -> bool) -> Result<Recording, String> {
     let mut recording = snapshot(path, expected_id, None, None, cancelled)?;
     refine_first_error(path, &mut recording, cancelled)?;
@@ -151,7 +188,7 @@ pub(crate) fn refine_first_error(path: &Path, recording: &mut Recording, cancell
     if recording.downsampled && recording.refined_ms != Some(ms) {
         let detailed = snapshot(path, Some(&recording.run_id), Some(ms), Some(recording.snapshot_bytes), cancelled)?;
         for (original, source) in recording.series.iter_mut().zip(detailed.series) {
-            if original.source == source.source && original.label == source.label {
+            if original.source == source.source && original.id == source.id {
                 original.points = source.points;
             }
         }
@@ -195,7 +232,7 @@ fn parse(
     let mut prior_seq = None;
     let mut bytes = Vec::new();
     let mut line_number = 1u64;
-    while line(&mut reader, MAX_ROW, &mut bytes)? {
+    while read_line(&mut reader, MAX_RECORD, &mut bytes).map_err(|e| e.to_string())? {
         if cancelled() {
             return Err("Recording closed.".into());
         }

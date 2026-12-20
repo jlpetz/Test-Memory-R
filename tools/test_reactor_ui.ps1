@@ -166,6 +166,7 @@ public static class TmrResultInput {
     [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out Point p);
     [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 }
 '@
     }
@@ -1201,7 +1202,7 @@ public static class TmrFixtureLayout {
                     (Find $element::AutomationIdProperty 'tmr-compare-select-files').Current.IsEnabled -and
                     !(Find $element::AutomationIdProperty 'tmr-compare-path-a') -and
                     !(Find $element::AutomationIdProperty 'tmr-compare-promote-h') -and
-                    !(Find $element::AutomationIdProperty 'tmr-compare-swap')
+                    !(Find $element::AutomationIdProperty 'tmr-compare-share-a')
             }
         }
         function Open-FileControls {
@@ -1214,7 +1215,7 @@ public static class TmrFixtureLayout {
                 $toggle = Find $element::AutomationIdProperty 'tmr-compare-files-toggle' $type::Button
                 if (!$toggle -or $toggle.Current.Name -cne "Selected files ($count/8)" -or
                     !(Find $element::AutomationIdProperty 'tmr-performance-metric' $type::ComboBox)) { return }
-                if (!(Find $element::AutomationIdProperty 'tmr-compare-path-a' $type::Text)) { return $true }
+                if (!(Find $element::AutomationIdProperty 'tmr-compare-path-a' $type::Button)) { return $true }
                 $invoke = $null
                 if (!$toggle.Current.IsEnabled -or !$toggle.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { return }
                 $invoke.Invoke()
@@ -1226,6 +1227,14 @@ public static class TmrFixtureLayout {
             Select-MainTab 'Compare'
             Open-FileControls
             Open-FixtureFile $Baseline -trigger (Id 'tmr-compare-choose-a')
+            Close-ComparedFiles 1
+            Open-FileControls
+            Click (Id 'tmr-compare-share-a')
+            $saveZip = Named ('Save ZIP' + [char]0x2026) $type::Button
+            Open-FixtureFile 'fixture.tmrrun.zip' -trigger $saveZip -SaveSuggested
+            $bundle = (Text-Matching '^Saved .+[\\/]fixture\.tmrrun\.zip$').Current.Name.Substring(6)
+            Click (Named 'Close' $type::Button)
+            Open-FixtureFile $bundle -trigger (Id 'tmr-compare-choose-a')
             Close-ComparedFiles 1
             Open-FileControls
             Click (Id 'tmr-compare-recording-a')
@@ -1264,6 +1273,39 @@ public static class TmrFixtureLayout {
                 }
             }
             Initialize-ResultInput
+            $bounds = (Id 'tmr-recording-selection').Current.BoundingRectangle
+            $previous = New-Object TmrResultInput+Point
+            if (![TmrResultInput]::GetPhysicalCursorPos([ref]$previous)) { throw 'Could not save the recorder test cursor' }
+            try {
+                Check-ResultWindow
+                $x = [int]($bounds.Left + $bounds.Width * 0.7)
+                $y = [int]($bounds.Top + $bounds.Height / 2)
+                if (![TmrResultInput]::SetPhysicalCursorPos($x, $y)) { throw "Could not position recorder cursor at $x,$y" }
+                [TmrResultInput]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 150
+                if ((Named 'Full run' $type::Button).Current.IsEnabled) { throw 'An ordinary wheel changed the recorder zoom' }
+                Check-ResultWindow
+                [TmrResultInput]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+                $outside = (Id 'tmr-recording-traces').Current.BoundingRectangle
+                $null = [TmrResultInput]::SetPhysicalCursorPos([int]($outside.Left + $outside.Width / 2), [int]($outside.Top + $outside.Height / 2))
+                [TmrResultInput]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 250
+                if ((Named 'Full run' $type::Button).Current.IsEnabled) { throw 'Ctrl+wheel over trace settings changed the chart range' }
+                Check-ResultWindow
+                $null = [TmrResultInput]::SetPhysicalCursorPos($x, $y)
+                [TmrResultInput]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+                $null = Wait-For 'Ctrl+wheel to zoom the plot under the pointer' { (Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled }
+                $zoom = (Text-Matching '^Overview ').Current.Name
+                $over = (Id 'tmr-overview-selection').Current.BoundingRectangle
+                Check-ResultWindow
+                $null = [TmrResultInput]::SetPhysicalCursorPos([int]($over.Left + $over.Width / 2), [int]($over.Top + $over.Height / 2))
+                [TmrResultInput]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+                $null = Wait-For 'Ctrl+wheel over the overview to zoom its selection' { (Text-Matching '^Overview ').Current.Name -ne $zoom }
+            } finally {
+                [TmrResultInput]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+                $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y)
+            }
+            Click (Named 'Full run' $type::Button)
             Drag-Recording 'tmr-recording-selection' 0.15 0.45
             $null = Wait-For 'a narrower interval after dragging across the plot' {
                 (Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled
@@ -1273,11 +1315,29 @@ public static class TmrFixtureLayout {
             $null = Wait-For 'the selected interval to move in the overview' {
                 (Text-Matching '^Overview ').Current.Name -ne $zoom
             }
+            $moved = (Text-Matching '^Overview ').Current.Name
+            Drag-Recording 'tmr-overview-selection' 0.70 0.80
+            $null = Wait-For 'the right edge of the overview selection to extend' {
+                (Text-Matching '^Overview ').Current.Name -ne $moved
+            }
+            $plot = (Id 'tmr-recording-selection').Current.BoundingRectangle
+            try {
+                Check-ResultWindow
+                $null = [TmrResultInput]::SetPhysicalCursorPos([int]($plot.Left + $plot.Width / 2), [int]($plot.Top + $plot.Height / 2))
+                [TmrResultInput]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero)
+                [TmrResultInput]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+                $null = Wait-For 'right-click to restore the range before resizing' { (Text-Matching '^Overview ').Current.Name -eq $moved }
+            } finally { $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y) }
             Click (Id 'tmr-panel-close')
             Click (Id 'tmr-baseline-inspect')
             Click (Id 'tmr-run-recording')
             $null = Named 'First error' $type::Button
             $null = Named 'Zoom in' $type::Button
+            Click (Id 'tmr-recording-sensors')
+            Click (Named 'Voltage' $type::Button)
+            Click (Named 'Show all' $type::Button)
+            $null = Id 'tmr-recording-voltage-selection'
+            $null = Id 'tmr-recording-selection'
             Click (Id 'tmr-panel-close')
             $null = Id 'tmr-history-heading'
             Close-FixtureWindow
@@ -1304,7 +1364,7 @@ public static class TmrFixtureLayout {
                     for ($i = 0; $i -lt $order.Count; $i++) {
                         $letter = $letters.ToLowerInvariant()[$i]
                         $node = Find $element::AutomationIdProperty "tmr-compare-path-$letter"
-                        if (!$node -or $node.Current.Name -ne $files[$order[$i]-1]) { return }
+                        if (!$node -or $node.Current.HelpText.Split([char]10) -cnotcontains $files[$order[$i]-1]) { return }
                     }
                     $true
                 }
@@ -1366,6 +1426,20 @@ public static class TmrFixtureLayout {
             Assert-ChartOrder 'HGFEDCBA'
             Open-FileControls
             Assert-EditableFiles (1..8)
+            $badge = Id 'tmr-compare-path-a'
+            $share = Id 'tmr-compare-share-a'
+            if (!$share.Current.IsEnabled -or !(Client-Frame).Contains($share.Current.BoundingRectangle)) {
+                throw 'Share run must be visible at minimum width'
+            }
+            Click $badge
+            $command = Wait-For 'Copy folder path in the letter menu' {
+                foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                    $item = Find $element::NameProperty 'Copy folder path' $type::MenuItem $top
+                    if ($item) { return $item }
+                }
+            }
+            Click $command
+            $null = Wait-For 'the selected file folder on the clipboard' { (Read-ChartClipboard) -eq $folder }
             Click (Id 'tmr-compare-files-toggle')
             Assert-FilesCollapsed
             Select-MainTab 'System'
@@ -1553,7 +1627,8 @@ public static class TmrFixtureLayout {
                 Open-FixtureFile $path -trigger (Id "tmr-compare-choose-$letter")
                 $expected = (Get-Item -LiteralPath $path).FullName
                 $null = Wait-For "selected file $letter to show $expected" {
-                    (Find $element::AutomationIdProperty "tmr-compare-path-$letter" $type::Text).Current.Name -eq $expected
+                    $badge = Find $element::AutomationIdProperty "tmr-compare-path-$letter" $type::Button
+                    $badge -and $badge.Current.HelpText.Split([char]10) -contains $expected
                 }
                 Close-ComparedFiles ($slot + 1)
             }

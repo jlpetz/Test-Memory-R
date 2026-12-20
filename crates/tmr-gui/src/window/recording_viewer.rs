@@ -12,6 +12,8 @@ pub(crate) enum Action {
     Picked(u64, Result<Vec<PathBuf>, String>),
     Loaded(u64, Result<Box<Snapshot>, String>),
     View(recording_chart::Action),
+    Owner(u64, usize),
+    Wheel(u64, recording_chart::Action),
     Size(f64, f64),
 }
 
@@ -30,6 +32,7 @@ pub(super) struct Page {
     task: Option<ComponentTask>,
     snapshot: Option<Result<Box<Snapshot>, String>>,
     viewport_ref: ElementRef<ScrollView>,
+    owner: Option<usize>,
     size: (f64, f64),
 }
 
@@ -41,6 +44,7 @@ impl Page {
         }
         self.origin = Origin::File;
         self.snapshot = None;
+        self.owner = None;
     }
 }
 
@@ -104,13 +108,22 @@ impl Window {
             Action::Loaded(generation, snapshot) if self.recorder_viewer.generation == generation => {
                 self.recorder_viewer.task = None;
                 self.recorder_viewer.snapshot = Some(snapshot);
+                let _ = context.run_window(move |window| Message::Recording(Action::Owner(generation, window.as_raw() as usize)));
+            }
+            Action::Owner(generation, owner) if self.recorder_viewer.generation == generation => self.recorder_viewer.owner = Some(owner),
+            Action::Wheel(generation, action) if self.recorder_viewer.generation == generation => {
+                if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
+                    snapshot.1.apply(action, &snapshot.0.recording);
+                }
             }
             Action::View(action) => {
                 if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
                     snapshot.1.apply(action, &snapshot.0.recording);
                 }
             }
-            Action::Size(w, h) => self.recorder_viewer.size = (w, h),
+            Action::Size(w, h) => {
+                self.recorder_viewer.size = (w, h);
+            }
             _ => {}
         }
     }
@@ -120,7 +133,9 @@ impl Window {
         self.recorder_viewer.close();
         self.recorder_viewer.origin.clone_from(&origin);
         let generation = self.recorder_viewer.generation;
+        let archive = if let Origin::Result(result, _) = &origin { self.archive_for_result(result) } else { None };
         self.recorder_viewer.task = Some(context.spawn_background(move |task| {
+            let _archive = archive;
             let cancelled = || task.is_cancelled();
             let parsed = match origin {
                 Origin::File => recording_sources::load(None, path.as_deref(), &cancelled),
@@ -203,6 +218,12 @@ impl Window {
                     })
                 });
                 let size = if page.size.0 > 0. { page.size } else { (self.width - 48., self.initial_client_size.1 - 130.) };
+                if let Some(owner) = page.owner {
+                    let generation = page.generation;
+                    let wheel = context.completion();
+                    context
+                        .use_effect_guard("recording-wheel", generation, move || super::recording_wheel::install(owner, generation, wheel));
+                }
                 let chart = recording_chart::view(
                     style,
                     size,

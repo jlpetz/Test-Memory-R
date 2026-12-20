@@ -176,9 +176,10 @@ The Memory report's 4 KB column says which kind a run took.
   files in a different order from your Ctrl/Shift clicks. Opening a comparison gives the report the space used by
   the live gauges. The compact header shows the current session's status, elapsed time and errors, with **Stop**
   available during a live test. **Dashboard** restores the gauges on Compare. **Expand results** hides them again.
-  **Files (2/8)** means two of eight slots are filled. The list starts collapsed. Expand it to **Choose…** a file for one slot,
-  use **This run**, or remove a file with **×**. **Swap** exchanges A and B. **Make baseline** exchanges A with
-  the selected file in C through H. The chart header starts at **All** unless a single manifest run specifies a **Plan report**.
+  **Files (2/8)** means two of eight slots are filled. Expand the list to **Choose…** a file for one slot or remove it with **×**.
+  Hover over a letter for the full path and run details. Click or right-click the letter, or focus it and press Enter, for **This run**
+  and commands to copy the file name, folder or full path. **Make A** exchanges that file with A and preserves the other slots.
+  The chart header starts at **All** unless a single manifest run specifies a **Plan report**.
   Scroll down through **Bandwidth**, **Latency** and **Turnaround**, or select one in the header to focus on it.
   The Run chart opens full width. Choose **Show steps** to browse the list beside it. Returning to **Final summary**
   restores the chart and its selected metric. This also works when inspecting a saved run.
@@ -505,13 +506,44 @@ TMR pairs files by their recorded run ID. It looks beside the result and in the 
 If the latest recording has already been replaced, you need that run’s dated copy. To inspect a recording on its own, open
 **Menu → Flight recorder**, then **Open recording…**. **Open latest** reads a fresh snapshot.
 
-Temperatures share an elapsed-time axis with test starts, step changes and errors. Drag across the detailed plot to zoom. Use the
-overview at the bottom to move through the run. **First error** brings the surrounding temperature observations into view. A counter
-increase can locate a failure between recorder samples even when its exact timestamp is unavailable. A gap means a reading was
-unavailable. A capture with no temperature sensors still shows the test timeline.
+The analyser opens with CPU package or representative CPU temperatures and individual DIMM temperatures where recorded.
+Expand **Sensors** to select individual recorded channels. Temperature, voltage and fan speed each have a panel with its own units.
+The panels share one elapsed-time axis and cursor. A channel marked **no readings** was registered but returned no numeric values.
+Dashed vertical lines mark the start of the run and step transitions. **First error** brings the surrounding observations into view.
+A counter increase can locate a failure between samples even when its exact timestamp is unavailable.
+
+**Traces** defaults to a line with markers at the observations. Choose points, a plain line, or a min–max band with a
+sample-weighted mean for dense readings. Three stroke widths are available. The chart joins successive provider updates through
+ordinary repeat ticks and breaks across missing readings or outages. Click a plot to see the surrounding readings and their
+timestamps. Inside a min–max band the inspector also shows the interval, reading count, extrema and mean. Zooming across the
+edge of a condensed interval shows its retained observations.
+
+| Gesture | In the analyser |
+| --- | --- |
+| Click a detailed plot | Inspect readings and events at that time. |
+| Drag across a detailed plot | Zoom into that interval. Repeat to zoom further. |
+| Ctrl+wheel over a plot | Zoom around the pointer. The ordinary wheel scrolls the page. |
+| Right-click a plot | Return to the previous view. **Full run** restores the whole recording. |
+| Drag in the overview | Draw a range on the empty track, move its middle, or resize either edge. Click outside it to recenter. |
 
 An incomplete recording opens through its last complete row. A final recorder sample means recording finished. When TMR finds a
 saved result with the same run ID, it also displays the test verdict.
+
+#### Share or open a run bundle
+
+Choose **Share run…** in the Run tab’s Results heading after a test or beside a result in **Compare → Files**.
+The preview lists the saved result and the matching files TMR found. These can include the transcript, flight recording and the run’s
+primary calibration curve. **Save ZIP…** creates a portable `.tmrrun.zip`. Choose the ZIP in **Compare → Choose files…** on another PC
+to open the result, recording and calibration together. ZIPs and individual result files can be selected in the same comparison.
+The letter on each selected row opens file details and copy commands. **Make A** swaps that result with the baseline.
+
+**Sanitize personal and device identifiers** starts enabled. TMR remembers your choice. It scrubs the packaged copies of known
+identifiers and personal paths, and includes decoded ZenTimings measurements. Models, timestamps, measurements and pairing IDs
+remain available for comparison. Review custom names before sharing. With sanitizing off, the ZIP includes the recorded identifiers.
+If a recorder file ends mid-row, the bundle keeps its complete rows. Sharing requires a saved result with a run ID.
+
+A bundle holds up to 1 GiB of uncompressed data, including up to 64 MiB each for the result and log and 32 MiB for the
+calibration. TMR checks member digests and pairing IDs before opening a bundle and releases its temporary files when it closes the imported run.
 
 #### Calibration recordings
 
