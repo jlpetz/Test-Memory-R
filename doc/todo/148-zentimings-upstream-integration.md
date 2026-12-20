@@ -36,7 +36,7 @@ That test predates TMR's ZenTimings pipe client.
 
 The private WPF ZIP is built from `ef7c6467c26b` with the same ZenStates-Core DLL as the initial pipe package.
 SHA-256 is `26d075c1b18c210cd42fe0295b62deafeeee9c184194a80b10592d76521c9b2b`. The local ZenTimings
-branch `codex/zen-148-review` has the identical Git tree, with one commit per review item on top of PR #123.
+branch `codex/zen-148-review` at `7358e92` has the identical Git tree, with one commit per review item on top of PR #123.
 Ivan confirmed on Discord that Intel support is outside ZenTimings’ scope. He will look at the other proposals.
 
 | Local review commit | Discussion item | What can be reviewed |
@@ -61,69 +61,65 @@ The private TMR branch `codex/zen-recorder-integration` supports `zen-transport=
 the timings once and use LHM alone for live temperatures, or subscribe to ZenTimings live sensors. Both preserve
 the provider's completed-batch metadata when available. [Connection settings](../../dist/docs/connected-apps.md#one-time-timings-and-optional-live-readings-over-a-pipe)
 
-## Proposed upstream PRs for owner review (20 December)
+## Upstream review and private work (20 December)
 
-Ivan will review the AMD and integration proposals. His Discord reply rules out Intel timings for ZenTimings.
-He suggested VainViewer; its suitability for an automated applied-timings export is unverified.
-Only #123 is open. The eight private review commits above are a lab stack. The proposed public boundaries below
-allow file users to benefit while the named pipe is under review. Each PR would link back to discussion #122 and
-carry its own tests. Keep the original lab verification attached to the exact build it exercised.
+Four PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
+to its implementation or gives its status. Ivan confirmed that Intel support is outside the project's scope and
+suggested VainViewer. Its suitability for unattended timing exports is unverified.
+[Discussion and review order](https://github.com/irusanov/ZenTimings/discussions/122#discussioncomment-20563133)
 
-| Proposed PR | Discussion item | Scope and review order |
+| Topic | Pull request | Verified behaviour at the submitted head |
 |---|---|---|
-| Local session for timings and live sensors (existing #123) | §1, §2 | Keep `TIMINGS`, `CONFIGURE`, `LATEST`, `RELEASE` and PID-based local access. Before merge, accept bare/on/off for `--snapshot-pipe`. Reuse the file switch parser, the completed-pass stamp and descriptors as those PRs land. Expose `CAPABILITIES` and `PREVIEW` here when the descriptor builder is available. |
-| Control periodic snapshot file output for one launch | §1 | Standalone GUI/file change on master. `--snapshot-file` and `=on` force export on using saved format, path, sections and write interval. `=off` suppresses file construction and writing. Omission uses the GUI setting. The private kit accepts the old spelling for existing lab scripts. The proposed public interface documents only the paired names. |
-| Timestamp completed hardware refreshes and document schema compatibility | §3, §9 | Standalone for files. Export `refresh.completed_at_unix_ms`, `sequence` and `instance_id` from the worker. Re-reading the same pass preserves the stamp. The first additive change can introduce schema 1.1. Define compatible additions, major-version changes and source attribution here. |
-| Describe sensor channels and document custom file discovery | §4 | Standalone for files. Expose `readings.channels[]` with ID, label, unit and JSON pointer. Document the portable executable's `settings_export.xml`. The pipe uses the same descriptors. Cached `PREVIEW` and `CAPABILITIES` can live in #123 or in a follow-up after the descriptor and pipe changes merge. |
-| Export applied timings once to a file or stdout | §5 | Standalone CLI on master. `--export-timings timings.json` and `--export-timings -` return shareable per-channel timings and exit without starting the GUI. Distinguish this new process from a `TIMINGS` request against an already running provider. |
-| Decode DDR4 termination and drive strengths | §6 | Standalone addition to the shared snapshot builder. Keep the raw BIOS codes and add GUI labels and nominal ohms. Keep APOB per-channel values distinct from BIOS-level values. Pipe and CLI can reuse the builder regardless of which lands first. |
-| Include the requested CPU die temperature in exports | §7 | Coordinate with Ivan and b1zya on #109. The prototype uses the current core getter once per requested pass. Present the shared optional acquisition, missing-value behavior and export field for design review; adapt to Ivan’s preferred core interface. The pipe is an additional consumer. |
-| Investigate shutdown with a slow startup SPD read | Additional finding, held for evidence | A simulated busy worker reproduced the cleanup ordering. We have no physical reproduction on either AMD host. Measure time to worker completion on a normal close and whether ordinary cleanup succeeds before proposing a timeout change. |
+| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `274ad1c` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants an additional local account access. `TIMINGS` works without a live subscription. |
+| §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `41fb466` | `--snapshot-file` and `=on` enable periodic files for one launch. `=off` suppresses writes and preserves any existing file. Omission follows the saved preference. Both switches together allow a pipe-only session. |
+| §3, §9 · hardware refresh identity | [#125](https://github.com/irusanov/ZenTimings/pull/125) · `3da5850` | A finished hardware pass has an instance ID, sequence and UTC milliseconds since the Unix epoch. The file creation time is separate. The PR documents schema compatibility. A manual export attempted during a refresh can report busy. |
+| §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `63c819a` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The public CLI and pipe select the same basic timing fields. Private DDR4 extensions are a separate review item. |
 
-Before publication, build each split against its proposed base. The reviewed lab ZIP combines the features.
-TMR currently recognizes snapshot versions 1.0 and 1.1 explicitly. Revisit its reader before promising support for
-future 1.x files. Validate the combined build with fresh AMD captures and the second-account pipe access check.
-One naming choice for #123 is whether to rename `--snapshot-pipe-reader=<SID>` to `--snapshot-pipe-allow-sid=<SID>`
-before release. The grant lets that local account request timings and change its live subscription.
+All four built together in a local integration checkout at `91d8173`. #123 and #126 merge together, as do #124 and #125.
+When all four are combined, reconcile the startup routing and publish from one refresh worker using the effective file
+override. The Windows fixtures verified two successive publication stamps across file and pipe and a third refresh
+that advanced the pipe alone. The file and pipe launch options also passed 32 process-level checks together, including
+preference preservation and disabled-file behaviour. These are hardware-independent checks. The physical pipe result
+above was measured at `6c83189`. Fresh AMD and second-account tests remain outstanding.
 
-The shutdown fixture holds the SPD completion flag false across a simulated timeout and substitutes test doubles for
-disposal and uninstall. It demonstrates that the current WPF cleanup can reach `Cpu.Dispose()` while the SPD worker
-is marked active. This disposes the shared PawnIO SMBus module handle. The separate optional uninstall targets
-`inpoutx64`. The private early return also skips that unrelated cleanup, and process exit can still end the background
-SPD worker. An extra grace period would help a slow read that finishes during the extension. There is no observed
-overrun duration from either host to pick that extension. Keep this item separate from the seven integration PRs.
-[Core disposal](https://github.com/irusanov/ZenStates-Core/blob/aeeabc00b48456e0bf4013667a542c2352ffec58/Cpu.cs#L2394-L2418) ·
-[Optional driver cleanup](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Helpers/DriverCleaner.cs#L13) ·
-[Shutdown fixture and results](../../../baselines/2026-12-18-flight-recorder/zen-ddr4-spd-replay/REPORT.md)
+### Sensor discovery and startup consistency (§4)
 
-### Draft edits to the original discussion
+A replay of an 8600G batch containing 66 descriptions grew from 10,331 to 20,644 uncompressed UTF-8 bytes when the
+directory accompanied every response. The implemented private build at `a38f955` returned 10,265 bytes once on
+discovery and 10,358 bytes per compact poll for that fixture. Its 5700X full selection returned 3,109 and 2,731
+bytes respectively, compared with a 5,681-byte ordinary reply with descriptions. LHM’s
+ordinary HTTP endpoint includes the full sensor tree on every read. The archived 8600G tree contained 203 sensor
+nodes in 55,682 bytes. Stock LHM’s single-ID endpoint can read an already-known sensor individually.
+[LHM HTTP request handlers](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/Utilities/HttpServer.cs#L255) · [Replay and method](../../../baselines/2026-12-19-zen-integration/channel-discovery-sizing/REPORT.md)
 
-Append a short “Implementation” line to each numbered section with the actual upstream links after publication.
-Keep the original evidence and alternatives. In §1 and §2, call #123 open and refresh the link to its protocol.
+For a TMR run, request the channel descriptions at startup and poll self-identifying values. With **Wait for enabled
+feeds** selected, compare two independent fresh observations of the supported channel IDs and units. A DIMM first seen
+on the second observation starts a new candidate set. Repeated reads of the same completed pass count once. Keep
+known null-valued columns when the batch contains a usable numeric reading. After startup the header fixes the
+column list for the run. A missing value leaves a gap. A known sensor can resume in its existing column. A timings-only
+request needs one shareable snapshot. Stock LHM lacks a completed-pass identity and uses the single-response fallback.
+Discovery of the selected file path through the portable installation’s `settings_export.xml` remains a separate
+documentation proposal. The private ZenTimings kit advertises `capabilities_live` at configuration. `CAPABILITIES LIVE`
+returns the currently published descriptions for the selected groups. Subsequent `LATEST` replies omit that directory.
+TMR negotiates this during startup, matches individual values by supported sensor ID, and can still read older providers.
+A cold opportunistic start can use a full preview inside its existing deadline. The public pipe PR covers the initial protocol.
+[Private provider kit](../../../hw-pass/companions/ZenTimings/a38f95594f81/BUILD.md) · [Compact reply measurements](../../../baselines/2026-12-19-zen-integration/channel-discovery-sizing/private-negotiation.json)
 
-| Section | Links or status to append |
-|---|---|
-| §1 · timings and live sessions | #123 and the file-output switch PR, with the pipe-only example `--snapshot-pipe --snapshot-file=off`. |
-| §2 · transport | #123 and the updated protocol. |
-| §3 · refresh identity | Completed-refresh and schema PR. |
-| §4 · discovery | Channel descriptors and file discovery PR, plus #123 for the pipe commands once included. |
-| §5 · one-shot CLI | Timings CLI PR. |
-| §6 · DDR4 | Decoded DDR4 PR with the 5700X example. |
-| §7 · CPU temperature | CPU-export proposal and #109, with the open core-design decision. |
-| §8 · Intel | Close as outside ZenTimings’ scope. Mention VainViewer as the suggested lead. |
-| §9 · compatibility | Completed-refresh and schema PR. |
+### Applied-settings audit and CPU temperature (§6, §7)
 
-### Draft follow-up comment for discussion 122
+The source audit traced 508 GUI row bindings over seven layouts and 325 model-member entries. On DDR4 the raw value
+56 for ProcODT decodes to 40 Ω, and RttNom code 7 decodes to RZQ/7 (about 34.3 Ω). RttWr and RttPark also need
+different decoding tables. Eight impedance fields are decoded in the private kit. Private source commit `738205c`
+adds three setup fields with their GUI display text for each populated APOB channel and the eligible global WMI
+table. The follow-on proposals cover DDR4 advanced fields omitted by the export gate, DDR5 source/P-state selection
+and the LPDDR5 mode-register display. These need separate scope and validation.
+[Complete GUI-to-export inventory](../../../baselines/2026-12-19-zen-integration/gui-export-audit/REPORT.md)
 
-Thanks, Ivan. I’ve linked the implementation for each topic in the original post. The file-output switch, completed-refresh
-metadata, sensor descriptions, one-shot CLI and decoded DDR4 settings can each be reviewed on their own. The pipe in
-[#123](https://github.com/irusanov/ZenTimings/pull/123) can reuse the same startup conventions, refresh stamp and channel
-descriptions. With `--snapshot-pipe --snapshot-file=off`, TMR can read the applied timings once and record live sensors
-without enabling periodic file writes or changing the user’s saved settings.
-
-For CPU die temperature, the export proposal shows how manual export, the file and the pipe can share one requested hardware
-reading. We’d like to coordinate that part with you and b1zya on [#109](https://github.com/irusanov/ZenTimings/pull/109).
-Understood on Intel being outside ZenTimings’ scope. Thanks for the VainViewer suggestion.
+The private CPU-temperature prototype reads the existing core getter once per requested pass and reuses the result in
+the exporters. Coordinate the upstream implementation with Ivan and b1zya on the optional core sensor in #109.
+The historical private shutdown fixture demonstrated call ordering when a worker was forced busy. Neither AMD host
+exhibited the proposed shutdown failure. The owner closed that proposal.
+[CPU-temperature review](https://github.com/irusanov/ZenTimings/pull/109#issuecomment-5866362359) · [Shutdown fixture](../../../baselines/2026-12-18-flight-recorder/zen-ddr4-spd-replay/REPORT.md)
 
 ## Acceptance on the TMR side
 
@@ -186,9 +182,9 @@ field and its meaning, add an explicit mapping and verify recordings with a ZenT
 and both providers enabled. Each CPU reading should retain its provider and label so the user can compare them.
 [Current reader](../../src/hardware/zen.rs#L165-L197)
 
-## Published maintainer questions
+## Original maintainer questions (18 December)
 
-The owner approved the revised questions, and the original discussion post was updated in place on 18 December 2026.
+The text below records the original questions as edited on 18 December. The live post now includes the status and PR links above.
 The open pipe PR #123 and the private CPU-export prototype have separate scopes. The private lab archive holds the 5700X overclock snapshot from
 5 November and the 8600G one-off snapshot from 18 December. The DDR4 display strings below come from the decoder
 bundled with the 5700X build.
