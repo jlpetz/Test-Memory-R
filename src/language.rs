@@ -244,7 +244,6 @@ phrases! {
     NotifyAdminProfile,
     NotifyFirstError,
     OpenAtSignIn,
-    OpenAtSignInHint,
     NotifyAppStart,
     NotifyTestStart,
     NotifyPower,

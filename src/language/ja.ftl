@@ -204,7 +204,6 @@ NotifyAccountProfile = これらの操作は、この Windows アカウントの
 NotifyAdminProfile = 管理者として実行中です。これらの操作は、このアカウントで管理者として実行するセッションに適用されます。コマンドは管理者が管理するフォルダー内から選んでください。
 NotifyFirstError = 最初のエラー
 OpenAtSignIn = TMR を Windows のスタートアップ アプリに追加
-OpenAtSignInHint = タスク マネージャー → スタートアップ アプリで TMR が有効になっていると、Windows へのサインイン時に TMR が開きます。
 NotifyAppStart = TMR の起動時
 NotifyTestStart = テストプランの開始時
 NotifyPower = システムの操作

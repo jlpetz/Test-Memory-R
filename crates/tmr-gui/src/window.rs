@@ -3454,11 +3454,13 @@ fn preference_panel(
         release.grid_column(1).horizontal_alignment(HorizontalAlignment::Right),
     ));
     let stack = || StackPanel::new().spacing(p.appearance.item_spacing);
-    let startup = stack().children((
-        switch_row(p, language.text(P::OpenAtSignIn), startup.automation_id("tmr-windows-startup")),
-        selectable_dialog_text(p, startup_error.unwrap_or_else(|| language.text(P::OpenAtSignInHint))),
-        general.start_on_open,
-    ));
+    let sign_in = switch_row(p, language.text(P::OpenAtSignIn), startup.automation_id("tmr-windows-startup"));
+    let mut startup_rows = vec![keyed(0u64, sign_in)];
+    if let Some(error) = startup_error {
+        startup_rows.push(keyed(1u64, selectable_dialog_text(p, error)));
+    }
+    startup_rows.push(keyed(2u64, general.start_on_open));
+    let startup = stack().keyed_children(startup_rows);
     let display = stack().children((
         settings_row(p, p.text().text(language.text(P::LanguageLabel)).text_wrapping(TextWrapping::Wrap), p.native_surface(selector)),
         general.meters,

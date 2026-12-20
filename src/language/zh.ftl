@@ -204,7 +204,6 @@ NotifyAccountProfile = 这些操作适用于此 Windows 账户的图形界面和
 NotifyAdminProfile = 正以管理员身份运行。这些操作适用于此账户以管理员身份运行的会话。请选择管理员控制的文件夹中的命令。
 NotifyFirstError = 首次出错
 OpenAtSignIn = 将 TMR 添加到 Windows 启动应用
-OpenAtSignInHint = 在任务管理器 → 启动应用中启用 TMR 后，Windows 会在你登录时打开它。
 NotifyAppStart = TMR 启动时
 NotifyTestStart = 测试计划开始时
 NotifyPower = 系统操作

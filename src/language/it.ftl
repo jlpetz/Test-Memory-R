@@ -204,7 +204,6 @@ NotifyAccountProfile = Queste azioni si applicano alle sessioni grafiche e da ri
 NotifyAdminProfile = TMR è in esecuzione come amministratore. Queste azioni si applicano alle sessioni con privilegi elevati di questo account. Scegli i comandi in una cartella controllata dagli amministratori.
 NotifyFirstError = Primo errore
 OpenAtSignIn = Aggiungi TMR alle app di avvio di Windows
-OpenAtSignInHint = Windows apre TMR all’accesso se la voce è abilitata in Gestione attività → App di avvio.
 NotifyAppStart = All’avvio di TMR
 NotifyTestStart = All’avvio del piano di test
 NotifyPower = Azione di sistema

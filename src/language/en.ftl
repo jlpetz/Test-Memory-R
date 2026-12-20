@@ -204,7 +204,6 @@ NotifyAccountProfile = These actions apply to GUI and CLI sessions for this Wind
 NotifyAdminProfile = Runs as Administrator. These actions apply to this account’s elevated sessions. Select commands from an administrator-controlled folder.
 NotifyFirstError = First error
 OpenAtSignIn = Add TMR to Windows Startup apps
-OpenAtSignInHint = Windows opens TMR when you sign in if its entry is enabled in Task Manager → Startup apps.
 NotifyAppStart = When TMR starts
 NotifyTestStart = When a test plan starts
 NotifyPower = System action
