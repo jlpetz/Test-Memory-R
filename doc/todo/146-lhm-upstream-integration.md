@@ -1,16 +1,17 @@
 # TODO 146 — LibreHardwareMonitor integration PRs and lab builds
 
-Track the two WinForms changes and the PawnIO memory transport fix through upstream review, distribution and verification with TMR.
+Track the three WinForms changes and the PawnIO memory transport fix through upstream review, distribution and verification with TMR.
 
-| Upstream change | State on 2026-12-19 | Behaviour TMR uses |
+| Upstream change | State on 2026-12-21 | Behaviour TMR uses |
 |---|---|---|
 | [#2695 · Temporary session controls](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2695) | Open and ready for review, head `5405103` | `--web-server` or `=on` starts the loopback server. `=off` suppresses a saved listener for this launch. Omission uses the saved preference. Hardware categories and interval can also be set for the session or changed via `--allow-web-config`. |
 | [#2696 · Completed hardware update metadata](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2696) | Open and ready for review, head `1a74df8` | Attribute a sensor tree to a completed update using its application instance ID, sequence and UTC completion time. Overlap with an update or change to the tree can yield a null stamp. |
-| [#2697 · DDR4 page recovery in PawnIO](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2697) | Open and ready for review, head `5c07fa9`; first [CI run](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/actions/runs/50236968684) reports `action_required` with zero jobs started | Rediscover DDR4 DIMMs and their temperatures when a previous SPD read left page 1 selected. |
+| [#2697 · DDR4 page recovery in PawnIO](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2697) | Merged 2026-12-19 UTC as `6574388` | Rediscover DDR4 DIMMs and their temperatures when a previous SPD read left page 1 selected. |
+| [#2701 · Local sensor pipe](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2701) | Open and ready for review, head `e77f18a` on upstream base `5e7d4eb` | Read the same sensor tree as `/data.json` without a TCP port. Windows enforces local-only access. The launching account can grant another account or group access by SID. |
 
 ## Lab build
 
-All three PRs share base `825536d`. The first portable Windows x64 .NET Framework 4.7.2 ZIP combines the two WinForms heads at local
+PRs #2695 through #2697 share base `825536d`. The first portable Windows x64 .NET Framework 4.7.2 ZIP combines the two WinForms heads at local
 merge `c4af18c2e58f`. Its SHA-256 is `6caa4373bc65e1dd169772c596aa3230aa9be319d5ded412ba4fc9d538f6df86`.
 The private lab kit holds the ZIP, checksum, smoke results and deployment instructions. The ZIP includes
 `LAB-BUILD.json` with the full source revisions. Extract the complete ZIP for each deployment.
@@ -36,7 +37,9 @@ Private Windows Forms build `e55f17c72f9d` adds an independent **Options → Loc
 read-only local request for the same sensor tree returned by `/data.json`. The lab ZIP includes the original DDR4-fixed
 provider DLL. Its SHA-256 is `0b4714a0f44cb579a84a193544aafbe753d577f1aa4cca3500d92330079becc3`. Both switches
 accept `on` or `off` per process. Seven WinForms launches verified both saved preferences, independent overrides and
-a normal restart. Public PR #2695 covers the HTTP control. The pipe is a local prototype.
+a normal restart. PR #2695 covers the HTTP control. The standalone pipe PR #2701 uses the same pipe server source as this lab build.
+Both x64 WinForms Release targets built. Headless tests exercised HTTP/pipe payload parity, two persistent clients, pause/resume and
+reconnect. A medium-integrity reader under the same account read the sensor tree from an elevated synthetic provider.
 
 TMR commit `62959b1` adds a reusable framed Windows pipe client and the per-run option `lhm-transport=named-pipe`.
 The HTTP and pipe transports share JSON decoding, readiness, recorder columns, temperature extrema, refresh metadata
@@ -45,8 +48,8 @@ and poll budgets. The transport choice and exchange timing are recorded in each 
 On the two AMD systems, eight all-thread High-priority stability runs delivered complete CPU and DIMM temperatures
 on 368/368 HTTP attempts and 367/368 pipe attempts. Typical pipe replies were faster. The one missed pipe reply
 recovered on the next poll. A separate client compared a fresh HTTP connection, a reused HTTP connection and a
-reused pipe after each workload. Compare connection policies and machines separately when using these results
-for a provider proposal. [Measurements and workload settings](../../dist/docs/connected-apps.md#http-and-named-pipe-under-full-cpu-load)
+reused pipe after each workload. When both connections were reused after load, median times differed by only 0.05–0.18 ms.
+The PR includes the per-host medians, 95th percentiles, sample counts and connection policies. [Measurements and workload settings](../../dist/docs/connected-apps.md#http-and-named-pipe-under-full-cpu-load)
 
 ## Recorder and upstream follow-up
 
@@ -59,7 +62,7 @@ the object absent. Earlier LHM builds and earlier TMR v3 recordings remain reada
 2. Validate the published package on a signed-out lab host. Check startup and settings restoration, advancing and
    repeated sequences, a new instance ID after a normal restart, and an ordinary capture from an older provider.
    On the four-DIMM DDR4 host, confirm all four temperature IDs on successive fresh WinForms launches using PawnIO.
-3. Point the lab deployment instructions at the verified upstream build when it covers all three changes. Keep the current
+3. Point the lab deployment instructions at the verified upstream build when it covers all four changes. Keep the current
    package and its hash with the baselines for reproducibility.
 
 TMR-side launch and readiness settings are tracked in [TODO 122](122-timings-and-temperatures.md#unattended-recording-and-readiness).
