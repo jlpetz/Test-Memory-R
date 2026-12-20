@@ -9,6 +9,13 @@ use super::{FeedData, Integrations, MAX_INPUT, PollError, label, zen};
 const GROUPS: &str = "dimm,power_table,sensors";
 const PREVIEW: &[u8] = b"PREVIEW dimm,power_table,sensors";
 
+#[derive(Clone, Copy)]
+enum Catalog {
+    Legacy,
+    Offered,
+    Negotiated(i64),
+}
+
 pub(super) struct Reader<'a> {
     client: Client<'a>,
     want_timings: bool,
@@ -16,6 +23,7 @@ pub(super) struct Reader<'a> {
     timings: Option<(String, Value)>,
     configure: String,
     instance: Option<String>,
+    catalog: Catalog,
 }
 
 impl Reader<'static> {
@@ -32,6 +40,7 @@ impl<'a> Reader<'a> {
             want_live: settings.zen_sensors,
             timings: None,
             instance: None,
+            catalog: Catalog::Legacy,
             configure: format!("CONFIGURE {} {GROUPS}", settings.zen_expected_period().as_millis()),
         }
     }
@@ -88,12 +97,26 @@ impl<'a> Reader<'a> {
                 return Err("invalid CONFIGURE acknowledgement".into());
             }
             self.instance = Some(instance.to_ascii_lowercase());
+            self.catalog = if reply["capabilities_live"] == true { Catalog::Offered } else { Catalog::Legacy };
+        }
+        let discovering = !preview && startup && matches!(self.catalog, Catalog::Offered);
+        if discovering {
+            match Self::request(&mut self.client, b"CAPABILITIES LIVE", end, diag) {
+                Ok(directory) => self.catalog = Catalog::Negotiated(catalog_revision(&directory, self.instance.as_deref())?),
+                Err(_) if diag.provider_error.as_deref() == Some("awaiting_refresh") => {}
+                Err(reason) => {
+                    if diag.provider_error.as_deref() == Some("configure_first") {
+                        self.instance = None;
+                    }
+                    return Err(reason);
+                }
+            }
         }
         let response = Self::request(&mut self.client, if preview { PREVIEW } else { b"LATEST" }, end, diag);
-        let reply = match response {
-            Err(_) if configuring && startup && diag.provider_error.as_deref() == Some("awaiting_refresh") => {
+        let (reply, catalog) = match response {
+            Err(_) if (configuring || discovering) && startup && diag.provider_error.as_deref() == Some("awaiting_refresh") => {
                 // The optional warm preview dates an already completed pass. Never wait beyond ordinary discovery or force a refresh.
-                Self::request(&mut self.client, PREVIEW, end, diag)?
+                (Self::request(&mut self.client, PREVIEW, end, diag)?, Catalog::Legacy)
             }
             Err(reason) => {
                 if diag.provider_error.as_deref() == Some("configure_first") {
@@ -101,10 +124,14 @@ impl<'a> Reader<'a> {
                 }
                 return Err(reason);
             }
-            Ok(reply) => reply,
+            Ok(reply) => (reply, if preview { Catalog::Legacy } else { self.catalog }),
         };
         let start = Instant::now();
-        let result = live_reply(&reply, self.instance.as_deref(), diag);
+        let negotiated = match catalog {
+            Catalog::Negotiated(revision) => Some(revision),
+            _ => None,
+        };
+        let result = live_reply(&reply, self.instance.as_deref(), negotiated, diag);
         *diag.parse_us.get_or_insert(0) += micros(start.elapsed());
         result
     }
@@ -144,10 +171,36 @@ fn interval(reply: &Value) -> Option<u64> {
     reply["interval_ms"].as_u64().filter(|v| (1..=60_000).contains(v))
 }
 
-fn live_reply(reply: &Value, instance: Option<&str>, diag: &mut Diagnostics) -> Result<FeedData, PollError> {
+fn catalog_revision(directory: &Value, instance: Option<&str>) -> Result<i64, PollError> {
+    let stamp = zen::refresh(&directory["refresh"]).ok_or("invalid ZenTimings live catalog refresh")?;
+    if !zen::supported(directory) || instance != Some(stamp.instance_id.as_str()) {
+        return Err("unrecognized ZenTimings live catalog or provider instance".into());
+    }
+    let revision =
+        directory["catalog_revision"].as_i64().filter(|r| (1..=stamp.sequence).contains(r)).ok_or("invalid live catalog revision")?;
+    let channels = directory["channels"].as_array().ok_or("missing live catalog channels")?;
+    if !channels.iter().all(|c| {
+        c["id"].as_str().is_some_and(|id| !id.is_empty())
+            && c["label"].is_string()
+            && (c["unit"].is_string() || c["unit"].is_null())
+            && c["pointer"].as_str().is_some_and(|p| p.starts_with("/readings/"))
+    }) {
+        return Err("invalid live catalog descriptor".into());
+    }
+    // Directory pointers locate a value only in the discovery snapshot. Later samples may reorder or gain DIMMs.
+    // zen::readings matches each supported value by its semantic key and the module's own ID on every pass.
+    Ok(revision)
+}
+
+fn live_reply(reply: &Value, instance: Option<&str>, discovered: Option<i64>, diag: &mut Diagnostics) -> Result<FeedData, PollError> {
     let stamp = zen::refresh(&reply["refresh"]).ok_or("invalid live hardware refresh metadata")?;
     if instance.is_some_and(|id| id != stamp.instance_id) {
         return Err("live hardware refresh came from a different configured instance".into());
+    }
+    if let Some(first) = discovered
+        && !reply["catalog_revision"].as_i64().is_some_and(|r| (first..=stamp.sequence).contains(&r))
+    {
+        return Err("live batch has an invalid catalog revision".into());
     }
     let doc = &reply["snapshot"];
     if let Some(inner) = doc.get("refresh")
@@ -201,6 +254,154 @@ mod tests {
             server.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
             server.write_all(&bytes).unwrap();
         }
+    }
+
+    fn compact_config() -> Value {
+        json!({"instance_id": INSTANCE, "interval_ms": 2000, "capabilities_live": true})
+    }
+
+    fn directory(seq: i64) -> Value {
+        json!({"schema":"zentimings.snapshot", "schema_version":"1.1", "refresh":batch(seq)["refresh"], "catalog_revision":seq,
+            "channels":[{"id":"dimm/spd-50/dimm_temp_c","label":"A2 DIMM","unit":"°C","pointer":"/readings/dimm/0/dimm_temp_c"},
+                {"id":"chip/board/0","label":"Board","unit":"°C","pointer":"/readings/sensors/items/0/value"}]})
+    }
+
+    fn dimm_batch(seq: i64, revision: i64, dimms: &[(&str, u64, f64)]) -> Value {
+        let mut out = batch(seq);
+        out["catalog_revision"] = json!(revision);
+        out["snapshot"]["readings"]["dimm"] = json!(
+            dimms
+                .iter()
+                .map(|(id, index, temp)| {
+                    json!({"id":id,"module_index":index,"slot":format!("slot{index}"),"dimm_temp_c":temp,"vdd_mv":1300})
+                })
+                .collect::<Vec<_>>()
+        );
+        out["snapshot"]["readings"]["sensors"] = json!({"items":[{"id":"chip/board/0","unit":"°C","value":99.5}]});
+        out
+    }
+
+    #[test]
+    fn discovery_once_and_compact_latest_route_supported_values_by_module_identity() {
+        let prefix = "TMR.Test.Zen.Compact";
+        let (_, mut server) = listen(prefix);
+        let worker = std::thread::spawn(move || {
+            serve(&mut server, vec![
+                (CONFIG, compact_config()),
+                ("CAPABILITIES LIVE", directory(10)),
+                ("LATEST", dimm_batch(10, 10, &[("dimm/spd-50", 0, 40.0)])),
+                ("LATEST", dimm_batch(11, 10, &[("dimm/spd-51", 1, 44.0), ("dimm/spd-50", 0, 41.0)])),
+                ("LATEST", dimm_batch(12, 12, &[("dimm/spd-51", 1, 45.0)])),
+                ("LATEST", dimm_batch(13, 12, &[("dimm/spd-50", 0, 43.0)])),
+                ("RELEASE", json!({"ok":true})),
+            ]);
+        });
+        let executable = exe();
+        let names = [executable.as_str()];
+        let settings = Integrations { zen_timings: false, ..Default::default() };
+        let mut reader = Reader::with_client(&settings, Client::new(prefix, &names));
+        let end = Instant::now() + Duration::from_secs(3);
+        for (startup, first, second) in
+            [(true, Some(40.0), None), (true, Some(41.0), Some(44.0)), (false, None, Some(45.0)), (false, Some(43.0), None)]
+        {
+            let data = reader.poll(startup, true, false, end, &mut Diagnostics::default()).unwrap();
+            let value = |id: &str| data.readings.iter().find(|r| r.id == id).and_then(|r| r.value);
+            assert_eq!(value("dimm/spd-50/dimm_temp_c"), first);
+            assert_eq!(value("dimm/spd-51/dimm_temp_c"), second);
+            assert_eq!(value("cpu/tdie"), Some(63.5));
+            assert_eq!(value("chip/board/0"), None);
+            let rail = data.readings.iter().find(|r| r.id.ends_with("/vdd_mv")).unwrap();
+            assert_eq!((rail.unit, rail.value), ("V", Some(1.3)));
+            let temperature = data.readings.iter().find(|r| r.id.ends_with("/dimm_temp_c")).unwrap();
+            assert!(matches!(temperature.temperature, Some(super::super::temperatures::Temperature::Dimm { .. })));
+        }
+        drop(reader);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn cold_opportunistic_preview_and_runtime_reconnect_keep_full_latest_without_rediscovery() {
+        let prefix = "TMR.Test.Zen.ColdCatalog";
+        let (_, mut server) = listen(prefix);
+        let first = std::thread::spawn(move || {
+            serve(&mut server, vec![
+                (CONFIG, compact_config()),
+                ("CAPABILITIES LIVE", json!({"error":"awaiting_refresh"})),
+                ("LATEST", json!({"error":"awaiting_refresh"})),
+                (std::str::from_utf8(PREVIEW).unwrap(), batch(14)),
+                ("LATEST", batch(15)),
+            ]);
+        });
+        let executable = exe();
+        let names = [executable.as_str()];
+        let settings = Integrations { zen_timings: false, ..Default::default() };
+        let mut reader = Reader::with_client(&settings, Client::new(prefix, &names));
+        let end = Instant::now() + Duration::from_secs(5);
+        for phase in [true, false] {
+            assert_eq!(reader.poll(phase, true, false, end, &mut Diagnostics::default()).unwrap().readings[0].value, Some(63.5));
+        }
+        first.join().unwrap();
+        assert!(reader.poll(false, true, false, end, &mut Diagnostics::default()).is_err());
+        let (_, mut server) = listen(prefix);
+        let second = std::thread::spawn(move || {
+            serve(&mut server, vec![(CONFIG, compact_config()), ("LATEST", batch(16)), ("RELEASE", json!({"ok":true}))])
+        });
+        assert_eq!(reader.poll(false, true, false, end, &mut Diagnostics::default()).unwrap().readings[0].value, Some(63.5));
+        drop(reader);
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn catalog_and_compact_reply_require_version_instance_and_completed_revision() {
+        let mut doc = directory(10);
+        assert!(catalog_revision(&doc, Some(INSTANCE)).is_ok());
+        assert!(catalog_revision(&doc, None).is_err());
+        doc["schema_version"] = json!("2.0");
+        assert!(catalog_revision(&doc, Some(INSTANCE)).is_err());
+        let mut doc = directory(10);
+        doc["channels"][0]["pointer"] = json!("/config");
+        assert!(catalog_revision(&doc, Some(INSTANCE)).is_err());
+        let mut doc = directory(10);
+        doc["catalog_revision"] = json!(11);
+        assert!(catalog_revision(&doc, Some(INSTANCE)).is_err());
+        for invalid in [Value::Null, json!(9), json!(11)] {
+            let mut sample = batch(10);
+            sample["catalog_revision"] = invalid;
+            assert!(live_reply(&sample, Some(INSTANCE), Some(10), &mut Diagnostics::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn cold_discovery_can_negotiate_on_the_next_startup_poll() {
+        let prefix = "TMR.Test.Zen.WarmingCatalog";
+        let (_, mut server) = listen(prefix);
+        let worker = std::thread::spawn(move || {
+            serve(&mut server, vec![
+                (CONFIG, compact_config()),
+                ("CAPABILITIES LIVE", json!({"error":"awaiting_refresh"})),
+                ("LATEST", json!({"error":"awaiting_refresh"})),
+                (std::str::from_utf8(PREVIEW).unwrap(), json!({"error":"awaiting_refresh"})),
+                ("CAPABILITIES LIVE", directory(6)),
+                ("LATEST", dimm_batch(6, 6, &[("dimm/spd-50", 0, 40.0)])),
+                ("LATEST", dimm_batch(7, 6, &[("dimm/spd-50", 0, 42.0)])),
+                ("RELEASE", json!({"ok":true})),
+            ]);
+        });
+        let executable = exe();
+        let names = [executable.as_str()];
+        let settings = Integrations { zen_timings: false, ..Default::default() };
+        let mut reader = Reader::with_client(&settings, Client::new(prefix, &names));
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut cold = Diagnostics::default();
+        assert!(reader.poll(true, true, false, end, &mut cold).is_err());
+        assert_eq!(cold.provider_error.as_deref(), Some("awaiting_refresh"));
+        for (phase, seq) in [(true, 6), (false, 7)] {
+            let mut diag = Diagnostics::default();
+            reader.poll(phase, true, false, end, &mut diag).unwrap();
+            assert_eq!(diag.provider_refresh.unwrap().sequence, seq);
+        }
+        drop(reader);
+        worker.join().unwrap();
     }
 
     #[test]
@@ -303,12 +504,12 @@ mod tests {
         let mut reply = batch(1);
         reply["snapshot"].as_object_mut().unwrap().remove("refresh");
         reply["snapshot"]["schema_version"] = json!("1.0");
-        assert!(live_reply(&reply, Some(INSTANCE), &mut Diagnostics::default()).is_ok());
-        assert!(live_reply(&reply, Some("different-instance"), &mut Diagnostics::default()).is_err());
+        assert!(live_reply(&reply, Some(INSTANCE), None, &mut Diagnostics::default()).is_ok());
+        assert!(live_reply(&reply, Some("different-instance"), None, &mut Diagnostics::default()).is_err());
         reply["refresh"]["completed_at_unix_ms"] = json!(0);
-        assert!(live_reply(&reply, Some(INSTANCE), &mut Diagnostics::default()).is_err());
+        assert!(live_reply(&reply, Some(INSTANCE), None, &mut Diagnostics::default()).is_err());
         let mut reply = batch(3);
         reply["snapshot"]["refresh"]["sequence"] = json!(2);
-        assert!(live_reply(&reply, Some(INSTANCE), &mut Diagnostics::default()).is_err());
+        assert!(live_reply(&reply, Some(INSTANCE), None, &mut Diagnostics::default()).is_err());
     }
 }
