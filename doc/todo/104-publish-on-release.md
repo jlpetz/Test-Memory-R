@@ -405,3 +405,9 @@ MSVC uses the same `14.52.37025` toolset directory and Windows SDK `10.0.28000.2
 `windows-latest` image lists Visual Studio 18.12. Both build workflows install the verified, fixed-version Build Tools
 bootstrapper when the matching linker is missing. [Microsoft's fixed downloads](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-history)
 · [December 7 runner inventory](https://github.com/actions/runner-images/blob/releases/win25-vs2026/20261207/images/windows/Windows2025-VS2026-Readme.md)
+
+On December 21, 2026, the fixed Build Tools bootstrapper moved to Visual Studio 18.13.2 and the Windows SDK to
+`10.0.28000.3231` (kit directory `10.0.28000.0`). The 18.13.2 x64 linker's version and SHA-256 match the 18.13.0
+build. Both CI workflows and the local setup read the updated installer URLs and hashes from `tools/windows_sdk.json`.
+[Visual Studio release history](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-history)
+· [Windows SDK release notes](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/release-notes#build-100280003231)
