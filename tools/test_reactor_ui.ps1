@@ -1019,7 +1019,8 @@ if ($ProductionRoot) {
             }
         }
         $folder = Split-Path -Parent $saved
-        $userPlan = Join-Path $folder 'configs\run-draft.tmrplan.json'
+        $configFolder = [IO.Directory]::CreateDirectory((Join-Path $folder 'configs'))
+        $userPlan = Join-Path $configFolder.FullName 'run-draft.tmrplan.json'
         Copy-Item -LiteralPath $saved -Destination $userPlan
         $userPlanText = [IO.File]::ReadAllText($userPlan)
         function Assert-NoGeneratedPlans {
@@ -1215,7 +1216,9 @@ public static class TmrFixtureLayout {
             $null = Id 'tmr-app-heading'
             Click (Id 'fixture-results-append')
             $null = Wait-For 'a live simulated run before opening comparison files' { (Id 'tmr-run-status').Current.Name -eq 'Running' }
-            $files = 1..9 | ForEach-Object { Join-Path $CompareFolder "run-$_.json" }
+            # The Shell returns long paths even when Windows gives this test account an 8.3 TEMP path.
+            $folder = [IO.Path]::GetFullPath($CompareFolder)
+            $files = 1..9 | ForEach-Object { Join-Path $folder "run-$_.json" }
             # The file-name field supplies an explicit ordered list. Its first eight are the expected A-H assignments.
             $names = ($files | ForEach-Object { '"' + $_ + '"' }) -join ' '
             Open-FixtureFile $names -trigger (Id 'tmr-compare-select-files')
