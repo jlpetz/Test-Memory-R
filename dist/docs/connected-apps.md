@@ -62,8 +62,9 @@ ZenTimings includes all its selected sections each time it writes, even when TMR
 
 ### One-time timings and optional live readings over a pipe
 
-With a pipe-capable ZenTimings build, start `ZenTimings.exe --snapshot-pipe`. The private integration build also
-accepts `--live-snapshot=off` to suppress a saved file export for this launch. For live readings, enable **Advanced Mode**.
+For a pipe-only recording with the private ZenTimings build, start `ZenTimings.exe --snapshot-pipe --snapshot-file=off`.
+Both switches accept `=on` or `=off`. A bare switch means `on`. Omitting `--snapshot-pipe` leaves the pipe off.
+Omitting `--snapshot-file` uses the saved Live Snapshot setting. For live readings, enable **Advanced Mode**.
 In **Settings → Integrations → ZenTimings connection** select **Local named pipe**, or pass `zen-transport=named-pipe`
 for one run. **ZenTimings snapshot file** is the default.
 
