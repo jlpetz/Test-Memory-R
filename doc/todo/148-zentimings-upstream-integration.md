@@ -63,21 +63,22 @@ the provider's completed-batch metadata when available. [Connection settings](..
 
 ## Upstream review and private work (20 December)
 
-Five PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
+Six PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
 to its implementation or gives its status. Ivan confirmed that Intel support is outside the project's scope and
 suggested VainViewer. Its suitability for unattended timing exports is unverified.
 [Discussion and review order](https://github.com/irusanov/ZenTimings/discussions/122#discussioncomment-20563133)
 
 | Topic | Pull request | Verified behaviour at the submitted head |
 |---|---|---|
-| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `274ad1c` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants an additional local account access. `TIMINGS` works without a live subscription. |
+| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `249b2ea` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants an additional local account access. `TIMINGS` works without a live subscription. |
 | §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `41fb466` | `--snapshot-file` and `=on` enable periodic files for one launch. `=off` suppresses writes and preserves any existing file. Omission follows the saved preference. Both switches together allow a pipe-only session. |
 | §3, §9 · hardware refresh identity | [#125](https://github.com/irusanov/ZenTimings/pull/125) · `3da5850` | A finished hardware pass has an instance ID, sequence and UTC milliseconds since the Unix epoch. The file creation time is separate. The PR documents schema compatibility. A manual export attempted during a refresh can report busy. |
-| §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `63c819a` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The public CLI and pipe select the same basic timing fields. Private DDR4 extensions are a separate review item. |
-| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `475247e` | Adds `CAPABILITIES LIVE` on top of #123. Public #123 already returns values without the directory. The optional directory supplies stable IDs, units and labels. The public DIMM directory labels identify the SPD address. |
+| §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `e90c621` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The public CLI and pipe select applied timings and optional DDR4 controller fields. Each controller is validated once even when two DIMMs share it. |
+| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `2b63346` | Adds `CAPABILITIES LIVE` on top of #123. Public #123 already returns values without the directory. The optional directory supplies stable IDs, units and labels. The public DIMM directory labels identify the SPD address. |
+| §6 · decoded DDR4 controller settings | [#128](https://github.com/irusanov/ZenTimings/pull/128) · `cc0917c` | Preserves raw fields, exports eight impedance decodes and three setup decodes, and distinguishes the per-channel APOB values from the global WMI table. |
 
-Review #123 before #127. The [separate discovery diff](https://github.com/jlpetz/ZenTimings/compare/274ad1ca68aab45fc84cb6ff4486adf61e54ae44...475247e23006d8a8522af716f674e0a68ed96e02)
-contains one additional commit. The first four PRs built together in a local integration checkout at `91d8173`. #123 and #126 merge together, as do #124 and #125.
+Review #123 before #127. The [discovery-only comparison](https://github.com/jlpetz/ZenTimings/compare/249b2ea47f8e8dd5b033f0f86554ad301a371fca...2b63346d3fac4d67fbaab57c9a3bf73d1c79bc9d)
+contains four changed files. #128 can merge independently. The first four PRs built together in a local integration checkout at `91d8173`. #123 and #126 merge together, as do #124 and #125.
 When all four are combined, reconcile the startup routing and publish from one refresh worker using the effective file
 override. The Windows fixtures verified two successive publication stamps across file and pipe and a third refresh
 that advanced the pipe alone. The file and pipe launch options also passed 32 process-level checks together, including
@@ -86,6 +87,26 @@ above was measured at `6c83189`. On the signed-out 8600G, private kit `a38f955` 
 from pass 2 and supplied both DIMM readings in compact pass 3. Both one-shot CLI paths returned CL34 on both
 channels and exited successfully. A limited desktop-account test remains outstanding.
 [AMD provider and recorder validation](../../../baselines/2026-12-19-zen-integration/petz007/2026-12-20-REPORT.md)
+
+### Signed-out verification on both AMD hosts
+
+Both hosts used the clean TMR `8563760` Windows release, private ZenTimings `0b954559e475` and LHM `e55f17c`.
+The 5700X exposed a bug in the earlier one-shot command. ZenStates-Core creates a timings row for each DIMM but
+fills one row per controller. Checking every row rejected a valid four-DIMM, two-controller configuration. The fixed
+file, stdout and pipe paths validate exactly the timing rows being exported and still reject a missing enabled controller.
+
+| Host | One-shot timings | CPU plus every DIMM on attempted workload polls |
+|---|---|---|
+| Ryzen 5 8600G, DDR5, two DIMMs | CL34 on both channels | 29/29 with timings and LHM. 29/29 from each provider with both live feeds. |
+| Ryzen 7 5700X, DDR4, four DIMMs | CL14 on both channels | 29/29 with timings and LHM. 30/30 from each provider with both live feeds. |
+
+Each case ran a 30-second Sleep step from a signed-out desktop. The coordinator retrieved paired JSONL, results and logs
+and verified the provider and recorder evidence against the host checksums (46 files per machine). Both hosts then
+acknowledged shutdown and stopped answering their management ports. Cross-account pipe access from a signed-in desktop
+is a separate remaining test. The independently reviewable public sources were also built together offline.
+[8600G hardware captures](../../../baselines/2026-12-19-zen-integration/petz007/2026-12-20-REPORT.md) ·
+[5700X hardware captures](../../../baselines/2026-12-19-zen-integration/daddy-petz/2026-12-20-REPORT.md) ·
+[Combined kit](../../../hw-pass/companions/ZenTimings/0b954559e475/BUILD.md)
 
 ### Sensor discovery and startup consistency (§4)
 
