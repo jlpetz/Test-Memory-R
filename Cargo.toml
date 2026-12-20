@@ -56,6 +56,7 @@ targets = []
 fluent-bundle = "0.16"
 unic-langid = { version = "0.9", features = ["likelysubtags"] }
 windows = { workspace = true, features = [
+    "Win32_Data_Xml_XmlLite", # Read ZenTimings' saved Live Snapshot path without external entity resolution
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Media_Audio", # Notification chimes in TMR's application audio session (TODO 130)
@@ -69,6 +70,9 @@ windows = { workspace = true, features = [
     "Win32_Security_Authentication_Identity", # The large-page right through LSA (TODO 113): LsaAddAccountRights and its lookups
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_EventLog", # WHEA monitoring (TODO 63): EvtSubscribe, EvtNext, EvtRender
     "Win32_System_JobObjects", # Bound notification commands and their descendants
     "Win32_System_Kernel",

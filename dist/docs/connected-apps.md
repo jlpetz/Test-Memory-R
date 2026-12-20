@@ -6,7 +6,7 @@ turns green when TMR has written the JSONL header. [Recording locations, retenti
 
 Add **ZenTimings** to capture the memory timings actually applied on AMD, or **LibreHardwareMonitor** for live CPU and DIMM
 temperatures on AMD and Intel. You can use either app or both. Install and start each one yourself. Each companion manages the
-driver and privileges its hardware needs. TMR reads the file or local web feed as your usual account.
+driver and privileges its hardware needs. TMR can read a file, a loopback web feed or a supported local pipe as your usual account.
 
 ## Starting companions with Windows elevation
 
@@ -46,9 +46,11 @@ These minimums come from the tagged source and releases. Which sensors produce a
 2. Open **File → Live snapshot file…**, enable the live file and choose **JSON**. Select **Timings, all channels** for startup
    capture. For live readings, also select the power table and DIMM voltage and temperature sections. Save the settings.
    [ZenTimings menus](https://github.com/irusanov/ZenTimings/blob/v140.665/WPF/MainWindow.xaml#L48-L63) · [Export options](https://github.com/irusanov/ZenTimings/blob/v141.706/WPF/Windows/ExportDialog.xaml.cs#L82-L105)
-3. In TMR, open **Menu → Settings → Integrations**. Enable the ZenTimings inputs you want. TMR looks for
-   `ZenTimings\live_snapshot_device_config.json` under TMR home, `%ProgramFiles%`, `%LOCALAPPDATA%` and `%ProgramData%`.
-   For a portable copy or another filename, use **Choose…** beside **ZenTimings snapshot file** and select the live `.json` file.
+3. In TMR, open **Menu → Settings → Integrations** and enable the ZenTimings inputs you want. File discovery checks
+   the directory of a running ZenTimings copy, followed by `ZenTimings` under TMR home, `%ProgramFiles%`,
+   `%LOCALAPPDATA%` and `%ProgramData%`. TMR reads `settings_export.xml` to find the selected JSON directory and filename.
+   Without a settings file it checks `live_snapshot_device_config.json`. If multiple running copies have different exports,
+   or you want to use a manual snapshot, select the file with **Choose…**.
 4. Before **Start**, hover over `ZT-T` to check that TMR sees fresh timings. If you only want timings, turn off the ZenTimings
    live input and close ZenTimings once the tooltip says the run captured them. For temperatures and voltages, keep it refreshing.
 
@@ -57,6 +59,27 @@ For a single timings capture in ZenTimings v143.791, you can also use **File →
 run while the snapshot is fresh (up to 30 seconds old at discovery). TMR saves the timings once. With the live file enabled,
 ZenTimings includes all its selected sections each time it writes, even when TMR only uses the live sensors after startup.
 [ZenTimings manual export](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Windows/ExportDialog.xaml.cs#L293-L335)
+
+### One-time timings and optional live readings over a pipe
+
+For a pipe-only recording with the private ZenTimings build, start `ZenTimings.exe --snapshot-pipe --snapshot-file=off`.
+Both switches accept `=on` or `=off`. A bare switch means `on`. Omitting `--snapshot-pipe` leaves the pipe off.
+Omitting `--snapshot-file` uses the saved Live Snapshot setting. For live readings, enable **Advanced Mode**.
+In **Settings → Integrations → ZenTimings connection** select **Local named pipe**, or pass `zen-transport=named-pipe`
+for one run. **ZenTimings snapshot file** is the default.
+
+- For timings with LHM temperatures, enable **ZenTimings · timings at run start** and **LibreHardwareMonitor · live
+  temperatures and voltages**. Leave **ZenTimings · live temperatures and voltages** off. TMR requests the applied timings
+  once for the recording header. Only LHM supplies live sensor rows.
+- For live ZenTimings temperatures or voltages, enable **ZenTimings · live temperatures and voltages**. TMR requests the live groups for the
+  session. ZenTimings returns its effective refresh interval and releases the request when the session ends. For unattended
+  capture, enable **Wait for enabled feeds** so a newly started provider has time to finish its first hardware refresh.
+- For a standalone JSON file from the same private build, run `ZenTimings.exe --export-timings timings.json`.
+  Use `--export-timings -` with redirected stdout for a script. The file can be selected as the timings input in TMR.
+
+The pipe defaults to the account running ZenTimings. To grant a second local automation account access, add
+`--snapshot-pipe-reader=<SID>` when starting ZenTimings. Older builds continue to work with the file setup above.
+[ZenTimings interface proposal](https://github.com/irusanov/ZenTimings/discussions/122)
 
 ## Set up LibreHardwareMonitor on AMD or Intel
 
@@ -71,6 +94,20 @@ ZenTimings includes all its selected sections each time it writes, even when TMR
    A green `LHM` dot means TMR received usable readings. Available sensors include CPU and DIMM temperatures and measured AMD
    core/SoC voltages. The dot confirms receipt of usable readings. TMR also records the completion time and sequence of
    LHM's hardware update when the server supplies them. [Recording fields](guide.md#memory-timings-temperatures-and-voltages)
+
+### Use a local named pipe with the lab build
+
+In a Windows Forms build that supports it, select **Options → Local named pipe** to save a preference. For an
+unattended launch, use `--named-pipe=on --web-server=off` for the pipe alone, or `--web-server=on --named-pipe=off`
+for HTTP alone. Each switch overrides its own saved preference for this process. A bare switch means `on`. Omitting
+a switch uses its saved GUI setting. Enable the hardware categories you want LHM to collect.
+
+In TMR, select **Settings → Integrations → LibreHardwareMonitor connection → Local named pipe**. For a single run,
+use `lhm-transport=named-pipe` or `lhm-transport=http`. HTTP is the default for existing installations. TMR checks
+the selected transport and records its name in the JSONL header. A pipe connection reads the same sensor IDs, units
+and hardware refresh metadata as the local web server. Keep one pipe-enabled LHM instance available to TMR. The pipe
+accepts clients on this PC under the account running LHM. To grant another local automation identity access for that
+launch, pass `--named-pipe-reader=<account-SID>` alongside `--named-pipe`.
 
 ## Check a run
 
@@ -87,7 +124,7 @@ During a run the dots report its actual recording and feed status. Hover for det
 | `Rec` | A solid blue dot means recording is enabled for the next run or the file is opening. A hollow grey ring means off. The dot turns green while the JSONL writer is active and red if writing fails. |
 | `ZT-T` | Green before the run means a fresh timing snapshot is ready. During the run it means timings were captured. Hover for the data rate and primary timings. |
 | `ZT-S` | Green means live readings are arriving. Amber means they are still usable but the observed export interval consistently exceeds your target. Hover to see timing and repeat counts. If it turns red, check Auto Refresh and the selected file. |
-| `LHM` | Green means the local server returned usable sensors. If it turns red, check the browser URL above and the readings in LHM itself. |
+| `LHM` | Green means the selected connection returned usable sensors. If it turns red, check the readings in LHM and that its selected listener is enabled. For HTTP, you can also check the browser URL above. |
 
 A dotted feed circle means waiting for discovery. A red feed dot means readings are unavailable or stale. A disabled feed
 stays hollow. At Stop or completion, **ZT-S** and **LHM** keep their final status and tooltip, including an amber **ZT-S**.
@@ -195,3 +232,27 @@ temperature samples and averaged **55.90 GiB/s**. **High** workers with the **Li
 successful HTTP reads finished within 253 ms. In the second they finished within 47 ms. Each sensor follows its own
 hardware update cadence. Where LHM supplies a refresh timestamp, the recording includes it so you can check the age.
 [Reading poll diagnostics](guide.md#memory-timings-temperatures-and-voltages)
+
+### HTTP and named pipe under full CPU load
+
+We repeated the same three stability steps twice per transport on a Ryzen 5 8600G and a Ryzen 7 5700X. TMR ran
+High-priority workers on every logical CPU with a 12 GiB target and polled every second. LHM ran at Normal and
+refreshed every second. Both listener preferences were saved on. Each launch enabled just the selected transport,
+and each run checked the actual listener states before and after measurement.
+
+| System | Listener | Polls with CPU and every DIMM / attempts | Median / 95th percentile exchange | Longest gap between complete readings |
+|---|---|---:|---:|---:|
+| 8600G, two DIMMs | HTTP | 182/182 | 69 / 198 ms | 1.38 s |
+| 8600G, two DIMMs | Named pipe | 182/182 | 5 / 236 ms | 1.51 s |
+| 5700X, four DIMMs | HTTP | 186/186 | 86 / 417 ms | 1.52 s |
+| 5700X, four DIMMs | Named pipe | 185/186 | 11 / 410 ms | 2.04 s |
+
+The pipe usually answered sooner. On the 5700X it once took longer than the 800 ms budget to get the first reply
+bytes. On the 8600G, both HTTP runs also had a final-seal recorder row with no attempted poll. The table counts
+attempts and reports exchange times for successful replies. Keep the **Above normal** worker default when sensor
+delivery matters with all CPUs occupied.
+
+In the one-worker Sleep runs with two-second polling, named pipe reduced median LHM private memory by about
+0.9 MiB on both machines. LHM used 0.36% of one logical CPU with either transport on the 5700X, and 0.96% with
+HTTP versus 1.11% with pipe on the 8600G. TMR used 0.06–0.09% of one logical CPU. These short windows showed
+no consistent CPU saving.

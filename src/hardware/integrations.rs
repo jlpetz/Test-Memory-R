@@ -3,10 +3,47 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FeedData, Reading, ZenFile, libre, temperatures};
+use super::poll::{Diagnostics, ProviderRefresh, Refresh};
+use super::{FeedData, Reading, ZenFile, libre, temperatures, zen_pipe};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LhmTransport {
+    #[default]
+    Http,
+    NamedPipe,
+}
+
+impl LhmTransport {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "http" => Some(Self::Http),
+            "named-pipe" => Some(Self::NamedPipe),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ZenTransport {
+    #[default]
+    File,
+    NamedPipe,
+}
+
+impl ZenTransport {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "file" => Some(Self::File),
+            "named-pipe" => Some(Self::NamedPipe),
+            _ => None,
+        }
+    }
+}
 
 /// The `integrations` section of the same window settings file that supplies CLI live-history preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -15,6 +52,8 @@ pub struct Integrations {
     pub zen_timings: bool,
     pub zen_sensors: bool,
     pub libre_sensors: bool,
+    pub zen_transport: ZenTransport,
+    pub lhm_transport: LhmTransport,
     pub zen_file: Option<PathBuf>,
     pub sample_seconds: u64,
     pub zen_expected_seconds: Option<u64>,
@@ -30,6 +69,8 @@ impl Default for Integrations {
             zen_timings: true,
             zen_sensors: true,
             libre_sensors: true,
+            zen_transport: ZenTransport::File,
+            lhm_transport: LhmTransport::Http,
             zen_file: None,
             sample_seconds: 2,
             zen_expected_seconds: None,
@@ -64,6 +105,20 @@ impl Integrations {
                 } else {
                     problems.push(format!("integrations.{key} must be true or false"));
                 }
+            }
+        }
+        if let Some(value) = fields.get("zen_transport") {
+            if let Some(transport) = value.as_str().and_then(ZenTransport::parse) {
+                settings.zen_transport = transport;
+            } else {
+                problems.push("integrations.zen_transport must be file or named-pipe".into());
+            }
+        }
+        if let Some(value) = fields.get("lhm_transport") {
+            if let Some(transport) = value.as_str().and_then(LhmTransport::parse) {
+                settings.lhm_transport = transport;
+            } else {
+                problems.push("integrations.lhm_transport must be http or named-pipe".into());
             }
         }
         if let Some(value) = fields.get("wait_seconds") {
@@ -236,6 +291,7 @@ pub struct LiveFeed {
     grace: Duration,
     poll_period: Duration,
     last_refresh: Option<i64>,
+    last_batch: Option<ProviderRefresh>,
     cadence: Option<ZenCadence>,
     expires: Option<Instant>,
     temperatures: Vec<String>,
@@ -269,9 +325,36 @@ impl LiveFeed {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn receive(&mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64) {
+        self.receive_batch(source, readings, refresh, observed_ms, None)
+    }
+
+    pub(super) fn receive_batch(
+        &mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64, batch: Option<&ProviderRefresh>,
+    ) {
         if self.state == FeedStatus::Off {
             return;
+        }
+        if let Some(batch) = batch {
+            match batch.change_since(self.last_batch.as_ref()) {
+                Refresh::Backwards => return,
+                Refresh::Repeated => {}
+                change => {
+                    if change == Refresh::Restarted || self.last_refresh.zip(refresh).is_some_and(|(old, new)| new <= old) {
+                        self.last_refresh = None;
+                        if let Some(cadence) = &mut self.cadence {
+                            cadence.reset_window();
+                        }
+                    }
+                    self.last_batch = Some(batch.clone());
+                }
+            }
+        } else if self.last_batch.take().is_some() {
+            self.last_refresh = None;
+            if let Some(cadence) = &mut self.cadence {
+                cadence.reset_window();
+            }
         }
         let mut age_ms = 0;
         let numeric = readings.iter().any(|r| r.value.is_some());
@@ -399,9 +482,13 @@ impl Companion {
             return HardwareView::waiting(settings);
         }
         let start = Instant::now();
+        let mut diagnostics = Diagnostics::default();
         let data = match self {
-            Self::Zen => ZenFile::new(settings, false).poll(true).ok(),
-            Self::Libre => libre::feed(),
+            Self::Zen if settings.zen_transport == ZenTransport::NamedPipe => {
+                zen_pipe::Reader::new(settings).poll(true, true, true, start + super::collector::READER_BUDGET, &mut diagnostics).ok()
+            }
+            Self::Zen => ZenFile::new(settings, false).poll_measured(true, &mut diagnostics).ok(),
+            Self::Libre => libre::feed(settings.lhm_transport),
         };
         if start.elapsed() > super::collector::READER_BUDGET {
             view.unavailable(self);
@@ -422,7 +509,13 @@ impl Companion {
         match data {
             Some(FeedData { mut readings, sampled_at_unix_ms, fresh: true, .. }) => {
                 super::remove_ambiguous(&mut readings);
-                live.receive(self, &readings, sampled_at_unix_ms, Utc::now().timestamp_millis());
+                live.receive_batch(
+                    self,
+                    &readings,
+                    sampled_at_unix_ms,
+                    Utc::now().timestamp_millis(),
+                    diagnostics.provider_refresh.as_ref(),
+                );
             }
             Some(_) => live.missing(FeedStatus::Delayed),
             None => live.missing(FeedStatus::Unavailable),

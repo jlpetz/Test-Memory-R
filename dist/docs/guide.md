@@ -573,9 +573,9 @@ TMR polls again on the next normal tick for the first three consecutive misses. 
 three intervals. A successful poll resets the count.
 The saved run log records the first failure and the next successful read. `RUST_LOG=debug` also records unsuccessful retries.
 
-Idle preview and startup discovery allow 400 ms for LHM HTTP, starting when the reader begins its request. The collector
+Idle preview and startup discovery allow 400 ms for the selected LHM transport, starting when the reader begins its request. The collector
 accepts a discovery result within 500 ms of starting discovery. Once LHM has registered, each scheduled tick allows 800 ms
-for its HTTP response and 900 ms for the complete reader result. Both runtime windows begin when the collector starts the poll,
+for the response and 900 ms for the complete reader result. Both runtime windows begin when the collector starts the poll,
 so a late reader has less time left. ZenTimings has its own 500 ms
 deadline. Both readers start together. The collector publishes the combined row as soon as they finish or their deadlines expire.
 
@@ -602,6 +602,7 @@ a monotonic clock. Older v3 recordings and ticks skipped during backoff omit the
 | `reader_wait_us` | From dispatch until the reader thread starts the request. |
 | `file_us` (ZenTimings) | Checking the snapshot path, opening the file and reading its contents. Discovery sums the time spent on all candidate paths. |
 | `http_us` (LHM) | From starting the loopback connection through receiving the response body, or until the HTTP operation fails. |
+| `pipe_us` (ZenTimings or LHM) | Time spent on named-pipe requests and replies, including connection or reconnection. ZenTimings discovery can include more than one command. |
 | `parse_us` | JSON decoding, validation and sensor extraction, including time spent before a failure. ZenTimings discovery sums these times across candidates. |
 
 Only completed measurements appear. `collector_deadline` means the reader missed the collector's deadline. TMR can report
@@ -609,7 +610,9 @@ its dispatch delay even when the reader supplies no timings. The header records 
 and `lhm_run_reader_budget_ms`. Discovery uses `lhm_discovery_http_budget_ms` for HTTP and `reader_budget_ms` for the complete
 read. `reader_budget_ms` also applies to ZenTimings during the run. For a scheduled LHM read, sum `reader_wait_us` and `http_us`
 to see how much of the HTTP window the reader used after dispatch. On discovery, compare `http_us` alone with the discovery HTTP
-limit. An older v3 header with only `lhm_http_budget_ms` used that limit for all LHM polls.
+limit. For a named-pipe recording, `lhm_transport` is `named-pipe` and the corresponding limits are
+`lhm_pipe_budget_ms` and `lhm_discovery_pipe_budget_ms`. Use `pipe_us` for that exchange. An older v3 header with only
+`lhm_http_budget_ms` used that limit for all LHM polls.
 LHM's `timed_out: true` marks a socket timeout or an expired HTTP deadline. `outcome` identifies the stage, such as
 `read_headers` or `read_body`. Other failures in those stages, including a rejected HTTP status or a truncated response,
 omit the flag.
@@ -631,6 +634,13 @@ export with no readings section. These are provider clocks, with the precision s
 `advanced`, `repeated` or `backwards` relative to the last fresh observation. Switching clock sources starts a new comparison.
 The recorder's `seq` counts TMR samples. ZenTimings snapshot schema 1.0 supplies no provider sequence or instance ID to count missed publications
 or confirm a provider restart.
+
+The private ZenTimings 1.1 snapshot format supplies the hardware pass's `instance_id`, `sequence` and
+`completed_at_unix_ms` under `zen_poll.provider_refresh` in TMR's JSONL. Here `refresh_source` is `completed_at`.
+The provider increments the sequence once per completed hardware pass. Re-reading one sequence leaves numeric
+columns empty for that tick. `refresh_skipped` counts intervening passes when the sequence advances by more than one.
+A changed instance ID marks the observation as `restarted`. The capture header identifies the selected `zen_transport`,
+and a pipe reply can include the effective refresh cadence as `provider_interval_ms`.
 
 Results include the observed minimum, maximum and count for each sensor, even with `live=off`. Each extreme carries its
 observation time, its active cycle and step, and the number of readings from that sensor in that step. The row's cycle and

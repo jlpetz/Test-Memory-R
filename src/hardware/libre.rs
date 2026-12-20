@@ -3,27 +3,57 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use windows::core::GUID;
 
+use super::pipe::Client;
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
 use super::temperatures::{CpuTemperature, Temperature};
-use super::{FeedData, MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
+use super::{FeedData, LhmTransport, MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
 
 pub(crate) const DISCOVERY_HTTP_BUDGET: Duration = Duration::from_millis(400);
 pub(crate) const RUN_HTTP_BUDGET: Duration = Duration::from_millis(800);
 const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
 
-pub(super) fn feed() -> Option<FeedData> {
-    poll(Instant::now() + DISCOVERY_HTTP_BUDGET, true, &mut Diagnostics::default()).ok()
+pub(super) fn feed(transport: LhmTransport) -> Option<FeedData> {
+    Reader::new(transport).poll(Instant::now() + DISCOVERY_HTTP_BUDGET, true, &mut Diagnostics::default()).ok()
 }
 
-pub(super) fn poll(deadline: Instant, startup: bool, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
-    let data = poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics)?;
-    if startup {
-        check_startup_refresh(diagnostics, chrono::Utc::now().timestamp_millis())?;
+pub(super) enum Reader {
+    Http,
+    Pipe(Client<'static>),
+}
+
+impl Reader {
+    pub(super) fn new(transport: LhmTransport) -> Self {
+        match transport {
+            LhmTransport::Http => Self::Http,
+            LhmTransport::NamedPipe => Self::Pipe(Client::new("LibreHardwareMonitor.Snapshot", &[
+                "LibreHardwareMonitor.Windows.Forms.exe", "LibreHardwareMonitor.exe",
+            ])),
+        }
     }
-    Ok(data)
+
+    pub(super) fn poll(&mut self, deadline: Instant, startup: bool, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
+        let data = match self {
+            Self::Http => poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics)?,
+            Self::Pipe(client) => {
+                let started = Instant::now();
+                let response = client.request(b"LATEST", MAX_INPUT, deadline, &mut diagnostics.outcome);
+                let received = Instant::now();
+                diagnostics.pipe_us = Some(micros(received - started));
+                let bytes = response.map_err(|e| {
+                    diagnostics.timed_out = e.kind() == ErrorKind::TimedOut;
+                    diagnostics.os_error = e.raw_os_error();
+                    format!("named pipe {:?}: {e}", diagnostics.outcome)
+                })?;
+                decode(&bytes, received, diagnostics)?
+            }
+        };
+        if startup {
+            check_startup_refresh(diagnostics, chrono::Utc::now().timestamp_millis())?;
+        }
+        Ok(data)
+    }
 }
 
 fn check_startup_refresh(diagnostics: &mut Diagnostics, now: i64) -> Result<(), PollError> {
@@ -46,8 +76,12 @@ pub(super) fn poll_at(addr: SocketAddr, deadline: Instant, diagnostics: &mut Dia
         diagnostics.timed_out = matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock);
         format!("HTTP {:?}: {e}", diagnostics.outcome)
     })?;
+    decode(&bytes[start..], received, diagnostics)
+}
+
+fn decode(bytes: &[u8], received: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
     diagnostics.outcome = Outcome::Parse;
-    let readings = parse_tree(&bytes[start..], diagnostics);
+    let readings = parse_tree(bytes, diagnostics);
     diagnostics.parse_us = Some(micros(received.elapsed()));
     let readings = readings?;
     diagnostics.outcome = Outcome::Ok;
@@ -143,6 +177,9 @@ pub(super) fn parse(data: &[u8]) -> Option<Vec<Reading>> {
 
 fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics) -> Result<Vec<Reading>, PollError> {
     let tree: Value = serde_json::from_slice(data).map_err(|e| format!("JSON parse: {e}"))?;
+    if let Some(message) = tree["error"].as_str() {
+        return Err(format!("LHM: {}", label(message)).into());
+    }
     tree["Children"].as_array().ok_or("JSON parse: sensor tree lacks a Children array")?;
     let mut out = Vec::new();
     visit(&tree, &mut out);
@@ -151,15 +188,7 @@ fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics) -> Result<Vec<Reading>
 }
 
 fn provider_refresh(value: &Value) -> Option<ProviderRefresh> {
-    // DateTimeOffset.ToUnixTimeMilliseconds covers years 0001 through 9999, including times before the Unix epoch.
-    const UNIX_MS: std::ops::RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
-    let instance_id = value["InstanceId"].as_str()?;
-    let sequence = value["Sequence"].as_i64()?;
-    let completed_at_unix_ms = value["CompletedAtUnixMs"].as_i64()?;
-    if GUID::try_from(instance_id).ok()? == GUID::zeroed() || sequence < 1 || !UNIX_MS.contains(&completed_at_unix_ms) {
-        return None;
-    }
-    Some(ProviderRefresh { instance_id: instance_id.to_owned(), sequence, completed_at_unix_ms })
+    ProviderRefresh::checked(value["InstanceId"].as_str()?, value["Sequence"].as_i64()?, value["CompletedAtUnixMs"].as_i64()?)
 }
 
 fn visit(node: &Value, out: &mut Vec<Reading>) {

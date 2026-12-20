@@ -2,11 +2,15 @@
 mod collector;
 mod integrations;
 mod libre;
+mod pipe;
 mod poll;
+mod process;
 mod temperatures;
 #[cfg(test)]
 mod tests;
 pub(crate) mod zen;
+mod zen_discovery;
+mod zen_pipe;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -14,7 +18,7 @@ use std::time::Instant;
 
 use chrono::Utc;
 pub(crate) use collector::{Column, Frame, LHM_RUN_READER_BUDGET, Monitor, READER_BUDGET};
-pub use integrations::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LiveFeed};
+pub use integrations::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, LiveFeed, ZenTransport};
 pub(crate) use libre::{DISCOVERY_HTTP_BUDGET as LHM_DISCOVERY_HTTP_BUDGET, RUN_HTTP_BUDGET as LHM_RUN_HTTP_BUDGET};
 use serde::{Deserialize, Serialize};
 
@@ -214,7 +218,7 @@ enum ZenCandidate {
 impl ZenFile {
     fn new(settings: &Integrations, report: bool) -> Self {
         Self {
-            paths: zen::paths(settings.zen_file.as_deref()),
+            paths: settings.zen_file.clone().into_iter().collect(),
             timings: settings.zen_timings,
             sensors: settings.zen_sensors,
             explicit: settings.zen_file.is_some(),
@@ -222,11 +226,20 @@ impl ZenFile {
         }
     }
 
+    #[cfg(test)]
     fn poll(&mut self, startup: bool) -> Result<FeedData, PollError> {
         self.poll_measured(startup, &mut poll::Diagnostics::default())
     }
 
     fn poll_measured(&mut self, startup: bool, diagnostics: &mut poll::Diagnostics) -> Result<FeedData, PollError> {
+        if self.paths.is_empty() {
+            // Discovery may read local files or ask the OS for process paths; only this bounded reader does that work.
+            let start = Instant::now();
+            diagnostics.outcome = poll::Outcome::OpenFile;
+            let paths = zen_discovery::paths();
+            diagnostics.file_us = Some(poll::micros(start.elapsed()));
+            self.paths = paths?;
+        }
         let mut reason = PollError::Borrowed("file unavailable");
         let mut stale = None;
         for (index, path) in self.paths.iter().enumerate() {
@@ -236,6 +249,7 @@ impl ZenFile {
             diagnostics.generated_at_unix_ms = None;
             diagnostics.refresh_at_unix_ms = None;
             diagnostics.refresh_source = None;
+            diagnostics.provider_refresh = None;
             let start = Instant::now();
             let bytes = zen::read(path, diagnostics);
             *diagnostics.file_us.get_or_insert(0) += poll::micros(start.elapsed());
@@ -256,7 +270,14 @@ impl ZenFile {
                 }
                 Ok(ZenCandidate::Stale(data, e)) => {
                     reason = e;
-                    stale = Some((index, data, diagnostics.outcome, diagnostics.refresh_source, diagnostics.generated_at_unix_ms));
+                    stale = Some((
+                        index,
+                        data,
+                        diagnostics.outcome,
+                        diagnostics.refresh_source,
+                        diagnostics.generated_at_unix_ms,
+                        diagnostics.provider_refresh.take(),
+                    ));
                 }
                 Err(e) => reason = e,
             }
@@ -264,13 +285,14 @@ impl ZenFile {
         if startup && self.report && self.explicit {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
-        let (index, data, outcome, source, generated_at) = stale.ok_or(reason)?;
+        let (index, data, outcome, source, generated_at, refresh) = stale.ok_or(reason)?;
         self.select(index);
         diagnostics.outcome = outcome;
         diagnostics.os_error = None;
         diagnostics.generated_at_unix_ms = generated_at;
         diagnostics.refresh_at_unix_ms = data.sampled_at_unix_ms;
         diagnostics.refresh_source = source;
+        diagnostics.provider_refresh = refresh;
         Ok(data)
     }
 
