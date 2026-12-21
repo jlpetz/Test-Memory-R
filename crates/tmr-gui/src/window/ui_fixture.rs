@@ -482,8 +482,9 @@ fn desktop_flight_recorder() {
             {"source":"LibreHardwareMonitor","id":"/amdcpu/0/voltage/0","unit":"V","label":"CPU Vcore"}]})]);
     for seq in 1..=31 {
         let ms = (seq - 1) * 2000;
-        rows.push(serde_json::json!({"kind":"sample","run_id":id,"run_ms":ms,"at_unix_ms":utc+ms,"seq":seq,"cycle":1,"step":1,
-            "name":"Read","step_ms":ms,"feeds":[[ms,utc+ms,utc+ms],[ms,utc+ms,utc+ms]],"values":[40+seq/3,1.35,48,1.2],
+        let (step, name, start) = if ms < 36_000 { (1, "Read", 0) } else { (2, "Second step with a long recorded name", 36_000) };
+        rows.push(serde_json::json!({"kind":"sample","run_id":id,"run_ms":ms,"at_unix_ms":utc+ms,"seq":seq,"cycle":1,"step":step,
+            "name":name,"step_ms":ms-start,"feeds":[[ms,utc+ms,utc+ms],[ms,utc+ms,utc+ms]],"values":[40+seq/3,1.35,48,1.2],
             "test_errors":u32::from(seq>=16),"ended":seq==31}));
     }
     let mut text = rows.into_iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");

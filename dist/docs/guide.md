@@ -512,8 +512,10 @@ Expand **Sensors** to select individual recorded channels. In a recording with b
 The legend, hover tooltip and reading inspector use the same prefixes while channels from multiple feeds are visible.
 Temperature, voltage and fan speed each have a panel with its own units.
 The panels share one elapsed-time axis and cursor. A channel marked **no readings** was registered but returned no numeric values.
-Dashed vertical lines mark the start of the run and step transitions. **First error** brings the surrounding observations into view.
-A counter increase can locate a failure between samples even when its exact timestamp is unavailable.
+**Test transitions** in the legend shows or hides step names and dashed boundaries on all plots. Errors and click-to-inspect remain available.
+Hover over a step name to read it in full. Hover over an error line for its details, or click it to inspect nearby sensor readings.
+**First error** brings the readings around the failure into view. When only a counter increase is available, the analyser shows when
+the increase was reported. The check itself may have happened earlier in the step.
 
 **Traces** defaults to a line with markers at the observations. Choose points, a plain line, or a min–max band with a
 sample-weighted mean for dense readings. Three stroke widths are available. The chart joins successive provider updates through

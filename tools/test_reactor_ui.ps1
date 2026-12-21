@@ -1272,12 +1272,20 @@ public static class TmrFixtureLayout {
             Close-ComparedFiles 1
             Open-FileControls
             Click (Id 'tmr-compare-recording-a')
+            Assert-Toggle 'Test transitions' $true $true
+            $null = Named 'Run start' $type::Text
+            Toggle 'Test transitions'
+            Assert-Toggle 'Test transitions' $false $true
+            $null = Wait-For 'the hidden test transition labels' { !(Find $element::NameProperty 'Run start' $type::Text) }
             $first = Named 'First error' $type::Button
             Click $first
             $null = Text-Matching '^Counter interval'
             $overview = Named 'Full run' $type::Button
             if (!$overview.Current.IsEnabled) { throw 'First error did not zoom the recording' }
             Click $overview
+            Toggle 'Test transitions'
+            Assert-Toggle 'Test transitions' $true $true
+            $null = Named 'Run start' $type::Text
             $presenter = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
             $presenter.SetWindowVisualState('Maximized')
             $null = Wait-For 'the overview and close control on the maximized analyser' {
@@ -1338,6 +1346,13 @@ public static class TmrFixtureLayout {
             if (![TmrResultInput]::GetPhysicalCursorPos([ref]$previous)) { throw 'Could not save the recorder test cursor' }
             try {
                 Check-ResultWindow
+                $stepLabel = "Cycle 1${dot}Step 2${dot}Second step with a long recorded name"
+                $stepBounds = (Named $stepLabel $type::Text).Current.BoundingRectangle
+                [TmrResultInput]::MovePointer([int]($stepBounds.Left + 12), [int]($stepBounds.Top + $stepBounds.Height / 2))
+                $null = Wait-For 'hover to show the full clipped step name' {
+                    $tip = Find $element::ControlTypeProperty $type::ToolTip
+                    $tip -and ($tip.Current.Name -eq $stepLabel -or (Find $element::NameProperty $stepLabel $type::Text $tip))
+                }
                 $x = [int]($bounds.Left + $bounds.Width * 0.7)
                 $y = [int]($bounds.Top + $bounds.Height / 2)
                 if (![TmrResultInput]::SetPhysicalCursorPos($x, $y)) { throw "Could not position recorder cursor at $x,$y" }
@@ -1402,6 +1417,12 @@ public static class TmrFixtureLayout {
                 [TmrResultInput]::MovePointer($hoverX, [int]($bounds.Top + $bounds.Height * 0.10))
                 $null = Wait-For 'the tooltip to clear away from the reading' {
                     !(Find $element::AutomationIdProperty 'tmr-recording-reading-tooltip')
+                }
+                # The one recorded counter increase is at 30 s. Hover high on the stroke, clear of the temperature traces.
+                [TmrResultInput]::MovePointer([int]($bounds.Left + $bounds.Width / 2), [int]($bounds.Top + $bounds.Height * 0.10))
+                $null = Wait-For 'hover to identify the sampled error increase at 30 seconds' {
+                    $tip = Find $element::AutomationIdProperty 'tmr-recording-event-tooltip'
+                    $tip -and $tip.Current.Name -match '00:00:30' -and $tip.Current.Name -match 'Test error count \+1'
                 }
             } finally { $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y) }
             Click (Id 'tmr-panel-close')
