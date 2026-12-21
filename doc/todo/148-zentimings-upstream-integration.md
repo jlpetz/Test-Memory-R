@@ -61,7 +61,7 @@ The private TMR branch `codex/zen-recorder-integration` supports `zen-transport=
 the timings once and use LHM alone for live temperatures, or subscribe to ZenTimings live sensors. Both preserve
 the provider's completed-batch metadata when available. [Connection settings](../../dist/docs/connected-apps.md#one-time-timings-and-optional-live-readings-over-a-pipe)
 
-## Upstream review and private work (20 December)
+## Upstream review and private work (21 December)
 
 Six PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
 to its implementation or gives its status. Ivan confirmed that Intel support is outside the project's scope and
@@ -70,15 +70,19 @@ suggested VainViewer. Its suitability for unattended timing exports is unverifie
 
 | Topic | Pull request | Verified behaviour at the submitted head |
 |---|---|---|
-| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `249b2ea` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants an additional local account access. `TIMINGS` works without a live subscription. |
+| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `3d83697` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants another local account access. `TIMINGS` and passive `PREVIEW` work before subscribing. |
 | §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `41fb466` | `--snapshot-file` and `=on` enable periodic files for one launch. `=off` suppresses writes and preserves any existing file. Omission follows the saved preference. Both switches together allow a pipe-only session. |
 | §3, §9 · hardware refresh identity | [#125](https://github.com/irusanov/ZenTimings/pull/125) · `3da5850` | A finished hardware pass has an instance ID, sequence and UTC milliseconds since the Unix epoch. The file creation time is separate. The PR documents schema compatibility. A manual export attempted during a refresh can report busy. |
 | §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `e90c621` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The CLI validates each populated controller once even when two DIMMs share it. Private pipe `TIMINGS` applies the same completeness check. Public #123 still uses the generic snapshot builder. |
-| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `2b63346` | Adds `CAPABILITIES LIVE` on top of #123. Public #123 already returns values without the directory. The optional directory supplies stable IDs, units and labels. The public DIMM directory labels identify the SPD address. |
+| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `3fb69fd` | `CAPABILITIES LIVE` supplies stable sensor IDs, units and labels on request. Manual and live files, pipe readings and directory entries use the verified firmware DIMM socket when available, with the SPD bus address as fallback. |
 | §6 · decoded DDR4 controller settings | [#128](https://github.com/irusanov/ZenTimings/pull/128) · `cc0917c` | Preserves raw fields, exports eight impedance decodes and three setup decodes, and distinguishes the per-channel APOB values from the global WMI table. |
 
-Review #123 before #127. The [discovery-only comparison](https://github.com/jlpetz/ZenTimings/compare/249b2ea47f8e8dd5b033f0f86554ad301a371fca...2b63346d3fac4d67fbaab57c9a3bf73d1c79bc9d)
-contains four changed files. #128 can merge independently. The first four PRs built together in a local integration checkout at `91d8173`. #123 and #126 merge together, as do #124 and #125.
+Review #123 before #127. The [six-file comparison](https://github.com/jlpetz/ZenTimings/compare/3d83697bd2888e973d63ebdba9b9914f003c566f...3fb69fd483b8c95938c97ed29677f77058760989)
+shows the discovery and DIMM changes on top of the full preview implementation. On 21 December, the stacked head and
+its clean merge with upstream `9a1c90b` (core `66af5ae`) both built in Release and passed five headless Windows fixtures.
+TMR's eight named-pipe consumer tests passed separately. #128 can merge independently.
+
+On 20 December the first four PRs built together in a local integration checkout at `91d8173`. #123 and #126 merged together, as did #124 and #125.
 When all four are combined, reconcile the startup routing and publish from one refresh worker using the effective file
 override. The Windows fixtures verified two successive publication stamps across file and pipe and a third refresh
 that advanced the pipe alone. The file and pipe launch options also passed 32 process-level checks together, including
@@ -130,10 +134,12 @@ returns the currently published descriptions for the selected groups. Subsequent
 TMR negotiates this during startup, matches individual values by supported sensor ID, and can still read older providers.
 The idle TMR window sends `PREVIEW dimm,power_table,sensors` for enabled live sensors. It reads a dated, completed pass
 without starting a subscription or changing the provider's refresh settings. During startup TMR can also try `PREVIEW`
-if the first subscribed `LATEST` reports `awaiting_refresh`, within the existing deadline. Public #123 and #127 cover
-subscribed reads and discovery. Passive `PREVIEW` is a separate upstream gap. TMR has no caller for bare `CAPABILITIES`.
-Its file and older pipe readers can interpret the supported sensor fields without an embedded directory. A self-contained
-file can still carry a directory for tools that need to interpret it after the provider has exited.
+if the first subscribed `LATEST` reports `awaiting_refresh`, within the existing deadline. Public #123 keeps one immutable
+in-memory snapshot of the three available groups per completed pass when the listener is enabled. A preview selects from
+it before or during a subscription. Its stamp and values stay paired through another refresh or independent cache edit.
+This copy's cost has not been measured on hardware. TMR has no caller for bare `CAPABILITIES`.
+With #127 the directory is available on request after subscription. TMR reads the supported fields directly from
+saved files and ordinary pipe replies. There is no separate upstream proposal to embed a directory in these exports.
 [TMR idle preview](../../src/hardware/integrations.rs) · [Pipe requests and fallback](../../src/hardware/zen_pipe.rs)
 [Private provider kit](../../../hw-pass/companions/ZenTimings/a38f95594f81/BUILD.md) · [Compact reply measurements](../../../baselines/2026-12-19-zen-integration/channel-discovery-sizing/private-negotiation.json)
 
@@ -144,9 +150,13 @@ The source audit traced 508 GUI row bindings over seven layouts and 325 model-me
 different decoding tables. Eight impedance fields are decoded in the private kit. Private source commit `738205c`
 adds three setup fields with their GUI display text for each populated APOB channel and the eligible global WMI
 table. Private kit `b4a513f` also matches a DIMM's SPD serial to a unique populated SMBIOS socket in memory.
-PR #127 gives each DIMM an address-based sensor ID. Its raw `slot` field, which TMR displays, remains an enumeration
-hint. The private kit uses the verified socket label when available and the SPD address otherwise. Both lab boards
-lacked usable firmware serials. The 8600G therefore displayed `SPD 0x50` and `SPD 0x52` for its two temperature channels.
+PR #127 keeps bus-based sensor IDs and uses the matched SMBIOS device locator directly for `slot`, which TMR displays.
+The GUI module picker and static memory inventory already show a controller-enumerated slot. An out-of-order or sparse
+SPD/thermal scan cannot safely use that enumeration for its sensor rows. A unique cached SPD-to-SMBIOS serial match and
+a usable, unique firmware socket locator are required. Ambiguous readings display the SPD address. A soldered LPDDR5
+firmware-only SPD entry has its recorded topology and no bus address or live DIMM sensor. Synthetic DDR4 and DDR5
+inventories exercised a positive match, including a case where the controller label differed from the matched firmware
+locator. Both lab boards lacked usable firmware serials. The 8600G therefore displayed `SPD 0x50` and `SPD 0x52` in the private build.
 [Two-DIMM capture](../../../baselines/2026-12-19-zen-integration/petz007/2026-12-20-REPORT.md)
 
 The follow-on proposals cover DDR4 advanced fields omitted by the export gate, DDR5 source/P-state selection
