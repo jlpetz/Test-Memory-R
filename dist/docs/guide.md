@@ -507,7 +507,10 @@ If the latest recording has already been replaced, you need that run’s dated c
 **Menu → Flight recorder**, then **Open recording…**. **Open latest** reads a fresh snapshot.
 
 The analyser opens with CPU package or representative CPU temperatures and individual DIMM temperatures where recorded.
-Expand **Sensors** to select individual recorded channels. Temperature, voltage and fan speed each have a panel with its own units.
+Expand **Sensors** to select individual recorded channels. In a recording with both feeds, toggle **ZT** (ZenTimings) or
+**LHM** (LibreHardwareMonitor) to hide or restore that feed's selected channels. The picker prefixes each channel with its source.
+The legend, hover tooltip and reading inspector use the same prefixes while channels from multiple feeds are visible.
+Temperature, voltage and fan speed each have a panel with its own units.
 The panels share one elapsed-time axis and cursor. A channel marked **no readings** was registered but returned no numeric values.
 Dashed vertical lines mark the start of the run and step transitions. **First error** brings the surrounding observations into view.
 A counter increase can locate a failure between samples even when its exact timestamp is unavailable.

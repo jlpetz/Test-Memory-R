@@ -48,7 +48,7 @@ impl Targets {
         nearest
     }
 
-    pub(super) fn tooltip(&self, p: Style<'_>, hit: Reading) -> View {
+    pub(super) fn tooltip(&self, p: Style<'_>, hit: Reading, include_source: bool) -> View {
         let series = &self.recording.series[hit.series];
         let point = series.points[hit.point];
         let value = point.value.expect("a hover target has a recorded sensor reading");
@@ -66,8 +66,8 @@ impl Targets {
         } else {
             (0., y - RADIUS, VerticalAlignment::Bottom)
         };
-        let text =
-            format!("{} · {} {} · {}", series.label, sensors::amount(series.unit, value), series.unit.symbol(), precise_time(point.ms));
+        let name = labels::sensor(series, include_source);
+        let text = format!("{name} · {} {} · {}", sensors::amount(series.unit, value), series.unit.symbol(), precise_time(point.ms));
         let tip = Border::new()
             .horizontal_alignment(align_x)
             .vertical_alignment(align_y)

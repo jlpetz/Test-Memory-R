@@ -1249,6 +1249,8 @@ public static class TmrFixtureLayout {
             Assert-FilesCollapsed
         }
         if ($FlightRecorder) {
+            $ztCpu = "ZT${dot}CPU Tctl/Tdie"
+            $lhmCpu = "LHM${dot}CPU Tctl/Tdie"
             Select-MainTab 'Compare'
             Open-FileControls
             Open-FixtureFile $Baseline -trigger (Id 'tmr-compare-choose-a')
@@ -1387,7 +1389,8 @@ public static class TmrFixtureLayout {
                 $hoverY = [int]($bounds.Top + $bounds.Height * 0.60)
                 [TmrResultInput]::MovePointer($hoverX, $hoverY)
                 $null = Wait-For 'hover to identify the CPU reading at 24 seconds' {
-                    (Find $element::AutomationIdProperty 'tmr-recording-reading-tooltip').Current.Name -match 'CPU Tctl/Tdie.*44\.0.*00:00:24'
+                    $tip = Find $element::AutomationIdProperty 'tmr-recording-reading-tooltip'
+                    $tip -and $tip.Current.Name.StartsWith($ztCpu) -and $tip.Current.Name -match '44\.0.*00:00:24'
                 }
                 [TmrResultInput]::MovePointer($hoverX, [int]($bounds.Top + $bounds.Height * 0.10))
                 $null = Wait-For 'the tooltip to clear away from the reading' {
@@ -1399,11 +1402,37 @@ public static class TmrFixtureLayout {
             Click (Id 'tmr-run-recording')
             $null = Named 'First error' $type::Button
             $null = Named 'Zoom in' $type::Button
+            $null = Named $ztCpu $type::Text
+            $null = Named $lhmCpu $type::Text
             Click (Id 'tmr-recording-sensors')
+            $ztChoice = Named "ZenTimings${dot}CPU Tctl/Tdie${dot}cpu/tdie" $type::Button
+            $lhmChoice = Named "LibreHardwareMonitor${dot}CPU Tctl/Tdie${dot}cpu/tdie" $type::Button
+            $null = Wait-For 'both picker buttons to show the source of their identically named CPU readings' {
+                (Find $element::NameProperty $ztCpu $type::Text $ztChoice) -and (Find $element::NameProperty $lhmCpu $type::Text $lhmChoice)
+            }
             Click (Named 'Voltage' $type::Button)
             Click (Named 'Show all' $type::Button)
             $null = Id 'tmr-recording-voltage-selection'
             $null = Id 'tmr-recording-selection'
+            $feed = 'Show LHM channels'
+            Toggle $feed
+            Assert-Toggle $feed $false $true
+            $lhmRail = Named "LibreHardwareMonitor${dot}CPU Vcore${dot}/amdcpu/0/voltage/0" $type::Button
+            if ($lhmRail.Current.IsEnabled -or !(Find $element::NameProperty "LHM${dot}CPU Vcore" $type::Text $lhmRail)) {
+                throw 'The hidden feed must keep its channels labelled and disabled in the picker'
+            }
+            Click (Id 'tmr-recording-sensors')
+            $null = Wait-For 'only ZenTimings CPU and voltage labels, without prefixes, in the legend' {
+                (Find $element::NameProperty 'CPU Tctl/Tdie' $type::Text) -and (Find $element::NameProperty 'A1 VDD' $type::Text) -and
+                    !(Find $element::NameProperty $ztCpu $type::Text) -and !(Find $element::NameProperty $lhmCpu $type::Text)
+            }
+            Click (Id 'tmr-recording-sensors')
+            Toggle $feed
+            Assert-Toggle $feed $true $true
+            Click (Id 'tmr-recording-sensors')
+            $null = Named $ztCpu $type::Text
+            $null = Named $lhmCpu $type::Text
+            $null = Named "LHM${dot}CPU Vcore" $type::Text
             Click (Id 'tmr-panel-close')
             $null = Id 'tmr-history-heading'
             Close-FixtureWindow

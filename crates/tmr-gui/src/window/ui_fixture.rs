@@ -474,13 +474,16 @@ fn desktop_flight_recorder() {
     std::fs::write(path, result.to_string()).unwrap();
     let utc = 1_800_000_000_000i64;
     let mut rows = Vec::from([serde_json::json!({"format":"tmr.live","version":3,"run_id":id,"sample_period_ms":2000,
-        "sources":["ZenTimings"],"sensors":[
+        "sources":["ZenTimings","LibreHardwareMonitor"],"sensors":[
             {"source":"ZenTimings","id":"cpu/tdie","unit":"°C","label":"CPU Tctl/Tdie"},
-            {"source":"ZenTimings","id":"dimm/A1/vdd","unit":"V","label":"A1 VDD"}]})]);
+            {"source":"ZenTimings","id":"dimm/A1/vdd","unit":"V","label":"A1 VDD"},
+            {"source":"LibreHardwareMonitor","id":"cpu/tdie","unit":"°C","label":"CPU Tctl/Tdie"},
+            {"source":"LibreHardwareMonitor","id":"/amdcpu/0/voltage/0","unit":"V","label":"CPU Vcore"}]})]);
     for seq in 1..=31 {
         let ms = (seq - 1) * 2000;
         rows.push(serde_json::json!({"kind":"sample","run_id":id,"run_ms":ms,"at_unix_ms":utc+ms,"seq":seq,"cycle":1,"step":1,
-            "name":"Read","step_ms":ms,"feeds":[[ms,utc+ms,utc+ms]],"values":[40+seq/3,1.35],"test_errors":u32::from(seq>=16),"ended":seq==31}));
+            "name":"Read","step_ms":ms,"feeds":[[ms,utc+ms,utc+ms],[ms,utc+ms,utc+ms]],"values":[40+seq/3,1.35,48,1.2],
+            "test_errors":u32::from(seq>=16),"ended":seq==31}));
     }
     let mut text = rows.into_iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");
     text.push('\n');

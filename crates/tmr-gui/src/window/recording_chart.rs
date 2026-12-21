@@ -1,6 +1,7 @@
 //! Post-run sensor and event timelines on the recorder's elapsed clock.
 
 mod hover;
+mod labels;
 mod sensors;
 mod traces;
 use std::cell::{Cell, RefCell};
@@ -393,7 +394,7 @@ fn plot_image(view: &Viewport, r: &Recording, key: ImageKey, overview: bool) -> 
     }
     let mut observations = Vec::new();
     if let Some(limits) = view.channels.ranges[key.unit as usize] {
-        for (i, s) in r.series.iter().enumerate().filter(|(i, s)| view.channels.selected[*i] && s.unit == key.unit) {
+        for (i, s) in r.series.iter().enumerate().filter(|(i, s)| view.channels.visible(*i) && s.unit == key.unit) {
             let colour = key.series[view.channels.slots[i] % key.series.len()];
             let visible = render_trace(&mut svg, s, (span, w, h, limits), colour, key.trace, overview);
             if !overview {
@@ -621,7 +622,7 @@ fn timeline(
         .map(|limits| hover::Targets::new(Arc::clone(recording), image.observations, span, plot, limits));
     let current = state.hover.filter(|h| !overview && recording.series[h.series].unit == unit);
     if let (Some(targets), Some(hit)) = (&targets, current) {
-        layers.push(targets.tooltip(p, hit));
+        layers.push(targets.tooltip(p, hit, state.channels.mixed_visible()));
     }
     // Keep the capturing Border at a stable child index when the selection rectangle or hover tooltip appears.
     Grid::new()
@@ -637,19 +638,20 @@ fn timeline(
 
 fn legend(p: Style<'_>, r: &Recording, state: &Viewport, width: f64, unit: Option<SensorUnit>) -> View {
     let colours = p.chart_series();
-    let mut entries: Vec<(&str, String, Color)> = Vec::new();
+    let mut entries: Vec<(String, String, Color)> = Vec::new();
     if let Some(unit) = unit {
-        for (i, s) in r.series.iter().enumerate().filter(|(i, s)| state.channels.selected[*i] && s.unit == unit) {
+        let include_source = state.channels.mixed_visible();
+        for (i, s) in r.series.iter().enumerate().filter(|(i, s)| state.channels.visible(*i) && s.unit == unit) {
             let tooltip = format!("{} ({}) · {} · {}", s.label, unit.symbol(), s.source, s.id);
-            entries.push((&s.label, tooltip, colours[state.channels.slots[i] % colours.len()]));
+            entries.push((labels::sensor(s, include_source), tooltip, colours[state.channels.slots[i] % colours.len()]));
         }
     } else {
-        entries.push(("Test transition", "Test start or step change".into(), p.chart_transition));
+        entries.push(("Test transition".into(), "Test start or step change".into(), p.chart_transition));
         if state.first_error.is_some() {
-            entries.push(("Test / seal / WHEA error", "Test / seal / WHEA error".into(), p.error));
+            entries.push(("Test / seal / WHEA error".into(), "Test / seal / WHEA error".into(), p.error));
         }
         if state.has_log_error {
-            entries.push(("Log error", "Log error".into(), p.warning));
+            entries.push(("Log error".into(), "Log error".into(), p.warning));
         }
     }
     let columns = ((width / (185. * p.appearance.ui_size / 14.)).floor() as usize).clamp(1, entries.len());
@@ -728,18 +730,23 @@ fn inspector(p: Style<'_>, r: &Recording, state: &Viewport, at: u64, plot_width:
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
         );
-    } else if state.channels.selected.iter().any(|&show| show) {
+    } else if state.channels.ranges.iter().any(Option::is_some) {
         let mut cells: Vec<View> = Vec::new();
         for (i, head) in ["Sensor", "Last before cursor", "First at / after cursor"].into_iter().enumerate() {
             cells.push(p.text_at(12.).text(head).grid_column(i as i32).font_weight(FontWeight::SEMI_BOLD).into());
         }
-        let selected = r.series.iter().zip(&state.channels.selected).filter_map(|(s, &show)| show.then_some(s));
+        let selected = r.series.iter().enumerate().filter(|(i, _)| state.channels.visible(*i));
+        let include_source = state.channels.mixed_visible();
         let mut row = 1;
-        for series in selected {
+        for (_, series) in selected {
             let i = series.points.partition_point(|v| v.ms < at);
             let before = i.checked_sub(1).and_then(|i| series.points.get(i));
             cells.push(
-                p.text_at(12.).grid_row(row).text(format!("{} · {}", series.label, series.source)).text_wrapping(TextWrapping::Wrap).into(),
+                p.text_at(12.)
+                    .grid_row(row)
+                    .text(labels::sensor(series, include_source))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .tooltip(&series.source),
             );
             cells.push(
                 p.text_at(12.).grid_row(row).grid_column(1).text(reading(before, series.unit)).text_wrapping(TextWrapping::Wrap).into(),
@@ -817,10 +824,12 @@ pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Arc<Recording>
     let has_readings = !panels.is_empty();
     if !has_readings {
         panels.push(SensorUnit::Temperature);
-        let message = if r.series.iter().any(|s| s.bounds.is_some()) {
-            "Select a recorded channel under Sensors to display its readings."
-        } else {
+        let message = if !r.series.iter().any(|s| s.bounds.is_some()) {
             "No sensor readings were recorded."
+        } else if state.channels.has_multiple_feeds() {
+            "Under Sensors, enable a feed and select the channels to display."
+        } else {
+            "Select a recorded channel under Sensors to display its readings."
         };
         body.push(p.text().text(message).text_wrapping(TextWrapping::Wrap).into());
     }
