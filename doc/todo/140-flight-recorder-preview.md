@@ -29,10 +29,19 @@ no timestamped error entries.
 [Recorder design and hardware captures](122-timings-and-temperatures.md#hardware-captures-before-the-preview) ·
 [User guide](../../dist/docs/guide.md#inspect-a-flight-recording)
 
-The [21 December Petz007 shakedown](../../../baselines/2026-12-21-dual-release-shakedown/REPORT.md#first-hardware-error)
-provides a real test error on thread 0, 2.384 seconds into the first Absolut step, followed by test and seal errors.
-Once the final log and result are collected, open the matching recording, use **First error** and compare the worker,
-step, elapsed time and bracketing sensor observations with the saved events. Verify test and seal counts separately.
+## Petz007 first error, 21 December 2026
+
+The headless GUI analyser opened the [21 December Petz007 checkpoint](../../../baselines/2026-12-21-dual-release-shakedown/petz007/dual-20261221-135104/preserved/TMR_2026-12-21_13-51-11.live.jsonl)
+as incomplete with 363 samples, 21 sensor series, 76 markers and 29 errors. The last sample was at 726.825 s, cycle 2, step 11.
+An independent scan found 26 test and three seal checks, matching the last counters, with zero WHEA. Cycle 1, step 1
+had 24 test and two seal checks, step 3 had one test check and step 4 had one of each.
+
+Worker 0 recorded the first test error at **2.384 s from run start**, cycle 1, step 1, `Mem-SimpleV2-512_A` (Absolut).
+Neighbouring samples place the step start about 0.207 s into the run. Worker 3 recorded the first seal error at 3.661 s.
+The [first-error reader](../../tools/first_error_readings.py) bracketed the first test error with Zen polls at 2.007 and 4.019 s
+(#0 43.50 → 43.50 °C, #2 44.50 → 44.75 °C) and LHM polls at 2.011 and 4.027 s (#0 43.50 → 43.50 °C, #2 44.75 → 44.75 °C).
+The archive check exercised the production reader headlessly. Comparing the GUI's **First error** inspector with these observations
+and matching a recovered transcript or final result remain separate checks. [Recovery receipt](../../../baselines/2026-12-21-dual-release-shakedown/petz007/dual-20261221-135104/preserved/salvage.json)
 
 ## Recorder channels, navigation and run sharing
 

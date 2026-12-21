@@ -744,8 +744,10 @@ Above normal with live feeds and High as an option for runs without sensors.
 
 On 21 December, elevated production TMR `80f963b` launched both private companions on both Ryzen desktops through WinRM.
 With named pipes and one-second provider updates, discovery registered both timing channels and both sources' CPU and DIMM sensors
-(four DDR4 DIMMs on the 5700X, two DDR5 DIMMs on the 8600G). The [release shakedown report](../../../baselines/2026-12-21-dual-release-shakedown/REPORT.md)
-tracks the full workloads, final recording continuity and owned-process cleanup. Interactive UAC acceptance and denial,
+(four DDR4 DIMMs on the 5700X, two DDR5 DIMMs on the 8600G). Petz007's preserved checkpoint includes both sources before
+and after a real test error. [TODO 140](140-flight-recorder-preview.md#petz007-first-error-21-december-2026)
+records the check against the analyser. The [release shakedown report](../../../baselines/2026-12-21-dual-release-shakedown/REPORT.md)
+tracks final run evidence and owned-process cleanup. Interactive UAC acceptance and denial,
 and preserving an already-open instance, still need separate checks.
 
 The installed `tmr.exe` keeps its current `asInvoker` launch level. Windows evaluates a manifest before TMR can read
