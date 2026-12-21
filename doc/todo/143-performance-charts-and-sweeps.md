@@ -422,6 +422,12 @@ unedited plan and holds a new or edited draft entirely in that window’s memory
 preset replaces the active selection. **Save** or **Save as…** keeps the editable plan for another launch. With result
 recording enabled, the saved result retains the recipe used for that run, including a run from an in-memory draft.
 
+In the December 21 dual release shakedown, Daddy-Petz completed one visit to each of three blocks. The first block
+ran three internal Absolut cycles. Earlier per-plan results copied that first block's cycle count into the top-level
+snapshot. Reopening those files uses the manifest and recorded overrides to recover the planned visit count.
+The Petz007 setup checkpoint had no performance measurements. Compare shows its saved report when opened alone
+and still plots a measured run alongside it.
+
 Calibration saves its measured probes even with the recorder disabled. A later run records the ID of the calibration
 it actually used. A controlled stop retains the probes completed before the stop.
 

@@ -48,7 +48,12 @@ fn results_without_performance_points_retain_the_saved_machine_and_start_time() 
     run.overall_stats.total_runtime_secs = 325;
     let chart = ChartRun::saved(&run);
     assert!(chart.points.is_empty());
+    assert!(chart.notes.is_empty());
     assert_eq!((chart.cpu.as_str(), chart.started.as_str(), chart.elapsed_secs), ("Test CPU", "2026-12-17 14:06", 325));
+    run.overall_stats.in_progress = true;
+    let checkpoint = ChartRun::saved(&run);
+    assert!(checkpoint.points.is_empty());
+    assert_eq!(checkpoint.notes, ["This checkpoint has no performance measurements to plot."]);
 }
 
 #[test]
@@ -130,18 +135,22 @@ fn turnaround_keeps_target_range_achieved_rates_and_unreached_levels() {
     }
 }
 
-/// Inspect the same saved Performance files through both public entry points without running their workloads.
+/// Inspect saved Performance results, optionally paired with an incomplete checkpoint, through both public entry points.
 #[test]
-#[ignore = "set TMR_TEST_CHART_BASELINE and TMR_TEST_CHART_CURRENT to two saved Performance results"]
+#[ignore = "set TMR_TEST_CHART_BASELINE and TMR_TEST_CHART_CURRENT to two results, at least one with performance measurements"]
 fn inspect_saved_performance_pair() {
     let file = |name| std::env::var(name).expect("set both test file paths");
     let paths = [file("TMR_TEST_CHART_BASELINE"), file("TMR_TEST_CHART_CURRENT")];
     let compared = crate::commands::compare_results(&paths[0], &paths[1]).expect("load pair");
+    assert!(compared.charts.iter().any(|chart| !chart.points.is_empty()), "expected a saved Performance result in the pair");
     for (path, chart) in paths.iter().zip(compared.charts) {
         let saved = crate::commands::saved_run(path).expect("load single file");
-        assert!(!chart.points.is_empty(), "expected a saved Performance result");
         assert_eq!(chart.points.len(), saved.summary.chart.points.len());
+        assert_eq!(chart.notes, saved.summary.chart.notes);
         println!("{}", chart.context);
+        for note in &chart.notes {
+            println!("  {note}");
+        }
         for (a, b) in chart.points.iter().zip(&saved.summary.chart.points) {
             assert_eq!((&a.label, a.value, a.extent_bytes), (&b.label, b.value, b.extent_bytes));
             println!("  {:?}  {}  {:?}  {:?} B/thread  target {:?} MiB/s", a.panel, a.label, a.value, a.extent_bytes, a.target_mib_s);

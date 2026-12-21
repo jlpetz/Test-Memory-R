@@ -82,6 +82,7 @@ Pattern fill         n/a         n/a          n/a
 Chain build          n/a         n/a          n/a  
 ---------------------------------------------------
 Over the run: each cycle's seal at its start and check at its end, and every step's work around its test. A step's time is its slowest thread's.
+This checkpoint has no performance measurements to plot.
 
 ================================================================================
 [1m📊 Errors by Step[0m
@@ -122,5 +123,6 @@ Total Errors                               0
   - Seal                 on, nothing checked  
   - WHEA                                   0  
 ----------------------------------------------
+This checkpoint has no performance measurements to plot.
 ## a file that doesn't load: exit 2
 ❌ Couldn't show the results: <file>: Failed to parse test result JSON: missing field `start_time` at line 1 column 37

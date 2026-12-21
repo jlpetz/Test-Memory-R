@@ -1,7 +1,7 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure, [switch]$FlightRecorder,
-    [string]$Baseline, [string]$Compared, [string]$CompareFolder, [switch]$PlanBuilder)
+    [string]$Baseline, [string]$Compared, [string]$Checkpoint, [string]$CompareFolder, [switch]$PlanBuilder)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -1781,6 +1781,13 @@ public static class TmrFixtureLayout {
             }
             Assert-FilesCollapsed
             Assert-CompareHeading 0
+            if ($Checkpoint) {
+                Open-FileControls
+                Open-FixtureFile $Checkpoint -trigger (Id 'tmr-compare-choose-a')
+                $null = Text-Matching '^This checkpoint has no performance measurements to plot\.$'
+                $null = Id 'tmr-report-copy'
+                if (Find $element::AutomationIdProperty 'tmr-performance-metric') { throw 'Checkpoint opened an empty chart' }
+            }
             Open-CompareResult $Baseline 0
             $null = Id 'tmr-performance-metric'
             Assert-CompareHeading 1

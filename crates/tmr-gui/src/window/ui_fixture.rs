@@ -508,7 +508,13 @@ fn drive_compare_window(test: &str, mode: &str) {
         }
         _ => panic!("Supply both saved Performance results, or neither to use the synthetic pair"),
     };
-    drive_window(test, &["-ProductionRoot", mode, "-Baseline", &paths[0], "-Compared", &paths[1]]);
+    let mut args = vec!["-ProductionRoot", mode, "-Baseline", &paths[0], "-Compared", &paths[1]];
+    let checkpoint;
+    if mode == "-CompareCharts" {
+        checkpoint = tmr::test_support::results_file_from_setup();
+        args.extend(["-Checkpoint", &checkpoint.path]);
+    }
+    drive_window(test, &args);
 }
 
 #[test]

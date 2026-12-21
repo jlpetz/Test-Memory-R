@@ -936,7 +936,10 @@ fn median(sorted: &[f64]) -> Option<f64> {
     }
 }
 
-fn missing(metric: Option<Metric>) -> String {
+fn missing(series: &[Series<'_>], metric: Option<Metric>) -> String {
+    if metric.is_none() && matches!(series, [s] if s.run.preferred.as_ref().is_some_and(Vec::is_empty)) {
+        return "The plan selected no charts. Choose All to see its measurements.".into();
+    }
     format!("No {} measurements recorded.", metric.filter(|m| *m != Metric::All).map_or("performance", Metric::label).to_lowercase())
 }
 
@@ -1115,9 +1118,8 @@ pub(crate) fn view(
             parts.push(bars::panel(title, metric.unit(), false, &rows, headers, p));
         }
     }
-    if parts.len() == first_panel && series.iter().all(|s| s.run.notes.is_empty()) {
-        let empty = filter.is_none() && matches!(series, [s] if s.run.preferred.as_ref().is_some_and(Vec::is_empty));
-        parts.push(note(if empty { "The plan selected no charts. Choose All to see its measurements.".into() } else { missing(filter) }));
+    if parts.len() == first_panel {
+        parts.push(note(missing(series, filter)));
     }
     for run in series {
         parts.extend(run.run.notes.iter().map(|n| note(format!("{} · {n}", run.label))));
@@ -1152,7 +1154,7 @@ pub(crate) fn text(series: &[Series<'_>], baseline: Option<usize>, filter: Optio
         }
     }
     if lines.len() == first_panel {
-        lines.push(missing(filter));
+        lines.push(missing(series, filter));
     }
     for run in series {
         lines.extend(run.run.notes.iter().map(|n| format!("{} · {n}", run.label)));

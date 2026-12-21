@@ -2466,7 +2466,7 @@ impl Window {
     }
 
     fn has_performance(&self) -> bool {
-        self.performance_series().0.iter().any(|s| !s.run.points.is_empty() || !s.run.notes.is_empty())
+        self.performance_series().0.iter().any(|s| !s.run.points.is_empty())
     }
 
     fn active_metric(&self, series: &[perf_chart::Series<'_>]) -> Option<Metric> {

@@ -243,6 +243,11 @@ impl ChartRun {
             context.push_str(" · ");
             context.push_str(state);
         }
+        let points = Self::points(result, summary);
+        let mut notes = configured::notes(result);
+        if result.overall_stats.in_progress && points.is_empty() {
+            notes.insert(0, "This checkpoint has no performance measurements to plot.".into());
+        }
         Self {
             context,
             allocations,
@@ -253,8 +258,8 @@ impl ChartRun {
             state,
             started: start_minute(&result.metadata),
             elapsed_secs: result.overall_stats.total_runtime_secs,
-            points: Self::points(result, summary),
-            notes: configured::notes(result),
+            points,
+            notes,
             preferred: result.manifest.as_ref().and_then(|m| m.report.as_ref()).map(|r| r.charts.clone()),
         }
     }
