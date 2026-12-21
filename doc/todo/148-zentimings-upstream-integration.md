@@ -70,27 +70,26 @@ suggested VainViewer. Its suitability for unattended timing exports is unverifie
 
 | Topic | Pull request | Verified behaviour at the submitted head |
 |---|---|---|
-| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `3d83697` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants another local account access. `TIMINGS` and passive `PREVIEW` work before subscribing. |
+| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `4181138` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants another local account access. Before subscribing, `PREVIEW` reads cached sensors and `TIMINGS` returns complete applied timings. A client can retry `incomplete_timings` on the same connection. |
 | §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `41fb466` | `--snapshot-file` and `=on` enable periodic files for one launch. `=off` suppresses writes and preserves any existing file. Omission follows the saved preference. Both switches together allow a pipe-only session. |
 | §3, §9 · hardware refresh identity | [#125](https://github.com/irusanov/ZenTimings/pull/125) · `3da5850` | A finished hardware pass has an instance ID, sequence and UTC milliseconds since the Unix epoch. The file creation time is separate. The PR documents schema compatibility. A manual export attempted during a refresh can report busy. |
-| §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `e90c621` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The CLI validates each populated controller once even when two DIMMs share it. Private pipe `TIMINGS` applies the same completeness check. Public #123 still uses the generic snapshot builder. |
-| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `3fb69fd` | `CAPABILITIES LIVE` supplies stable sensor IDs, units and labels on request. Manual and live files, pipe readings and directory entries use the verified firmware DIMM socket when available, with the SPD bus address as fallback. |
+| §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `2b56560` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The CLI and pipe use the same check for a valid timing row with nonzero CAS latency on every enabled controller. An incomplete acquisition exits with code 1 and preserves an existing output file. |
+| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `1dc87cc` | `CAPABILITIES LIVE` supplies stable sensor IDs, units and labels on request. Manual and live files, pipe readings and directory entries use the verified firmware DIMM socket when available, with the SPD bus address as fallback. |
 | §6 · decoded DDR4 controller settings | [#128](https://github.com/irusanov/ZenTimings/pull/128) · `cc0917c` | Preserves raw fields, exports eight impedance decodes and three setup decodes, and distinguishes the per-channel APOB values from the global WMI table. |
 
-Review #123 before #127. The [six-file comparison](https://github.com/jlpetz/ZenTimings/compare/3d83697bd2888e973d63ebdba9b9914f003c566f...3fb69fd483b8c95938c97ed29677f77058760989)
-shows the discovery and DIMM changes on top of the full preview implementation. On 21 December, the stacked head and
-its clean merge with upstream `9a1c90b` (core `66af5ae`) both built in Release and passed five headless Windows fixtures.
-TMR's eight named-pipe consumer tests passed separately. #128 can merge independently.
+Review #123 before #127. The [six-file comparison](https://github.com/jlpetz/ZenTimings/compare/4181138811932d7f03708e9e5d126d220eb01518...1dc87cc3abf4fc7e2a28692b9952c657d4e6d1fd)
+shows the discovery and DIMM changes. On 21 December the stacked head built in Release and passed five headless Windows fixtures.
+The four PRs #123, #124, #127 and #128 merged cleanly with upstream `9a1c90b` and its pinned core `66af5ae`.
+The combined Release build passed all seven fixtures and TMR's eight named-pipe consumer tests passed separately.
 
 ### Switching from the private build to an upstream release
 
-Track the merge revision and first published Windows build for each PR in the table above. Two behaviours that TMR
-uses from the lab kit `0b95455` still need upstream work.
+Track the merge revision and first published Windows build for each PR above. TMR uses the following two behaviours from lab kit `0b95455`.
 
-| TMR behaviour | Remaining upstream work | How to verify it |
+| TMR behaviour | Upstream status | Check on the published build |
 |---|---|---|
-| Record ZenTimings’ own CPU die temperature | Coordinate the file and pipe export with Ivan and b1zya on [#109](https://github.com/irusanov/ZenTimings/pull/109). Its current changes display the temperature in the GUI. TMR consumes `readings.cpu_tdie_c` from the private build. | Enable Zen sensors alone and check the recording contains a numeric Zen `cpu/tdie` column. Repeat with both providers and check each CPU reading retains its source. |
-| Capture complete applied timings through the pipe | When combining #123 and #124, route pipe `TIMINGS` through the same `BuildShareableTimings` check as the CLI. The earlier local merge `91d8173` demonstrates the call. Today's public pipe can return a partial header that TMR accepts. | Compare pipe, file and stdout with two and four DIMMs. Each enabled controller must appear once with nonzero CL. With a controller row missing, all three paths must report incomplete timings. |
+| Record ZenTimings’ own CPU die temperature | The [note on Discussion #122](https://github.com/irusanov/ZenTimings/discussions/122#discussioncomment-20579681) asks to reuse the optional core sensor from [#109](https://github.com/irusanov/ZenTimings/pull/109) for manual export, live files and the pipe, with the Sensors window closed. TMR consumes `readings.cpu_tdie_c` from the private build. | Enable Zen sensors alone and check the recording contains a numeric Zen `cpu/tdie` column. Repeat with both providers and check each CPU reading retains its source. |
+| Capture complete applied timings through the pipe | #123 and #124 now share `BuildShareableTimings`. In the combined build, the pipe and CLI produced identical DDR4 and DDR5 timing configurations. One connected pipe client recovered after a missing controller row and a zero-CL row. Four synthetic DIMMs on two controllers produced two rows at CL14 and CL16. | Compare pipe, file and stdout on both AMD hosts. Check that every enabled controller appears once with nonzero CL before TMR writes the recording header. |
 
 When integrating #123 with #125, publish a single instance ID, sequence and completion time for each hardware pass.
 Compare the file with the pipe for the same pass, including the pipe envelope and nested snapshot. TMR rejects
