@@ -524,8 +524,10 @@ logical writes. In a separate matched comparison, six workers ran Mem-MovingInv 
 30 s. Mean throughput across two trials was 63.96 GiB/s with feeds off, 64.09 with feeds on and 63.81 with recording
 also on. The 0.23% difference between recording and feeds off was smaller than the 0.38% spread between recorded repeats.
 
-The following procedure reproduces the single- and dual-provider checks. The controlled timing change and
-timings-only plus LHM recording remain outstanding.
+On 20 December both signed-out AMD hosts captured ZenTimings timings once with **ZT-S** off. LHM supplied CPU and all
+DIMM temperatures on 29/29 workload polls per host. The lab script kept ZenTimings open. Closing it after the header
+is written remains a separate check. The following procedure also covers a controlled timing change with paired saved results.
+[Two-host builds and recordings](148-zentimings-upstream-integration.md#signed-out-verification-on-both-amd-hosts)
 
 1. To reproduce the **LHM-only** reference on the 8600G, run LibreHardwareMonitor with ZenTimings closed. In TMR enable
    **LHM**, turn off **ZT-T** and **ZT-S**, and use **Flight recorder** and **Keep a dated recording for each run**.
