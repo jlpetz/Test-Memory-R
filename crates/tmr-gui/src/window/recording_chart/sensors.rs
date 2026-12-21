@@ -197,8 +197,7 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
                 header.push(button(unit.title(), SensorAction::Browse(unit), unit == c.browsing, true).into());
             }
         }
-        header
-            .push(button("Defaults", SensorAction::Defaults, false, true).tooltip("Show the recorded CPU and DIMM representatives").into());
+        header.push(button("Defaults", SensorAction::Defaults, false, true).tooltip("Show the recorded CPU and DIMM representatives"));
         if c.has_multiple_feeds() {
             let toggles: Vec<View> = c
                 .feeds
@@ -261,7 +260,6 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
                     .automation_name(&name)
                     .margin(Thickness::new(0., 0., spacing, spacing))
                     .tooltip(&name)
-                    .into()
             })
             .collect();
         rows.push(

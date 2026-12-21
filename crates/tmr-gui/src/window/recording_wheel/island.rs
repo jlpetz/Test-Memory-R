@@ -152,8 +152,9 @@ pub(super) fn subscribe(owner: usize, on_wheel: impl Fn(f64, f64, i32) + Send + 
     let owner = window_id(owner)?;
     let mut registration = Subscription { tokens: Vec::new(), thread: PhantomData };
     let handler = TypedEventHandler::<Source, Args>::new(move |_, args| wheel(args.ok()?, &on_wheel));
-    // SAFETY: The call is made from the window's UI thread after Reactor initialized WinAppSDK. WinRT supplies the matching factories.
+    // SAFETY: Reactor initialized WinAppSDK on this UI thread. WinRT queries each runtime class for the specified statics IID.
     let factory: IslandStatics = unsafe { RoGetActivationFactory(&HSTRING::from("Microsoft.UI.Content.ContentIsland"))? };
+    // SAFETY: The same initialized UI thread requests the InputPointerSource statics. The class name lives through the call.
     let sources: SourceStatics = unsafe { RoGetActivationFactory(&HSTRING::from("Microsoft.UI.Input.InputPointerSource"))? };
     let mut count = 0;
     let mut data = std::ptr::null_mut();
