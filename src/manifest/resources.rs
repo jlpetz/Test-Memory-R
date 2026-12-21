@@ -194,6 +194,23 @@ impl Resolved {
             .any(|&i| PageSizeLevel::from_config_str(&self.blocks[i].resources.allocator.max_page_size) > PageSizeLevel::Regular)
     }
 
+    /// Companion priority is chosen before discovery. A later active block can occupy every logical CPU even if the first is small.
+    pub(crate) fn high_on_all_cpus(&self, ranges: &[Option<std::ops::Range<usize>>]) -> bool {
+        let topology = crate::cpu_topology::get_cpu_topology();
+        let cores = crate::cpu_selection::cores(topology);
+        self.blocks.iter().zip(ranges).any(|(block, range)| {
+            let settings = &block.resources;
+            range.is_some()
+                && settings.priority == ThreadPriority::High
+                && settings.cpu.pinning.enable_pinning
+                && settings
+                    .cpu
+                    .request()
+                    .and_then(|request| crate::cpu_selection::choose(&cores, &request))
+                    .is_ok_and(|choice| choice.cpu_list.len() == topology.len())
+        })
+    }
+
     /// Invoke after dropping the last allocation and before constructing this visit's workers and cache-sized tests.
     pub(crate) fn allocation(
         &self, index: usize, initial: &crate::RuntimeConfig,

@@ -5,30 +5,48 @@ error counts, CPU use and available memory every two seconds by default, even on
 turns green when TMR has written the JSONL header. [Recording locations, retention and recovery](guide.md#live-history)
 
 Add **ZenTimings** to capture the memory timings actually applied on AMD, or **LibreHardwareMonitor** for live CPU and DIMM
-temperatures on AMD and Intel. You can use either app or both. Install and start each one yourself. Each companion manages the
-driver and privileges its hardware needs. TMR can read a file, a loopback web feed or a supported local pipe as your usual account.
+temperatures on AMD and Intel. Install either app or both. Start them manually or enable **Start with TMR** for each companion
+in **Settings → Integrations**. Each companion manages its own hardware driver. TMR can read its feed as your usual account.
 
 ## Starting companions with Windows elevation
 
 The ZenTimings and LHM Windows Forms executables request administrator privileges. Windows checks the token of the process
 starting them. An administrator normally launches apps from the desktop with a filtered token. [ZenTimings manifest](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/app.manifest#L19) · [LHM manifest](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitor.Windows.Forms/Resources/app.manifest#L10) · [How UAC works](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works)
 
-- **At the desktop**, start the companion and approve the UAC prompt, then run TMR normally. With default UAC policy an
-  administrator confirms consent and a standard user supplies administrator credentials. If the companion uses another
-  account, select a ZenTimings export file that your TMR account can read or use LHM's loopback feed.
-- **For one UAC prompt at the desktop**, keep the original launcher at normal privilege. If companions need starting,
-  the launcher can request elevation **once** for a helper that starts both installed companions. Its children inherit
-  its elevated token. The original launcher starts TMR as the desktop user with the original run arguments. Reuse of
-  already-running companions needs no elevation request. Calling `Start-Process -Verb RunAs` separately for each app can
-  prompt once per app. A direct launch from a filtered token can fail with Windows error 740. [PowerShell Start-Process](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process) · [Windows error 740](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--500-999-)
-- **If the launcher starts elevated**, ordinary child processes inherit that token. Starting TMR as the original desktop
-  user requires the original unelevated launcher or cooperation from that user's desktop shell. Choosing a username with
-  `RunAs` does not reliably recover the original user's token, especially if they supplied another administrator's credentials.
-  [Microsoft on launching with the desktop user's token](https://devblogs.microsoft.com/oldnewthing/20131118-00/?p=2643)
-- **For an unattended run**, an already-elevated launcher can start the companions and TMR directly without another UAC
-  prompt. Wait for the requested timings or numeric readings before starting the test. TMR uses its administrator home and
-  account-specific settings in this mode. Use `--allow-admin` for an elevated CLI run with no console to confirm the run.
+- **At the desktop**, enable the feeds and **Start with TMR** for the apps you want. TMR reuses a running companion. If one or both
+  need to start, the all-users TMR installation in `%ProgramFiles%\TMR` can request one UAC prompt for its helper. The helper
+  stays available to adjust priority and close the processes it started. Your TMR window keeps its original account and settings.
+  You can also start a portable companion yourself and point TMR at its feed.
+- **For a signed-out run**, use an elevated automation account and `--allow-admin`. TMR starts the companions with that account’s
+  token. Install the provider and its driver before the unattended run. A noninteractive account requiring elevation gets a
+  launch diagnostic. The existing wait and fail-or-continue settings determine whether the run proceeds with the available feeds.
   [TMR administrator settings](guide.md#where-tmr-keeps-its-files)
+- **Close on TMR exit** is on by default for each companion TMR starts. An app you opened yourself stays open. Stopping a test
+  keeps the companions available for the next test in the window. **Automatic** priority gives an owned LHM process Above normal
+  during a run with High workers pinned across every logical CPU. The ordinary process priority applies after the run. TMR requests
+  a graceful close and allows up to ten seconds per owned process. A companion still busy at that deadline can remain open.
+
+For a stock installation, extract the complete provider under `%ProgramFiles%\ZenTimings` or `%ProgramFiles%\LibreHardwareMonitor`
+and configure its ordinary file or loopback export once. For the tested private builds, extract the complete ZenTimings package to
+`%ProgramFiles%\TMR Lab Companions\ZenTimings\0b954559e475` and the LHM package to
+`%ProgramFiles%\TMR Lab Companions\LibreHardwareMonitor\0b4714a0f44c`. Place the executable directly inside the indicated folder.
+Use administrator-controlled folders and dependencies for elevated startup. Enable ZenTimings Advanced Mode for live pipe sensors.
+With the private LHM build, choosing HTTP opens `127.0.0.1:8085` without authentication for this launch. Other accounts on
+the same PC can read that feed. The named pipe restricts access to the provider account and its authorized reader.
+
+For example, this elevated CLI run requests Zen timings once and lets LHM capture the live temperatures. Both use the lab builds’
+pipes. TMR waits up to 45 seconds for its inputs before allocating test memory and writes the recorder header before the workload.
+
+```powershell
+tmr --cli --allow-admin test=Sleep cycles=1 memory=256MiB-target auto-detect=on zen-start=on lhm-start=on zen-transport=named-pipe lhm-transport=named-pipe zen-timings=on zen-sensors=off lhm-sensors=on lhm-interval-ms=1000 wait-for-feeds=on feed-wait-seconds=45 fail-on-timeout=on record=full live=on live-keep=paired
+```
+
+**Match TMR interval** requests the recorder cadence from the provider. The private Zen pipe accepts any whole interval from
+1,000 to 60,000 ms for a live subscription. The private LHM launch accepts 250, 500, 1,000, 2,000, 5,000 or 10,000 ms.
+For a single run use `zen-interval-ms=1500`, `lhm-interval-ms=500`, or `match` for either. The recorder keeps its own polling clock.
+Zen file mode uses the export settings in ZenTimings. A manually opened LHM uses its own update interval. For custom slow feeds,
+allow enough startup time for two provider updates. `zen-priority` and `lhm-priority` accept `auto`, `normal` or `above-normal`.
+Use `zen-close-on-exit=off` or `lhm-close-on-exit=off` to keep an instance TMR started after TMR exits.
 
 ## Minimum versions
 
@@ -161,13 +179,14 @@ two results files in **Compare**. [Reading the hardware data and locating the fi
 
 ### Waiting for companions before a test
 
-For an unattended capture, start the companions and enable the feeds you need in **Settings → Integrations**.
+For an unattended capture, enable the feeds you need in **Settings → Integrations** and start the companions manually or with TMR.
 Turn on **Wait for enabled feeds before starting**. TMR checks them together before allocating test memory or measuring
 a calibration. **Maximum wait (seconds)** defaults to 30 for the whole group. The GUI and CLI report progress.
 
 - **ZenTimings timings** needs one shareable set of applied timings.
 - **ZenTimings sensors and LHM with refresh metadata** need two observed updates with the same supported sensor IDs and
-  units. Each update must be fresh (at most 30 seconds old) and contain at least one numeric value. An identified DIMM
+  units. Each update must be fresh and contain at least one numeric value. The age limit is 30 seconds, extended to three
+  effective refresh intervals on the Zen pipe when that is longer. An identified DIMM
   can have a null temperature and fill its column later. Repeated reads of one update count once. Older ZenTimings files
   use the readings timestamp. When a sequence is available, TMR checks for an advance within the same provider instance.
 - **Older LHM releases** expose no hardware clock. TMR accepts one response with a supported numeric sensor.

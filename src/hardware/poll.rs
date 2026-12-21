@@ -136,6 +136,14 @@ pub(super) struct Diagnostics {
     pub numeric: Option<bool>,
 }
 
+impl Diagnostics {
+    /// Pipe replies carry the effective hardware timer. File snapshots use the existing fixed age limit.
+    pub(super) fn zen_max_age(&self) -> Duration {
+        let three_periods = Duration::from_millis(self.provider_interval_ms.unwrap_or(0)) * 3;
+        super::MAX_REFRESH_AGE.max(three_periods)
+    }
+}
+
 pub(super) fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }

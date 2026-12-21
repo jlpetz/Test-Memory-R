@@ -681,10 +681,10 @@ keep the setup instructions accessible from TMR. Keep installation and download 
 resolve and verify the installed executable and its loadable dependencies from an administrator-controlled location. Each
 companion manages its own driver.
 
-**Proposed launch behaviour.** Add **Start with TMR** per companion in **Settings → Integrations**, off by default and
-available to CLI runs. On a normal double-click, read the account's settings first. Check the master switch and corresponding
-feeds, reuse a running provider, and start the selected missing companions before discovery. If a running app's export is
-off, identify the setup step. Opening another recording reuses the companion.
+**Start with TMR** is an opt-in per companion in **Settings → Integrations** and the CLI. A normal desktop launch reads the
+account's settings. A suite or standalone calibration uses its effective settings before feed discovery. TMR reuses a running
+provider and starts the selected missing companions. Existing stock installations use their saved export preferences.
+The tested private builds take per-launch transport switches. [Settings and CLI example](../../dist/docs/connected-apps.md#starting-companions-with-windows-elevation)
 
 Pair **Start with TMR** with **Close on TMR exit** per companion, on by default. Keep a handle to the instance this TMR
 session actually launched. On normal GUI exit or CLI session completion, request a graceful close of that instance.
@@ -692,8 +692,8 @@ With the option off, leave it running. Reused apps, including manually opened or
 Stopping a recording never closes its companions. Abrupt termination of TMR cannot guarantee delivery of the close request.
 If startup used the elevated helper, arrange an authorised close operation for that same instance at launch.
 
-**Proposed companion priority.** Add a per-companion **Process priority** choice alongside **Start with TMR**,
-shared by GUI and CLI. Default to **Automatic**, with **Normal** and **Above normal** as explicit overrides.
+**Process priority** appears alongside **Start with TMR**, shared by GUI and CLI. It defaults to **Automatic**,
+with **Normal** and **Above normal** as explicit overrides.
 For an LHM instance TMR starts, Automatic selects Above normal during a run that requests live LHM readings and
 pins High workers on every available logical CPU. At one-second polling with the 800 ms runtime HTTP budget this gave
 180/180 complete temperature samples, against 178/182 with LHM at Normal. Successful HTTP p95 fell from 542 ms to 42 ms.
@@ -730,7 +730,7 @@ Above normal with live feeds and High as an option for runs without sensors.
 
 | How TMR starts | How to launch the selected companions |
 |---|---|
-| Ordinary interactive desktop | When a selected missing companion requires administrator rights, request one UAC elevation for a short-lived launcher. It starts all such companions and exits. The original TMR process retains the desktop user's settings, arguments, window and privilege level. |
+| Ordinary interactive desktop | The default all-users TMR installation requests UAC once for an elevated helper. It retains the owned process handles for priority changes and graceful close while the original TMR process keeps the desktop user's settings, arguments and privilege level. The helper exits when its TMR session ends. |
 | Already elevated, including an unattended WinRM session | TMR can launch the verified companions directly with its existing token. Continue the run under that identity using its protected TMR home. This path works with everyone signed out. |
 | Non-elevated unattended session, or desktop user declines UAC | Give an actionable launch status. Continue with any accessible feeds under the configured wait and timeout policy. A job requiring prompt-free administrative startup must itself start with an elevated token. |
 
@@ -741,9 +741,15 @@ a launch actually needs it. The privileged launcher accepts known companion sele
 The original process keeps the TMR command line, including paths and test parameters. Passing arbitrary user-specified
 commands through the launcher would give those commands administrator rights. [Current TMR manifest handling](../../crates/tmr-app/build.rs) · [Windows application manifests](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests#requestedexecutionlevel) · [Proposed startup settings](#unattended-recording-and-readiness)
 
-Expose LHM's **hardware update interval** as a per-run TMR GUI and CLI choice once upstream supports requesting it.
-For example, ask LHM to refresh hardware every 1 s while TMR records every 2 s. For an already-running server,
-an opt-in local endpoint could expose the effective interval and accept a temporary override until the session ends.
+The private LHM startup accepts a hardware interval, for example 1 s while TMR records every 2 s. Changing an owned LHM's
+launch interval takes effect on the next run. An externally opened LHM retains its own interval. Zen pipe clients request the
+interval when they start a live subscription. In file mode the GUI's expected interval controls the TMR cadence indicator.
+
+**Distribution proposal.** Keep the existing, hash-pinned ZIPs as separate lab packages. For a public preview, offer a separate
+optional download per provider after verifying the corresponding source, build instructions, notices and bundled components.
+ZenTimings uses GPLv3. LHM uses MPL 2.0 and lists third-party terms. The lab LHM package's dependency advisories also need
+review before public distribution. Prefer qualified official builds as the PRs reach releases. The TMR installer continues
+to install TMR alone. [ZenTimings license](https://github.com/irusanov/ZenTimings/blob/master/LICENSE) · [LHM notices](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/THIRD-PARTY-NOTICES.txt) · [Lab packages](../../../hw-pass/docs/remote-runs.md)
 
 The owner wants startup choices to apply to one session. Ask each provider for a supported way to request a refresh interval
 and selected data in memory. Release any temporary feed/configuration session at exit. For a user-opened instance,

@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 
 mod admin;
 
+pub(crate) use admin::{check_companion_helper, check_companion_install, companion_temp, program_files};
+
 pub use crate::memory::privileges::elevation;
 
 struct Home {

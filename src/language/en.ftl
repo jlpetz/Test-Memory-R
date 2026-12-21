@@ -188,12 +188,20 @@ AutomaticPath = Use standard locations
 IntegrationInterval = Sensor and recorder interval
 ZenExpectedInterval = Expected ZenTimings export interval
 MatchTmrInterval = Match TMR interval
+StartWithTmr = Start with TMR
+CloseOnTmrExit = Close on TMR exit
+CompanionPriority = Process priority
+AutomaticPriority = Automatic
+ProviderRefresh = Hardware refresh interval
+CustomRefresh = Custom interval
+RefreshMilliseconds = Interval (milliseconds)
+LhmLaunchIntervalHelp = TMR applies this interval when it starts a build that supports session options. To change the interval of an already-running LHM, use Options → Update Interval in LHM.
 FeedSlowCadence = Readings are usable. ZenTimings snapshots are arriving more slowly than expected. Check Auto Refresh and the Live Snapshot write interval.
 FeedLastSlowCadence = Readings were usable when the run ended. ZenTimings snapshots were arriving more slowly than expected.
 ZenCadence = Target { $target } · Observed timestamp spacing (median) { $observed }
     Last poll spacing { $poll } · Sample age at last read { $age }
     New timestamps { $new } · Repeated timestamps { $repeated }
-IntegrationHelp = These settings apply to GUI and CLI runs. Leave each live source running and set its refresh interval in that app. You can close ZenTimings after capture when using it for timings alone.
+IntegrationHelp = Settings apply to GUI and CLI runs. TMR can start installed companions and reuse ones already running. ZenTimings can close after capture when used for timings alone.
 FeedPreview = Preview before the run. Recording starts with the suite when live history is enabled.
 FeedWaiting = Waiting for discovery.
 FeedReady = Fresh timing snapshot available for the next run.

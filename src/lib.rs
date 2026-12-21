@@ -76,6 +76,7 @@ mod bandwidth_tests; // Bandwidth measurement tests
 mod build_info;
 mod cache;
 mod calibration; // Adaptive cache calibration
+pub mod companion_startup;
 mod config;
 mod constants;
 mod cpu_selection; // two-stage CPU selection: skip-cores filter + cpu-stride spacing

@@ -34,6 +34,48 @@ fn compare_tracks_each_dct_and_handles_old_results_and_clock_jitter() {
 }
 
 #[test]
+fn saved_provider_controls_preserve_legacy_pipe_periods_and_explicit_match() {
+    let mut errors = Vec::new();
+    let mut value = json!({"zen_transport":"named-pipe", "zen_expected_seconds":3, "sample_seconds":2});
+    let legacy = Integrations::parse(&value, &mut errors);
+    assert_eq!(legacy.zen_expected_period().as_millis(), 3000);
+    assert!(!legacy.zen_start && !legacy.lhm_start && legacy.zen_close_on_exit && legacy.lhm_close_on_exit);
+    value["zen_interval_ms"] = Value::Null;
+    let matched = Integrations::parse(&value, &mut errors);
+    assert_eq!(matched.zen_expected_period(), matched.period());
+    assert_eq!(matched.zen_expected_seconds, Some(3));
+    value["zen_interval_ms"] = json!(1750);
+    value["lhm_interval_ms"] = json!(500);
+    value["zen_priority"] = json!("above-normal");
+    let configured = Integrations::parse(&value, &mut errors);
+    assert_eq!(configured.zen_expected_period().as_millis(), 1750);
+    assert_eq!(configured.lhm_interval(), 500);
+    assert_eq!(configured.zen_priority, CompanionPriority::AboveNormal);
+    assert!(errors.is_empty());
+    value["zen_interval_ms"] = json!(999);
+    value["lhm_interval_ms"] = json!(3000);
+    value["lhm_close_on_exit"] = json!(2);
+    value["lhm_priority"] = json!("high");
+    let rejected = Integrations::parse(&value, &mut errors);
+    assert_eq!(errors.len(), 4);
+    assert!(rejected.lhm_close_on_exit);
+    assert_eq!((rejected.zen_interval_ms, rejected.lhm_interval_ms), (None, None));
+}
+
+#[test]
+fn a_long_negotiated_zen_pipe_period_is_fresh_between_updates() {
+    let mut doc = am4();
+    doc["readings"]["dimm"] = json!([{"module_index":0, "slot":"A2", "dimm_temp_c":41}]);
+    let mut diag = poll::Diagnostics { provider_interval_ms: Some(60_000), ..Default::default() };
+    let now = "2026-11-05T10:00:45Z".parse().unwrap();
+    let sampled = zen::sampled_at(&doc, now, &mut diag).unwrap();
+    let mut live = HardwareView::waiting(&Integrations::default()).zen;
+    live.receive_batch(Companion::Zen, &zen::readings(&doc), Some(sampled), now.timestamp_millis(), Some(&diag));
+    assert_eq!(live.status(std::time::Instant::now() + std::time::Duration::from_secs(10)), FeedStatus::Receiving);
+    assert!(zen::sampled_at(&doc, now + chrono::TimeDelta::minutes(3), &mut diag).is_err());
+}
+
+#[test]
 fn freshness_and_export_privacy_follow_the_snapshot_sections() {
     let mut doc = am4();
     let now = "2026-11-05T10:00:30Z".parse().unwrap();

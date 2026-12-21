@@ -622,7 +622,7 @@ impl Recorder {
     pub(crate) fn calibration(
         args: &[String], command: &str, progress: &Arc<ProgressTracker>, window_closed: Option<&'static AtomicBool>,
         mut report: impl FnMut(&str),
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<(Option<Self>, crate::companion_startup::Run), String> {
         // Calibrations also take flags and output paths outside the session's key=value grammar.
         let mut options = Vec::new();
         let mut args = args.iter().skip(2);
@@ -640,6 +640,18 @@ impl Recorder {
                         | "fail-on-timeout"
                         | "lhm-transport"
                         | "zen-transport"
+                        | "auto-detect"
+                        | "zen-timings"
+                        | "zen-sensors"
+                        | "lhm-sensors"
+                        | "zen-start"
+                        | "lhm-start"
+                        | "zen-close-on-exit"
+                        | "lhm-close-on-exit"
+                        | "zen-priority"
+                        | "lhm-priority"
+                        | "zen-interval-ms"
+                        | "lhm-interval-ms"
                 )
             }) {
                 options.push(arg.clone());
@@ -651,6 +663,7 @@ impl Recorder {
         let keep = Retention::parse(&crate::params::get_string(&args, "live-keep", ""));
         let settings = crate::params::integration_settings(&args);
         let priority = crate::runner::ThreadPriority::Normal;
+        let companions = crate::companion_startup::Run::begin(&settings, false, &mut report);
         let boundary;
         let hardware = if settings.wait_for_feeds {
             let mut monitor =
@@ -679,7 +692,7 @@ impl Recorder {
         progress.timeline.begin(start);
         progress.start_new_cycle(1);
         progress.start_test(1, phase, start, None, false);
-        Ok(recorder)
+        Ok((recorder, companions))
     }
 
     fn with_options(
@@ -945,7 +958,7 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(header.metadata.zen_expected_period_ms, Some(header.sample_period_ms));
-        let mut settings = Integrations { zen_expected_seconds: Some(4), ..Integrations::default() };
+        let mut settings = Integrations { zen_interval_ms: Some(4000), ..Integrations::default() };
         settings.lhm_transport = LhmTransport::NamedPipe;
         settings.zen_transport = ZenTransport::NamedPipe;
         let custom = new_header("run", "test".into(), false, false, &settings);
@@ -1415,7 +1428,7 @@ mod tests {
             let args: Vec<_> = ["tmr", command].into_iter().chain(options.iter().copied()).map(str::to_owned).collect();
             static CLOSED: AtomicBool = AtomicBool::new(false);
             let closed = gui.then_some(&CLOSED);
-            let recorder = Recorder::calibration(&args, command, &progress, closed, |_| {}).unwrap();
+            let (recorder, _companions) = Recorder::calibration(&args, command, &progress, closed, |_| {}).unwrap();
             if let Some(recorder) = recorder {
                 if command == "--calibrate-all" {
                     progress.start_test(2, "Seal calibration", Instant::now(), None, false);

@@ -86,6 +86,7 @@ pub(crate) enum Message {
     Share(sharing::Action),
     PickerStarted,
     PickerFinished(Box<Message>),
+    CompanionLaunch(Vec<String>),
     Feed(Box<Batch>),
     DemoTick(u64),
     DemoSpeed(String),
@@ -259,6 +260,7 @@ pub(crate) struct Window {
     version: update::Status,
     previous: Option<Box<recovery::Observation>>,
     start_after_recovery_check: bool,
+    desktop_companion_launch: bool,
     config_open: bool,
     /// Selecting or saving the next plan can replace the recipe without changing its config= argument.
     next_plan_selected: bool,
@@ -463,6 +465,13 @@ impl Window {
         if !matches!(self.version, update::Status::Checking) {
             self.version = update::Status::Checking;
             context.spawn_background(|_| Message::Version(update::check()));
+        }
+    }
+
+    fn start_desktop_companions(&self, context: &ComponentContext<Self>) {
+        if !cfg!(test) && tmr::companion_startup::enabled(&self.settings.integrations) {
+            let integrations = self.settings.integrations.clone();
+            context.spawn_background(move |_| Message::CompanionLaunch(tmr::companion_startup::open_window(&integrations)));
         }
     }
 
@@ -867,6 +876,7 @@ impl Component for Window {
         let mut args: Vec<String> =
             args.iter().filter(|arg| *arg != START && *arg != "--demo" && *arg != "--no-update-check").cloned().collect();
         let launch_allows_admin = tmr::session::take_admin_flag(&mut args);
+        let idle_launch = args.len() <= 1;
         let (args, app_launch) = initial_plan(args, settings.parameters.as_deref());
         let mut model = Model::new(&args);
         // The cache calibration a run finds, from tmr-cfg.json (TODO 110): the info line says it before Start
@@ -891,6 +901,7 @@ impl Component for Window {
             version: Default::default(),
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
+            desktop_companion_launch: idle_launch && !start && !demo,
             config_open: false,
             next_plan_selected: false,
             plan_builder: Default::default(),
@@ -952,6 +963,8 @@ impl Component for Window {
             window.start_demo(context);
         } else if start {
             window.start(context, false);
+        } else if idle_launch && !window.start_after_recovery_check {
+            window.start_desktop_companions(context);
         }
         window
     }
@@ -973,10 +986,15 @@ impl Component for Window {
             #[cfg(test)]
             Message::FixtureResults(action) => ui_fixture::apply_results(self, action),
             Message::PickerStarted | Message::PickerFinished(_) => {}
+            Message::CompanionLaunch(report) => self.model.log.extend(report),
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
-                if std::mem::take(&mut self.start_after_recovery_check) && self.previous.is_none() && self.can_edit() {
-                    self.start(context, false);
+                if std::mem::take(&mut self.start_after_recovery_check) && self.can_edit() {
+                    if self.previous.is_none() {
+                        self.start(context, false);
+                    } else if self.desktop_companion_launch {
+                        self.start_desktop_companions(context);
+                    }
                 }
             }
             Message::DismissPrevious => {

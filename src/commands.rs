@@ -291,6 +291,18 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     entry(out, "wait-for-feeds=on", "Wait for enabled feeds before allocation or calibration (on/off, default off).")?;
     entry(out, "zen-transport=file", "Read ZenTimings via file (default) or named-pipe.")?;
     entry(out, "lhm-transport=http", "Read LibreHardwareMonitor via http (default) or named-pipe.")?;
+    entry(out, "auto-detect=on", "Enable companion inputs (on/off). Choose each feed below.")?;
+    entry(out, "zen-timings=on", "Read applied ZenTimings timings at run start (on/off).")?;
+    entry(out, "zen-sensors=on", "Read live ZenTimings sensors (on/off).")?;
+    entry(out, "lhm-sensors=on", "Read live LibreHardwareMonitor sensors (on/off).")?;
+    entry(out, "zen-start=on", "Start ZenTimings if needed before feed discovery (default off).")?;
+    entry(out, "lhm-start=on", "Start LibreHardwareMonitor if needed before feed discovery (default off).")?;
+    entry(out, "zen-close-on-exit=on", "Close ZenTimings on exit if TMR started it (default on).")?;
+    entry(out, "lhm-close-on-exit=on", "Close LibreHardwareMonitor on exit if TMR started it (default on).")?;
+    entry(out, "zen-priority=auto", "Process priority for TMR-launched ZenTimings (auto, normal or above-normal).")?;
+    entry(out, "lhm-priority=auto", "Process priority for TMR-launched LibreHardwareMonitor (auto, normal or above-normal).")?;
+    entry(out, "zen-interval-ms=match", "ZenTimings pipe refresh: match recorder cadence (default), or 1000 to 60000 milliseconds.")?;
+    entry(out, "lhm-interval-ms=match", "Enhanced LHM launch interval: match (default), or 250, 500, 1000, 2000, 5000 or 10000 ms.")?;
     entry(out, "feed-wait-seconds=30", "Shared deadline in seconds for enabled feeds. Start as soon as they are ready.")?;
     entry(
         out,
@@ -897,14 +909,14 @@ pub fn calibrate(
         }
     });
     if let Err(error) = output {
-        if let Ok(Some(recorder)) = recorder {
+        if let Ok((Some(recorder), _companions)) = recorder {
             recorder.finish();
         }
         progress.finish();
         return Err(error);
     }
-    let recorder = match recorder {
-        Ok(recorder) => recorder,
+    let (recorder, _companions) = match recorder {
+        Ok(started) => started,
         Err(error) => {
             writeln!(out, "{error}")?;
             return Ok(if crate::runner::startup_cancelled(window_closed) { RunStatus::Interrupted } else { RunStatus::NotRun });

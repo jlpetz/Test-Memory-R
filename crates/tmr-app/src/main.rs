@@ -185,6 +185,13 @@ fn main() {
     // 3. The frontend, decided before anything prints, so the CPU gate below knows whether to show its text in a message box as well, and
     //    has a console to print it on when the CLI needs one opened. In the window's mode the crash box's thread starts now (`fatal_box`).
     let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--tmr-companion-helper") {
+        require_cpu_features();
+        if let Some(Ok(())) = tmr::companion_startup::helper_main(&args[1..]) {
+            return;
+        }
+        exit(RunStatus::NotRun.exit_code());
+    }
     let asked = launch::take_mode(&mut args);
     let launch = launch::decide(&launch::probe(asked, args.len() > 1));
     if launch.refused {
@@ -237,6 +244,7 @@ fn main() {
     #[cfg(feature = "gui")]
     if launch.mode == Mode::Gui {
         let closed = tmr_gui::main(args, include_bytes!("../tmr.ico"));
+        tmr::companion_startup::shutdown();
         if let Some(error) = &closed.error {
             eprintln!("{error}");
             show_fatal(error);
@@ -246,6 +254,7 @@ fn main() {
     }
 
     let status = tmr_cli::main(args);
+    tmr::companion_startup::shutdown();
     tmr::session::drain_notifications();
     // Otherwise this console: the shell takes it over, after the help, as tmr.exe exits
     if let (Some(exe), Some(shell)) = (&exe, &shell)

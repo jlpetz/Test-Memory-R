@@ -7,6 +7,9 @@ use super::resources::Dot;
 use super::*;
 use crate::palette::Palette;
 
+mod companion;
+pub(super) use companion::CompanionEdit;
+
 pub(crate) enum Edit {
     Detect(bool),
     Wait(bool),
@@ -17,6 +20,7 @@ pub(crate) enum Edit {
     Libre(bool),
     ZenTransport(ZenTransport),
     LhmTransport(LhmTransport),
+    Companion(Companion, CompanionEdit),
     Interval(Option<usize>),
     ZenExpected(Option<usize>),
     Browse,
@@ -156,7 +160,11 @@ impl Window {
         }
         let current = &self.settings.integrations;
         let mut next = current.clone();
-        let changes_preview = !matches!(edit, Edit::Wait(_) | Edit::WaitSeconds(_) | Edit::Fail(_));
+        let changes_preview = match edit {
+            Edit::Companion(source, ref change) => source == Companion::Zen && matches!(change, CompanionEdit::Refresh(_)),
+            Edit::Wait(_) | Edit::WaitSeconds(_) | Edit::Fail(_) => false,
+            _ => true,
+        };
         match edit {
             Edit::Detect(on) => next.auto_detect = on,
             Edit::Wait(on) => next.wait_for_feeds = on,
@@ -175,7 +183,8 @@ impl Window {
             Edit::ZenTransport(_) => return,
             Edit::LhmTransport(transport) if current.libre_sensors => next.lhm_transport = transport,
             Edit::LhmTransport(_) => return,
-            Edit::ZenExpected(Some(i)) if current.zen_sensors => {
+            Edit::Companion(source, change) => change.apply(source, &mut next),
+            Edit::ZenExpected(Some(i)) if current.zen_sensors && current.zen_transport == ZenTransport::File => {
                 next.zen_expected_seconds = if i == 0 {
                     None
                 } else {
@@ -202,13 +211,23 @@ impl Window {
             Edit::AutomaticPath => next.zen_file = None,
         }
         if &next != current {
+            let close_edits = [
+                (Companion::Zen, current.zen_close_on_exit, next.zen_close_on_exit),
+                (Companion::Libre, current.lhm_close_on_exit, next.lhm_close_on_exit),
+            ];
             match self.settings.save_integrations(next) {
-                Ok(()) if changes_preview => {
-                    self.integration_preview.reset(&self.settings.integrations);
-                    self.integration_preview.feeds_edited = self.model.session_over();
-                    self.check_integrations(context);
+                Ok(()) => {
+                    for (source, before, after) in close_edits {
+                        if before != after {
+                            tmr::companion_startup::edited_close(source, after);
+                        }
+                    }
+                    if changes_preview {
+                        self.integration_preview.reset(&self.settings.integrations);
+                        self.integration_preview.feeds_edited = self.model.session_over();
+                        self.check_integrations(context);
+                    }
                 }
-                Ok(()) => {}
                 Err(error) => self.model.errors.push(error),
             }
         }
@@ -440,10 +459,15 @@ fn settings_content(
         settings_row(s, label(P::FeedWaitSeconds), s.native_surface(timeout)),
         toggle(P::FailStartup, settings.fail_on_timeout, waiting, Edit::Fail),
     ));
-    let zen = rows().children((
-        settings_row(s, label(P::ZenTransport), s.native_surface(zen_transport)),
-        settings_row(s, file_label, buttons),
-        settings_row(s, label(P::ZenExpectedInterval), s.native_surface(expected)),
+    let mut zen = vec![keyed("transport", settings_row(s, label(P::ZenTransport), s.native_surface(zen_transport)))];
+    if settings.zen_transport == ZenTransport::File {
+        zen.push(keyed("file", settings_row(s, file_label, buttons)));
+        zen.push(keyed("expected", settings_row(s, label(P::ZenExpectedInterval), s.native_surface(expected))));
+    }
+    zen.push(keyed("companion", companion::controls(s, language, Companion::Zen, settings, editable, &edit)));
+    let libre = rows().children((
+        settings_row(s, label(P::LibreTransport), s.native_surface(transport)),
+        companion::controls(s, language, Companion::Libre, settings, editable, &edit),
     ));
     let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
         settings_section(s, tr(P::SensorFeeds), feeds),
@@ -453,8 +477,8 @@ fn settings_content(
             rows().children((recorder, settings_row(s, label(P::IntegrationInterval), s.native_surface(period)))),
         ),
         settings_section(s, tr(P::RunStartup), startup),
-        settings_section(s, "ZenTimings", zen),
-        settings_section(s, "LibreHardwareMonitor", settings_row(s, label(P::LibreTransport), s.native_surface(transport))),
+        settings_section(s, "ZenTimings", rows().keyed_children(zen)),
+        settings_section(s, "LibreHardwareMonitor", libre),
     ));
     ScrollViewer::new().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(controls).into()
 }

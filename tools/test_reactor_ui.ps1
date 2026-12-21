@@ -2449,6 +2449,17 @@ Assert-Toggle $zen $false $true
 Toggle $zen
 Assert-Toggle $zen $true $true
 $null = Named 'Sensor and recorder interval' $type::ComboBox
+$togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
+(Id 'tmr-lhm-start').GetCurrentPattern($togglePattern).Toggle()
+$lhmClose = (Id 'tmr-lhm-close').GetCurrentPattern($togglePattern)
+if ($lhmClose.Current.ToggleState -ne 'On') { throw 'Newly started LHM must default to close on TMR exit' }
+$lhmClose.Toggle()
+$null = Wait-For 'disable LHM close on exit' { (Id 'tmr-lhm-close').GetCurrentPattern($togglePattern).Current.ToggleState -eq 'Off' }
+$null = Id 'tmr-lhm-priority'
+$null = Id 'tmr-lhm-refresh'
+if ((Id 'tmr-zen-start').GetCurrentPattern($togglePattern).Current.ToggleState -ne 'Off') { throw 'A change to LHM also started ZenTimings' }
+(Id 'tmr-lhm-start').GetCurrentPattern($togglePattern).Toggle()
+$null = Wait-For 'LHM startup options to close' { -not (Find $element::AutomationIdProperty 'tmr-lhm-close') }
 Close-Page
 
 Open-Page General

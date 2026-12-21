@@ -188,12 +188,20 @@ AutomaticPath = 標準の場所を検索
 IntegrationInterval = センサーと記録の間隔
 ZenExpectedInterval = ZenTimings に期待するエクスポート間隔
 MatchTmrInterval = TMR の間隔に合わせる
+StartWithTmr = TMR と同時に起動
+CloseOnTmrExit = TMR の終了時に閉じる
+CompanionPriority = プロセスの優先度
+AutomaticPriority = 自動
+ProviderRefresh = ハードウェアの更新間隔
+CustomRefresh = 間隔を指定
+RefreshMilliseconds = 間隔（ミリ秒）
+LhmLaunchIntervalHelp = TMR はセッション設定に対応するビルドの起動時に、この間隔を適用します。起動済みの LHM では Options → Update Interval で変更してください。
 FeedSlowCadence = 読み取り値は使用できます。ZenTimings のスナップショットの更新が想定より遅くなっています。Auto Refresh と Live Snapshot の書き込み間隔を確認してください。
 FeedLastSlowCadence = 実行終了時、読み取り値は使用できましたが、ZenTimings のスナップショットの更新は想定より遅くなっていました。
 ZenCadence = 目標 { $target } · 観測したタイムスタンプの間隔（中央値）{ $observed }
     直近のポーリング間隔 { $poll } · 最終読み取り時のサンプル経過時間 { $age }
     新しいタイムスタンプ { $new } · 同一タイムスタンプの再読 { $repeated }
-IntegrationHelp = この設定は GUI と CLI に適用されます。継続して読み取るアプリは起動したままにし、更新間隔は各アプリで設定してください。タイミングだけを取得する場合は、取得後に ZenTimings を終了できます。
+IntegrationHelp = この設定は GUI と CLI に適用されます。TMR はインストール済みの連携アプリを起動し、すでに起動済みの場合はそのまま接続します。タイミングだけを取得する場合は、取得後に ZenTimings を終了できます。
 FeedPreview = 開始前のプレビューです。履歴が有効な場合、テスト開始時に記録を始めます。
 FeedWaiting = 検出待ちです。
 FeedReady = 次のテストで使用できる新しいタイミングのスナップショットがあります。

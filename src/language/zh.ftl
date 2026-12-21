@@ -188,12 +188,20 @@ AutomaticPath = 搜索默认位置
 IntegrationInterval = 传感器与记录间隔
 ZenExpectedInterval = 预期的 ZenTimings 导出间隔
 MatchTmrInterval = 使用 TMR 间隔
+StartWithTmr = 随 TMR 启动
+CloseOnTmrExit = 退出 TMR 时关闭
+CompanionPriority = 进程优先级
+AutomaticPriority = 自动
+ProviderRefresh = 硬件刷新间隔
+CustomRefresh = 自定义间隔
+RefreshMilliseconds = 间隔（毫秒）
+LhmLaunchIntervalHelp = TMR 启动支持会话选项的版本时会应用此间隔。如果 LHM 已在运行，请在 LHM 的 Options → Update Interval 中调整。
 FeedSlowCadence = 读数可用。ZenTimings 快照的更新速度低于预期。请检查 Auto Refresh 和 Live Snapshot 的写入间隔。
 FeedLastSlowCadence = 运行结束时读数可用，ZenTimings 快照的更新速度低于预期。
 ZenCadence = 目标间隔 { $target } · 观测到的时间戳间隔（中位数）{ $observed }
     最近两次轮询的间隔 { $poll } · 上次读取时的样本龄期 { $age }
     新时间戳 { $new } · 重复时间戳 { $repeated }
-IntegrationHelp = 这些设置同时适用于图形界面和命令行。请保持实时数据源运行，并在各应用中设置刷新间隔。如果只用 ZenTimings 获取时序，采集后即可将其关闭。
+IntegrationHelp = 这些设置同时适用于图形界面和命令行。TMR 可以启动已安装的配套应用，也可以连接到已在运行的应用。如果只用 ZenTimings 获取时序，采集后即可将其关闭。
 FeedPreview = 当前为测试前预览。启用历史记录后，将在测试开始时写入记录。
 FeedWaiting = 等待检测。
 FeedReady = 已找到可供下次测试使用的最新时序快照。

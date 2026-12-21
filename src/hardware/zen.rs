@@ -12,7 +12,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::core::HSTRING;
 
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, RefreshSource};
-use super::{MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
+use super::{MAX_INPUT, PollError, Reading, label};
 use crate::run_context::RunDifference;
 
 pub(super) fn read(path: &Path, diagnostics: &mut Diagnostics) -> Result<Vec<u8>, PollError> {
@@ -113,7 +113,7 @@ pub(super) fn sampled_at(doc: &Value, now: DateTime<Utc>, diagnostics: &mut Diag
         return Err("missing or stale readings");
     }
     let (time, _) = refresh.ok_or("invalid sample timestamp")?;
-    if !(now - time).to_std().is_ok_and(|age| age <= MAX_REFRESH_AGE) {
+    if !(now - time).to_std().is_ok_and(|age| age <= diagnostics.zen_max_age()) {
         diagnostics.outcome = Outcome::Stale;
         return Err("reading is stale or its timestamp is in the future");
     }

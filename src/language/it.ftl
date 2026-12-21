@@ -188,12 +188,20 @@ AutomaticPath = Usa i percorsi predefiniti
 IntegrationInterval = Intervallo dei sensori e di registrazione
 ZenExpectedInterval = Intervallo di esportazione previsto per ZenTimings
 MatchTmrInterval = Usa l’intervallo di TMR
+StartWithTmr = Avvia con TMR
+CloseOnTmrExit = Chiudi all’uscita da TMR
+CompanionPriority = Priorità del processo
+AutomaticPriority = Automatica
+ProviderRefresh = Intervallo di aggiornamento hardware
+CustomRefresh = Intervallo personalizzato
+RefreshMilliseconds = Intervallo (millisecondi)
+LhmLaunchIntervalHelp = TMR applica questo intervallo quando avvia una versione che supporta le opzioni di sessione. Se LHM è già aperto, modifica l’intervallo in Options → Update Interval di LHM.
 FeedSlowCadence = Le letture sono utilizzabili. Le istantanee di ZenTimings arrivano più lentamente del previsto. Verifica Auto Refresh e l’intervallo di scrittura di Live Snapshot.
 FeedLastSlowCadence = Alla fine della prova le letture erano utilizzabili e le istantanee di ZenTimings arrivavano più lentamente del previsto.
 ZenCadence = Obiettivo { $target } · Intervallo osservato tra le marche temporali (mediana) { $observed }
     Intervallo tra le ultime due letture { $poll } · Età del campione all’ultima lettura { $age }
     Marche temporali nuove { $new } · Ripetute { $repeated }
-IntegrationHelp = Le impostazioni valgono per la GUI e la CLI. Lascia aperte le applicazioni che forniscono letture e imposta in ciascuna il relativo intervallo di aggiornamento. Se usi ZenTimings solo per i timing, puoi chiuderlo dopo l’acquisizione.
+IntegrationHelp = Le impostazioni valgono per la GUI e la CLI. TMR può avviare le applicazioni installate e riutilizzare quelle già aperte. Se usi ZenTimings solo per i timing, puoi chiuderlo dopo l’acquisizione.
 FeedPreview = Anteprima prima del test. Se la cronologia è attiva, la registrazione inizia con il test.
 FeedWaiting = In attesa del rilevamento.
 FeedReady = Snapshot aggiornato dei timing disponibile per il prossimo test.

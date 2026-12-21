@@ -291,7 +291,7 @@ impl Feed {
                 &poll.readings,
                 sampled_at_unix_ms,
                 time.at_unix_ms,
-                frame.details.zen_poll.as_ref().filter(|_| self.name == ZEN).and_then(|p| p.provider_refresh.as_ref()),
+                frame.details.zen_poll.as_ref().filter(|_| self.name == ZEN),
             );
         } else {
             live.missing(if startup { FeedStatus::Unavailable } else { FeedStatus::Delayed });

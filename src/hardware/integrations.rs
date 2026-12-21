@@ -45,6 +45,34 @@ impl ZenTransport {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompanionPriority {
+    #[default]
+    Auto,
+    Normal,
+    AboveNormal,
+}
+
+impl CompanionPriority {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "normal" => Some(Self::Normal),
+            "above-normal" => Some(Self::AboveNormal),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Normal => "normal",
+            Self::AboveNormal => "above-normal",
+        }
+    }
+}
+
 /// The `integrations` section of the same window settings file that supplies CLI live-history preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Integrations {
@@ -60,6 +88,14 @@ pub struct Integrations {
     pub wait_for_feeds: bool,
     pub wait_seconds: u32,
     pub fail_on_timeout: bool,
+    pub zen_start: bool,
+    pub lhm_start: bool,
+    pub zen_close_on_exit: bool,
+    pub lhm_close_on_exit: bool,
+    pub zen_priority: CompanionPriority,
+    pub lhm_priority: CompanionPriority,
+    pub zen_interval_ms: Option<u32>,
+    pub lhm_interval_ms: Option<u32>,
 }
 
 impl Default for Integrations {
@@ -77,6 +113,14 @@ impl Default for Integrations {
             wait_for_feeds: false,
             wait_seconds: 30,
             fail_on_timeout: false,
+            zen_start: false,
+            lhm_start: false,
+            zen_close_on_exit: true,
+            lhm_close_on_exit: true,
+            zen_priority: CompanionPriority::Auto,
+            lhm_priority: CompanionPriority::Auto,
+            zen_interval_ms: None,
+            lhm_interval_ms: None,
         }
     }
 }
@@ -84,6 +128,7 @@ impl Default for Integrations {
 impl Integrations {
     pub const INTERVALS: [u64; 4] = [1, 2, 5, 10];
     pub const ZEN_EXPECTED_INTERVALS: [u64; 8] = [1, 2, 3, 4, 5, 10, 15, 30];
+    pub const LHM_INTERVALS_MS: [u32; 6] = [250, 500, 1_000, 2_000, 5_000, 10_000];
 
     pub fn parse(value: &Value, problems: &mut Vec<String>) -> Self {
         let mut settings = Self::default();
@@ -98,6 +143,10 @@ impl Integrations {
             ("libre_sensors", &mut settings.libre_sensors),
             ("wait_for_feeds", &mut settings.wait_for_feeds),
             ("fail_on_timeout", &mut settings.fail_on_timeout),
+            ("zen_start", &mut settings.zen_start),
+            ("lhm_start", &mut settings.lhm_start),
+            ("zen_close_on_exit", &mut settings.zen_close_on_exit),
+            ("lhm_close_on_exit", &mut settings.lhm_close_on_exit),
         ] {
             if let Some(value) = fields.get(key) {
                 if let Some(on) = value.as_bool() {
@@ -148,6 +197,31 @@ impl Integrations {
                 problems.push("integrations.zen_file must be a snapshot path or null".into());
             }
         }
+        for (key, priority) in [("zen_priority", &mut settings.zen_priority), ("lhm_priority", &mut settings.lhm_priority)] {
+            if let Some(value) = fields.get(key) {
+                if let Some(selected) = value.as_str().and_then(CompanionPriority::parse) {
+                    *priority = selected;
+                } else {
+                    problems.push(format!("integrations.{key} must be auto, normal or above-normal"));
+                }
+            }
+        }
+        // Earlier releases used the expected export interval when opening a named-pipe subscription, including CLI transport overrides.
+        if !fields.contains_key("zen_interval_ms") {
+            settings.zen_interval_ms = settings.zen_expected_seconds.map(|seconds| (seconds * 1000) as u32);
+        }
+        for (key, provider, interval) in [
+            ("zen_interval_ms", Companion::Zen, &mut settings.zen_interval_ms),
+            ("lhm_interval_ms", Companion::Libre, &mut settings.lhm_interval_ms),
+        ] {
+            if let Some(value) = fields.get(key).filter(|v| !v.is_null()) {
+                if let Some(ms) = value.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| provider.valid_interval_ms(n)) {
+                    *interval = Some(ms);
+                } else {
+                    problems.push(format!("integrations.{key} must be null or {}", provider.interval_choices()));
+                }
+            }
+        }
         settings
     }
 
@@ -172,7 +246,16 @@ impl Integrations {
     }
 
     pub(crate) fn zen_expected_period(&self) -> Duration {
-        Duration::from_secs(self.zen_expected_seconds.unwrap_or(self.sample_seconds))
+        match self.zen_transport {
+            ZenTransport::File => Duration::from_secs(self.zen_expected_seconds.unwrap_or(self.sample_seconds)),
+            ZenTransport::NamedPipe => {
+                Duration::from_millis(u64::from(self.zen_interval_ms.unwrap_or((self.sample_seconds * 1000) as u32)))
+            }
+        }
+    }
+
+    pub fn lhm_interval(&self) -> u32 {
+        self.lhm_interval_ms.unwrap_or((self.sample_seconds * 1000) as u32)
     }
 }
 
@@ -331,12 +414,12 @@ impl LiveFeed {
     }
 
     pub(super) fn receive_batch(
-        &mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64, batch: Option<&ProviderRefresh>,
+        &mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64, diagnostics: Option<&Diagnostics>,
     ) {
         if self.state == FeedStatus::Off {
             return;
         }
-        if let Some(batch) = batch {
+        if let Some(batch) = diagnostics.and_then(|diag| diag.provider_refresh.as_ref()) {
             match batch.change_since(self.last_batch.as_ref()) {
                 Refresh::Backwards => return,
                 Refresh::Repeated => {}
@@ -375,9 +458,12 @@ impl LiveFeed {
             if repeated {
                 return;
             }
+            let max_age = diagnostics.map_or(super::MAX_REFRESH_AGE, Diagnostics::zen_max_age);
             if let Some(last) = self.last_refresh {
                 let interval = Duration::from_millis(clock.saturating_sub(last) as u64).max(self.poll_period);
-                self.grace = (interval * 3).min(super::MAX_REFRESH_AGE);
+                self.grace = (interval * 3).min(max_age);
+            } else {
+                self.grace = max_age;
             }
             self.last_refresh = Some(clock);
             age_ms = observed_ms.saturating_sub(clock).max(0) as u64;
@@ -468,6 +554,20 @@ pub enum Companion {
 }
 
 impl Companion {
+    pub fn valid_interval_ms(self, ms: u32) -> bool {
+        match self {
+            Self::Zen => (1000..=60_000).contains(&ms),
+            Self::Libre => Integrations::LHM_INTERVALS_MS.contains(&ms),
+        }
+    }
+
+    pub(crate) fn interval_choices(self) -> &'static str {
+        match self {
+            Self::Zen => "1000–60000 milliseconds",
+            Self::Libre => "250, 500, 1000, 2000, 5000 or 10000 milliseconds",
+        }
+    }
+
     pub fn enabled(self, settings: &Integrations) -> bool {
         settings.auto_detect
             && match self {
@@ -509,13 +609,7 @@ impl Companion {
         match data {
             Some(FeedData { mut readings, sampled_at_unix_ms, fresh: true, .. }) => {
                 super::remove_ambiguous(&mut readings);
-                live.receive_batch(
-                    self,
-                    &readings,
-                    sampled_at_unix_ms,
-                    Utc::now().timestamp_millis(),
-                    diagnostics.provider_refresh.as_ref(),
-                );
+                live.receive_batch(self, &readings, sampled_at_unix_ms, Utc::now().timestamp_millis(), Some(&diagnostics));
             }
             Some(_) => live.missing(FeedStatus::Delayed),
             None => live.missing(FeedStatus::Unavailable),

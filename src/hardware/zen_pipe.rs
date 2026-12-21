@@ -287,7 +287,7 @@ mod tests {
         let (_, mut server) = listen(prefix);
         let worker = std::thread::spawn(move || {
             serve(&mut server, vec![
-                (CONFIG, compact_config()),
+                ("CONFIGURE 1750 dimm,power_table,sensors", compact_config()),
                 ("CAPABILITIES LIVE", directory(10)),
                 ("LATEST", dimm_batch(10, 10, &[("dimm/spd-50", 0, 40.0)])),
                 ("LATEST", dimm_batch(11, 10, &[("dimm/spd-51", 1, 44.0), ("dimm/spd-50", 0, 41.0)])),
@@ -298,7 +298,12 @@ mod tests {
         });
         let executable = exe();
         let names = [executable.as_str()];
-        let settings = Integrations { zen_timings: false, ..Default::default() };
+        let settings = Integrations {
+            zen_timings: false,
+            zen_transport: super::super::ZenTransport::NamedPipe,
+            zen_interval_ms: Some(1750),
+            ..Default::default()
+        };
         let mut reader = Reader::with_client(&settings, Client::new(prefix, &names));
         let end = Instant::now() + Duration::from_secs(3);
         for (startup, first, second) in

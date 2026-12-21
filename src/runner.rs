@@ -1229,6 +1229,17 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     let show_readiness = |message: &str| {
         fe.event(Run::StartupReadiness { message: message.to_string(), feeds: Box::new(progress.hardware_view()) }.into());
     };
+    let high_all_threads = integrations.lhm_start
+        && crate::hardware::Companion::Libre.enabled(&integrations)
+        && match manifest.filter(|m| m.recipe.run.allocation == crate::manifest::Allocation::PerPlan) {
+            Some(m) => m.high_on_all_cpus(&ranges),
+            None => {
+                monitor_priority == ThreadPriority::High
+                    && runtime_config.pin_threads
+                    && runtime_config.cpu_list.as_ref().is_some_and(|cpus| cpus.len() == crate::cpu_topology::get_cpu_topology().len())
+            }
+        };
+    let _companions = crate::companion_startup::Run::begin(&integrations, high_all_threads, show_readiness);
     let ready_sensors = if integrations.wait_for_feeds {
         match crate::hardware::Monitor::wait_for_feeds(
             &progress,

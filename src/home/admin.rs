@@ -116,6 +116,58 @@ pub(super) fn check_command(path: &Path) -> Result<(), String> {
     open_setting(path).map(drop).map_err(|e| format!("Cannot use administrator notification command {}: {e}", path.display()))
 }
 
+pub(crate) fn program_files() -> Result<PathBuf, String> {
+    known_folder(&FOLDERID_ProgramFiles)
+}
+
+/// An elevated provider can load DLLs, plugins and configuration beside its executable. Check the entire installation before launch.
+pub(crate) fn check_companion_install(root: &Path) -> Result<(), String> {
+    check_install(root, false)
+}
+
+/// The all-users installation gives desktop accounts write access to its four data directories. The helper uses none of them.
+pub(crate) fn check_companion_helper(exe: &Path) -> Result<(), String> {
+    let root = program_files()?.join("TMR");
+    let installed = root.join("tmr.exe");
+    if !std::fs::canonicalize(exe).and_then(|actual| std::fs::canonicalize(&installed).map(|expected| actual == expected)).unwrap_or(false)
+    {
+        return Err("To authorize companion startup from a desktop, install TMR for all users in Program Files\\TMR.".into());
+    }
+    check_install(&root, true)?;
+    check(&installed, Access::InstallFile)
+}
+
+pub(crate) fn companion_temp() -> Result<PathBuf, String> {
+    let dir = open(None)?.join("companion-temp");
+    private_directory(&dir)?;
+    Ok(dir)
+}
+
+fn check_install(root: &Path, tmr_data: bool) -> Result<(), String> {
+    validate_location(root)?;
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        check(&dir, Access::CustomHome)?;
+        for entry in std::fs::read_dir(&dir).map_err(|e| format!("Cannot inspect {}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                if tmr_data
+                    && dir == root
+                    && ["settings", "configs", "logs", "results"]
+                        .iter()
+                        .any(|n| entry.file_name().eq_ignore_ascii_case(std::ffi::OsStr::new(n)))
+                {
+                    continue;
+                }
+                pending.push(entry.path());
+            } else {
+                check(&entry.path(), Access::InstallFile)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
     validate_location(path)?;
     directory(path, Access::Private, true)
@@ -170,6 +222,7 @@ enum Access {
     CustomHome,
     Private,
     SettingsFile,
+    InstallFile,
 }
 
 fn directory(path: &Path, access: Access, must_be_new: bool) -> Result<(), String> {
@@ -202,8 +255,9 @@ fn check(path: &Path, access: Access) -> Result<(), String> {
             .open(path)
             .map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err("expected a plain directory".into());
+        let expected_type = if access == Access::InstallFile { metadata.is_file() } else { metadata.is_dir() };
+        if !expected_type || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(if access == Access::InstallFile { "expected a plain file" } else { "expected a plain directory" }.into());
         }
         if path.parent().is_none() {
             use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_NONE};
@@ -317,6 +371,23 @@ fn sid_string(sid: PSID) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companion_launch_checks_nested_dependencies() {
+        if !crate::memory::privileges::is_elevated() {
+            return;
+        }
+        let root = crate::home::dir().join("checked-companion");
+        let plugins = root.join("plugins");
+        private_directory(&root).unwrap();
+        private_directory(&plugins).unwrap();
+        let dll = plugins.join("fixture.dll");
+        std::fs::write(&dll, b"fixture").unwrap();
+        assert!(check_companion_install(&root).is_ok());
+        // A directory link cannot supply trusted DLLs, even when it points back into this protected tree.
+        std::os::windows::fs::symlink_dir(&plugins, root.join("redirected")).unwrap();
+        assert!(check_companion_install(&root).is_err());
+    }
 
     #[test]
     fn elevated_override_requires_an_absolute_local_folder() {

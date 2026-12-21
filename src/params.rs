@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 
+use crate::hardware::{Companion, CompanionPriority};
+
 /// Parameter value types
 #[derive(Debug, Clone)]
 pub enum ParamValue {
@@ -21,6 +23,20 @@ pub enum ParamValue {
     U32(u32),
     Usize(usize),
     Bool(bool),
+    CompanionPriority(CompanionPriority),
+    ProviderIntervalMs(Option<u32>),
+}
+
+fn provider_interval(value: &str, companion: Companion) -> Result<ParamValue, String> {
+    if value.eq_ignore_ascii_case("match") {
+        return Ok(ParamValue::ProviderIntervalMs(None));
+    }
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|&ms| companion.valid_interval_ms(ms))
+        .map(|ms| ParamValue::ProviderIntervalMs(Some(ms)))
+        .ok_or_else(|| format!("Invalid interval '{value}': use match or {}", companion.interval_choices()))
 }
 
 /// Parameter definition with all metadata
@@ -244,7 +260,31 @@ impl ParamRegistry {
                     .ok_or_else(|| format!("Invalid lhm-transport '{v}': use http or named-pipe"))
             },
         });
-        for key in ["wait-for-feeds", "fail-on-timeout"] {
+        for key in ["zen-priority", "lhm-priority"] {
+            params.insert(key, ParamDef {
+                key,
+                can_override_config: true,
+                parser: |v| {
+                    CompanionPriority::parse(v)
+                        .map(ParamValue::CompanionPriority)
+                        .ok_or_else(|| format!("Invalid companion priority '{v}': use auto, normal or above-normal"))
+                },
+            });
+        }
+        params.insert("zen-interval-ms", ParamDef {
+            key: "zen-interval-ms",
+            can_override_config: true,
+            parser: |v| provider_interval(v, Companion::Zen),
+        });
+        params.insert("lhm-interval-ms", ParamDef {
+            key: "lhm-interval-ms",
+            can_override_config: true,
+            parser: |v| provider_interval(v, Companion::Libre),
+        });
+        for key in [
+            "wait-for-feeds", "fail-on-timeout", "auto-detect", "zen-timings", "zen-sensors", "lhm-sensors", "zen-start", "lhm-start",
+            "zen-close-on-exit", "lhm-close-on-exit",
+        ] {
             params.insert(key, ParamDef {
                 key,
                 can_override_config: true,
@@ -628,9 +668,31 @@ pub(crate) fn integration_settings(args: &HashMap<String, ParamValue>) -> crate:
     {
         settings.lhm_transport = transport;
     }
-    settings.wait_for_feeds = get_bool(args, "wait-for-feeds", settings.wait_for_feeds);
+    for (key, priority) in [("zen-priority", &mut settings.zen_priority), ("lhm-priority", &mut settings.lhm_priority)] {
+        if let Some(ParamValue::CompanionPriority(selected)) = args.get(key) {
+            *priority = *selected;
+        }
+    }
+    for (key, interval) in [("zen-interval-ms", &mut settings.zen_interval_ms), ("lhm-interval-ms", &mut settings.lhm_interval_ms)] {
+        if let Some(ParamValue::ProviderIntervalMs(ms)) = args.get(key) {
+            *interval = *ms;
+        }
+    }
+    for (key, enabled) in [
+        ("auto-detect", &mut settings.auto_detect),
+        ("zen-timings", &mut settings.zen_timings),
+        ("zen-sensors", &mut settings.zen_sensors),
+        ("lhm-sensors", &mut settings.libre_sensors),
+        ("zen-start", &mut settings.zen_start),
+        ("lhm-start", &mut settings.lhm_start),
+        ("zen-close-on-exit", &mut settings.zen_close_on_exit),
+        ("lhm-close-on-exit", &mut settings.lhm_close_on_exit),
+        ("wait-for-feeds", &mut settings.wait_for_feeds),
+        ("fail-on-timeout", &mut settings.fail_on_timeout),
+    ] {
+        *enabled = get_bool(args, key, *enabled);
+    }
     settings.wait_seconds = get_u32(args, "feed-wait-seconds", settings.wait_seconds);
-    settings.fail_on_timeout = get_bool(args, "fail-on-timeout", settings.fail_on_timeout);
     settings
 }
 
@@ -641,6 +703,31 @@ pub fn has_param(validated: &HashMap<String, ParamValue>, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_intervals_and_ownership_can_be_selected_per_run() {
+        use crate::hardware::{CompanionPriority, ZenTransport};
+        let args = [
+            "auto-detect=on", "zen-timings=on", "zen-sensors=off", "lhm-sensors=on", "zen-start=on", "lhm-start=off",
+            "zen-close-on-exit=off", "lhm-close-on-exit=on", "zen-priority=normal", "lhm-priority=above-normal",
+            "zen-transport=named-pipe", "zen-interval-ms=1500", "lhm-interval-ms=250",
+        ]
+        .map(str::to_owned);
+        let settings = super::integration_settings(&super::parse_and_validate_args(&args).unwrap());
+        assert!(settings.auto_detect && settings.zen_timings && !settings.zen_sensors && settings.libre_sensors);
+        assert!(settings.zen_start && !settings.lhm_start && !settings.zen_close_on_exit && settings.lhm_close_on_exit);
+        assert_eq!((settings.zen_priority, settings.lhm_priority), (CompanionPriority::Normal, CompanionPriority::AboveNormal));
+        assert_eq!(settings.zen_transport, ZenTransport::NamedPipe);
+        assert_eq!(settings.zen_expected_period().as_millis(), 1500);
+        assert_eq!(settings.lhm_interval(), 250);
+        for arg in ["zen-interval-ms=999", "zen-interval-ms=60001", "lhm-interval-ms=3000", "lhm-priority=high", "zen-start=yes"] {
+            assert!(super::parse_and_validate_args(&[arg.into()]).is_err(), "{arg}");
+        }
+        let args = ["zen-interval-ms=match".into(), "lhm-interval-ms=match".into()];
+        let matched = super::integration_settings(&super::parse_and_validate_args(&args).unwrap());
+        assert_eq!((matched.zen_interval_ms, matched.lhm_interval_ms), (None, None));
+        assert_eq!(u128::from(matched.lhm_interval()), matched.period().as_millis());
+    }
+
     #[test]
     fn readiness_arguments_override_saved_preferences_for_one_run() {
         let args =
