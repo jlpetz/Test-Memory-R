@@ -1,4 +1,4 @@
-# TODO 148 — ZenTimings one-shot timings and session-only sensor access
+# TODO 148 — ZenTimings upstream PRs and TMR integration
 
 Track the public discussion, implementation, review and first compatible upstream release. TMR reads the Live Snapshot
 file from released ZenTimings builds and supports the named pipe in the private lab build. Both AMD lab systems have
@@ -81,6 +81,22 @@ Review #123 before #127. The [six-file comparison](https://github.com/jlpetz/Zen
 shows the discovery and DIMM changes on top of the full preview implementation. On 21 December, the stacked head and
 its clean merge with upstream `9a1c90b` (core `66af5ae`) both built in Release and passed five headless Windows fixtures.
 TMR's eight named-pipe consumer tests passed separately. #128 can merge independently.
+
+### Switching from the private build to an upstream release
+
+Track the merge revision and first published Windows build for each PR in the table above. Two behaviours that TMR
+uses from the lab kit `0b95455` still need upstream work.
+
+| TMR behaviour | Remaining upstream work | How to verify it |
+|---|---|---|
+| Record ZenTimings’ own CPU die temperature | Coordinate the file and pipe export with Ivan and b1zya on [#109](https://github.com/irusanov/ZenTimings/pull/109). Its current changes display the temperature in the GUI. TMR consumes `readings.cpu_tdie_c` from the private build. | Enable Zen sensors alone and check the recording contains a numeric Zen `cpu/tdie` column. Repeat with both providers and check each CPU reading retains its source. |
+| Capture complete applied timings through the pipe | When combining #123 and #124, route pipe `TIMINGS` through the same `BuildShareableTimings` check as the CLI. The earlier local merge `91d8173` demonstrates the call. Today's public pipe can return a partial header that TMR accepts. | Compare pipe, file and stdout with two and four DIMMs. Each enabled controller must appear once with nonzero CL. With a controller row missing, all three paths must report incomplete timings. |
+
+When integrating #123 with #125, publish a single instance ID, sequence and completion time for each hardware pass.
+Compare the file with the pipe for the same pass, including the pipe envelope and nested snapshot. TMR rejects
+conflicting stamps. Exercise an interrupted refresh as well. A subsequent file export must not pair partially updated
+readings with the previous pass's stamp. Run the published package on both AMD hosts against the retained captures below before replacing
+the lab kit. LibreHardwareMonitor has its own [upstream tracker](146-lhm-upstream-integration.md).
 
 On 20 December the first four PRs built together in a local integration checkout at `91d8173`. #123 and #126 merged together, as did #124 and #125.
 When all four are combined, reconcile the startup routing and publish from one refresh worker using the effective file
@@ -220,15 +236,15 @@ The GUI and exporter share the worker's single measurement. On supported Zen fam
 before the first successful reading, including on a board with no other sensor group. A first request may return
 null until a refresh completes. With Auto Refresh off it returns null. It adds no synchronous hardware read to
 the exporter. The patched WPF Release compiled on the PR's original source and core pin. The built JSON writer
-round-tripped 42.125 °C and null. Hardware validation of the ZenTimings value and timing remains open. This private
-prototype tested export feasibility. Ivan's suggested shared core sensor would let the existing builder enumerate
+round-tripped 42.125 °C and null. The later private lab kit supplied numeric Zen CPU die readings on both AMD hosts.
+The first upstream package with this export still needs the same recording check. Ivan's suggested shared core sensor would let the existing builder enumerate
 it alongside other sensors. An exporter could request the reading and consume its completed value in both file
 modes and the proposed session. Upstream can choose the resulting schema.
 
-TMR's current ZenTimings reader extracts power-table voltages and DIMM telemetry. Once upstream agrees the CPU
-field and its meaning, add an explicit mapping and verify recordings with a ZenTimings-only feed, an older export,
-and both providers enabled. Each CPU reading should retain its provider and label so the user can compare them.
-[Current reader](../../src/hardware/zen.rs#L165-L197)
+TMR already maps `readings.cpu_tdie_c` to `cpu/tdie` alongside the Zen power-table voltages and DIMM telemetry.
+An older export without that field produces no Zen CPU column. If upstream chooses a different field or sensor ID,
+verify the mapping on a Zen-only recording and again with both providers enabled.
+[Current reader](../../src/hardware/zen.rs)
 
 ## Original maintainer questions (18 December)
 
