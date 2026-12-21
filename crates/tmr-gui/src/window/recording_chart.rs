@@ -1,9 +1,12 @@
 //! Post-run sensor and event timelines on the recorder's elapsed clock.
 
+mod hover;
 mod sensors;
 mod traces;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sensors::{Channels, SensorAction};
@@ -61,6 +64,7 @@ pub(crate) enum Action {
     Wheel(Surface, f64, i32),
     Trace(TraceAppearance),
     Sensors(SensorAction),
+    Hover(SensorUnit, Option<hover::Reading>),
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +74,7 @@ struct Drag {
     anchor: f64,
     current: f64,
     original: Span,
-    edge_tolerance: f64,
+    plot_width: f64,
 }
 
 // WinUI positions are in DIPs; pointer coordinates below are normalized to the plot itself.
@@ -90,7 +94,13 @@ struct ImageKey {
     trace: TraceAppearance,
 }
 
-type ImageCache = RefCell<Option<(ImageKey, EncodedImage)>>;
+#[derive(Clone)]
+struct PlotImage {
+    image: EncodedImage,
+    observations: Arc<[(usize, Span)]>,
+}
+
+type ImageCache = RefCell<Option<(ImageKey, PlotImage)>>;
 
 pub(crate) struct Viewport {
     span: Span,
@@ -99,6 +109,7 @@ pub(crate) struct Viewport {
     wheel_remainder: i32,
     minimum: u64,
     cursor: Option<u64>,
+    hover: Option<hover::Reading>,
     trace: TraceAppearance,
     drag: Option<Drag>,
     channels: Channels,
@@ -119,6 +130,7 @@ impl Viewport {
             wheel_remainder: 0,
             minimum: recording.period_ms.max(1).min(total),
             cursor: None,
+            hover: None,
             trace: TraceAppearance::default(),
             drag: None,
             channels: Channels::new(recording),
@@ -135,9 +147,21 @@ impl Viewport {
         }
     }
 
+    pub(super) fn clear_hover(&mut self) {
+        self.hover = None;
+    }
+
     pub(crate) fn apply(&mut self, action: Action, recording: &Recording) {
         let before = self.span;
+        if !matches!(action, Action::Hover(..)) {
+            self.hover = None;
+        }
         match action {
+            Action::Hover(unit, reading) => {
+                if self.drag.is_none() && (reading.is_some() || self.hover.is_some_and(|h| recording.series[h.series].unit == unit)) {
+                    self.hover = reading;
+                }
+            }
             Action::Trace(appearance) => self.trace = appearance,
             Action::Sensors(action) => {
                 if self.channels.apply(action, recording) {
@@ -147,8 +171,8 @@ impl Viewport {
                     self.overview_image.get_mut().take();
                 }
             }
-            Action::Press(surface, pointer, fraction, edge_tolerance) => {
-                self.drag = Some(Drag { surface, pointer, anchor: fraction, current: fraction, original: self.span, edge_tolerance });
+            Action::Press(surface, pointer, fraction, plot_width) => {
+                self.drag = Some(Drag { surface, pointer, anchor: fraction, current: fraction, original: self.span, plot_width });
             }
             Action::Move(pointer, fraction) => {
                 if let Some(drag) = &mut self.drag
@@ -161,22 +185,21 @@ impl Viewport {
                 let Some(d) = self.drag.filter(|d| d.pointer == pointer) else { return };
                 self.drag = None;
                 match d.surface {
-                    Surface::Detail if (fraction - d.anchor).abs() < CLICK_TOLERANCE => {
-                        let at = d.original.at(fraction);
-                        let tolerance = (d.original.width() as f64 * CLICK_TOLERANCE) as u64;
-                        let i = recording.markers.partition_point(|m| m.ms < at.saturating_sub(tolerance));
-                        self.cursor = Some(
-                            recording.markers[i..]
-                                .iter()
-                                .take_while(|m| m.ms <= at.saturating_add(tolerance))
-                                .min_by_key(|m| (m.ms.abs_diff(at), !matches!(m.kind, MarkerKind::Error | MarkerKind::LogError)))
-                                .map_or(at, |m| m.ms),
-                        );
-                    }
                     Surface::Detail => {
-                        let start = d.original.at(d.anchor.min(fraction));
-                        let end = d.original.at(d.anchor.max(fraction));
-                        self.span = Span::centered(start + (end - start) / 2, (end - start).max(self.minimum), self.total);
+                        if let Some(selected) = self.detail_selection(d, fraction) {
+                            self.span = selected;
+                        } else {
+                            let at = d.original.at(fraction);
+                            let tolerance = (d.original.width() as f64 * CLICK_TOLERANCE) as u64;
+                            let i = recording.markers.partition_point(|m| m.ms < at.saturating_sub(tolerance));
+                            self.cursor = Some(
+                                recording.markers[i..]
+                                    .iter()
+                                    .take_while(|m| m.ms <= at.saturating_add(tolerance))
+                                    .min_by_key(|m| (m.ms.abs_diff(at), !matches!(m.kind, MarkerKind::Error | MarkerKind::LogError)))
+                                    .map_or(at, |m| m.ms),
+                            );
+                        }
                     }
                     Surface::Overview => {
                         self.span = self.overview_selection(d, fraction);
@@ -248,18 +271,30 @@ impl Viewport {
         }
     }
 
+    fn detail_selection(&self, drag: Drag, fraction: f64) -> Option<Span> {
+        if (fraction - drag.anchor).abs() * drag.plot_width < 3.5 {
+            return None;
+        }
+        let start = drag.original.at(drag.anchor.min(fraction));
+        let end = drag.original.at(drag.anchor.max(fraction));
+        let width = (end - start).max(self.minimum).min(drag.original.width());
+        let from = (start + (end - start) / 2).saturating_sub(width / 2).clamp(drag.original.from, drag.original.to - width);
+        Some(Span { from, to: from + width })
+    }
+
     /// Distinguish resizing an edge, moving the selected body, and drawing a fresh range in the empty track.
     fn overview_selection(&self, d: Drag, fraction: f64) -> Span {
         let full = Span { from: 0, to: self.total };
         let anchor = full.at(d.anchor);
         let target = full.at(fraction);
-        let dragged = (fraction - d.anchor).abs() >= (d.edge_tolerance / 2.).min(CLICK_TOLERANCE);
+        let edge_tolerance = 7. / d.plot_width;
+        let dragged = (fraction - d.anchor).abs() >= (edge_tolerance / 2.).min(CLICK_TOLERANCE);
         if d.original != full && dragged {
             let left = (d.anchor - full.fraction(d.original.from)).abs();
             let right = (d.anchor - full.fraction(d.original.to)).abs();
             // Leave a centre target for moving even a very narrow selection.
             let inside = (d.original.from..=d.original.to).contains(&anchor);
-            let edge = if inside { d.edge_tolerance.min(d.original.width() as f64 / self.total as f64 / 3.) } else { d.edge_tolerance };
+            let edge = if inside { edge_tolerance.min(d.original.width() as f64 / self.total as f64 / 3.) } else { edge_tolerance };
             if left.min(right) <= edge {
                 return if left <= right {
                     Span { from: target.min(d.original.to - self.minimum), to: d.original.to }
@@ -325,7 +360,7 @@ fn observation_paths(pts: &[SensorPoint], scale: traces::PlotScale) -> (String, 
     (path, markers)
 }
 
-fn plot_image(view: &Viewport, r: &Recording, key: ImageKey, overview: bool) -> EncodedImage {
+fn plot_image(view: &Viewport, r: &Recording, key: ImageKey, overview: bool) -> PlotImage {
     let cell = if overview { &view.overview_image } else { &view.detail_images[key.unit as usize] };
     let mut cached = cell.borrow_mut();
     if let Some((prior, image)) = &*cached
@@ -356,14 +391,18 @@ fn plot_image(view: &Viewport, r: &Recording, key: ImageKey, overview: bool) -> 
             let _ = write!(svg, r#"<path d="{path}" {} stroke-width="{thick}"{dash}/>"#, stroke(colour));
         }
     }
+    let mut observations = Vec::new();
     if let Some(limits) = view.channels.ranges[key.unit as usize] {
         for (i, s) in r.series.iter().enumerate().filter(|(i, s)| view.channels.selected[*i] && s.unit == key.unit) {
             let colour = key.series[view.channels.slots[i] % key.series.len()];
-            render_trace(&mut svg, s, (span, w, h, limits), colour, key.trace, overview);
+            let visible = render_trace(&mut svg, s, (span, w, h, limits), colour, key.trace, overview);
+            if !overview {
+                observations.extend(visible.into_iter().map(|span| (i, span)));
+            }
         }
     }
     svg.push_str("</svg>");
-    let image = EncodedImage::new(svg.into_bytes());
+    let image = PlotImage { image: EncodedImage::new(svg.into_bytes()), observations: observations.into() };
     *cached = Some((key, image.clone()));
     image
 }
@@ -384,8 +423,14 @@ fn line(x1: f64, y1: f64, x2: f64, y2: f64, colour: Color) -> View {
     Line::new().x1(x1).y1(y1).x2(x2).y2(y2).stroke(brush(colour)).stroke_thickness(1.).into()
 }
 
-fn pointer_surface((area, unit): (Surface, SensorUnit), plot: Plot, callback: &Callback<Action>) -> View {
+fn pointer_surface(
+    (area, unit): (Surface, SensorUnit), plot: Plot, targets: Option<hover::Targets>, current: Option<hover::Reading>,
+    callback: &Callback<Action>,
+) -> View {
     let (press, mov, release, cancel) = (callback.clone(), callback.clone(), callback.clone(), callback.clone());
+    let exit = callback.clone();
+    let last = Rc::new(Cell::new(current));
+    let last_move = Rc::clone(&last);
     let position = move |x: f64| (x / plot.width).clamp(0., 1.);
     let overview = area == Surface::Overview;
     Border::new()
@@ -407,15 +452,28 @@ fn pointer_surface((area, unit): (Surface, SensorUnit), plot: Plot, callback: &C
             if p.is_right_button_pressed {
                 press.call(Action::Back);
             } else if p.is_left_button_pressed {
-                press.call(Action::Press(area, p.pointer_id, position(p.x), 7. / plot.width));
+                press.call(Action::Press(area, p.pointer_id, position(p.x), plot.width));
             }
         })
-        .on_pointer_moved(RoutedCallback::new(move |p: PointerEventInfo| {
-            if p.is_left_button_pressed && p.is_captured {
+        .on_pointer_moved(move |p: PointerEventInfo| {
+            // WinUI can deliver the captured pointer with is_captured false. The active drag already checks its pointer ID.
+            if p.is_left_button_pressed {
                 mov.call(Action::Move(p.pointer_id, position(p.x)));
+            } else if !p.is_right_button_pressed
+                && !p.is_middle_button_pressed
+                && let Some(targets) = &targets
+            {
+                let hit = targets.nearest(p.x, p.y);
+                if last_move.replace(hit) != hit {
+                    mov.call(Action::Hover(unit, hit));
+                }
             }
-            false
-        }))
+        })
+        .on_pointer_exited(move |_: PointerEventInfo| {
+            if last.take().is_some() {
+                exit.call(Action::Hover(unit, None));
+            }
+        })
         .on_pointer_released(move |p: PointerEventInfo| release.call(Action::Release(p.pointer_id, position(p.x))))
         .on_pointer_canceled(move || cancel.call(Action::Cancel))
         .into()
@@ -427,7 +485,7 @@ fn horizontal_plot(width: f64, scale: f64) -> (f64, f64) {
 }
 
 fn timeline(
-    (area, unit): (Surface, SensorUnit), p: Style<'_>, recording: &Recording, state: &Viewport, width: f64, height: f64,
+    (area, unit): (Surface, SensorUnit), p: Style<'_>, recording: &Arc<Recording>, state: &Viewport, width: f64, height: f64,
     callback: &Callback<Action>,
 ) -> View {
     let overview = area == Surface::Overview;
@@ -468,9 +526,10 @@ fn timeline(
         diagnostic: p.warning,
         trace: state.trace,
     };
+    let image = plot_image(state, recording, key, overview);
     layers.push(
         Image::new()
-            .source_svg(plot_image(state, recording, key, overview))
+            .source_svg(image.image)
             .stretch(Stretch::Fill)
             .width(plot.width)
             .height(height)
@@ -529,10 +588,7 @@ fn timeline(
     let selected = if overview {
         Some(state.drag.filter(|d| d.surface == Surface::Overview).map_or(state.span, |d| state.overview_selection(d, d.current)))
     } else {
-        state
-            .drag
-            .filter(|d| d.surface == Surface::Detail && (d.anchor - d.current).abs() >= CLICK_TOLERANCE)
-            .map(|d| Span { from: span.at(d.anchor.min(d.current)), to: span.at(d.anchor.max(d.current)) })
+        state.drag.filter(|d| d.surface == Surface::Detail).and_then(|d| state.detail_selection(d, d.current))
     };
     if let Some(selection) = selected {
         layers.push(
@@ -541,7 +597,7 @@ fn timeline(
                 .canvas_top(plot.top)
                 .width((x(selection.to) - x(selection.from)).max(1.))
                 .height(height)
-                .fill(brush(tint(p.accent, 30)))
+                .fill(brush(tint(p.accent, if overview { 30 } else { 72 })))
                 .stroke(brush(p.accent))
                 .stroke_thickness(1.5)
                 .into(),
@@ -560,12 +616,22 @@ fn timeline(
             }
         }
     }
-    // Keep the capturing Border at a stable child index when the selection rectangle first appears during a drag.
+    let targets = state.channels.ranges[unit as usize]
+        .filter(|_| !overview)
+        .map(|limits| hover::Targets::new(Arc::clone(recording), image.observations, span, plot, limits));
+    let current = state.hover.filter(|h| !overview && recording.series[h.series].unit == unit);
+    if let (Some(targets), Some(hit)) = (&targets, current) {
+        layers.push(targets.tooltip(p, hit));
+    }
+    // Keep the capturing Border at a stable child index when the selection rectangle or hover tooltip appears.
     Grid::new()
         .width(width)
         .height(bottom + 23. * scale)
         .horizontal_alignment(HorizontalAlignment::Left)
-        .children((Canvas::new().children(layers), Canvas::new().children(vec![pointer_surface((area, unit), plot, callback)])))
+        .children((
+            Canvas::new().children(layers),
+            Canvas::new().children(vec![pointer_surface((area, unit), plot, targets, current, callback)]),
+        ))
         .into()
 }
 
@@ -704,7 +770,7 @@ fn inspector(p: Style<'_>, r: &Recording, state: &Viewport, at: u64, plot_width:
     StackPanel::new().spacing(p.appearance.item_spacing).children(rows).into()
 }
 
-pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Recording, state: &Viewport, callback: Callback<Action>) -> View {
+pub(super) fn view(p: Style<'_>, (width, height): (f64, f64), r: &Arc<Recording>, state: &Viewport, callback: Callback<Action>) -> View {
     let width = (width - 16.).max(50.);
     let scale = p.appearance.ui_size / 14.;
     let mut info = format!("{} · {} samples · {} errors", time(r.duration_ms), r.sample_count, r.total_errors);
@@ -836,9 +902,31 @@ mod tests {
     }
 
     fn drag(v: &mut Viewport, r: &Recording, surface: Surface, start: f64, end: f64) {
-        v.apply(Action::Press(surface, 1, start, 0.007), r);
+        v.apply(Action::Press(surface, 1, start, 1000.), r);
         v.apply(Action::Move(1, end), r);
         v.apply(Action::Release(1, end), r);
+    }
+
+    #[test]
+    fn detail_drag_previews_the_zoom_before_release() {
+        let r = trace();
+        for (anchor, end, expected) in [
+            (0.6, 0.4, Span { from: 40_000, to: 60_000 }),
+            (0.0, 0.004, Span { from: 0, to: 2_000 }),
+            (1.0, 0.996, Span { from: 98_000, to: 100_000 }),
+        ] {
+            let mut v = Viewport::new(&r);
+            let initial = v.span;
+            v.apply(Action::Press(Surface::Detail, 1, anchor, 1000.), &r);
+            assert_eq!(v.detail_selection(v.drag.unwrap(), anchor), None);
+            v.apply(Action::Move(1, end), &r);
+            let held = v.drag.unwrap();
+            assert_eq!(v.span, initial);
+            assert_eq!(v.detail_selection(held, held.current), Some(expected));
+            v.apply(Action::Release(1, end), &r);
+            assert!(v.drag.is_none());
+            assert_eq!(v.span, expected);
+        }
     }
 
     #[test]
@@ -892,7 +980,7 @@ mod tests {
     fn recording_chart_snaps_to_log_events_and_preserves_first_failure_interval() {
         let r = trace();
         let mut v = Viewport::new(&r);
-        v.apply(Action::Press(Surface::Detail, 1, 0.3, 0.007), &r);
+        v.apply(Action::Press(Surface::Detail, 1, 0.3, 1000.), &r);
         v.apply(Action::Release(2, 0.8), &r);
         assert!(v.drag.is_some());
         v.apply(Action::Cancel, &r);

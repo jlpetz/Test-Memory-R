@@ -11,7 +11,7 @@ pub(crate) enum Action {
     Browse,
     Picked(u64, Result<Vec<PathBuf>, String>),
     Loaded(u64, Result<Box<Snapshot>, String>),
-    View(recording_chart::Action),
+    View(u64, recording_chart::Action),
     Owner(u64, usize),
     Wheel(u64, recording_chart::Action),
     Size(f64, f64),
@@ -116,13 +116,16 @@ impl Window {
                     snapshot.1.apply(action, &snapshot.0.recording);
                 }
             }
-            Action::View(action) => {
+            Action::View(generation, action) if self.recorder_viewer.generation == generation => {
                 if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
                     snapshot.1.apply(action, &snapshot.0.recording);
                 }
             }
             Action::Size(w, h) => {
                 self.recorder_viewer.size = (w, h);
+                if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
+                    snapshot.1.clear_hover();
+                }
             }
             _ => {}
         }
@@ -224,12 +227,13 @@ impl Window {
                     context
                         .use_effect_guard("recording-wheel", generation, move || super::recording_wheel::install(owner, generation, wheel));
                 }
+                let generation = page.generation;
                 let chart = recording_chart::view(
                     style,
                     size,
                     &loaded.recording,
                     viewport,
-                    context.callback(|v| Message::Recording(Action::View(v))),
+                    context.callback(move |v| Message::Recording(Action::View(generation, v))),
                 );
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::STAR])

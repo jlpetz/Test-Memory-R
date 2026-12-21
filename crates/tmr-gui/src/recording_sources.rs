@@ -6,6 +6,7 @@ mod transcript;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tmr::commands::{ResultFileIdentity, result_file_identity};
 use tmr::frontend::RunStatus;
@@ -13,7 +14,7 @@ use tmr::frontend::RunStatus;
 use crate::recording::{self, Recording};
 
 pub(crate) struct LoadedRecording {
-    pub recording: Recording,
+    pub recording: Arc<Recording>,
     pub path: PathBuf,
     pub log_path: Option<PathBuf>,
     pub outcome: Option<RunStatus>,
@@ -129,7 +130,7 @@ fn finish(
         return Err("Opening the recording was cancelled.".into());
     }
     recording::refine_first_error(&path, &mut recording, cancelled)?;
-    Ok(LoadedRecording { recording, path, log_path, outcome })
+    Ok(LoadedRecording { recording: Arc::new(recording), path, log_path, outcome })
 }
 
 fn companion_dirs(path: &Path, from: &str, to: &str) -> Vec<PathBuf> {

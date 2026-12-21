@@ -114,13 +114,16 @@ impl PlotScale {
 pub(super) fn render_trace(
     svg: &mut String, series: &SensorSeries, (span, w, h, limits): (Span, f64, f64, (f64, f64)), colour: Color, style: TraceAppearance,
     overview: bool,
-) {
+) -> Vec<Span> {
     let width = f64::from(style.width) * if overview { 0.65 } else { 1. };
-    if style.mode == Mode::Range && range_trace(svg, series, PlotScale::new(span, w, h, limits), colour, width, overview) {
-        return;
+    if style.mode == Mode::Range
+        && let Some(edges) = range_trace(svg, series, PlotScale::new(span, w, h, limits), colour, width, overview)
+    {
+        return edges;
     }
     let (line, points) = series_paths(series, span, w, h, limits);
     observations(svg, &line, &points, colour, style.mode, width, overview);
+    vec![span]
 }
 
 fn observations(svg: &mut String, line: &str, points: &str, colour: Color, mode: Mode, width: f64, overview: bool) {
@@ -227,7 +230,7 @@ fn visit_ranges<'a>(series: &'a SensorSeries, scale: PlotScale, focus: Option<u6
     }
 }
 
-fn range_trace(svg: &mut String, series: &SensorSeries, scale: PlotScale, colour: Color, width: f64, overview: bool) -> bool {
+fn range_trace(svg: &mut String, series: &SensorSeries, scale: PlotScale, colour: Color, width: f64, overview: bool) -> Option<Vec<Span>> {
     let mut range = RangePaths::default();
     let mut edges = Vec::new();
     visit_ranges(series, scale, None, |item| match item {
@@ -237,7 +240,7 @@ fn range_trace(svg: &mut String, series: &SensorSeries, scale: PlotScale, colour
     });
     if range.widest_count < 2 {
         // At observation-level zoom (or inside one condensed interval) draw retained observations with their markers.
-        return false;
+        return None;
     }
     let fill =
         format!(r##"fill="#{:02x}{:02x}{:02x}" fill-opacity="{:.3}""##, colour.r, colour.g, colour.b, f64::from(colour.a) / 255. * 0.32);
@@ -249,11 +252,15 @@ fn range_trace(svg: &mut String, series: &SensorSeries, scale: PlotScale, colour
         stroke(colour)
     );
     // An interval crossing the viewport edge cannot be split exactly. Show its actual retained observations at their own timestamps.
+    let mut visible = Vec::new();
     for edge in edges {
         let (line, points) = observation_paths(edge, scale);
         observations(svg, &line, &points, colour, Mode::MarkedLine, width, overview);
+        if let (Some(first), Some(last)) = (edge.first(), edge.last()) {
+            visible.push(Span { from: first.ms, to: last.ms });
+        }
     }
-    true
+    Some(visible)
 }
 
 #[cfg(test)]
@@ -296,7 +303,7 @@ mod tests {
         let condensed =
             SensorSeries { buckets: vec![two, sample(3, Some(24.)), sample(12, None), sample(21, Some(80.))], ..Default::default() };
         let mut svg = String::new();
-        assert!(range_trace(&mut svg, &condensed, scale, Color::rgb(10, 20, 30), 2., false));
+        assert!(range_trace(&mut svg, &condensed, scale, Color::rgb(10, 20, 30), 2., false).is_some());
         assert!(svg.contains("M0.20 89.50h0.01M2.10 21.50h0.01"));
         assert!(svg.contains("77.50") && svg.contains("97.50"), "the extrema come from the raw observations");
         let appearance = TraceAppearance { mode: Mode::Range, width: 2 };

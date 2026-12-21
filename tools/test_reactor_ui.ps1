@@ -167,6 +167,19 @@ public static class TmrResultInput {
     [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    public static void MovePointer(int x, int y) {
+        // SetPhysicalCursorPos warps the cursor but can leave XAML PointerMoved reporting the last actual input position.
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            int left = GetSystemMetrics(76), top = GetSystemMetrics(77);
+            int width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+            uint dx = (uint)Math.Round((x - left) * 65535.0 / (width - 1));
+            uint dy = (uint)Math.Round((y - top) * 65535.0 / (height - 1));
+            mouse_event(0xc001, dx, dy, 0, UIntPtr.Zero); // move in absolute virtual-desktop coordinates
+        } finally { SetThreadDpiAwarenessContext(old); }
+    }
 }
 '@
     }
@@ -1126,6 +1139,18 @@ public static class TmrFixtureLayout {
     [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint points);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    public static uint ScreenPixel(int x, int y) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        IntPtr dc = GetDC(IntPtr.Zero);
+        try {
+            uint colour = GetPixel(dc, x, y);
+            if (colour == 0xffffffff) throw new InvalidOperationException("Could not sample the fixture display");
+            return colour;
+        } finally { ReleaseDC(IntPtr.Zero, dc); SetThreadDpiAwarenessContext(old); }
+    }
     public static Rect OuterBounds(IntPtr hwnd) {
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
@@ -1252,24 +1277,50 @@ public static class TmrFixtureLayout {
                 $presenter.Current.WindowVisualState -eq 'Maximized' -and $overview -and
                     !$overview.Current.IsOffscreen -and $overview.Current.BoundingRectangle.Width -gt (Client-Frame).Width * 0.7 -and $close
             }
-            function Drag-Recording($id, $from, $to) {
+            function Drag-Recording($id, $from, $to, [switch]$CheckPreview) {
                 $bounds = (Id $id).Current.BoundingRectangle
                 $point = New-Object TmrResultInput+Point
                 if (![TmrResultInput]::GetPhysicalCursorPos([ref]$point)) { throw 'Could not save cursor position' }
                 $y = [int]($bounds.Top + $bounds.Height / 2)
                 try {
                     Check-ResultWindow
-                    $null = [TmrResultInput]::SetPhysicalCursorPos([int]($bounds.Left + $from * $bounds.Width), $y)
+                    if ($CheckPreview) {
+                        # Sample the actual plot above the trace, away from the pointer and the grid.
+                        $sampleY = [int]($bounds.Top + $bounds.Height * 0.13)
+                        $nearX = [int]($bounds.Left + $bounds.Width * ($from + ($to - $from) / 3))
+                        $farX = [int]($bounds.Left + $bounds.Width * ($from + ($to - $from) * 0.75))
+                        $nearBefore = [TmrFixtureLayout]::ScreenPixel($nearX, $sampleY)
+                        $farBefore = [TmrFixtureLayout]::ScreenPixel($farX, $sampleY)
+                    }
+                    [TmrResultInput]::MovePointer([int]($bounds.Left + $from * $bounds.Width), $y)
                     [TmrResultInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
                     foreach ($part in 1..4) {
                         Check-ResultWindow
                         $at = $from + ($to - $from) * $part / 4
-                        $null = [TmrResultInput]::SetPhysicalCursorPos([int]($bounds.Left + $at * $bounds.Width), $y)
+                        [TmrResultInput]::MovePointer([int]($bounds.Left + $at * $bounds.Width), $y)
                         Start-Sleep -Milliseconds 45
+                        if ($CheckPreview -and $part -eq 2) {
+                            $null = Wait-For 'a visible band covering only the first half of the drag while held' {
+                                [TmrFixtureLayout]::ScreenPixel($nearX, $sampleY) -ne $nearBefore -and
+                                    [TmrFixtureLayout]::ScreenPixel($farX, $sampleY) -eq $farBefore
+                            }
+                        }
+                    }
+                    if ($CheckPreview) {
+                        $null = Wait-For 'the band to extend with the pointer before release' {
+                            [TmrFixtureLayout]::ScreenPixel($farX, $sampleY) -ne $farBefore
+                        }
                     }
                 } finally {
                     [TmrResultInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
                     $null = [TmrResultInput]::SetPhysicalCursorPos($point.X, $point.Y)
+                }
+                if ($CheckPreview) {
+                    $null = Wait-For 'the released range to zoom and its highlight to clear' {
+                        (Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled -and
+                            [TmrFixtureLayout]::ScreenPixel($nearX, $sampleY) -eq $nearBefore -and
+                            [TmrFixtureLayout]::ScreenPixel($farX, $sampleY) -eq $farBefore
+                    }
                 }
             }
             Initialize-ResultInput
@@ -1306,10 +1357,8 @@ public static class TmrFixtureLayout {
                 $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y)
             }
             Click (Named 'Full run' $type::Button)
-            Drag-Recording 'tmr-recording-selection' 0.15 0.45
-            $null = Wait-For 'a narrower interval after dragging across the plot' {
-                (Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled
-            }
+            $null = Wait-For 'full range before the drag' { !(Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled }
+            Drag-Recording 'tmr-recording-selection' 0.15 0.45 -CheckPreview
             $zoom = (Text-Matching '^Overview ').Current.Name
             Drag-Recording 'tmr-overview-selection' 0.30 0.55
             $null = Wait-For 'the selected interval to move in the overview' {
@@ -1327,6 +1376,23 @@ public static class TmrFixtureLayout {
                 [TmrResultInput]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero)
                 [TmrResultInput]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
                 $null = Wait-For 'right-click to restore the range before resizing' { (Text-Matching '^Overview ').Current.Name -eq $moved }
+            } finally { $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y) }
+            Click (Named 'Full run' $type::Button)
+            $null = Wait-For 'full range before hovering a measured reading' { !(Find $element::NameProperty 'Full run' $type::Button).Current.IsEnabled }
+            try {
+                Check-ResultWindow
+                $bounds = (Id 'tmr-recording-selection').Current.BoundingRectangle
+                # This fixture records 44 degrees at 24 s on a 40-50 degree axis over 60 s.
+                $hoverX = [int]($bounds.Left + $bounds.Width * 0.40)
+                $hoverY = [int]($bounds.Top + $bounds.Height * 0.60)
+                [TmrResultInput]::MovePointer($hoverX, $hoverY)
+                $null = Wait-For 'hover to identify the CPU reading at 24 seconds' {
+                    (Find $element::AutomationIdProperty 'tmr-recording-reading-tooltip').Current.Name -match 'CPU Tctl/Tdie.*44\.0.*00:00:24'
+                }
+                [TmrResultInput]::MovePointer($hoverX, [int]($bounds.Top + $bounds.Height * 0.10))
+                $null = Wait-For 'the tooltip to clear away from the reading' {
+                    !(Find $element::AutomationIdProperty 'tmr-recording-reading-tooltip')
+                }
             } finally { $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y) }
             Click (Id 'tmr-panel-close')
             Click (Id 'tmr-baseline-inspect')

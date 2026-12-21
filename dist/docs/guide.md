@@ -520,8 +520,9 @@ edge of a condensed interval shows its retained observations.
 
 | Gesture | In the analyser |
 | --- | --- |
+| Hover over a recorded point | Show its sensor name, value and elapsed time. |
 | Click a detailed plot | Inspect readings and events at that time. |
-| Drag across a detailed plot | Zoom into that interval. Repeat to zoom further. |
+| Drag across a detailed plot | The shaded band follows the pointer. Release to zoom into the highlighted interval. |
 | Ctrl+wheel over a plot | Zoom around the pointer. The ordinary wheel scrolls the page. |
 | Right-click a plot | Return to the previous view. **Full run** restores the whole recording. |
 | Drag in the overview | Draw a range on the empty track, move its middle, or resize either edge. Click outside it to recenter. |
