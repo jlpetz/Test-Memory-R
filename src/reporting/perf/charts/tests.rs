@@ -204,6 +204,34 @@ fn indexed_methods_record_traffic_order_and_copy_policy_separately_from_direct_s
 }
 
 #[test]
+fn manifest_visit_counts_use_outer_cycles_even_when_the_first_block_requested_three() {
+    use crate::manifest::{Allocation, AllocationRecord, Manifest};
+
+    let mut manifest = Manifest::new("Combined run".into());
+    manifest.add_preset("perf").unwrap();
+    manifest.blocks[0].passes = 2;
+    manifest.run.allocation = Allocation::PerPlan;
+    let mut result = perf_run_of(&[], &[]);
+    result.cycles.clear();
+    result.run_config.execution.cycles_requested = Some(3);
+    result.allocations.push(AllocationRecord { id: 1, first_step: 1, setup_ms: 0, config: result.run_config.clone() });
+    result.manifest = Some(manifest);
+    let check = |result: &TestRunResult, expected| {
+        assert_eq!(configured::notes(result), [format!("perf [block-1] · 0 of {expected} planned block visits recorded")]);
+    };
+    check(&result, 2);
+    result.run_config.command_line = ["tmr.exe", "cycles=5", "cycles=4"].map(String::from).into();
+    check(&result, 8);
+    result.manifest.as_mut().unwrap().run.cycles = 7;
+    result.run_config.command_line = ["tmr.exe", "test=Lat-*"].map(String::from).into();
+    check(&result, 2);
+    result.run_config.command_line.push("duration=60".into());
+    check(&result, 14);
+    result.run_config.execution.cycles_requested = Some(2);
+    check(&result, 4);
+}
+
+#[test]
 fn manifest_visit_snapshots_do_not_blend_before_and_after_stress() {
     let step = PerfStep { extent_bytes: 65536, ..PerfStep::latency("Lat-DRAM-Read", 5.) };
     let mut result = perf_run_of(&[step], &[None, None]);

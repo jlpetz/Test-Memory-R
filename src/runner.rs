@@ -1321,6 +1321,9 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     };
     let mut main_snapshot = first_pool.snapshot.clone();
     if per_plan {
+        // The allocation records its block's local limits. The run records the outer limits that execute_manifest will use.
+        main_snapshot.execution.cycles_requested = suite_timing.global_cycles;
+        main_snapshot.execution.duration_secs_requested = suite_timing.global_duration_secs;
         main_snapshot.tests = test_definitions
             .iter()
             .map(|d| crate::run_context::TestConfigSnapshot {

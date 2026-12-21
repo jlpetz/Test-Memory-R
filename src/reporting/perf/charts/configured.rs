@@ -210,6 +210,28 @@ fn recognized(c: &TestConfigSnapshot) -> Option<MeasurementMethod> {
     c.measurement.or_else(|| MeasurementMethod::registered(&c.function)).filter(|m| *m != MeasurementMethod::Unknown)
 }
 
+fn outer_cycles(result: &TestRunResult, manifest: &crate::manifest::Manifest) -> u32 {
+    let run = &result.run_config.execution;
+    // Older per-plan files copied both timing limits from the first allocation into the top-level snapshot.
+    let copied_local = manifest.run.allocation == crate::manifest::Allocation::PerPlan
+        && result.allocations.first().is_some_and(|a| {
+            let local = &a.config.execution;
+            local.cycles_requested == run.cycles_requested && local.duration_secs_requested == run.duration_secs_requested
+        });
+    if !copied_local {
+        return run.cycles_requested.unwrap_or(manifest.run.cycles);
+    }
+    let args = &result.run_config.command_line;
+    if let Some(cycles) = args.iter().rev().find_map(|arg| arg.strip_prefix("cycles=")).and_then(|value| value.parse().ok()) {
+        return cycles;
+    }
+    // A targeted invocation defaults to one cycle unless duration= was given. A named preset and a manifest are mutually exclusive.
+    if crate::session::test_filter(args).is_some() && !args.iter().any(|arg| arg.starts_with("duration=")) {
+        return 1;
+    }
+    manifest.run.cycles
+}
+
 /// Keep a legacy step's original report accessible when the saved file cannot identify a benchmark curve.
 pub(super) fn notes(result: &TestRunResult) -> Vec<String> {
     let mut notes = Vec::new();
@@ -217,7 +239,7 @@ pub(super) fn notes(result: &TestRunResult) -> Vec<String> {
         if let Some(reason) = &result.manifest_setup_failure {
             notes.push(format!("Allocation setup failed · {reason}"));
         }
-        let outer = result.run_config.execution.cycles_requested.unwrap_or(m.run.cycles);
+        let outer = outer_cycles(result, m);
         let mut visits = HashMap::<&str, HashSet<(u32, u32)>>::new();
         for v in result.cycles.iter().filter_map(|c| c.visit.as_ref()) {
             visits.entry(&v.block).or_default().insert((v.outer_cycle, v.pass));
