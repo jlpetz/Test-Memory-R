@@ -1064,9 +1064,16 @@ if ($ProductionRoot) {
         $previousLabel = $recipe.blocks[0].label
         foreach ($newLabel in 'Trial only', 'Revised trial') {
             Click (Id 'tmr-plan-builder')
-            $label = (Named 'Block label' $type::Edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            $labelBox = Named 'Block label' $type::Edit
+            $labelBox.SetFocus()
+            $label = $labelBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             if ($label.Current.Value -cne $previousLabel) { throw "Reopened builder did not retain '$previousLabel'." }
             $label.SetValue($newLabel)
+            # SetValue updates the edit control before the builder necessarily receives TextChanged.
+            $null = Wait-For "the selected block to show '$newLabel' before applying the plan" {
+                $block = Find $element::HelpTextProperty 'Selected block.' $type::Button
+                $block -and $block.Current.Name.Contains($newLabel)
+            }
             Click (Named 'Use in Run setup' $type::Button)
             Assert-SetupFile $null $true
             $expectedCaption = "Memory experiment${dot}Unsaved plan${dot}cycles=1"
