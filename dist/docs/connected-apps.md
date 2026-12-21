@@ -172,7 +172,10 @@ status indicator only. ZenTimings controls its export rate. Occasional repeats a
 An amber dot keeps showing temperatures. Compare the observed interval and target in its tooltip before adjusting ZenTimings.
 
 The GUI shows the current CPU core average, hottest core and DIMM temperatures where available. With only die, CCD or package
-readings it names the measurement. With the flight recorder off, the GUI still shows live values, and a saved result includes
+readings it names the measurement. TMR keeps the DIMM slot label supplied by ZenTimings. When only the SPD address is known,
+TMR displays `DIMM #0` through `DIMM #7` for addresses `0x50` through `0x57`. For example, `DIMM #2` identifies address `0x52`.
+Its physical socket depends on the board. The recording keeps the address in the sensor ID.
+With the flight recorder off, the GUI still shows live values, and a saved result includes
 available startup timings, sensor minima, maxima and observation counts. To examine temperatures and voltages
 around the first error, keep a paired recording. To compare a timing change against throughput or measured latency, open the
 two results files in **Compare**. [Reading the hardware data and locating the first error](guide.md#memory-timings-temperatures-and-voltages)

@@ -120,6 +120,22 @@ fn zen_preserves_per_module_rails_and_spd_temperatures() {
 }
 
 #[test]
+fn address_based_dimm_numbers_follow_the_bus_across_gaps_and_reordering() {
+    let doc = json!({"readings":{"dimm":[
+        {"module_index":0,"id":"dimm/spd-52","slot":"SPD 0x52","spd_hub_temp_c":49.5,"vddq_mv":1350},
+        {"module_index":1,"id":"dimm/spd-50","dimm_temp_c":45.5},
+        {"module_index":2,"id":"dimm/spd-53","slot":"A2","dimm_temp_c":44}
+    ]}});
+    let readings = zen::readings(&doc);
+    let labels: BTreeMap<_, _> = readings.iter().map(|r| (r.id.as_str(), r.label.as_str())).collect();
+    assert_eq!(labels["dimm/spd-52/spd_hub_temp_c"], "DIMM #2 SPD hub");
+    assert_eq!(labels["dimm/spd-52/vddq_mv"], "DIMM #2 VDDQ");
+    assert_eq!(labels["dimm/spd-50/dimm_temp_c"], "DIMM #0");
+    assert_eq!(labels["dimm/spd-53/dimm_temp_c"], "A2 DIMM");
+    assert_eq!(temperatures::summary(Companion::Zen, &readings), ["ZT DIMM #2 49.5 °C", "ZT DIMM #0 45.5 °C", "ZT DIMM A2 44.0 °C"]);
+}
+
+#[test]
 fn file_snapshot_uses_its_native_batch_stamp_and_registers_cpu_die_temperature() {
     let now = Utc::now();
     let completed = (now - chrono::TimeDelta::milliseconds(53)).timestamp_millis();

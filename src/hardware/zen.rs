@@ -167,6 +167,52 @@ pub(super) fn shareable(doc: &Value) -> bool {
         && !private_data(doc)
 }
 
+const DIMM_CHANNELS: [(&str, &str, &str, f64); 6] = [
+    ("dimm_temp_c", "DIMM", "°C", 1.0),
+    ("spd_hub_temp_c", "SPD hub", "°C", 1.0),
+    ("pmic_temp_c", "PMIC", "°C", 1.0),
+    ("vdd_mv", "VDD", "V", 0.001),
+    ("vddq_mv", "VDDQ", "V", 0.001),
+    ("vpp_mv", "VPP", "V", 0.001),
+];
+
+// SPD address offsets distinguish modules even when the firmware cannot pair them with named sockets.
+fn spd_number(id: &str, slot: &str) -> Option<u8> {
+    let module = id.strip_prefix("dimm/")?;
+    let id_address = module.strip_prefix("spd-");
+    let address = if let Some(address) = slot.strip_prefix("SPD 0x") {
+        if id_address.is_some_and(|known| known != address) {
+            return None;
+        }
+        address
+    } else if slot.is_empty() || slot.strip_prefix('#').is_some_and(|n| n.parse::<u64>().is_ok()) {
+        id_address?
+    } else {
+        return None;
+    };
+    match address.as_bytes() {
+        [b'5', digit @ b'0'..=b'7'] => Some(digit - b'0'),
+        _ => None,
+    }
+}
+
+fn dimm_channel_label(slot: &str, name: &str) -> String {
+    match (slot.starts_with('#'), name) {
+        (true, "DIMM") => format!("DIMM {slot}"),
+        (true, _) => format!("DIMM {slot} {name}"),
+        (false, _) => format!("{slot} {name}"),
+    }
+}
+
+/// Display the same address-based module number when opening a recording made by an earlier TMR.
+pub fn recorded_zen_dimm_label(id: &str, label: &str) -> Option<String> {
+    let (module, metric) = id.rsplit_once('/')?;
+    let (_, name, _, _) = DIMM_CHANNELS.iter().find(|(key, ..)| *key == metric)?;
+    let slot = label.strip_suffix(name).unwrap_or(label).trim_end();
+    let number = spd_number(module, slot)?;
+    Some(dimm_channel_label(&format!("#{number}"), name))
+}
+
 pub(super) fn readings(doc: &Value) -> Vec<Reading> {
     let mut out = Vec::new();
     if let Some(raw) = doc.pointer("/readings/cpu_tdie_c") {
@@ -192,16 +238,11 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
             .map(str::to_ascii_lowercase)
             .unwrap_or_else(|| format!("dimm/{index}"));
         let slot = dimm["slot"].as_str().map(label).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#{index}"));
-        for (key, name, unit, scale) in [
-            ("dimm_temp_c", "DIMM", "°C", 1.0),
-            ("spd_hub_temp_c", "SPD hub", "°C", 1.0),
-            ("pmic_temp_c", "PMIC", "°C", 1.0),
-            ("vdd_mv", "VDD", "V", 0.001),
-            ("vddq_mv", "VDDQ", "V", 0.001),
-            ("vpp_mv", "VPP", "V", 0.001),
-        ] {
+        let slot = spd_number(&id, &slot).map_or_else(|| slot, |n| format!("#{n}"));
+        for (key, name, unit, scale) in DIMM_CHANNELS {
             if let Some(raw) = dimm.get(key) {
-                let mut reading = Reading::new(format!("{id}/{key}"), format!("{slot} {name}"), unit, raw.as_f64().map(|v| v * scale));
+                let mut reading =
+                    Reading::new(format!("{id}/{key}"), dimm_channel_label(&slot, name), unit, raw.as_f64().map(|v| v * scale));
                 if matches!(key, "dimm_temp_c" | "spd_hub_temp_c") {
                     reading.temperature =
                         Some(super::temperatures::Temperature::Dimm { index, label: slot.clone(), spd_hub: key == "spd_hub_temp_c" });

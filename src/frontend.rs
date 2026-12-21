@@ -32,6 +32,7 @@ pub use crate::ErrorMode;
 pub use crate::calibration::{CacheTier, CalibrationResults, Recheck, RecheckProbe, curve as calibration_curve};
 pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
+pub use crate::hardware::zen::recorded_zen_dimm_label;
 pub use crate::hardware::{
     Companion, CompanionPriority, CpuTemperature, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, ZenTransport,
 };

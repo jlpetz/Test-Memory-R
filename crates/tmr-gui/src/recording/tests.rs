@@ -76,6 +76,31 @@ fn column(source: &str, id: &str, label: &str) -> Value {
 }
 
 #[test]
+fn address_based_dimm_numbers_apply_to_old_recordings_without_relabelling_named_slots() {
+    let mut header = head();
+    header["sources"] = json!(["ZenTimings", "LHM"]);
+    header["sensors"] = json!([
+        column("ZenTimings", "dimm/spd-52/spd_hub_temp_c", "SPD 0x52 SPD hub"),
+        column("ZenTimings", "dimm/1/dimm_temp_c", "SPD 0x50 DIMM"),
+        {"source":"ZenTimings","id":"dimm/spd-57/vddq_mv","label":"#1 VDDQ","unit":"V"},
+        column("ZenTimings", "dimm/spd-51/dimm_temp_c", "B2 DIMM"),
+        column("ZenTimings", "dimm/spd-58/dimm_temp_c", "SPD 0x58 DIMM"),
+        column("LHM", "/memory/dimm/2/temperature/0", "DIMM #2 Temperature"),
+    ]);
+    let mut row = sample(1000, 1);
+    row["feeds"] = json!([[1000, 101000, 101000], [1000, 101000, 101000]]);
+    row["values"] = json!([49.5, 45.5, 1.35, 44, 41, 49.5]);
+    let rec = load(&[header, row]);
+    let label = |id| rec.series.iter().find(|s| s.id == id).unwrap().label.as_str();
+    assert_eq!(label("dimm/spd-52/spd_hub_temp_c"), "DIMM #2 SPD hub");
+    assert_eq!(label("dimm/1/dimm_temp_c"), "DIMM #0");
+    assert_eq!(label("dimm/spd-57/vddq_mv"), "DIMM #7 VDDQ");
+    assert_eq!(label("dimm/spd-51/dimm_temp_c"), "B2 DIMM");
+    assert_eq!(label("dimm/spd-58/dimm_temp_c"), "SPD 0x58 DIMM");
+    assert_eq!(label("/memory/dimm/2/temperature/0"), "DIMM #2 Temperature");
+}
+
+#[test]
 fn fixed_schema_uses_source_times_and_physical_temperatures_with_visible_breaks() {
     let mut header = head();
     header["sources"] = json!(["LibreHardwareMonitor", "ZenTimings"]);

@@ -385,10 +385,10 @@ The 8600G completed a performance cycle and a stability cycle at each of two loa
 LHM Windows Forms `0.9.7-pre795` supplied CPU Tctl/Tdie, two DIMM temperatures and two CPU SVI voltage readings
 to TMR. Both voltage channels stayed at 1.55 V throughout, so their interpretation on Phoenix remains unverified.
 LHM's raw JSON also exposed VDD, VDDQ, VPP, VIN, two VOut rails and power per DIMM. TMR's LHM reader omits those IDs.
-On this MSI PRO A620M-E, LHM DIMM #0 matches ZenTimings A1 (firmware DIMMA1, SPD 0x50) and #2 matches B1
-(DIMMB1, SPD 0x52). The complete ZenTimings export pairs slot and SPD address. The observed first LHM controller
-assigns slot indices in SPD address order from 0x50. The private capture index and plots label the corresponding slots.
-This association applies to that board's recorded topology. [LHM hardware IDs](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/DimmMemory.cs#L32-L35) · [Controller slot numbering](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L304-L330)
+On this MSI PRO A620M-E, both hubs reported temperatures. LHM DIMM #0 and #2 correspond to SPD addresses 0x50 and 0x52.
+The earlier ZenTimings A1/B1 sensor labels followed enumeration order. Both APOB tables list sockets A1 and B1 but give
+address 0x00 for each, leaving their mapping to the two hubs unverified. TMR now uses DIMM #0 and #2 for address-only labels.
+[Lab diagnostics](../../../baselines/2026-12-19-zen-integration/slot-topology-diagnostics/REPORT.md) · [LHM hardware IDs](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/DimmMemory.cs#L32-L35) · [Controller slot numbering](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L304-L330)
 At six cores, normal priority and 6 GiB, all 286 workload rows held five numeric readings. At twelve logical CPUs,
 high priority and 12 GiB, LHM readings were missing from two of 152 performance workload samples and five of 144 stability workload samples.
 Every miss recovered on the next tick. The failed HTTP polls took 199.93–223.64 ms against a 200 ms I/O budget.

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use tmr::frontend::CpuTemperature;
+use tmr::frontend::{CpuTemperature, recorded_zen_dimm_label};
 use tmr_recorder::MAX_COLUMNS;
 
 use super::{ObservationBucket, Recording, SensorPoint, SensorSeries, SensorUnit, count, short, string};
@@ -345,7 +345,15 @@ impl Sensors {
             name if name.eq_ignore_ascii_case("rpm") => SensorUnit::Fan,
             _ => return [None; 2],
         };
-        let label = row["label"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+        let recorded_label = string(row, "label");
+        let source_name = &self.sources[source].name;
+        let dimm_label = if source_name.eq_ignore_ascii_case("ZenTimings") || source_name.eq_ignore_ascii_case("ZT") {
+            recorded_zen_dimm_label(id, recorded_label)
+        } else {
+            None
+        };
+        let label = dimm_label.as_deref().unwrap_or(recorded_label);
+        let label = if label.is_empty() { id } else { label };
         let mut preferred = identity(id, label, string(row, "unit"));
         let aggregate = preferred.as_ref().is_some_and(|i| matches!(i.priority, 4 | 6 | 9));
         let mean = if aggregate {
