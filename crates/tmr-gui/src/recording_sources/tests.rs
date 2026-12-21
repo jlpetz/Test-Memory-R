@@ -122,13 +122,14 @@ fn verified_transcript_supplies_missing_steps_and_timed_faults_without_duplicate
     fs::write(path.with_extension("").with_extension("log"), log).unwrap();
     let recording = load(None, Some(&path)).unwrap().recording;
     let errors: Vec<_> = recording.markers.iter().filter(|m| m.kind == MarkerKind::Error).collect();
-    assert_eq!(errors.len(), 3);
+    assert_eq!(errors.len(), 4);
     assert_eq!(errors[0].ms, 500);
     assert!(errors[0].label.contains("2 bad words"));
     assert_eq!(errors[1].class, Some(ErrorClass::WheaCorrected));
     assert_eq!(errors[1].ms, 600);
     assert_eq!(errors[2].class, Some(ErrorClass::Seal));
-    assert!(!errors.iter().any(|m| matches!(m.origin, MarkerOrigin::Counter { .. })));
+    assert_eq!(errors[3].class, Some(ErrorClass::Seal));
+    assert_eq!(errors[3].origin, MarkerOrigin::Counter { since_ms: 0, count: 2 });
     assert!(recording.markers.iter().any(|m| m.label == "Cycle 1 · Step 2 · Sleep" && m.ms == 20));
     assert!(recording.markers.iter().any(|m| m.label == "Cycle 1 · Step 3 · Write on L3" && m.ms == 120));
     assert_eq!(recording.total_errors, 6);
@@ -168,6 +169,7 @@ fn matching_simultaneous_failures_requires_worker_identity_and_preserves_ambiguo
                 worker: Some(worker),
             }),
             class: Some(ErrorClass::Test),
+            counter_units: 1,
         })
         .collect();
     let file = home("recording-worker-identity").join("paired.log");
@@ -210,6 +212,12 @@ fn field_captures() {
         assert_eq!(direct.recording.run_id, matched.recording.run_id);
         assert_eq!(direct.log_path, matched.log_path);
         assert_eq!(direct.outcome, matched.outcome);
+        if direct.recording.run_id == "8eb27010c26c4693be5cc0dd65a72df2" {
+            let errors = direct.recording.markers.iter().filter(|m| m.kind == MarkerKind::Error).collect::<Vec<_>>();
+            assert_eq!(direct.recording.error_counts, [7, 0, 0, 0]);
+            assert_eq!(errors.iter().map(|m| m.ms).collect::<Vec<_>>(), [3182205, 3182820, 3183406, 3184038, 3184795, 3449152, 3699788]);
+            assert!(errors.iter().all(|m| matches!(m.origin, MarkerOrigin::Checked { cycle: Some(3), .. }) && m.label.contains("Log ·")));
+        }
         eprintln!(
             "{}: {} samples, {} temperature series, {} markers, {} errors",
             matched.path.display(),

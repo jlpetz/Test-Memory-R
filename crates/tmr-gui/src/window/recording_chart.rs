@@ -906,6 +906,7 @@ mod tests {
                 label: "First test error".into(),
                 origin: MarkerOrigin::Counter { since_ms: 74_000, count: 1 },
                 class: Some(ErrorClass::Test),
+                counter_units: 0,
             }];
         r
     }

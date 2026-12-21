@@ -6,7 +6,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
-use errors::Errors;
+pub(crate) use errors::log_number;
+use errors::{CounterUpdate, Errors};
 use sensors::Sensors;
 use serde_json::Value;
 use tmr_recorder::{FORMAT, MAX_HEADER, MAX_RECORD, VERSION, read_line};
@@ -47,16 +48,18 @@ pub(crate) struct Marker {
     pub label: String,
     pub origin: MarkerOrigin,
     pub class: Option<ErrorClass>,
+    /// One failed check can contribute several bad words to the sampled total when the rescan records their number.
+    pub counter_units: u64,
 }
 
 impl Marker {
     pub(crate) fn new(ms: u64, kind: MarkerKind, label: impl Into<String>) -> Self {
-        Self { ms, kind, label: label.into(), origin: MarkerOrigin::Recorder, class: None }
+        Self { ms, kind, label: label.into(), origin: MarkerOrigin::Recorder, class: None, counter_units: 0 }
     }
 
     pub(crate) fn counter(since_ms: u64, ms: u64, class: ErrorClass, count: u64) -> Self {
-        let label = format!("{} count +{count} between {since_ms} and {ms} ms", class.label());
-        Self { ms, kind: MarkerKind::Error, label, origin: MarkerOrigin::Counter { since_ms, count }, class: Some(class) }
+        let label = format!("{} counter +{count} without a matching timed check · failure time unknown", class.label());
+        Self { ms, kind: MarkerKind::Error, label, origin: MarkerOrigin::Counter { since_ms, count }, class: Some(class), counter_units: 0 }
     }
 }
 
@@ -135,6 +138,7 @@ pub(crate) struct Recording {
     pub last_step: String,
     pub omitted_markers: u64,
     pub downsampled: bool,
+    counter_updates: Vec<CounterUpdate>,
     snapshot_bytes: u64,
     refined_ms: Option<u64>,
 }

@@ -50,6 +50,69 @@ fn counters_summaries_and_detail_describe_one_failure_each() {
 }
 
 #[test]
+fn summary_at_the_same_time_keeps_an_explicitly_different_step() {
+    let detail = json!({"kind":"failed_check","class":"test","run_ms":500,"cycle":1,"step":2,"thread":0});
+    let summary = |step| json!({"kind":"failed_check_summary","class":"test","cycle":1,"step":step,"count":1,"first_run_ms":500});
+    let rec = load(&[head(), detail, summary(2), summary(3)]);
+    let labels: Vec<_> = rec.markers.iter().filter(|m| m.kind == MarkerKind::Error).map(|m| &m.label).collect();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].contains("Step 2") && labels[0].contains("Worker 0"));
+    assert!(labels[1].contains("Step 3") && labels[1].contains("recorded summary"));
+}
+
+#[test]
+fn the_count_includes_a_short_step_entirely_between_samples() {
+    let sample = |ms, cycle, step, n| json!({"kind":"sample","run_ms":ms,"cycle":cycle,"step":step,"test_errors":n});
+    let failed = |ms, cycle, step| json!({"kind":"failed_check","class":"test","run_ms":ms,"cycle":cycle,"step":step});
+    let rec = load(&[
+        head(),
+        sample(0, 1, 11, 0),
+        failed(1000, 1, 12),
+        sample(2000, 1, 13, 1),
+        failed(2500, 1, 14),
+        failed(3500, 2, 1),
+        sample(4000, 2, 2, 3),
+        // The timestamp is in this interval, but this check's recorded step is outside its numbered steps.
+        failed(4500, 2, 8),
+        sample(6000, 2, 4, 4),
+    ]);
+    let intervals: Vec<_> = rec
+        .markers
+        .iter()
+        .filter_map(|m| match m.origin {
+            MarkerOrigin::Counter { count, .. } => Some((m.ms, count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(intervals, [(6000, 1)]);
+}
+
+#[test]
+fn delayed_step_totals_use_each_matching_failed_check_once() {
+    let reading =
+        |ms, step, errors, seal| json!({"kind":"sample","run_ms":ms,"cycle":3,"step":step,"test_errors":errors,"seal_errors":seal});
+    let failed = |ms, step, worker| json!({"kind":"failed_check","class":"test","run_ms":ms,"cycle":3,"step":step,"thread":worker});
+    let rec = load(&[
+        head(),
+        reading(0, 12, 0, 0),
+        failed(1100, 12, 4),
+        failed(1100, 12, 5),
+        failed(1600, 12, 4),
+        // A different step's checked event must not account for a missing check in step 12 or 13.
+        failed(1900, 8, 2),
+        reading(9000, 12, 0, 0),
+        reading(11000, 13, 3, 0),
+        reading(13000, 13, 4, 1),
+    ]);
+    let errors = rec.markers.iter().filter(|m| m.kind == MarkerKind::Error).collect::<Vec<_>>();
+    assert_eq!(errors.iter().map(|m| m.ms).collect::<Vec<_>>(), [1100, 1100, 1600, 1900, 13000, 13000]);
+    assert_eq!(errors[4].class, Some(ErrorClass::Test));
+    assert_eq!(errors[5].class, Some(ErrorClass::Seal));
+    assert!(errors[4..].iter().all(|m| m.origin == MarkerOrigin::Counter { since_ms: 11000, count: 1 }));
+    assert_eq!(rec.total_errors, 5);
+}
+
+#[test]
 fn version_one_opens_progress_without_sensor_columns_or_row_kinds() {
     let header = json!({"format":"tmr.live","version":1,"run_id":"r","sample_period_ms":2000});
     let sample = json!({"run_id":"r","seq":1,"run_ms":10500,"cycle":1,"step":2,"name":"Read","step_ms":500,"test_errors":1,"ended":true});

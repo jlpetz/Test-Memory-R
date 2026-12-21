@@ -1,13 +1,13 @@
 //! Timestamped worker, WHEA and application errors. Diagnostic errors have separate markers and never contribute to the run's verdict.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
 
-use crate::recording::{ErrorClass, MAX_MARKERS, Marker, MarkerKind, MarkerOrigin, Recording};
+use crate::recording::{ErrorClass, MAX_MARKERS, Marker, MarkerKind, MarkerOrigin, Recording, log_number};
 
 const MAX_LOG_LINE: u64 = 64 * 1024;
 
@@ -95,6 +95,7 @@ impl Events {
                     label: format!("Cycle {cycle} · Step {step} · {name}"),
                     origin: MarkerOrigin::Transcript,
                     class: None,
+                    counter_units: 0,
                 };
                 if self.steps.len() < MAX_MARKERS {
                     self.steps.push(marker);
@@ -121,11 +122,18 @@ impl Events {
             return;
         }
         let Some(ms) = elapsed(stamp, zone, start) else { return };
+        let counter_units = class.map_or(0, |_| {
+            message
+                .rsplit_once(" bad words on rescan")
+                .and_then(|(before, _)| before.split_whitespace().next_back()?.parse().ok())
+                .unwrap_or(1u64)
+                .max(1)
+        });
         let (kind, list) = if let Some(class) = class {
             if module == "tmr::whea" {
                 self.whea_stamp = stamp.to_owned();
             }
-            self.counts[class.counter()] += 1;
+            self.counts[class.counter()] = self.counts[class.counter()].saturating_add(counter_units);
             (MarkerKind::Error, &mut self.errors)
         } else {
             (MarkerKind::LogError, &mut self.diagnostics)
@@ -133,7 +141,7 @@ impl Events {
         if list.len() < MAX_MARKERS {
             let description: String = message.chars().filter(|c| !c.is_control()).take(200).collect();
             let origin = if ms < 0 { MarkerOrigin::TranscriptSetup } else { MarkerOrigin::Transcript };
-            list.push(Marker { ms: ms.max(0) as u64, kind, label: format!("Log · {description}"), origin, class });
+            list.push(Marker { ms: ms.max(0) as u64, kind, label: format!("Log · {description}"), origin, class, counter_units });
         } else {
             self.omitted += 1;
         }
@@ -169,40 +177,15 @@ impl Events {
                 return true;
             }
             exact.remove(&key);
+            recording.markers[key.2].counter_units = logged.counter_units;
             recording.markers[key.2].label.push_str(" · ");
             recording.markers[key.2].label.push_str(&logged.label);
             false
         });
-        let mut observed: BTreeMap<ErrorClass, Vec<u64>> = BTreeMap::new();
-        for marker in &self.errors {
-            if marker.origin == MarkerOrigin::Transcript
-                && let Some(class) = marker.class
-            {
-                observed.entry(class).or_default().push(marker.ms);
-            }
-        }
-        for times in observed.values_mut() {
-            times.sort_unstable();
-        }
-        recording.markers.retain_mut(|marker| {
-            if let MarkerOrigin::Counter { since_ms, count } = marker.origin
-                && let Some(class) = marker.class
-            {
-                let first = if since_ms == 0 { 0 } else { since_ms.saturating_add(1) };
-                let located = count_class(&observed, class, first, marker.ms);
-                let left = class.unlocated(count, located);
-                if left == 0 {
-                    return false;
-                }
-                if located > 0 {
-                    *marker = Marker::counter(since_ms, marker.ms, class, left);
-                }
-            }
-            true
-        });
         // Recorded markers already include most steps. A very short step can start and finish between recorder samples.
         self.steps.retain(|step| known_steps.insert(step.label.clone()));
         recording.markers.extend(self.errors);
+        recording.reconcile_counters();
         recording.markers.extend(self.diagnostics);
         recording.markers.extend(self.steps);
         if recording.markers.len() > MAX_MARKERS {
@@ -227,7 +210,6 @@ impl Events {
         recording.omitted_markers += self.omitted;
     }
 }
-
 /// Use the context emitted by the worker's cold path when several checks arrive during the same poll.
 fn compatible(logged: &Marker, recorded: &Marker) -> bool {
     let MarkerOrigin::Checked { cycle, step, worker } = recorded.origin else {
@@ -236,9 +218,7 @@ fn compatible(logged: &Marker, recorded: &Marker) -> bool {
     if logged.origin == MarkerOrigin::TranscriptSetup {
         return false;
     }
-    let number = |prefix: &str| {
-        logged.label.rsplit_once(prefix).and_then(|(_, s)| s.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u64>().ok())
-    };
+    let number = |prefix: &str| log_number(&logged.label, prefix);
     [(worker, number(", thread ")), (cycle, number("cycle ")), (step, number("step "))]
         .into_iter()
         .all(|(recorded, logged)| recorded.zip(logged).is_none_or(|(a, b)| a == b))
@@ -308,15 +288,4 @@ fn failure(module: &str, level: &str, message: &str) -> Option<ErrorClass> {
         "tmr::xform" if message.contains("the matrix unit computed the built-in pattern set's checksum wrongly") => Some(ErrorClass::Test),
         _ => None,
     }
-}
-
-fn count_class(index: &BTreeMap<ErrorClass, Vec<u64>>, class: ErrorClass, lo: u64, hi: u64) -> u64 {
-    index
-        .iter()
-        .filter(|(candidate, _)| {
-            **candidate == class
-                || (class == ErrorClass::Whea && matches!(candidate, ErrorClass::WheaCorrected | ErrorClass::WheaUncorrected))
-        })
-        .map(|(_, times)| times.partition_point(|&t| t <= hi).saturating_sub(times.partition_point(|&t| t < lo)) as u64)
-        .sum()
 }

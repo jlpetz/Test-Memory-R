@@ -14,7 +14,9 @@ active theme’s chart colours. The overview stays at the bottom at both minimum
   application errors share the elapsed-time axis. Ordinary log faults have a distinct colour and do not count as memory errors.
 - Drag on the detailed plot to zoom, click to inspect, or move the selected interval in the overview. **First error**
   jumps to a test/seal/WHEA failure and shows the surrounding recorded temperature observations. A counter-only failure
-  displays its sampling interval. Setup failures are identified as occurring before the suite clock started.
+  displays the interval in which its count was reported. Workers may publish errors at step completion. The check itself can be earlier.
+  A timed check accounts for a matching increase only once, including when the next step has started. Setup failures are identified
+  as occurring before the suite clock started.
 - Read-only snapshot loading and file matching run on a background task. Closing or replacing the view cancels the read.
   The reader bounds points and markers, keeps extrema and visible gaps in long traces, and reads the original byte extent
   again when needed to retain the exact observations on either side of the first failure.
@@ -28,6 +30,12 @@ absent or returning sensors, a torn final line and zoom/overview navigation. The
 no timestamped error entries.
 [Recorder design and hardware captures](122-timings-and-temperatures.md#hardware-captures-before-the-preview) ·
 [User guide](../../dist/docs/guide.md#inspect-a-flight-recording)
+
+The [21 December Daddy-Petz capture](../../../baselines/2026-12-21-dual-release-shakedown/daddy-petz/dual-20261221-135104/TMR_2026-12-21_13-51-09.live.jsonl)
+contains seven timed test failures in cycle 3. Step 12 recorded five on worker 4 starting at 00:53:02.205. Steps 20 and 28
+each recorded one, on workers 7 and 5. The sampled counts increased to 5, 6 and 7 during steps 13, 21 and 29.
+The recorder reconciles those delayed updates by error category and contributing step. The field test checks all seven markers
+against the verified transcript.
 
 ## Petz007 first error, 21 December 2026
 
