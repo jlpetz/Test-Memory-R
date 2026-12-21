@@ -1924,22 +1924,34 @@ public static class TmrFixtureLayout {
             return
         }
         function Assert-PanelBounds($at, $id = 'tmr-settings-layout') {
-            $null = Wait-For "large centered $id with its Close button in view $at" {
+            $geometry = @{}
+            $layoutReady = {
                 $frame = Client-Frame
+                $geometry.last = "Client=$frame; panel $id missing"
                 $panel = Find $element::AutomationIdProperty $id
                 if (!$panel) { return $false }
+                $surface = $panel.Current
+                $geometry.last = "Client=$frame; $id='$($surface.Name)' bounds=$($surface.BoundingRectangle) offscreen=$($surface.IsOffscreen)"
                 # The UIA group can include scrolled descendants outside the viewport. Its fixed heading and footer bound the visible page.
-                $title = (Find $element::NameProperty $panel.Current.Name $type::Text $panel).Current
+                $title = (Find $element::NameProperty $surface.Name $type::Text $panel).Current
                 $close = (Find $element::AutomationIdProperty 'tmr-panel-close' $type::Button $panel).Current
-                if (!$title -or $title.IsOffscreen -or !$close -or $close.IsOffscreen -or !$close.IsEnabled) { return $false }
                 $heading = $title.BoundingRectangle
                 $button = $close.BoundingRectangle
+                $geometry.last += "; heading present=$([bool]$title) bounds=$heading offscreen=$($title.IsOffscreen)"
+                $geometry.last += "; Close present=$([bool]$close) bounds=$button offscreen=$($close.IsOffscreen) enabled=$($close.IsEnabled)"
+                if (!$title -or $title.IsOffscreen -or !$close -or $close.IsOffscreen -or !$close.IsEnabled) { return $false }
                 $tolerance = 6 * $scale
                 !$heading.IsEmpty -and !$button.IsEmpty -and $button.Width -gt 0 -and $button.Height -gt 0 -and
                     $frame.Contains($heading) -and $frame.Contains($button) -and
                     $button.Right - $heading.Left -ge 0.8 * $frame.Width -and $button.Bottom - $heading.Top -ge 0.75 * $frame.Height -and
                     [Math]::Abs(($heading.Left - $frame.Left) - ($frame.Right - $button.Right)) -le $tolerance -and
                     [Math]::Abs(($heading.Top - $frame.Top) - ($frame.Bottom - $button.Bottom)) -le $tolerance
+            }
+            try {
+                $null = Wait-For "large centered $id with its Close button in view $at" $layoutReady
+            } catch {
+                Write-Host $geometry.last
+                throw
             }
         }
         function Assert-SkinRow {
@@ -2156,10 +2168,13 @@ public static class TmrFixtureLayout {
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu after About' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
         $presenter.SetWindowVisualState('Maximized')
-        $null = Wait-For 'the maximized dashboard before opening Word bits' { $presenter.Current.WindowVisualState -eq 'Maximized' }
-        $strip = Wait-For 'the visible Word bits button' {
+        $strip = Wait-For 'the visible Word bits button on the restored maximized dashboard' {
+            $frame = Client-Frame
+            if ($presenter.Current.WindowVisualState -ne 'Maximized' -or $frame.Size -ne $client.Size) { return }
             $node = Find $element::AutomationIdProperty 'tmr-word-bits' $type::Button
-            if ($node -and $node.Current.IsEnabled -and !$node.Current.IsOffscreen) { return $node }
+            if (!$node -or !$node.Current.IsEnabled -or $node.Current.IsOffscreen) { return }
+            $bounds = $node.Current.BoundingRectangle
+            if ($bounds.Width -gt 0 -and $bounds.Height -gt 0 -and $frame.Contains($bounds)) { return $node }
         }
         Click $strip
         Assert-PanelBounds 'when reading the bit report' 'tmr-word-bits-layout'
