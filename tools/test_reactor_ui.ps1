@@ -14,7 +14,7 @@ trap {
     break
 }
 
-function Wait-For($why, [scriptblock]$read) {
+function Wait-For($why, [scriptblock]$read, [int]$timeoutSeconds = 12) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         try {
@@ -24,7 +24,7 @@ function Wait-For($why, [scriptblock]$read) {
             # The component can replace an element between FindFirst and the following pattern read.
         }
         Start-Sleep -Milliseconds 75
-    } while ($timer.Elapsed.TotalSeconds -lt 12)
+    } while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds)
     if ($window) {
         $focus = $element::FocusedElement
         if ($focus) { Write-Host "Focus at timeout: PID $($focus.Current.ProcessId) [$($focus.Current.AutomationId)] $($focus.Current.Name)" }
@@ -86,12 +86,12 @@ function Toggle($name) {
     }
     throw "No Toggle pattern for '$name'"
 }
-function Text-Matching($regex, $root = $window) {
+function Text-Matching($regex, $root = $window, [int]$timeoutSeconds = 12) {
     Wait-For "text matching '$regex'" {
         foreach ($node in $root.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text))) {
             if ($node.Current.Name -match $regex) { return $node }
         }
-    }
+    } -timeoutSeconds $timeoutSeconds
 }
 function Text-Value($node) {
     $pattern = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
@@ -1259,9 +1259,16 @@ public static class TmrFixtureLayout {
             Click (Id 'tmr-compare-share-a')
             $saveZip = Named ('Save ZIP' + [char]0x2026) $type::Button
             Open-FixtureFile 'fixture.tmrrun.zip' -trigger $saveZip -SaveSuggested
-            $bundle = (Text-Matching '^Saved .+[\\/]fixture\.tmrrun\.zip$').Current.Name.Substring(6)
+            # The picker closes before the background archive helper finishes. Slow Windows runners can take longer than a UI render.
+            $bundle = (Text-Matching '^Saved .+[\\/]fixture\.tmrrun\.zip$' -timeoutSeconds 60).Current.Name.Substring(6)
+            if (!(Test-Path -LiteralPath $bundle -PathType Leaf)) { throw "Missing saved run bundle: $bundle" }
             Click (Named 'Close' $type::Button)
             Open-FixtureFile $bundle -trigger (Id 'tmr-compare-choose-a')
+            # The previous baseline is still visible during extraction. Wait for the actual archive to replace it.
+            $null = Wait-For 'the saved bundle in Compare slot A' {
+                $badge = Find $element::AutomationIdProperty 'tmr-compare-path-a' $type::Button
+                $badge -and (($badge.Current.HelpText -split '\r?\n') -contains $bundle)
+            } -timeoutSeconds 60
             Close-ComparedFiles 1
             Open-FileControls
             Click (Id 'tmr-compare-recording-a')
