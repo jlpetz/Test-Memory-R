@@ -153,7 +153,7 @@ fn inspect_saved_performance_pair() {
 fn named_configs_recover_registered_measurements_at_actual_sizes_and_keep_occurrences() {
     let mut result = perf_run_of(
         &[
-            PerfStep { extent_bytes: 2 << 30, ..PerfStep::speed("Spd-DRAMFull-Read-256", "Spd-DRAMFull-Read-256", 59_900.364779) },
+            PerfStep { extent_bytes: 2 << 30, ..PerfStep::speed("Spd-DRAMFull-Read-Auto", "Spd-DRAMFull-Read-512_A", 59_900.364779) },
             PerfStep { extent_bytes: 512 << 10, ..PerfStep::latency("Lat-DRAM-Read", 7.) },
             PerfStep { extent_bytes: 2 << 20, ..PerfStep::latency("Lat-DRAM-Read", 19.) },
             PerfStep { extent_bytes: 1 << 20, ..PerfStep::speed("Mem-Random", "Mem-Random", 12_000.) },
@@ -162,8 +162,8 @@ fn named_configs_recover_registered_measurements_at_actual_sizes_and_keep_occurr
     );
     result.run_config.config_name = Some("custom".into());
     for c in &mut result.run_config.tests {
-        c.function = c.name.clone();
-        c.id = Some(c.name.clone());
+        c.function = c.name.trim_end_matches("_A").into();
+        c.id = Some(c.test.clone());
         c.label = "L1 read".into();
     }
     result.run_config.tests[0].chunk_bytes = 256 << 20;
@@ -175,8 +175,14 @@ fn named_configs_recover_registered_measurements_at_actual_sizes_and_keep_occurr
     assert!(matches!(rows[0].value,ChartValue::Measured{value,partial:false} if (value-59_900.364779/1024.).abs()<1e-9));
     assert_eq!(rows[0].extent_bytes, Some(2 << 30));
     assert_eq!(rows[1].panel, ChartPanel::ConfiguredLatency);
+    assert_eq!(rows[1].label, "Lat-DRAM-Read");
+    assert_eq!(rows[1].step_label.as_deref(), Some("Step 2"));
     assert_ne!(rows[1].step_key, rows[2].step_key);
     assert_eq!((rows[1].extent_bytes, rows[2].extent_bytes), (Some(512 << 10), Some(2 << 20)));
+    result.run_config.tests[1].id = Some("warm-512K".into());
+    result.run_config.tests[2].id = Some("cold-2M".into());
+    let named = ChartRun::saved(&result);
+    assert_eq!(named.points.iter().map(|p| p.step_alias.as_deref()).collect::<Vec<_>>(), [None, Some("warm-512K"), Some("cold-2M")]);
     // Legacy result where the user-visible label is all that remains, or the actual size wasn't captured.
     result.run_config.tests[0].extent_bytes = 0;
     result.run_config.tests[1].function.clear();
@@ -233,5 +239,8 @@ fn manifest_visit_snapshots_do_not_blend_before_and_after_stress() {
     assert_eq!(chart.points[1].value, ChartValue::Measured { value: 11., partial: false });
     assert_eq!(chart.points[0].step_key, chart.points[1].step_key);
     assert_ne!(chart.points[0].visit, chart.points[1].visit);
+    assert_eq!(chart.points[0].label, "Lat-DRAM-Read");
+    assert_eq!(chart.points[0].step_alias.as_deref(), Some("probe"));
+    assert_eq!(chart.points[1].step_label.as_deref(), Some("warm · 1/2/1 · step 1"));
     assert_ne!(chart.points[0].sweep.as_ref().unwrap().series, chart.points[1].sweep.as_ref().unwrap().series);
 }

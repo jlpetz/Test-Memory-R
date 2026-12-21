@@ -38,6 +38,8 @@ pub struct ChartPoint {
     pub label: String,
     /// A declared block, local step and occurrence for comparisons. Tier charts use their registered tier labels.
     pub step_key: Option<(Option<String>, String, usize)>,
+    /// A plan's local ID when it differs from both the declared test and the resolved kernel.
+    pub step_alias: Option<String>,
     pub step_label: Option<String>,
     /// Outer cycle, block pass and local cycle within that pass. Calibration and ordinary configs have none.
     pub visit: Option<(u32, u32, u32)>,
@@ -291,6 +293,7 @@ fn configured_point(
         panel,
         label,
         step_key: None,
+        step_alias: None,
         step_label: None,
         visit: None,
         allocation_id: None,
@@ -338,6 +341,7 @@ fn turnaround_points(points: &mut Vec<ChartPoint>, load: &UnderLoadRecord, summa
         panel: ChartPanel::Turnaround,
         label: "Turnaround".to_string(),
         step_key: None,
+        step_alias: None,
         step_label: None,
         visit: None,
         allocation_id: None,

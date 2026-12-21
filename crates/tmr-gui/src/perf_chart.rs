@@ -395,9 +395,55 @@ fn delta(point: &ChartPoint, base: &ChartPoint, run: &ChartRun, reference_run: &
 
 const BANDWIDTH_OPS: [&str; 3] = ["Read", "Write", "Copy"];
 
-fn operation(label: &str) -> Option<usize> {
-    let op = label.rsplit(" · ").next()?;
+fn operation(point: &ChartPoint) -> Option<usize> {
+    if let Some(method) = point.registered_method {
+        return match SweepOperation::of(method)? {
+            SweepOperation::Read => Some(0),
+            SweepOperation::Write => Some(1),
+            SweepOperation::Copy => Some(2),
+            SweepOperation::All => None,
+        };
+    }
+    let op = point.label.rsplit(" · ").next()?;
     BANDWIDTH_OPS.iter().position(|&name| name == op)
+}
+
+/// Shorten the recorded test's name for a bar. A tier in a name identifies the test; its actual footprint is in the row details.
+fn measured_step_caption(point: &ChartPoint) -> String {
+    if let Some(alias) = &point.step_alias {
+        return alias.clone();
+    }
+    let name = point.label.as_str();
+    let short = name.trim_end_matches("_A");
+    if let Some(speed) = short.strip_prefix("Spd-")
+        && let Some((prefix, width)) = speed.rsplit_once('-')
+        && matches!(width, "128" | "256" | "512")
+        && let Some((tier, op)) = prefix.split_once('-')
+        && BANDWIDTH_OPS.contains(&op)
+    {
+        let tier = match tier {
+            "L1" | "L2" | "L3" => tier,
+            "DRAMSmall" => "DRAM Small",
+            "DRAMFull" => "DRAM Full",
+            _ => return name.into(),
+        };
+        return format!("{tier} · {op}");
+    }
+    if let Some((tier, op)) = short.strip_prefix("Lat-").and_then(|s| s.split_once('-')) {
+        let tier = match tier {
+            "L1" | "L2" | "L3" | "DRAM" => tier,
+            "DRAMFull" => "DRAM Full",
+            _ => return name.into(),
+        };
+        let op = match op {
+            "Read" => "Read",
+            "Read-Clean" => "Clean read",
+            "NTStore-SFence" if point.registered_method == Some(MeasurementMethod::FencedLineWriteV1) => "Fenced write",
+            _ => return name.into(),
+        };
+        return format!("{tier} · {op}");
+    }
+    name.into()
 }
 
 fn machine_label(run: &ChartRun) -> &str {
@@ -414,8 +460,30 @@ fn rows(
 ) -> Vec<Bar> {
     let baseline = baseline.and_then(|id| series.iter().position(|s| s.id == id));
     let mut rows = Vec::new();
-    for group in grouped(series, panel, blocks) {
-        let Some(example) = group.iter().flatten().next() else { continue };
+    let measured_steps = matches!(panel, ChartPanel::ConfiguredBandwidth | ChartPanel::ConfiguredLatency);
+    let groups: Vec<_> = grouped(series, panel, blocks)
+        .into_iter()
+        .filter_map(|group| {
+            let example = *group.iter().flatten().next()?;
+            let caption = if measured_steps { measured_step_caption(example) } else { example.label.clone() };
+            Some((group, example, caption))
+        })
+        .collect();
+    let mut occurrences = BTreeMap::new();
+    if measured_steps {
+        for (_, _, caption) in &groups {
+            occurrences.entry(caption.as_str()).or_insert((0, 0)).0 += 1;
+        }
+    }
+    for (group, example, caption) in &groups {
+        // Repeated tests across blocks, cycles or passes still need distinguishable captions in the fixed-width column.
+        let caption = match occurrences.get_mut(caption.as_str()) {
+            Some((total, seen)) if *total > 1 => {
+                *seen += 1;
+                format!("#{seen} · {caption}")
+            }
+            _ => caption.clone(),
+        };
         let mut indices: Vec<_> = (0..series.len()).collect();
         if order != BarOrder::Legend && metric != Metric::Turnaround {
             // Stable sort keeps ties in legend order. Incomplete and missing measurements follow the ranked runs.
@@ -445,6 +513,14 @@ fn rows(
             ];
             let columns = point.map_or_else(Vec::new, percentile_cells);
             if let Some(p) = point {
+                if measured_steps && let Some(step) = &p.step_label {
+                    let context = match &p.step_key {
+                        Some((_, local, _)) if local != &p.label => format!("{step} · {local}"),
+                        _ => step.clone(),
+                    };
+                    hover.push(context.clone());
+                    detail.push(context);
+                }
                 let percentiles = LATENCY_COLUMNS
                     .iter()
                     .zip(&columns)
@@ -481,11 +557,11 @@ fn rows(
                 hover.push(change.note.clone());
             }
             let colour =
-                if series.len() == 1 && metric == Metric::Bandwidth { operation(group_label).unwrap_or(run.colour) } else { run.colour };
+                if series.len() == 1 && metric == Metric::Bandwidth { operation(example).unwrap_or(run.colour) } else { run.colour };
             rows.push(Bar {
                 series: colour,
                 run: if series.len() > 1 { run.letter.into() } else { String::new() },
-                label: if position == 0 { group_label.to_string() } else { String::new() },
+                label: if position == 0 { caption.clone() } else { String::new() },
                 value,
                 printed,
                 columns: if metric == Metric::Latency { columns } else { Vec::new() },
@@ -944,6 +1020,13 @@ pub(crate) fn has_bars(series: &[Series<'_>], filter: Option<Metric>) -> bool {
     })
 }
 
+fn shows_operation_key(panels: &[Panel<'_>], run: &ChartRun) -> bool {
+    panels.iter().any(|&(_, panel, _, blocks)| {
+        matches!(panel, ChartPanel::CacheBandwidth | ChartPanel::DramBandwidth | ChartPanel::ConfiguredBandwidth)
+            && run.points.iter().any(|p| matches_panel(p, panel, blocks) && operation(p).is_some())
+    })
+}
+
 pub(crate) fn view(
     series: &[Series<'_>], baseline: Option<usize>, filter: Option<Metric>, width: f64, p: Style<'_>, options: ChartOptions,
     mut operation_picker: Option<View>,
@@ -956,15 +1039,14 @@ pub(crate) fn view(
             .is_text_selection_enabled(true)
             .into()
     };
+    let visible_panels = panels(series, filter);
     let mut parts: Vec<View> = Vec::new();
     for (i, run) in series.iter().enumerate() {
         let caption = legend_label(series, i);
         let legend = if series.len() == 1 {
-            let has_ops = filter.is_none_or(|f| matches!(f, Metric::All | Metric::Bandwidth))
-                && run.run.points.iter().any(|point| matches!(point.panel, ChartPanel::CacheBandwidth | ChartPanel::DramBandwidth));
             let mut header =
                 vec![p.text_at(12.).text(caption).text_wrapping(TextWrapping::Wrap).foreground(brush(p.text_secondary)).into()];
-            if has_ops {
+            if shows_operation_key(&visible_panels, run.run) {
                 header.push(
                     StackPanel::new()
                         .grid_column(1)
@@ -995,7 +1077,7 @@ pub(crate) fn view(
         }
     }
     let first_panel = parts.len();
-    for (metric, panel, title, blocks) in panels(series, filter) {
+    for (metric, panel, title, blocks) in visible_panels {
         if tier_panel(panel) {
             let chart = working_sets(series, panel, metric, blocks, baseline, options);
             if chart.tiers.iter().all(Vec::is_empty) {
@@ -1086,6 +1168,7 @@ mod tests {
         ChartPoint {
             panel,
             step_key: None,
+            step_alias: None,
             step_label: None,
             visit: None,
             allocation_id: None,
@@ -1118,6 +1201,58 @@ mod tests {
             started: "2026-12-17 00:00".into(),
             points,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn measured_step_bars_show_what_ran_and_keep_repeated_visits_separate() {
+        use MeasurementMethod::*;
+        let panel = ChartPanel::ConfiguredBandwidth;
+        let at = |name: &str, method: MeasurementMethod, step, pass| ChartPoint {
+            step_key: Some((Some("perf".into()), name.into(), 1)),
+            step_label: Some(format!("TMR Performance · 1/{pass}/1 · step {step}")),
+            visit: Some((1, pass, 1)),
+            registered_method: Some(method),
+            method: Some(method.label().into()),
+            ..sample(panel, name, 42.)
+        };
+        let a = run(vec![
+            at("Spd-DRAMSmall-Read-256_A", SequentialReadV1, 64, 1),
+            at("Spd-DRAMSmall-Write-256_A", SequentialStreamingWriteV1, 65, 1),
+            at("Spd-DRAMSmall-Copy-256_A", SequentialStreamingCopyV1, 66, 1),
+            at("Spd-DRAMFull-Read-256_A", SequentialReadV1, 67, 1),
+            at("Spd-DRAMFull-Read-256_A", SequentialReadV1, 67, 2),
+            ChartPoint {
+                step_key: Some((Some("perf".into()), "User probe".into(), 1)),
+                step_alias: Some("User probe".into()),
+                ..at("Spd-L2-Read-256", SequentialReadV1, 68, 2)
+            },
+        ]);
+        let mut b = a.clone();
+        b.points[0].label = "Spd-DRAMSmall-Read-512_A".into();
+        let series =
+            [Series { id: 0, colour: 4, letter: "A", label: "A", run: &a }, Series { id: 1, colour: 5, letter: "B", label: "B", run: &b }];
+        let single = rows(&series[..1], None, Metric::Bandwidth, panel, BarOrder::Legend, None);
+        assert_eq!(single.iter().map(|row| (row.label.as_str(), row.series)).collect::<Vec<_>>(), [
+            ("DRAM Small · Read", 0),
+            ("DRAM Small · Write", 1),
+            ("DRAM Small · Copy", 2),
+            ("#1 · DRAM Full · Read", 0),
+            ("#2 · DRAM Full · Read", 0),
+            ("User probe", 0)
+        ]);
+        let pair = rows(&series, Some(0), Metric::Bandwidth, panel, BarOrder::Legend, None);
+        assert_eq!(pair.len(), 2 * single.len());
+        assert_eq!((pair[0].series, pair[1].series, pair[1].label.as_str()), (4, 5, ""));
+        assert!(pair[1].detail.contains("Spd-DRAMSmall-Read-512_A"));
+        assert!(pair[8].hover.contains("TMR Performance · 1/2/1 · step 67"));
+        assert!(pair[10].hover.contains("Spd-L2-Read-256") && pair[10].hover.contains("User probe"));
+        for (name, method, caption) in [
+            ("Lat-L3-Read", DependentReadV1, "L3 · Read"),
+            ("Lat-L3-Read-Clean", DependentReadV1, "L3 · Clean read"),
+            ("Lat-DRAM-NTStore-SFence", FencedLineWriteV1, "DRAM · Fenced write"),
+        ] {
+            assert_eq!(measured_step_caption(&at(name, method, 45, 1)), caption);
         }
     }
 
@@ -1160,6 +1295,13 @@ mod tests {
         }];
         use SweepOperation as Op;
         assert_eq!(sweep_operations(&runs[..1], None), [Op::All]);
+        let single = &runs[..1];
+        for (block, show_key) in [("sweep", true), ("other", false)] {
+            let blocks = [block.into()];
+            let by_step: Panel<'_> = (Metric::Bandwidth, ChartPanel::ConfiguredBandwidth, "By step", Some(&blocks));
+            assert_eq!(shows_operation_key(&[by_step], single[0].run), show_key);
+        }
+        assert!(!shows_operation_key(&panels(single, Some(Metric::BandwidthBySize)), single[0].run));
         assert_eq!(sweep_operations(&runs, Some(Metric::Latency)), [Op::All]);
         assert_eq!(sweep_operations(&runs, Some(Metric::BandwidthBySize)), [Op::All, Op::Read, Op::Write, Op::Copy]);
         for series in [&runs[..1], &runs[..]] {

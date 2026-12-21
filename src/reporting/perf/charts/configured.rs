@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::{ChartPanel, ChartPoint, Steps};
-use crate::reporting::formatters::{DefaultFormatter, ReportFormatter};
 
 /// A declared series, requested working set per worker, and one-based repeat. Actual bytes are saved separately.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,12 +146,8 @@ struct StepInfo<'a> {
 }
 
 impl StepInfo<'_> {
-    fn observation(&self, obs: Observation, formatter: &DefaultFormatter) -> Option<ChartPoint> {
+    fn observation(&self, obs: Observation) -> Option<ChartPoint> {
         let config = self.config;
-        // A kernel name alone says nothing about the size a configurable test actually exercised.
-        if config.extent_bytes == 0 && config.measure.as_ref().and_then(|m| m.block_bytes).is_none() {
-            return None;
-        }
         let latency = matches!(self.method, MeasurementMethod::DependentReadV1 | MeasurementMethod::FencedLineWriteV1);
         let panel = match (config.sweep.is_some(), latency) {
             (true, true) => ChartPanel::SweepLatency,
@@ -172,8 +167,14 @@ impl StepInfo<'_> {
             figure,
             if latency { 1. } else { 1024. },
         );
-        let size = formatter.format_bytes(point.extent_bytes?);
-        point.label = format!("{} · {size} · {}", self.label, self.method.label());
+        // A kernel name alone says nothing about the size a configurable test actually exercised.
+        point.extent_bytes?;
+        let names = [&config.name, &config.test, &config.function];
+        point.label = names.into_iter().find(|s| !s.is_empty()).unwrap_or(&self.label).clone();
+        let local = &self.key.1;
+        if !local.is_empty() && !names.contains(&local) {
+            point.step_alias = Some(local.clone());
+        }
         point.step_label = Some(self.label.clone());
         point.step_key = Some(self.key.clone());
         point.visit = self.visit;
@@ -258,7 +259,6 @@ pub(super) fn points(steps: &Steps<'_>, configured: bool) -> Vec<ChartPoint> {
     let mut out = Vec::new();
     let stopped: HashSet<_> =
         steps.result.cycles.iter().flat_map(|c| &c.tests).filter(|t| t.stopped_by.as_deref() == Some("stopped")).map(|t| t.step).collect();
-    let formatter = DefaultFormatter::new();
     let mut occurrences = HashMap::new();
     let unavailable: HashSet<_> = steps
         .result
@@ -305,7 +305,7 @@ pub(super) fn points(steps: &Steps<'_>, configured: bool) -> Vec<ChartPoint> {
                 p99: a.latency_p99_ns,
                 stopped: stopped.contains(&a.step),
             };
-            out.extend(info.observation(obs, &formatter));
+            out.extend(info.observation(obs));
         }
     }
     out
@@ -313,7 +313,6 @@ pub(super) fn points(steps: &Steps<'_>, configured: bool) -> Vec<ChartPoint> {
 
 /// A visit has one local cycle's observations and the allocator snapshot active at that time. An interrupted sweep retains its holes.
 pub(super) fn visits(result: &TestRunResult) -> Vec<ChartPoint> {
-    let formatter = DefaultFormatter::new();
     let mut out = Vec::new();
     let blocks = result
         .manifest
@@ -354,7 +353,7 @@ pub(super) fn visits(result: &TestRunResult) -> Vec<ChartPoint> {
                 let summary = obs.and_then(|t| t.loaded.as_deref());
                 info.turnaround(&mut out, summary.as_slice());
             } else {
-                out.extend(info.observation(Observation::recorded(obs), &formatter));
+                out.extend(info.observation(Observation::recorded(obs)));
             }
             for point in &mut out[from..] {
                 point.allocation_id = Some(v.allocation_id);
