@@ -24,10 +24,15 @@ captures. The Petz007 stability recording has two 18 s sensor gaps during contin
 The dedicated Windows desktop fixture opened a recording from Compare and from a reopened Run, jumped to the first
 error, maximised the analyser, dragged across the detailed plot to zoom and dragged the selected interval in the overview.
 The focused tests cover exact log faults, counter intervals, simultaneous workers, a missing transcript, schema versions,
-absent or returning sensors, a torn final line and zoom/overview navigation. The archived captures contained no timestamped
-error entries. Keep the first real paired hardware-failure capture for a field check.
+absent or returning sensors, a torn final line and zoom/overview navigation. The 18 December archived captures contained
+no timestamped error entries.
 [Recorder design and hardware captures](122-timings-and-temperatures.md#hardware-captures-before-the-preview) ·
 [User guide](../../dist/docs/guide.md#inspect-a-flight-recording)
+
+The [21 December Petz007 shakedown](../../../baselines/2026-12-21-dual-release-shakedown/REPORT.md#first-hardware-error)
+provides a real test error on thread 0, 2.384 seconds into the first Absolut step, followed by test and seal errors.
+Once the final log and result are collected, open the matching recording, use **First error** and compare the worker,
+step, elapsed time and bracketing sensor observations with the saved events. Verify test and seal counts separately.
 
 ## Recorder channels, navigation and run sharing
 

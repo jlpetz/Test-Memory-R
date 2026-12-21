@@ -94,7 +94,7 @@ and that an optional startup reading belongs in results. TMR keeps those choices
 bounded loopback reads. The first GUI patch searched display text for up to four temperatures. The PR head used the narrower
 reader described below. [PR #1](https://github.com/jlpetz/Test-Memory-R/pull/1) · [First window patch](https://github.com/jlpetz/Test-Memory-R/pull/1/commits/daa18c2865164727b2a7f4b7823515665a46b295) · [PR head reader](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/src/external.rs)
 
-| Surface | Contributor PR | Current TMR and trade-off |
+| Surface | Contributor PR | TMR at the first review (`774a980`) |
 | --- | --- | --- |
 | Installation and controls | GUI download action and `--get-readings [--launch]` fetch pinned, hash-checked archives. Setup is staged and locked. Elevated TMR refuses to fetch or launch. `TMR_TIMINGS` selects the snapshot. | Users install and start companions themselves. **Settings → Integrations** saves discovery, three independent inputs, a snapshot path and interval for GUI and CLI. Existing PR installations can point **Choose** at the same file. The PR offered easier first setup. Its later launches trusted the presence of the extracted EXE. TMR avoids owning that installation and update path. [PR installer](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/src/companions.rs) · [TMR setup](../../dist/docs/guide.md#memory-timings-temperatures-and-voltages) |
 | Interface to the companions | ZenTimings Live Snapshot file plus LHM's `127.0.0.1:8085/data.json`, each capped at 1 MiB. The HTTP request has a 200 ms budget. The Zen file must report a fresh timestamp and `stale=false`. | Same file format and HTTP endpoint. TMR checks Zen's schema and accepts a startup timings snapshot only with serials and raw dumps omitted. LHM sensor IDs and units identify which values TMR can record. LHM supplies no device refresh timestamp, so a successful poll proves that the server answered. [TMR Zen reader](../../src/hardware/zen.rs) · [LHM reader](../../src/hardware/libre.rs) |
@@ -105,6 +105,12 @@ reader described below. [PR #1](https://github.com/jlpetz/Test-Memory-R/pull/1) 
 The PR also showed its last saved sensor and timing line in the interrupted-run dialog. TMR's recovery dialog shows the last
 recorded test position and error counts. To inspect temperatures from an interrupted run, open its JSONL if recording was enabled.
 [PR recovery dialog](https://github.com/PrimeBuild-pc/Test-Memory-R/blob/bc320fc1a3dcabfc3dc41812d9942c66e886edf1/crates/tmr-gui/src/window.rs#L1657-L1673) · [TMR recovery](../../crates/tmr-gui/src/recovery.rs)
+
+As of 21 December, [PR #1](https://github.com/jlpetz/Test-Memory-R/pull/1) remains open at `bc320fc`.
+Users install the companions using the [setup guide](../../dist/docs/connected-apps.md), and **Start with TMR** can launch them. Recording deliberately
+fixes its columns at discovery and resumes a registered feed on reconnect. Each recorded standalone calibration gets its own file.
+The analyser shows individual sensor histories. The proposed last three samples for an unexpected shutdown remain in
+[TODO 140](140-flight-recorder-preview.md#recovery-after-an-unexpected-shutdown).
 
 **Compatibility and extension.** Older ordinary results still load when the new optional fields are absent. A tool written for the
 PR's `external.dimm_c` needs to select a source and sensor from the new results or recording. TMR does not convert the experimental
@@ -388,6 +394,8 @@ LHM's raw JSON also exposed VDD, VDDQ, VPP, VIN, two VOut rails and power per DI
 On this MSI PRO A620M-E, both hubs reported temperatures. LHM DIMM #0 and #2 correspond to SPD addresses 0x50 and 0x52.
 The earlier ZenTimings A1/B1 sensor labels followed enumeration order. Both APOB tables list sockets A1 and B1 but give
 address 0x00 for each, leaving their mapping to the two hubs unverified. TMR now uses DIMM #0 and #2 for address-only labels.
+The higher-temperature channel was #2 in all 140 paired observations of the high-load stability capture on 18 December.
+Its peak was 63.75 °C, against 59.50 °C on #0. [Paired observations](../../../baselines/2026-12-18-flight-recorder/petz007/lhm-only/stability-high/TMR_2026-12-18_11-32-26.live.jsonl)
 [Lab diagnostics](../../../baselines/2026-12-19-zen-integration/slot-topology-diagnostics/REPORT.md) · [LHM hardware IDs](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/825536d1f9fbee053c1bd93a3f43dc3d562bcf88/LibreHardwareMonitorLib/Hardware/Memory/DimmMemory.cs#L32-L35) · [Controller slot numbering](https://github.com/Blacktempel/BlackSharp.Hardware/blob/8aa8767c6ba6ae57b966498a82d048848ea8e448/BlackSharp.Hardware.Memory/Reading/MemoryReader.cs#L304-L330)
 At six cores, normal priority and 6 GiB, all 286 workload rows held five numeric readings. At twelve logical CPUs,
 high priority and 12 GiB, LHM readings were missing from two of 152 performance workload samples and five of 144 stability workload samples.
@@ -733,6 +741,12 @@ Above normal with live feeds and High as an option for runs without sensors.
 | Ordinary interactive desktop | The default all-users TMR installation requests UAC once for an elevated helper. It retains the owned process handles for priority changes and graceful close while the original TMR process keeps the desktop user's settings, arguments and privilege level. The helper exits when its TMR session ends. |
 | Already elevated, including an unattended WinRM session | TMR can launch the verified companions directly with its existing token. Continue the run under that identity using its protected TMR home. This path works with everyone signed out. |
 | Non-elevated unattended session, or desktop user declines UAC | Give an actionable launch status. Continue with any accessible feeds under the configured wait and timeout policy. A job requiring prompt-free administrative startup must itself start with an elevated token. |
+
+On 21 December, elevated production TMR `80f963b` launched both private companions on both Ryzen desktops through WinRM.
+With named pipes and one-second provider updates, discovery registered both timing channels and both sources' CPU and DIMM sensors
+(four DDR4 DIMMs on the 5700X, two DDR5 DIMMs on the 8600G). The [release shakedown report](../../../baselines/2026-12-21-dual-release-shakedown/REPORT.md)
+tracks the full workloads, final recording continuity and owned-process cleanup. Interactive UAC acceptance and denial,
+and preserving an already-open instance, still need separate checks.
 
 The installed `tmr.exe` keeps its current `asInvoker` launch level. Windows evaluates a manifest before TMR can read
 settings. Marking it `requireAdministrator` or marking its shortcut **Run as administrator** would prompt for ordinary
