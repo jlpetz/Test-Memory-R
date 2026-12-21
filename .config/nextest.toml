@@ -1,0 +1,4 @@
+# Report the archive phase timings even when the round trip passes on a slow Windows runner.
+[[profile.default.overrides]]
+filter = 'package(=test-memory-r-gui) & test(=run_bundle::tests::zip_roundtrip_reopens_the_matched_run_and_rejects_foreign_members)'
+success-output = 'immediate'

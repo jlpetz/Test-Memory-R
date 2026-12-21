@@ -2,8 +2,31 @@ use serde_json::json;
 
 use super::*;
 
+pub(super) fn time_helper(command: &mut Command, operation: &str) -> io::Result<std::process::Output> {
+    use std::time::Instant;
+
+    use windows::Win32::System::Performance::QueryPerformanceCounter;
+
+    let timer = Instant::now();
+    let mut origin = 0;
+    // SAFETY: the call writes one counter value to this local. .NET Stopwatch reads the same Windows counter in the child.
+    if unsafe { QueryPerformanceCounter(&mut origin) }.is_ok() {
+        command.env("TMR_BUNDLE_TIMING_ORIGIN", origin.to_string()).stdout(Stdio::piped());
+    }
+    let output = command.output()?;
+    let elapsed_ms = timer.elapsed().as_millis();
+    let marks = String::from_utf8_lossy(&output.stdout).lines().collect::<Vec<_>>().join(", ");
+    eprintln!("ZIP PowerShell {operation} | elapsed from launch (ms) | {marks}, process returned {elapsed_ms} ({})", output.status);
+    Ok(output)
+}
+
 #[test]
 fn zip_roundtrip_reopens_the_matched_run_and_rejects_foreign_members() {
+    let mut started = std::time::Instant::now();
+    let mut report_stage = |stage: &str| {
+        eprintln!("ZIP roundtrip | {stage} | {:.3} s", started.elapsed().as_secs_f64());
+        started = std::time::Instant::now();
+    };
     tmr::test_support::test_home();
     let fixture = tmr::test_support::results_file_finished();
     let result = Path::new(&fixture.path);
@@ -27,11 +50,15 @@ fn zip_roundtrip_reopens_the_matched_run_and_rejects_foreign_members() {
         .to_string(),
     )
     .unwrap();
+    report_stage("Prepare fixture files");
     let set = inspect(result, Some(id)).unwrap();
     assert_eq!((&set.log, &set.recording, &set.calibration), (&Some(log), &Some(recording.clone()), &Some(cal.clone())));
+    report_stage("Find matching run files");
     let dest = result.with_file_name("user's [run] $1.tmrrun.zip");
     export(&set, &dest, true).unwrap();
+    report_stage("Export sanitized ZIP");
     let loaded = open(&dest).unwrap();
+    report_stage("Open valid ZIP");
     let linked = inspect(&loaded.result, Some(id)).unwrap();
     assert!(linked.log.unwrap().exists());
     assert!(fs::read(linked.recording.unwrap()).unwrap().ends_with(b"\n"));
@@ -43,6 +70,7 @@ fn zip_roundtrip_reopens_the_matched_run_and_rejects_foreign_members() {
     assert!(copy.result.is_file());
     drop(copy);
     assert!(!dir.exists());
+    report_stage("Verify and release extracted files");
 
     let mut bytes = fs::read(&dest).unwrap();
     let original = bytes.clone();
@@ -50,6 +78,7 @@ fn zip_roundtrip_reopens_the_matched_run_and_rejects_foreign_members() {
     fs::hard_link(result, &aliased).unwrap();
     assert!(export(&set, &aliased, false).is_err());
     assert_eq!(fs::read(result).unwrap(), fs::read(&aliased).unwrap());
+    report_stage("Reject hard-linked destination");
     // Both local and central entries are renamed to a non-whitelisted relative path. The archive size and counts remain plausible.
     for i in 0..bytes.len() - RESULT.len() {
         if &bytes[i..i + RESULT.len()] == RESULT.as_bytes() {
@@ -59,9 +88,11 @@ fn zip_roundtrip_reopens_the_matched_run_and_rejects_foreign_members() {
     let bad = result.with_file_name("invalid.zip");
     fs::write(&bad, &bytes).unwrap();
     assert!(open(&bad).is_err());
+    report_stage("Reject invalid member path");
     fs::write(recording, format!("{header}\n{}\n", json!({"kind":"sample","run_id":"another"}))).unwrap();
     assert!(export(&set, &dest, false).is_err());
     assert_eq!(fs::read(dest).unwrap(), original);
+    report_stage("Reject mismatched recording ID");
 }
 
 #[test]

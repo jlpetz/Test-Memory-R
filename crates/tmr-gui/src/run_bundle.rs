@@ -243,7 +243,8 @@ fn zip(operation: &str, stage: &Path, archive: &Path, id: &str, sanitized: bool)
     let system = PathBuf::from(std::ffi::OsString::from_wide(&dir[..count]));
     let windows = system.parent().ok_or("Windows system directory has no parent")?;
     let archive = std::path::absolute(archive).map_err(|e| e.to_string())?;
-    let output = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+    let mut command = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    command
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", include_str!("run_bundle/zip.ps1")])
         .current_dir(&system)
         .env_clear()
@@ -261,9 +262,12 @@ fn zip(operation: &str, stage: &Path, archive: &Path, id: &str, sanitized: bool)
         .env("TMR_BUNDLE_SANITIZED", if sanitized { "1" } else { "0" })
         .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()
-        .map_err(|e| format!("Couldn't start the Windows ZIP helper: {e}"))?;
+        .stdout(Stdio::null());
+    #[cfg(test)]
+    let output = tests::time_helper(&mut command, operation);
+    #[cfg(not(test))]
+    let output = command.output();
+    let output = output.map_err(|e| format!("Couldn't start the Windows ZIP helper: {e}"))?;
     if !output.status.success() {
         return Err(format!("Run bundle: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }

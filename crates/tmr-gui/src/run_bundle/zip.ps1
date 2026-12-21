@@ -1,7 +1,17 @@
 # Embedded in the executable. File paths are data supplied through the process environment.
 $ErrorActionPreference = 'Stop'
+# Only the Rust test build passes a counter origin through its cleared child environment.
+function Write-TimingMark([string]$phase) {
+    if ($env:TMR_BUNDLE_TIMING_ORIGIN) {
+        $ticks = [Diagnostics.Stopwatch]::GetTimestamp() - [long]$env:TMR_BUNDLE_TIMING_ORIGIN
+        $ms = [Math]::Round($ticks * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
+        [Console]::Out.WriteLine("$phase $ms")
+    }
+}
+Write-TimingMark 'script entry'
 try {
     Add-Type -AssemblyName System.IO.Compression
+    Write-TimingMark 'assembly loaded'
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     [Console]::OutputEncoding = $utf8
     $stage = $env:TMR_BUNDLE_STAGE
@@ -50,6 +60,7 @@ try {
         $manifest = [ordered]@{ format = 'tmr.run-bundle'; version = 1; run_id = $env:TMR_BUNDLE_ID
             sanitized = ($env:TMR_BUNDLE_SANITIZED -eq '1'); artifacts = $artifacts }
         [IO.File]::WriteAllText([IO.Path]::Combine($stage, 'manifest.json'), ($manifest | ConvertTo-Json -Depth 5 -Compress), $utf8)
+        Write-TimingMark 'hashes and manifest written'
         $file = [IO.File]::Open($env:TMR_BUNDLE_ARCHIVE, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
             $zip = [IO.Compression.ZipArchive]::new($file, [IO.Compression.ZipArchiveMode]::Create, $true)
@@ -93,6 +104,7 @@ try {
                 }
             } finally { $zip.Dispose() }
         } finally { $file.Dispose() }
+        Write-TimingMark 'members extracted'
         if (!$seen.Contains('manifest.json') -or !$seen.Contains('run.json')) { throw 'Missing run manifest or result.' }
         $manifest = [IO.File]::ReadAllText([IO.Path]::Combine($stage, 'manifest.json'), $utf8) | ConvertFrom-Json
         if ($manifest.format -isnot [string] -or $manifest.format -cne 'tmr.run-bundle' -or
@@ -115,4 +127,6 @@ try {
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 1
+} finally {
+    Write-TimingMark 'script exit'
 }
