@@ -101,7 +101,7 @@ impl Install {
         let program_files = crate::home::program_files()?;
         let lab = program_files.join("TMR Lab Companions").join(kind.name());
         let versions: &[&str] = match kind {
-            Companion::Zen => &["0b954559e475", "ba601523cfac"],
+            Companion::Zen => &["f5d88461590f", "0b954559e475", "ba601523cfac"],
             Companion::Libre => &["0b4714a0f44c"],
         };
         let stock = program_files.join(kind.name());

@@ -28,7 +28,7 @@ starting them. An administrator normally launches apps from the desktop with a f
 
 For a stock installation, extract the complete provider under `%ProgramFiles%\ZenTimings` or `%ProgramFiles%\LibreHardwareMonitor`
 and configure its ordinary file or loopback export once. For the tested private builds, extract the complete ZenTimings package to
-`%ProgramFiles%\TMR Lab Companions\ZenTimings\0b954559e475` and the LHM package to
+`%ProgramFiles%\TMR Lab Companions\ZenTimings\f5d88461590f` and the LHM package to
 `%ProgramFiles%\TMR Lab Companions\LibreHardwareMonitor\0b4714a0f44c`. Place the executable directly inside the indicated folder.
 Use administrator-controlled folders and dependencies for elevated startup. Enable ZenTimings Advanced Mode for live pipe sensors.
 With the private LHM build, choosing HTTP opens `127.0.0.1:8085` without authentication for this launch. Other accounts on
