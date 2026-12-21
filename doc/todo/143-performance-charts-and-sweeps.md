@@ -11,10 +11,10 @@ for two runs and show which captured memory timings changed.
 
 ## Follow-up after 0.1.4
 
-1. **Implemented locally — filter recorded sweeps.** Run and Compare offer All / Read / Write / Copy when the report contains
+1. **Sweep filters shipped in 0.1.5.** Run and Compare offer All / Read / Write / Copy when the report contains
    bandwidth sweeps. Both access orders stay visible for the chosen operation, and chart Copy follows the selection. Individual
    line switches can wait for feedback on this control.
-2. **Implemented locally — show measured tier points as bars.** **Bandwidth by tier** and **Latency by tier** show tagged probes
+2. **Measured-tier bars shipped in 0.1.5.** **Bandwidth by tier** and **Latency by tier** show tagged probes
    at the payload actually tested per worker. Index bytes are separate. Cache and DRAM use independent scales. Skipped tiers
    do not create bars. A missing comparison measurement stays visible beside a recorded one. Existing by-size manifest panels
    keep their curves. New plans can request either tier panel independently.

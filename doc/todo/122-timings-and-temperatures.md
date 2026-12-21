@@ -537,6 +537,11 @@ DIMM temperatures on 29/29 workload polls per host. The lab script kept ZenTimin
 is written remains a separate check. The following procedure also covers a controlled timing change with paired saved results.
 [Two-host builds and recordings](148-zentimings-upstream-integration.md#signed-out-verification-on-both-amd-hosts)
 
+On 21 December, the saved Petz007 results at DDR5-6000 and DDR5-5600 each matched their separate ZenTimings preflight
+on all 93 exported timing fields per controller. At 6000 the recorded RDWR values were 21 and 20 on DCT0 and DCT1.
+At 5600 both were 20. These captures verify that a changed memory profile survives in the result and preserves the
+per-controller readings. [Petz007 captures and BIOS changes](../../../baselines/2026-12-21-dual-release-shakedown/REPORT.md)
+
 1. To reproduce the **LHM-only** reference on the 8600G, run LibreHardwareMonitor with ZenTimings closed. In TMR enable
    **LHM**, turn off **ZT-T** and **ZT-S**, and use **Flight recorder** and **Keep a dated recording for each run**.
    Save an inventory of the live LHM feed and compare its sensor labels, IDs and units with the columns TMR records.

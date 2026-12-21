@@ -39,8 +39,9 @@ against the verified transcript.
 
 ## Petz007 first error, 21 December 2026
 
-The headless GUI analyser opened the [21 December Petz007 checkpoint](../../../baselines/2026-12-21-dual-release-shakedown/petz007/dual-20261221-135104/preserved/TMR_2026-12-21_13-51-11.live.jsonl)
-as incomplete with 363 samples, 21 sensor series, 76 markers and 29 errors. The last sample was at 726.825 s, cycle 2, step 11.
+The headless GUI analyser opened the [recovered Petz007 recording](../../../baselines/2026-12-21-dual-release-shakedown/petz007/dual-20261221-135104/recovery/analyser-check.md)
+as incomplete with 384 samples, 21 sensor series and 29 errors. The last sample was at 769.038 s, cycle 2, step 13.
+The earlier off-machine copy had 363 samples. The recovered recording, transcript and result match by run ID.
 An independent scan found 26 test and three seal checks, matching the last counters, with zero WHEA. Cycle 1, step 1
 had 24 test and two seal checks, step 3 had one test check and step 4 had one of each.
 
@@ -48,8 +49,8 @@ Worker 0 recorded the first test error at **2.384 s from run start**, cycle 1, s
 Neighbouring samples place the step start about 0.207 s into the run. Worker 3 recorded the first seal error at 3.661 s.
 The [first-error reader](../../tools/first_error_readings.py) bracketed the first test error with Zen polls at 2.007 and 4.019 s
 (#0 43.50 → 43.50 °C, #2 44.50 → 44.75 °C) and LHM polls at 2.011 and 4.027 s (#0 43.50 → 43.50 °C, #2 44.75 → 44.75 °C).
-The archive check exercised the production reader headlessly. Comparing the GUI's **First error** inspector with these observations
-and matching a recovered transcript or final result remain separate checks. [Recovery receipt](../../../baselines/2026-12-21-dual-release-shakedown/petz007/dual-20261221-135104/preserved/salvage.json)
+The archive check exercised the production reader headlessly. The remaining desktop check is to open the recovered triplet,
+select **First error** and compare the displayed worker and bracketing temperatures with the recorded observations.
 
 ## Recorder channels, navigation and run sharing
 
@@ -82,6 +83,12 @@ disk performance on a cold cache are separate measurements.
 The desktop fixture used **Share run…** to export a sanitized ZIP and reopened it in Compare. With the recording open, it
 verified wheel zoom, drag selection, overview pan and edge resize, right-click history, and a second sensor panel after reopening
 the result in Run. The eight-file Compare fixture also exercised the compact badges at minimum width and copied a selected folder.
+
+The hosted archive round-trip test took 66.242 s on the 21 December retry. Loading the compression assembly with
+`Add-Type -AssemblyName System.IO.Compression` took 29.500 s for export, 17.475 s for import and 17.648 s for the
+invalid-member check, each in a fresh Windows PowerShell process. The same three calls totalled 0.464 s locally.
+The timings isolate the hosted delay to that call. Time spent inside PowerShell and the assembly loader remains
+unmeasured. [Hosted CI timings](https://github.com/jlpetz/Test-Memory-R/actions/runs/50737637131/job/156574489869)
 
 ## Recovery after an unexpected shutdown
 
