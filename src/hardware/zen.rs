@@ -238,7 +238,7 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
             .map(str::to_ascii_lowercase)
             .unwrap_or_else(|| format!("dimm/{index}"));
         let slot = dimm["slot"].as_str().map(label).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#{index}"));
-        let slot = spd_number(&id, &slot).map_or_else(|| slot, |n| format!("#{n}"));
+        let slot = spd_number(&id, &slot).map_or(slot, |n| format!("#{n}"));
         for (key, name, unit, scale) in DIMM_CHANNELS {
             if let Some(raw) = dimm.get(key) {
                 let mut reading =
