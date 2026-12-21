@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "log",
  "test-memory-r-cli",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "ctrlc",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-engine"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-gui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "log",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "test-memory-r-recorder"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
