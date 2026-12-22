@@ -6,6 +6,9 @@ use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
 use unic_langid::LanguageIdentifier;
 
+use crate::formatting::ByteSize;
+use crate::frontend::preflight::{MemoryEstimate, MemoryHeadroom};
+
 mod preference;
 pub use preference::{LanguagePreference, system_language};
 
@@ -419,6 +422,12 @@ phrases! {
     ReserveGiBTotal,
     TargetPercentTotal,
     TargetGiB,
+    Rounding,
+    RoundingDirection,
+    RoundingStep,
+    RoundUp,
+    RoundDown,
+    RoundNearest,
     InstalledCapacityUnavailable,
     AvailableMemoryUnknown,
     AllocationLowHeadroom,
@@ -435,6 +444,14 @@ struct Catalogue {
     labels: HashMap<Phrase, String>,
 }
 static CATALOGUES: [OnceLock<Catalogue>; LANGUAGES.len()] = [const { OnceLock::new() }; LANGUAGES.len()];
+
+fn compact_size(bytes: u64) -> String {
+    use crate::reporting::formatters::{DefaultFormatter, ReportFormatter};
+
+    let formatted = DefaultFormatter::new().format_bytes_precise(bytes, 2);
+    let (number, unit) = formatted.split_once(' ').expect("formatter includes binary unit");
+    format!("{} {unit}", number.trim_end_matches('0').trim_end_matches('.'))
+}
 
 impl Language {
     pub fn index(self) -> usize {
@@ -528,7 +545,7 @@ impl Language {
         args.set("repeated", cadence.repeated.to_string());
         Some(self.message("ZenCadence", args))
     }
-    pub fn memory_estimate(self, estimate: &crate::frontend::preflight::MemoryEstimate) -> String {
+    pub fn memory_estimate(self, estimate: &MemoryEstimate) -> String {
         let gib = |bytes| {
             let value = crate::constants::bytes_to_gib_f64(bytes);
             if bytes > 0 && value < 0.05 { "<0.1".to_owned() } else { format!("{value:.1}") }
@@ -538,19 +555,54 @@ impl Language {
         args.set("used", gib(estimate.used_bytes));
         args.set("left", gib(estimate.headroom_bytes));
         let mut line = self.message("AllocationEstimate", args);
+        let raw_bytes = estimate.allocation.raw_allocation_bytes;
+        if estimate.test_bytes != raw_bytes {
+            let sign = if estimate.test_bytes > raw_bytes { '+' } else { '−' };
+            let mut args = FluentArgs::new();
+            args.set("delta", format!("{sign}{}", compact_size(estimate.test_bytes.abs_diff(raw_bytes))));
+            line.push_str(" · ");
+            line.push_str(&self.message("AllocationRoundingDelta", args));
+        }
         if estimate.test_bytes == 0 {
             line.push_str(" · ");
             line.push_str(self.text(Phrase::AllocationZero));
-        } else if estimate.shortfall_bytes > 0 {
+        } else if let MemoryHeadroom::Exceeds { shortfall_bytes } = estimate.headroom {
             let mut args = FluentArgs::new();
-            args.set("short", gib(estimate.shortfall_bytes));
+            args.set("short", gib(shortfall_bytes));
             line.push_str(" · ");
             line.push_str(&self.message("AllocationShortfall", args));
-        } else if estimate.low_headroom {
+        } else if matches!(estimate.headroom, MemoryHeadroom::Low { .. }) {
             line.push_str(" · ");
             line.push_str(self.text(Phrase::AllocationLowHeadroom));
         }
         line
+    }
+    pub fn memory_rounding_details(self, estimate: &MemoryEstimate) -> String {
+        let plan = &estimate.allocation;
+        // Keep the multiplication exact even when the share is a fractional GiB, e.g. 6 × 1376 MiB.
+        let share = ByteSize(plan.per_thread_bytes).to_string();
+        let mut args = FluentArgs::new();
+        args.set("raw", compact_size(plan.raw_allocation_bytes));
+        args.set("workers", plan.thread_count);
+        args.set("share", share.as_str());
+        args.set("total", ByteSize(plan.allocation_bytes).to_string());
+        let totals = self.message("AllocationRoundingDetails", args);
+
+        let mut args = FluentArgs::new();
+        args.set("before", compact_size(plan.per_thread_raw_bytes));
+        args.set("share", share);
+        args.set("direction", plan.rounding_direction.to_string());
+        args.set("step", ByteSize(plan.rounding_step_bytes).to_string());
+        let rule = self.message("AllocationRoundingRule", args);
+        let mut details = format!("{totals}\n{rule}");
+        if let Some(configured) = plan.rounding_asked {
+            let mut args = FluentArgs::new();
+            args.set("direction", configured.direction.to_string());
+            args.set("step", ByteSize(configured.step_bytes).to_string());
+            details.push('\n');
+            details.push_str(&self.message("AllocationRoundingAdjusted", args));
+        }
+        details
     }
     pub fn verdict(self, status: Phrase, seconds: &str) -> String {
         let mut args = FluentArgs::new();

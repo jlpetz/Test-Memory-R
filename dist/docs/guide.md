@@ -142,12 +142,21 @@ The Memory report's 4 KB column says which kind a run took.
   mode to reserve from available RAM, reserve from installed RAM, or target an allocation directly. Each takes
   a percentage or a size in GiB. Drag the slider, or focus it and use the arrow keys. GiB sliders span zero to installed
   capacity in 0.25 GiB steps. The command-line box accepts exact sizes, including fractions between slider steps.
-  For an 8 GiB test across four workers, choose **Target GiB**, set the slider to **8 GiB** and set
-  **Workers → Exact count** to **4**. This requests 2 GiB per worker. A zero target leaves nothing to test.
-  Choose **Use run default** to remove the override and use the plan or config again. The estimate
-  shows the test allocation after rounding each worker's share, RAM already in use, and how much would
-  remain available to Windows. It flags low headroom below 2% of Windows-usable RAM. If the allocation exceeds
-  currently available RAM, it shows the shortfall in GiB. Both are advisories.
+  **Target GiB** sets the total to test before rounding. The two reserve modes first subtract the chosen amount from
+  their respective bases. With 32 GiB installed and 24 GiB available, reserving 8 GiB leaves 16 GiB to test from
+  available RAM or 24 GiB from installed RAM. A zero target leaves nothing to test.
+  TMR splits the test amount among the selected workers, then rounds each share. An 8 GiB target with the native
+  default of **Up / 1 GiB** gives four workers 2 GiB each (8 GiB total) or six workers 2 GiB each (12 GiB total).
+  The estimate shows the rounded total, RAM already in use and the reserve left for Windows. It shows the rounding
+  adjustment when the total changes. Expand **Rounding** to see the calculation or change **Direction**
+  (`blkround=up|down|nearest`) and **Granularity** (`blkroundtarget`). With six workers, **Down / 16 MiB** gives
+  8,160 MiB, just 32 MiB below the target. **Use run default** restores the plan or config value for that control.
+  TM5 configs normally round down to their Lock Memory Granularity. Both the estimate and the CLI allocation report
+  flag a projected shortfall or a reserve below 2% of Windows-usable RAM.
+  For advanced settings, `largechunk` sets the initial request size for 2 MiB pages. `largefloor` sets the smallest
+  such request and the finest rounding step. A custom `blkroundtarget` must be a multiple of that floor and fit
+  within the larger of `largechunk` and `hugechunk`. If rounding would exceed the mode’s reference amount, TMR tries
+  a smaller step. The expanded calculation shows the rule it used.
   TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
   Press **Start** to test. Setup collapses and becomes read-only during the run. The caption keeps the plan or config filename
   and the main overrides for screenshots. After a run, edit the next setup and press **Run again**.

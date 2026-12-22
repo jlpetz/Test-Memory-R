@@ -134,6 +134,10 @@ impl Setup {
         }
     }
 
+    pub(super) fn memory_request(&self) -> Option<&MemoryRequest> {
+        self.memory.as_ref()?.as_ref().ok()
+    }
+
     fn inventory(&self) -> Option<&CpuInventory> {
         self.source.as_ref().and_then(|s| s.topology.as_ref().ok()?.as_deref()).or(self.host.as_ref())
     }

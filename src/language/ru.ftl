@@ -339,6 +339,16 @@ Yes = Да
 No = Нет
 MemoryFree = Свободно
 AllocationEstimate = Оценка · Тест { $test } GiB · Занято { $used } GiB · Запас { $left } GiB
+Rounding = Округление
+RoundingDirection = Направление
+RoundingStep = Шаг
+RoundUp = Вверх
+RoundDown = Вниз
+RoundNearest = До ближайшего
+AllocationRoundingDelta = Округление { $delta }
+AllocationRoundingDetails = До округления { $raw } · { $workers } × { $share } = { $total }
+AllocationRoundingRule = На поток { $before } → { $share } · blkround={ $direction } · blkroundtarget={ $step }
+AllocationRoundingAdjusted = Задано { $direction } / { $step }
 AllocationShortfall = Не хватает { $short } GiB
 InstalledCapacityUnavailable = Объём установленной памяти неизвестен
 AvailableMemoryUnknown = Объём доступной сейчас памяти неизвестен

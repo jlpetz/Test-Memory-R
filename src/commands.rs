@@ -268,8 +268,8 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     entry(out, "hugechunk=1GiB", "First 1GB-page request size, halved on refusal (power of two, >= 1GiB)")?;
     entry(out, "largechunk=128MiB", "First 2MB-page request size, halved on refusal (default 128MiB)")?;
     entry(out, "largefloor=16MiB", "Smallest 2MB-page request (16MiB-1GiB)")?;
-    entry(out, "blkroundtarget=1GiB", "Round each thread's share to a multiple of this (of largefloor)")?;
-    entry(out, "blkround=up", "...up (default; a smaller step rather than pass available), down, or nearest")?;
+    entry(out, "blkroundtarget=1GiB", "Per-worker rounding step, a multiple of largefloor up to the largest chunk")?;
+    entry(out, "blkround=up", "Round each share up (default), down, or to nearest (ties up)")?;
     let cap = crate::memory::stitched::TAIL_PERCENT;
     entry(out, "minpage=large", "Smallest page the run takes: huge (1GB), large (2MB; a thread short")?;
     more(out, "  of them stops the run), reg-lock (the default: 4KB pages where the larger run short,")?;
@@ -435,8 +435,8 @@ fn usage(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     writeln!(out, "Quick Usage Examples:")?;
     cmd(out, "memory=10%-from-available", "Standard: Reserve 10% from currently available memory")?;
     cmd(out, "memory=2048MB", "TM5 shorthand for memory=2GiB-from-available")?;
-    cmd(out, "memory=8GiB-from-total", "Failure test: Reserve 8 GiB from total (unrealistic)")?;
-    cmd(out, "memory=64GiB-target", "Failure test: Target 64 GiB allocation (may fail)")?;
+    cmd(out, "memory=8GiB-from-total", "Subtract an 8 GiB reserve from installed RAM")?;
+    cmd(out, "memory=64GiB-target", "Request 64 GiB before per-worker rounding")?;
     cmd(out, "cycles=5 duration=600", "5 cycles OR 10 minutes max")?;
     cmd(out, "cpus=50% cputype=cores", "Use 50% of CPU cores (cores=avoid SMT)")?;
     cmd(out, "skip-cores=0", "Don't skip any core (default: leave out the weakest)")?;

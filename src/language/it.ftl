@@ -339,6 +339,16 @@ Yes = Sì
 No = No
 MemoryFree = Libera
 AllocationEstimate = Stima · Test { $test } GiB · In uso { $used } GiB · Riserva { $left } GiB
+Rounding = Arrotondamento
+RoundingDirection = Direzione
+RoundingStep = Granularità
+RoundUp = Per eccesso
+RoundDown = Per difetto
+RoundNearest = Al più vicino
+AllocationRoundingDelta = Arrotondamento { $delta }
+AllocationRoundingDetails = Prima di arrotondare { $raw } · { $workers } × { $share } = { $total }
+AllocationRoundingRule = Per thread { $before } → { $share } · blkround={ $direction } · blkroundtarget={ $step }
+AllocationRoundingAdjusted = Impostazione { $direction } / { $step }
 AllocationShortfall = Supera la disponibilità di { $short } GiB
 InstalledCapacityUnavailable = Capacità della RAM installata non disponibile
 AvailableMemoryUnknown = RAM attualmente disponibile sconosciuta

@@ -1,4 +1,4 @@
-use tmr::frontend::preflight::{AllocationMode, ReserveAmount};
+use tmr::frontend::preflight::{AllocationMode, MemoryHeadroom, MemoryRequest, ReserveAmount, RoundDirection};
 
 use super::*;
 use crate::model::{args_of, args_text};
@@ -112,6 +112,25 @@ fn memory_value(args: &[String], has_draft: bool) -> Option<(MemoryMode, f64)> {
     })
 }
 
+/// All permitted steps are whole MiB. Preserve non-power-of-two steps from a file or a manual edit exactly.
+fn step_label(bytes: u64) -> String {
+    if bytes.is_multiple_of(1 << 30) { format!("{} GiB", bytes >> 30) } else { format!("{} MiB", bytes >> 20) }
+}
+
+fn rounding_steps(request: Option<&MemoryRequest>) -> Vec<u64> {
+    // Every permitted largefloor divides 1 GiB and every permitted hugechunk is at least 1 GiB.
+    // This also gives an invalid hand-edited step a valid replacement before we have a complete request.
+    let Some(request) = request else { return vec![1 << 30] };
+    let rounding = request.rounding();
+    let mut sizes: Vec<_> = std::iter::successors(Some(rounding.floor_bytes), |size| size.checked_mul(2))
+        .take_while(|size| *size <= request.largest_request_bytes())
+        .collect();
+    if let Err(pos) = sizes.binary_search(&rounding.step_bytes) {
+        sizes.insert(pos, rounding.step_bytes);
+    }
+    sizes
+}
+
 fn summary(args: &[String], manifest: Option<&tmr::manifest::Manifest>) -> String {
     let config = setting(args, "config");
     let mut parts = Vec::new();
@@ -155,6 +174,56 @@ fn summary(args: &[String], manifest: Option<&tmr::manifest::Manifest>) -> Strin
 }
 
 impl Window {
+    fn rounding_controls(&self, args: &[String], context: &ViewContext<Self>) -> View {
+        let s = self.style();
+        let request = self.cpu_setup.memory_request();
+        let rounding = request.map(MemoryRequest::rounding);
+        let menu = |key: &'static str, id, title, effective: Option<String>, choices: Vec<(String, String)>| {
+            let explicit = setting(args, key);
+            let label = effective.as_deref().or(explicit).unwrap_or("—");
+            let items =
+                std::iter::once((INHERIT.to_owned(), self.tr(P::UseRunDefault).to_owned())).chain(choices).map(|(value, caption)| {
+                    let checked = explicit.map_or(value == INHERIT, |raw| caption == label || raw.eq_ignore_ascii_case(&value));
+                    MenuItem::item(value, if checked { format!("✓ {caption}") } else { caption })
+                });
+            let pick =
+                context.callback(move |value: Key| Message::Preset(key, value.as_str().expect("rounding menu uses text keys").into()));
+            title_button(s.button(Button::new(), format!("{} · {label} ▾", self.tr(title)), ButtonStyle::Default))
+                .automation_id(id)
+                .menu(Menu::new(items, pick))
+        };
+        let direction_phrase = |d| match d {
+            RoundDirection::Up => self.tr(P::RoundUp),
+            RoundDirection::Down => self.tr(P::RoundDown),
+            RoundDirection::Nearest => self.tr(P::RoundNearest),
+        };
+        let directions = [RoundDirection::Up, RoundDirection::Down, RoundDirection::Nearest]
+            .into_iter()
+            .map(|d| (d.to_string(), direction_phrase(d).to_owned()))
+            .collect();
+        let sizes = rounding_steps(request)
+            .into_iter()
+            .map(|bytes| {
+                let label = step_label(bytes);
+                (label.replace(' ', ""), label)
+            })
+            .collect();
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(s.appearance.item_spacing)
+            .children((
+                menu(
+                    "blkround",
+                    "tmr-rounding-direction",
+                    P::RoundingDirection,
+                    rounding.map(|r| direction_phrase(r.direction).to_owned()),
+                    directions,
+                ),
+                menu("blkroundtarget", "tmr-rounding-step", P::RoundingStep, rounding.map(|r| step_label(r.step_bytes)), sizes),
+            ))
+            .into()
+    }
+
     pub(super) fn preset_menu(&self, context: &ViewContext<Self>, parameter: &'static str, label: String, choices: &[&str]) -> View {
         let items = std::iter::once(INHERIT).chain(choices.iter().copied()).map(|value| MenuItem::item(value, value));
         let select = context.callback(move |key: Key| Message::Preset(parameter, key.as_str().expect("preset menu uses text keys").into()));
@@ -327,12 +396,13 @@ impl Window {
             ));
         }
         if takes {
-            let (mut text, mut colour) = match self.cpu_setup.memory_estimate(self.load) {
+            let estimate = self.cpu_setup.memory_estimate(self.load);
+            let (mut text, mut colour) = match &estimate {
                 Some(Ok(estimate)) => {
-                    let warning = estimate.shortfall_bytes > 0 || estimate.test_bytes == 0 || estimate.low_headroom;
-                    (self.language.memory_estimate(&estimate), if warning { s.error } else { s.text_secondary })
+                    let warning = estimate.test_bytes == 0 || estimate.headroom != MemoryHeadroom::Within;
+                    (self.language.memory_estimate(estimate), if warning { s.error } else { s.text_secondary })
                 }
-                Some(Err(reason)) => (reason.to_owned(), s.error),
+                Some(Err(reason)) => ((*reason).to_owned(), s.error),
                 None if installed_gib.is_none() => (self.tr(P::InstalledCapacityUnavailable).into(), s.text_secondary),
                 None if self.load.used_bytes().is_none() => (self.tr(P::AvailableMemoryUnknown).into(), s.text_secondary),
                 None => (String::new(), s.text_secondary),
@@ -346,23 +416,41 @@ impl Window {
                 text.push_str(self.tr(P::TargetAboveInstalled));
                 colour = s.error;
             }
-            if !text.is_empty() {
-                items.push(keyed(
-                    3u64,
-                    s.text()
-                        .text(text)
-                        .automation_id("tmr-memory-estimate")
-                        .text_wrapping(TextWrapping::Wrap)
-                        .foreground(brush(colour))
-                        .grid_row(1)
-                        .grid_column_span(3),
+            let arrow = if self.rounding_open { "▾" } else { "▸" };
+            let toggle = title_button(s.button(Button::new(), format!("{arrow} {}", self.tr(P::Rounding)), ButtonStyle::Default))
+                .automation_id("tmr-rounding-toggle")
+                .grid_column(1)
+                .on_click(context.callback(|()| Message::ToggleRounding));
+            let estimate_line = Grid::new()
+                .grid_row(1)
+                .grid_column_span(3)
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(s.appearance.item_spacing)
+                .children((
+                    s.text().text(text).automation_id("tmr-memory-estimate").text_wrapping(TextWrapping::Wrap).foreground(brush(colour)),
+                    toggle,
                 ));
+            items.push(keyed(3u64, estimate_line));
+            if self.rounding_open {
+                items.push(keyed(4u64, Border::new().grid_row(2).grid_column_span(3).content(self.rounding_controls(&args, context))));
+                if let Some(Ok(estimate)) = estimate {
+                    items.push(keyed(
+                        5u64,
+                        s.text()
+                            .text(self.language.memory_rounding_details(&estimate))
+                            .automation_id("tmr-rounding-details")
+                            .text_wrapping(TextWrapping::Wrap)
+                            .foreground(brush(s.text_secondary))
+                            .grid_row(3)
+                            .grid_column_span(3),
+                    ));
+                }
             }
         }
         let memory = Grid::new()
             .column_spacing(s.appearance.item_spacing)
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-            .rows([GridLength::Auto, GridLength::Auto])
+            .rows([GridLength::Auto; 4])
             .keyed_children(items);
         let parameters = s
             .field(TextBox::new())
@@ -444,5 +532,20 @@ mod tests {
         assert_eq!(AvailablePercent.readout(12.5, Some(64.), Some(40.)), "12.5% · 5.00 GiB");
         assert_eq!(AvailablePercent.readout(12.5, Some(64.), None), "12.5%");
         assert_eq!(TargetPercent.readout(12.5, Some(64.), Some(40.)), "12.5% · 8.00 GiB");
+    }
+
+    #[test]
+    fn rounding_menu_respects_block_limits_and_preserves_an_exact_custom_step() {
+        let settings = tmr::frontend::preflight::SetupSettings::default();
+        let args = args_of("largefloor=128MiB hugechunk=2GiB blkroundtarget=1920MiB");
+        let request = settings.memory_request(&args).unwrap();
+        let choices: Vec<_> = rounding_steps(Some(&request)).into_iter().map(step_label).collect();
+        assert_eq!(choices, ["128 MiB", "256 MiB", "512 MiB", "1 GiB", "1920 MiB", "2 GiB"]);
+
+        let invalid = "largefloor=128MiB blkroundtarget=32MiB";
+        assert!(settings.memory_request(&args_of(invalid)).is_err());
+        let repair = rounding_steps(None)[0];
+        let repaired = edit(invalid, "blkroundtarget", Some(&step_label(repair).replace(' ', "")));
+        assert_eq!(settings.memory_request(&args_of(&repaired)).unwrap().rounding().step_bytes, repair);
     }
 }

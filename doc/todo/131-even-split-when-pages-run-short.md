@@ -164,3 +164,9 @@ calls in 2.64 s, the threads and nodes tables headed `4 KiB locked`, SimpleV2 at
 
 0.1.2 ran every short case and passed, testing less than it planned. The tail run's test speed matched 0.1.2's (82,034 against
 81,998 MiB/s, one run each). Not checked: a standard (non-admin) account's raise; a tail of several GiB.
+
+## Run setup rounding and allocation warnings
+
+The owner chose to keep the defaults and fitting rules for every mode. Run setup exposes the direction and granularity, the signed
+change from rounding, and the per-worker calculation. The CLI uses the GUI’s thresholds for a single headroom warning. A target
+ceiling or finer defaults can be reconsidered after users have tried the controls.

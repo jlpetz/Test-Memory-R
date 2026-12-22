@@ -93,17 +93,21 @@ pub(crate) fn format_parameter_context(ctx: &Option<crate::config::TestParameter
 
 /// Create a consolidated memory report combining system info and allocation planning
 pub fn create_consolidated_memory_report(mem_info: &SystemMemoryInfo, allocation_result: &AllocationResult) -> ConsolidatedMemoryReport {
-    let mut warnings = Vec::new();
+    use crate::frontend::preflight::MemoryHeadroom;
+    use crate::reporting::formatters::{DefaultFormatter, ReportFormatter};
 
-    // Check for failure mode testing
-    if allocation_result.allocation_type.contains("from Total") || allocation_result.allocation_type.contains("Target") {
-        warnings.push("🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures".to_string());
-        warnings.push("Use only for development/testing purposes!".to_string());
-
-        if allocation_result.allocation_bytes > mem_info.available_physical_bytes * 2 {
-            warnings.push("🚨 EXTREME: Allocation >2x available memory - will likely fail".to_string());
+    let formatter = DefaultFormatter::new();
+    let warnings = match MemoryHeadroom::projected(
+        allocation_result.allocation_bytes, mem_info.available_physical_bytes, mem_info.total_physical_bytes,
+    ) {
+        MemoryHeadroom::Within => Vec::new(),
+        MemoryHeadroom::Low { remaining_bytes } => {
+            vec![format!("🧪 Projected reserve {} (below 2% of usable RAM).", formatter.format_bytes(remaining_bytes))]
         }
-    }
+        MemoryHeadroom::Exceeds { shortfall_bytes } => {
+            vec![format!("🧪 Planned allocation exceeds available RAM by {}.", formatter.format_bytes(shortfall_bytes))]
+        }
+    };
 
     ConsolidatedMemoryReport {
         total_installed_bytes: mem_info.total_installed_bytes,
@@ -762,6 +766,32 @@ mod tests {
 
     const MIB: usize = 1 << 20;
     const GIB: usize = 1 << 30;
+
+    #[test]
+    fn memory_plan_warns_once_for_current_pressure_after_rounding() {
+        use crate::constants::BYTES_PER_GIB;
+        use crate::memory::allocation_strategy::{AllocationMode, ShareRounding};
+
+        let gib = BYTES_PER_GIB;
+        let warnings = |spec: &str, available: u64| {
+            let mem = SystemMemoryInfo {
+                total_installed_bytes: 64 * gib,
+                total_physical_bytes: 50 * gib,
+                available_physical_bytes: available,
+                used_physical_bytes: 50 * gib - available,
+                total_virtual_bytes: 64 * gib,
+                memory_load_percent: 0,
+            };
+            let plan =
+                AllocationMode::parse(spec).unwrap().estimate_allocation(mem.total_installed_bytes, available, 6, ShareRounding::default());
+            create_consolidated_memory_report(&mem, &plan).warnings
+        };
+        // With six workers the 8 GiB target rounds to 12 GiB. One GiB is exactly 2% of usable memory.
+        assert!(warnings("8GiB-target", 13 * gib).is_empty());
+        assert!(warnings("52GiB-from-total", 24 * gib).is_empty());
+        assert_eq!(warnings("8GiB-target", 10 * gib), ["🧪 Planned allocation exceeds available RAM by 2.00 GiB."]);
+        assert_eq!(warnings("0%-from-available", 12 * gib), ["🧪 Projected reserve 0.00 B (below 2% of usable RAM)."]);
+    }
 
     #[test]
     fn access_plan_explains_the_walk_and_short_chunks() {

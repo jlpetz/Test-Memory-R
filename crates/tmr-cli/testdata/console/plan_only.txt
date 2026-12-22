@@ -17,8 +17,6 @@ Testing Allocation      16.00 MiB        0.0%  of total installed
 Reserve Left            31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
-[33m⚠️  🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures[0m
-[33m⚠️  Use only for development/testing purposes![0m
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan stability
 [32m[<stamp> INFO tmr::runner][0m SIMD width 256 bits (a test's width) for every test that picks its width at run time

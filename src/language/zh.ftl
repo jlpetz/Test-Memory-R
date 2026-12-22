@@ -339,6 +339,16 @@ Yes = 是
 No = 否
 MemoryFree = 可用
 AllocationEstimate = 预计 · 测试 { $test } GiB · 已用 { $used } GiB · 预留 { $left } GiB
+Rounding = 舍入
+RoundingDirection = 方向
+RoundingStep = 粒度
+RoundUp = 向上
+RoundDown = 向下
+RoundNearest = 四舍五入
+AllocationRoundingDelta = 舍入差值 { $delta }
+AllocationRoundingDetails = 舍入前 { $raw } · { $workers } × { $share } = { $total }
+AllocationRoundingRule = 每个线程 { $before } → { $share } · blkround={ $direction } · blkroundtarget={ $step }
+AllocationRoundingAdjusted = 设定值 { $direction } / { $step }
 AllocationShortfall = 超出可用内存 { $short } GiB
 InstalledCapacityUnavailable = 无法获取已安装的内存容量
 AvailableMemoryUnknown = 当前可用内存未知

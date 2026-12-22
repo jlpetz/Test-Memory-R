@@ -18,8 +18,6 @@ Testing Allocation      16.00 MiB        0.0%  of total installed
 Reserve Left            31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
-[33m⚠️  🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures[0m
-[33m⚠️  Use only for development/testing purposes![0m
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan stability
 ❌ No test of plan stability matches filter 'Nope-*'. Its tests (plan=all for every test):
@@ -56,8 +54,6 @@ Testing Allocation      16.00 MiB        0.0%  of total installed
 Reserve Left            31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
-[33m⚠️  🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures[0m
-[33m⚠️  Use only for development/testing purposes![0m
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan all
 ❌ No tests match filter 'Nope-*'. Available tests:
@@ -368,8 +364,6 @@ Testing Allocation      16.00 MiB        0.0%  of total installed
 Reserve Left            31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
-[33m⚠️  🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures[0m
-[33m⚠️  Use only for development/testing purposes![0m
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan stability
 ❌ Config error: sequence=W 2Q: '2Q': a step is W, R or RW, with a count and an @order, not 'Q'
@@ -393,8 +387,6 @@ Testing Allocation      16.00 MiB        0.0%  of total installed
 Reserve Left            31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
-[33m⚠️  🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures[0m
-[33m⚠️  Use only for development/testing purposes![0m
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan stability
 [32m[<stamp> INFO tmr::runner][0m Applying CLI pattern-mode override: 0
@@ -423,8 +415,6 @@ Testing Allocation      16.00 MiB        0.0%  of total installed
 Reserve Left            31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
-[33m⚠️  🧪 FAILURE MODE TESTING DETECTED - This configuration may intentionally cause allocation failures[0m
-[33m⚠️  Use only for development/testing purposes![0m
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan stability
 ❌ Config error: seal 'bogus': use tmr, tm5 or off

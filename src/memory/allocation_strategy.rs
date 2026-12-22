@@ -1,58 +1,14 @@
+//! Resolve a memory target or reserve against the Windows memory snapshot, then round each worker's share.
+//!
+//! Bare reserves use available RAM. The `-from-total` and `-target` forms use installed RAM as their reference.
+//! Bare `2048MB` follows TM5's convention of reserving 2048 MiB from available RAM.
+
 // Every `unsafe` block in this file crosses a Win32 FFI boundary, where the borrow checker is switched off precisely where the invariants
 // get subtle (TODO #66). The lint below makes a missing `// SAFETY:` a warning here in the tests too; `src/lib.rs` makes it one in all
 // shipped code. It was per file until 2026-10-23, lest the SIMD kernels need boilerplate, but their `unsafe fn`s need no blocks
 // (`test_fn_safety.md` covers them): crate-wide added 30 sites, none a kernel's.
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-/// Enhanced memory allocation strategy with clear reserve semantics
-/// This replaces the ambiguous percentage-based system with explicit reserve types
-///
-/// # Memory Allocation Modes
-///
-/// ## Standard Operating Modes (Production Use)
-/// - **ReserveFromAvailable**: Reserves from currently available memory (DEFAULT)
-/// - **LegacyTM5**: TM5-compatible format, reserves from available memory
-///
-/// ## Failure Mode Testing (Development/Testing Use)
-/// - **ReserveFromTotal**: Reserves from total installed memory (can be unrealistic)
-/// - **AllocateTarget**: Direct allocation target (can exceed available memory)
-///
-/// # Usage Examples
-///
-/// ## Standard/Production Examples:
-/// ```text
-/// memory=20%-from-available    # Reserve 20% from currently available (DEFAULT behavior)
-/// memory=4GiB-from-available   # Reserve 4 GiB from currently available
-/// memory=2048MB                # TM5 shorthand: reserve 2048 MiB from available
-/// memory=15%                   # Shorthand: Reserve 15% from available
-/// ```
-///
-/// ## Failure Mode Testing Examples:
-/// ```text
-/// memory=50%-from-total        # Reserve 50% from total (may exceed available)
-/// memory=8GiB-from-total       # Reserve 8 GiB from total (ignores current usage)
-/// memory=64GiB-target          # Target 64 GiB (may fail if not available)
-/// memory=120%-target           # Target 120% of total memory (will definitely fail)
-/// ```
-///
-/// # Why Failure Mode Testing?
-///
-/// The `-from-total` and `-target` modes allow testing how the memory allocator handles unrealistic or impossible allocation requests:
-///
-/// - **Memory pressure testing**: See how system behaves under extreme memory pressure
-/// - **Allocation failure paths**: Test error handling when allocations fail
-/// - **Edge case validation**: Validate system behavior at memory limits
-/// - **Stress testing configurations**: Create configurations that push system limits
-///
-/// # Safety Warnings
-///
-/// Failure mode configurations may:
-/// - Cause allocation failures (by design)
-/// - Make system unresponsive due to memory pressure
-/// - Trigger out-of-memory conditions
-/// - Cause test crashes or hangs
-///
-/// Use these modes only for development/testing purposes!
 use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB, bytes_to_gib_f64, gib_to_bytes};
@@ -127,14 +83,10 @@ pub enum AllocationMode {
     /// "memory=15%-from-available", "memory=1024MB-from-available" This is what TM5 configs use - reserves from currently available memory
     ReserveFromAvailable { reserve: ReserveAmount },
 
-    /// Reserve from total installed memory (for failure mode testing - unrealistic configs) Examples: "memory=8GiB-from-total",
-    /// "memory=20%-from-total", "memory=2048MB-from-total"
-    /// WARNING: Can create unrealistic allocations that may fail - intended for testing failure modes
+    /// Subtract the reserve from installed memory before rounding. The resulting allocation can exceed currently available RAM.
     ReserveFromTotal { reserve: ReserveAmount },
 
-    /// Allocate specific amount regardless of available memory (for failure mode testing) Examples: "memory=16GiB-target",
-    /// "memory=80%-target", "memory=8192MB-target"
-    /// WARNING: Can request more than available - intended for testing failure modes
+    /// Request bytes or a percentage of installed RAM before rounding each worker's share.
     AllocateTarget { target: ReserveAmount },
 
     /// Legacy TM5 compatibility mode (reserves MB from available memory, like original TM5) Examples: "memory=2048MB",
@@ -356,9 +308,9 @@ impl ShareRounding {
 impl AllocationMode {
     /// Parse memory parameter string into AllocationMode
     /// Examples:
-    /// - "20%-from-available" -> ReserveFromAvailable { reserve: Percentage(20.0) } (STANDARD)
-    /// - "8GiB-from-total" -> ReserveFromTotal { reserve: Bytes(8*1024^3) } (FAILURE MODE TESTING)
-    /// - "16GiB-target" -> AllocateTarget { target: Bytes(16*1024^3) } (FAILURE MODE TESTING)
+    /// - "20%-from-available" -> ReserveFromAvailable { reserve: Percentage(20.0) }
+    /// - "8GiB-from-total" -> ReserveFromTotal { reserve: Bytes(8*1024^3) }
+    /// - "16GiB-target" -> AllocateTarget { target: Bytes(16*1024^3) }
     /// - "2048MB" -> LegacyTM5 { reserve_mb: 2048 } (TM5 compatibility - uses available memory)
     pub fn parse(s: &str) -> Result<Self, String> {
         let s = s.trim().to_lowercase();
@@ -396,8 +348,8 @@ impl AllocationMode {
     /// Size the test allocation for `thread_count` workers with identical blocks.
     ///
     /// The reserve comes off the mode's reference figure (currently available, or total installed), then each thread's share is rounded to
-    /// a multiple of `rounding.step_bytes`. Rounding up comes out of the reserve, so `reserve_bytes` is what is actually left to the OS. It
-    /// may take all of the reserve but no more: a round that would pass the reference figure steps down to a smaller step instead
+    /// a multiple of `rounding.step_bytes`. Rounding up comes out of the reserve, so `reserve_bytes` is the remainder of the reference.
+    /// A round that would pass the reference figure steps down to a smaller step instead
     /// (`ShareRounding::fit`, `rounding_asked`).
     pub fn calculate_allocation_with_threads(
         &self, mem_info: &SystemMemoryInfo, thread_count: usize, rounding: ShareRounding,

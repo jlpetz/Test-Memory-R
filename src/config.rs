@@ -254,6 +254,10 @@ impl MemoryAllocationConfig {
     /// share exactly, and no bigger than the largest request (`hugechunk` or `largechunk`). `largefloor` is also the finest step a share
     /// falls back to when rounding would pass the memory there is.
     pub fn share_rounding(&self) -> Result<ShareRounding, String> {
+        self.block_and_share_sizing().map(|(_, rounding)| rounding)
+    }
+
+    pub(crate) fn block_and_share_sizing(&self) -> Result<(BlockSizing, ShareRounding), String> {
         let sizing = self.block_sizing()?;
         let step = parse_size_string(&self.share_round_step).map_err(|e| format!("blkroundtarget={}: {e}", self.share_round_step))?;
         let mib = |b: usize| b / BYTES_PER_MIB as usize;
@@ -267,7 +271,7 @@ impl MemoryAllocationConfig {
             ));
         }
         let direction: RoundDirection = self.share_round.parse()?;
-        Ok(ShareRounding { step_bytes: step as u64, direction, floor_bytes: sizing.large_floor as u64 })
+        Ok((sizing, ShareRounding { step_bytes: step as u64, direction, floor_bytes: sizing.large_floor as u64 }))
     }
 }
 

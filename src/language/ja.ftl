@@ -339,6 +339,16 @@ Yes = はい
 No = いいえ
 MemoryFree = 空き
 AllocationEstimate = 見積もり · テスト { $test } GiB · 使用中 { $used } GiB · 余裕 { $left } GiB
+Rounding = 丸め
+RoundingDirection = 方向
+RoundingStep = 丸め単位
+RoundUp = 切り上げ
+RoundDown = 切り捨て
+RoundNearest = 四捨五入
+AllocationRoundingDelta = 丸め差 { $delta }
+AllocationRoundingDetails = 丸め前 { $raw } · { $workers } × { $share } = { $total }
+AllocationRoundingRule = スレッドごとに { $before } → { $share } · blkround={ $direction } · blkroundtarget={ $step }
+AllocationRoundingAdjusted = 指定値 { $direction } / { $step }
 AllocationShortfall = 空き容量を { $short } GiB 超過
 InstalledCapacityUnavailable = 搭載 RAM 容量を取得できません
 AvailableMemoryUnknown = 現在の使用可能な RAM 容量は不明です

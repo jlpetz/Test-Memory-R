@@ -4,8 +4,8 @@ use crate::config::MemoryAllocationConfig;
 pub use crate::cpu_selection::CpuSettings;
 use crate::cpu_selection::{self, Core};
 use crate::cpu_topology::{CorePriority, TopologyDetectionMethod, detect_for};
-pub use crate::memory::allocation_strategy::{AllocationMode, ReserveAmount};
-use crate::memory::allocation_strategy::{EnhancedMemoryStrategy, ShareRounding, SystemMemoryInfo};
+pub use crate::memory::allocation_strategy::{AllocationMode, ReserveAmount, RoundDirection, ShareRounding};
+use crate::memory::allocation_strategy::{AllocationResult, EnhancedMemoryStrategy, SystemMemoryInfo};
 use crate::session::{CACHE_DEFAULTS, MODE_FLAGS, QUICK_DEFAULTS, RAM_DEFAULTS};
 
 pub struct CpuInventory(Vec<Core>);
@@ -155,39 +155,68 @@ impl SetupSettings {
             Some(crate::params::ParamValue::String(spec)) => AllocationMode::parse(spec)?,
             _ => self.memory.allocation_mode.clone(),
         };
-        Ok(MemoryRequest { mode, rounding: blocks.share_rounding()? })
+        let (sizing, rounding) = blocks.block_and_share_sizing()?;
+        Ok(MemoryRequest { mode, rounding, largest_request_bytes: sizing.largest_request() as u64 })
     }
 }
 
 pub struct MemoryRequest {
     mode: AllocationMode,
     rounding: ShareRounding,
+    largest_request_bytes: u64,
+}
+
+/// Projected Windows headroom after allocating the rounded test size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryHeadroom {
+    Within,
+    Low { remaining_bytes: u64 },
+    Exceeds { shortfall_bytes: u64 },
+}
+
+impl MemoryHeadroom {
+    pub fn projected(test_bytes: u64, available_bytes: u64, usable_bytes: u64) -> Self {
+        if test_bytes > available_bytes {
+            Self::Exceeds { shortfall_bytes: test_bytes - available_bytes }
+        } else if test_bytes > 0 && available_bytes - test_bytes < usable_bytes.div_ceil(50) {
+            Self::Low { remaining_bytes: available_bytes - test_bytes }
+        } else {
+            Self::Within
+        }
+    }
 }
 
 pub struct MemoryEstimate {
     pub test_bytes: u64,
     pub used_bytes: u64,
     pub headroom_bytes: u64,
-    pub shortfall_bytes: u64,
-    /// A positive allocation fits current availability but leaves less than 2% of Windows-usable RAM available.
-    pub low_headroom: bool,
+    pub headroom: MemoryHeadroom,
+    pub(crate) allocation: AllocationResult,
 }
 
 impl MemoryRequest {
+    pub fn rounding(&self) -> ShareRounding {
+        self.rounding
+    }
+
+    pub fn largest_request_bytes(&self) -> u64 {
+        self.largest_request_bytes
+    }
+
     pub fn estimate(&self, workers: usize, installed: u64, load: crate::system_load::SystemLoad) -> Option<MemoryEstimate> {
         let used_bytes = load.used_bytes()?;
         let (available, usable) = load.memory?;
         if workers == 0 || installed == 0 {
             return None;
         }
-        let test_bytes = self.mode.estimate_allocation(installed, available, workers, self.rounding).allocation_bytes;
-        let headroom_bytes = available.saturating_sub(test_bytes);
+        let allocation = self.mode.estimate_allocation(installed, available, workers, self.rounding);
+        let test_bytes = allocation.allocation_bytes;
         Some(MemoryEstimate {
             test_bytes,
             used_bytes,
-            headroom_bytes,
-            shortfall_bytes: test_bytes.saturating_sub(available),
-            low_headroom: test_bytes > 0 && test_bytes <= available && headroom_bytes < usable.div_ceil(50),
+            headroom_bytes: available.saturating_sub(test_bytes),
+            headroom: MemoryHeadroom::projected(test_bytes, available, usable),
+            allocation,
         })
     }
 }
@@ -265,16 +294,17 @@ mod tests {
         let estimate = |args: &[&str]| {
             let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
             let e = settings.memory_request(&args).unwrap().estimate(4, 64 * gib, load).unwrap();
-            (e.test_bytes, e.used_bytes, e.headroom_bytes, e.shortfall_bytes)
+            (e.test_bytes, e.used_bytes, e.headroom_bytes, e.headroom)
         };
-        assert_eq!(estimate(&["memory=50%"]), (16 * gib, 37 * gib, 9 * gib, 0));
-        assert_eq!(estimate(&["memory=50%-target"]), (32 * gib, 37 * gib, 0, 7 * gib));
-        assert_eq!(estimate(&["memory=8GiB-target"]), (8 * gib, 37 * gib, 17 * gib, 0));
-        assert_eq!(estimate(&["memory=8GiB-from-total"]), (56 * gib, 37 * gib, 0, 31 * gib));
-        assert_eq!(estimate(&["memory=50%", "blkround=down"]), (12 * gib, 37 * gib, 13 * gib, 0));
-        assert_eq!(estimate(&["--quick-test"]), (12 * gib, 37 * gib, 13 * gib, 0));
-        assert_eq!(estimate(&["memory=0%-target"]), (0, 37 * gib, 25 * gib, 0));
-        assert_eq!(estimate(&["memory=0%"]), (25 * gib, 37 * gib, 0, 0));
+        use MemoryHeadroom::{Exceeds, Low, Within};
+        assert_eq!(estimate(&["memory=50%"]), (16 * gib, 37 * gib, 9 * gib, Within));
+        assert_eq!(estimate(&["memory=50%-target"]), (32 * gib, 37 * gib, 0, Exceeds { shortfall_bytes: 7 * gib }));
+        assert_eq!(estimate(&["memory=8GiB-target"]), (8 * gib, 37 * gib, 17 * gib, Within));
+        assert_eq!(estimate(&["memory=8GiB-from-total"]), (56 * gib, 37 * gib, 0, Exceeds { shortfall_bytes: 31 * gib }));
+        assert_eq!(estimate(&["memory=50%", "blkround=down"]), (12 * gib, 37 * gib, 13 * gib, Within));
+        assert_eq!(estimate(&["--quick-test"]), (12 * gib, 37 * gib, 13 * gib, Within));
+        assert_eq!(estimate(&["memory=0%-target"]), (0, 37 * gib, 25 * gib, Within));
+        assert_eq!(estimate(&["memory=0%"]), (25 * gib, 37 * gib, 0, Low { remaining_bytes: 0 }));
         assert!(settings.memory_request(&["blkround=sideways".into()]).is_err());
         assert!(settings.memory_request(&[]).unwrap().estimate(0, 64 * gib, load).is_none());
     }
@@ -291,20 +321,55 @@ mod tests {
                 .unwrap()
         };
         // Four workers round the 7 GiB request to 8 GiB. Exactly 1 GiB free is 2% of 50 GiB usable.
-        assert!(!estimate("7GiB-target", 9 * gib).low_headroom);
+        assert_eq!(estimate("7GiB-target", 9 * gib).headroom, MemoryHeadroom::Within);
         let below = estimate("7GiB-target", 9 * gib - 1);
-        assert!(below.low_headroom);
-        assert_eq!((below.test_bytes, below.shortfall_bytes), (8 * gib, 0));
+        assert_eq!(below.headroom, MemoryHeadroom::Low { remaining_bytes: gib - 1 });
+        assert_eq!(below.test_bytes, 8 * gib);
         let english = crate::language::Language::English;
         assert!(english.memory_estimate(&below).contains("Reserve below 2%"));
-        assert!(estimate("0%-from-available", 8 * gib).low_headroom);
+        assert_eq!(estimate("0%-from-available", 8 * gib).headroom, MemoryHeadroom::Low { remaining_bytes: 0 });
         let short = estimate("8GiB-target", 7 * gib);
-        assert_eq!(short.shortfall_bytes, gib);
-        assert!(!short.low_headroom);
+        assert_eq!(short.headroom, MemoryHeadroom::Exceeds { shortfall_bytes: gib });
         assert!(english.memory_estimate(&short).contains("Exceeds available by"));
         assert!(english.memory_estimate(&estimate("0GiB-target", 7 * gib)).contains("Zero allocation"));
         let request = settings.memory_request(&["memory=8GiB-target".into()]).unwrap();
         assert!(request.estimate(4, 64 * gib, Default::default()).is_none());
+    }
+
+    #[test]
+    fn estimate_explains_per_worker_rounding_and_uses_the_raw_allocation_for_the_delta() {
+        let gib = 1_u64 << 30;
+        let mib = 1_u64 << 20;
+        let lang = crate::language::Language::English;
+        let preview = |args: &str, workers, installed, available| {
+            let args = args.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let request = SetupSettings::default().memory_request(&args).unwrap();
+            let load = crate::system_load::SystemLoad { memory: Some((available, installed)), ..Default::default() };
+            let estimate = request.estimate(workers, installed, load).unwrap();
+            let plain = |line: String| line.replace(['\u{2068}', '\u{2069}'], "");
+            (plain(lang.memory_estimate(&estimate)), plain(lang.memory_rounding_details(&estimate)))
+        };
+        let (line, details) = preview("memory=8GiB-target", 6, 64 * gib, 40 * gib);
+        assert!(line.contains("Rounding +4 GiB"));
+        assert!(details.contains("Before rounding 8 GiB · 6 × 2 GiB = 12 GiB"));
+        assert!(details.contains("blkround=up · blkroundtarget=1 GiB"));
+        let (line, _) = preview("memory=8GiB-target blkround=down", 6, 64 * gib, 40 * gib);
+        assert!(line.contains("Rounding −2 GiB"));
+        // Raw allocation is based on available memory after the reserve (5 GiB), not the reserve argument itself (3 GiB).
+        let (line, details) = preview("memory=3GiB", 2, 64 * gib, 8 * gib);
+        assert!(line.contains("Rounding +1 GiB"));
+        assert!(details.contains("Before rounding 5 GiB"));
+        // The installed-capacity clamp is distinct from rounding; an oversized target can still be divided exactly.
+        let (line, details) = preview("memory=40GiB-target", 8, 32 * gib, 29 * gib);
+        assert!(!line.contains("Rounding"));
+        assert!(details.contains("Before rounding 32 GiB"));
+        // Up would cross the reference, even at the floor. Keep both the effective and configured rules visible.
+        let (line, details) = preview("memory=0%", 3, 8 * gib, 3 * gib - 1);
+        assert!(line.contains("Rounding −48 MiB"));
+        assert!(details.contains("blkround=down · blkroundtarget=16 MiB"));
+        assert!(details.contains("Configured up / 1 GiB"));
+        let (line, _) = preview("memory=0%", 1, 8 * gib, 16 * mib + 1);
+        assert!(line.contains("Rounding −1 B"));
     }
 
     #[test]
@@ -325,7 +390,8 @@ mod tests {
             let config = crate::config::load_config(&path).unwrap();
             let request = setup.memory_request(&[]).unwrap();
             assert_eq!(request.mode.describe_spec(), config.to_memory_strategy().describe_spec());
-            assert_eq!(request.rounding, config.system.memory_allocation.share_rounding().unwrap());
+            assert_eq!(request.rounding(), config.system.memory_allocation.share_rounding().unwrap());
+            assert_eq!(request.largest_request_bytes(), config.system.memory_allocation.block_sizing().unwrap().largest_request() as u64);
             let preview = setup.cpu;
             let run = config.system.cpu_settings();
             let fields = |s: &CpuSettings| (s.cpu_type.clone(), s.cpus.clone(), s.skip().to_owned(), s.pinning.avoid_smt_doubling);

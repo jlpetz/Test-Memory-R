@@ -97,6 +97,7 @@ pub(crate) enum Message {
     },
     ExitDemo,
     ToggleConfig,
+    ToggleRounding,
     PlanBuilder(plan_builder::Edit),
     Preset(&'static str, String),
     MemoryMode(Option<configuration::MemoryMode>),
@@ -262,6 +263,7 @@ pub(crate) struct Window {
     start_after_recovery_check: bool,
     desktop_companion_launch: bool,
     config_open: bool,
+    rounding_open: bool,
     /// Selecting or saving the next plan can replace the recipe without changing its config= argument.
     next_plan_selected: bool,
     plan_builder: plan_builder::Builder,
@@ -903,6 +905,7 @@ impl Component for Window {
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             desktop_companion_launch: idle_launch && !start && !demo,
             config_open: false,
+            rounding_open: false,
             next_plan_selected: false,
             plan_builder: Default::default(),
             compare_files_open: false,
@@ -1089,6 +1092,7 @@ impl Component for Window {
                 self.apply_preset(key, &value);
                 self.refresh_cpus(context, false);
             }
+            Message::ToggleRounding => self.rounding_open = !self.rounding_open,
             Message::Host(host) => {
                 let real = self.demo.as_mut().map_or(&mut self.model, |d| &mut *d.saved);
                 let tmr::frontend::preflight::Host { cpu, cache, modules, ram_bytes, inventory, installed_bytes } = *host;

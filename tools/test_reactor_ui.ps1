@@ -577,17 +577,23 @@ if ($ProductionRoot) {
         (Id 'outer_margin').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
     }
     function Assert-MemoryTarget {
+        function Choose-SetupItem($id, $name) {
+            Click (Id $id)
+            $item = Wait-For "'$name' in $id" {
+                foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+                    $found = Find $element::NameProperty $name $type::MenuItem $top
+                    if ($found -and !$found.Current.IsOffscreen) { return $found }
+                }
+            }
+            Click $item
+        }
+        function Estimate-Text {
+            (Find $element::AutomationIdProperty 'tmr-memory-estimate').Current.Name -replace '[\u2068\u2069]', ''
+        }
         $arguments = (Named 'Command-line parameters' $type::Edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $before = $arguments.Current.Value
         try {
-            Click (Id 'tmr-memory-mode')
-            $target = Wait-For 'Target GiB memory mode' {
-                foreach ($top in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
-                    $item = Find $element::NameProperty 'Target GiB' $type::MenuItem $top
-                    if ($item) { return $item }
-                }
-            }
-            Click $target
+            Choose-SetupItem 'tmr-memory-mode' 'Target GiB'
             $quantity = Wait-For 'absolute allocation slider' {
                 $node = Find $element::AutomationIdProperty 'tmr-memory-amount' $type::Slider
                 if ($node -and $node.Current.Name -ceq 'Target GiB') {
@@ -614,6 +620,36 @@ if ($ProductionRoot) {
                     (Find $element::AutomationIdProperty 'tmr-memory-value').Current.Name -ceq "$custom GiB" -and
                     (Find $element::AutomationIdProperty 'tmr-memory-estimate').Current.Name -like '*Target exceeds installed RAM*'
             }
+            # One worker keeps these estimates reproducible on desktops with different CPU counts.
+            $arguments.SetValue('cputype=cores cpus=1 skip-cores=0 memory=4.5GiB-target')
+            $null = Wait-For 'inherited upward rounding from 4.5 to 5 GiB' {
+                (Estimate-Text) -match 'Test 5\.0 GiB.*Rounding \+512 MiB'
+            }
+            Click (Id 'tmr-rounding-toggle')
+            $null = Wait-For 'expanded calculation shows requested amount and effective rule' {
+                $details = (Find $element::AutomationIdProperty 'tmr-rounding-details').Current.Name -replace '[\u2068\u2069]', ''
+                $details -match 'Before rounding 4\.5 GiB' -and $details -match 'blkround=up.*blkroundtarget=1 GiB'
+            }
+            Choose-SetupItem 'tmr-rounding-direction' 'Down'
+            $null = Wait-For 'direction override rounds the estimate down' {
+                $arguments.Current.Value -match '(?:^| )blkround=down(?: |$)' -and
+                    (Estimate-Text) -match 'Test 4\.0 GiB.*Rounding [-\u2212]512 MiB'
+            }
+            Choose-SetupItem 'tmr-rounding-step' '16 MiB'
+            $null = Wait-For 'exact target at the smaller step clears the rounding adjustment' {
+                $estimate = Estimate-Text
+                $arguments.Current.Value -match '(?:^| )blkroundtarget=16MiB(?: |$)' -and
+                    $estimate -match 'Test 4\.5 GiB' -and $estimate -notmatch 'Rounding'
+            }
+            Choose-SetupItem 'tmr-rounding-direction' 'Use run default'
+            $null = Wait-For 'inheriting direction preserves the explicit step' {
+                $arguments.Current.Value -notmatch '(?:^| )blkround=' -and $arguments.Current.Value -match '(?:^| )blkroundtarget=16MiB(?: |$)'
+            }
+            Choose-SetupItem 'tmr-rounding-step' 'Use run default'
+            $null = Wait-For 'inheriting the step restores the original estimate' {
+                $arguments.Current.Value -notmatch '(?:^| )blkroundtarget=' -and (Estimate-Text) -match 'Test 5\.0 GiB.*Rounding \+512 MiB'
+            }
+            Click (Id 'tmr-rounding-toggle')
         } finally {
             $arguments.SetValue($before)
         }
