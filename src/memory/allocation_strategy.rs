@@ -384,9 +384,9 @@ impl AllocationMode {
         );
         log::info!(
             target: crate::logfile::INSTANT_TARGET,
-            "Total allocation: {:.3} GiB → {:.3} GiB; reserve {:.3} GiB requested, {:.3} GiB left",
+            "Total allocation: {:.3} GiB → {:.3} GiB; reserve {:.3} GiB requested, {:.3} GiB of {} RAM outside the test",
             bytes_to_gib_f64(plan.raw_allocation_bytes), bytes_to_gib_f64(plan.allocation_bytes),
-            bytes_to_gib_f64(plan.requested_reserve_bytes), bytes_to_gib_f64(plan.reserve_bytes)
+            bytes_to_gib_f64(plan.requested_reserve_bytes), bytes_to_gib_f64(plan.reserve_bytes), plan.reference_name
         );
         plan
     }

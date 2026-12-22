@@ -15,7 +15,8 @@ Per Thread Raw          4.000 MiB           -
 Per Thread Round To      4.00 MiB           -  up                              
 Per Thread Rounded      4.000 MiB           -                                  
 Testing Allocation      16.00 MiB        0.0%  of total installed              
-Reserve Left            31.98 GiB      100.0%  of total installed              
+Est. available after    27.28 GiB       88.5%  of usable RAM                   
+RAM outside test        31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
 
@@ -51,7 +52,8 @@ Per Thread Raw          4.000 MiB           -
 Per Thread Round To      4.00 MiB           -  up                              
 Per Thread Rounded      4.000 MiB           -                                  
 Testing Allocation      16.00 MiB        0.0%  of total installed              
-Reserve Left            31.98 GiB      100.0%  of total installed              
+Est. available after    27.28 GiB       88.5%  of usable RAM                   
+RAM outside test        31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
 
@@ -361,7 +363,8 @@ Per Thread Raw          4.000 MiB           -
 Per Thread Round To      4.00 MiB           -  up                              
 Per Thread Rounded      4.000 MiB           -                                  
 Testing Allocation      16.00 MiB        0.0%  of total installed              
-Reserve Left            31.98 GiB      100.0%  of total installed              
+Est. available after    27.28 GiB       88.5%  of usable RAM                   
+RAM outside test        31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
 
@@ -384,7 +387,8 @@ Per Thread Raw          4.000 MiB           -
 Per Thread Round To      4.00 MiB           -  up                              
 Per Thread Rounded      4.000 MiB           -                                  
 Testing Allocation      16.00 MiB        0.0%  of total installed              
-Reserve Left            31.98 GiB      100.0%  of total installed              
+Est. available after    27.28 GiB       88.5%  of usable RAM                   
+RAM outside test        31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
 
@@ -412,7 +416,8 @@ Per Thread Raw          4.000 MiB           -
 Per Thread Round To      4.00 MiB           -  up                              
 Per Thread Rounded      4.000 MiB           -                                  
 Testing Allocation      16.00 MiB        0.0%  of total installed              
-Reserve Left            31.98 GiB      100.0%  of total installed              
+Est. available after    27.28 GiB       88.5%  of usable RAM                   
+RAM outside test        31.98 GiB      100.0%  of total installed              
 Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
 

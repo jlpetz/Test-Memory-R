@@ -3,7 +3,8 @@
 **Status** — Reviewed PrimeBuild’s 0.1.5 allocation log. TMR stopped before testing when worker 6 received no pages.
 The previous 1 GiB/up default explains how an 8 GiB request across fourteen workers produced a 14 GiB plan.
 Native rounding now defaults to 16 MiB/up for ordinary runs. The 5% locked 4 KiB tail is intentional.
-The 0.1.7 empty-worker diagnostic reports measured grants. A short recovery suggestion remains under consideration.
+The 0.1.7 empty-worker diagnostic reports measured grants. The CLI allocation plan shows estimated available RAM after the plan,
+and the README describes what to try if Windows refuses a large-page allocation.
 [Contributor’s report](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7935053674) ·
 [Controlled reproduction and fallback checks](131-even-split-when-pages-run-short.md)
 
@@ -22,10 +23,12 @@ The reporter described a separate successful run with `minpage=reg-page` that ob
 4 KiB pages. Those pages can be tested, but their residency throughout the test is not guaranteed. A later run obtained its entire
 allocation in large pages. Both companions were already running during the failed run, so the three runs do not establish a companion effect.
 
-Two possible wording changes follow from the log. The empty-worker error could suggest freeing memory or restarting and retrying after
-startup settles. For a target, the CLI’s “Reserve Left” of 29.38 GiB counted all installed RAM outside the plan, including RAM already in use.
-At the recorded availability, the estimated available RAM after allocation was about 1.8 GiB. Naming these quantities explicitly would
-help users distinguish an oversized plan from a Windows refusal at allocation time.
+For this target, the CLI’s “Reserve Left” of 29.38 GiB counted all installed RAM outside the plan, including RAM already in use.
+In 0.1.7 the CLI calls that quantity **RAM outside test**. Its **Est. available after** row uses the pre-allocation snapshot.
+In this log, 4.45 GiB available minus 2.625 GiB planned leaves about 1.83 GiB of estimated headroom. When the rounded plan
+exceeds available RAM, **Est. RAM shortfall** gives the size of the gap. Windows determines which page sizes it can grant when allocation begins.
+The README recommends closing memory-heavy apps, then restarting and allowing startup to settle if a retry still fails.
+[README](../../README.md)
 
 ## Empty-worker CLI output
 

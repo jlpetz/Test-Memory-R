@@ -1040,7 +1040,7 @@ impl ReportFormatter for DefaultFormatter {
             ]);
         }
 
-        table
+        table = table
             .add_row(vec!["Threads".to_string(), report.thread_count.to_string(), "-".to_string(), "".to_string()])
             .add_row(vec![
                 "Per Thread Raw".to_string(),
@@ -1060,19 +1060,32 @@ impl ReportFormatter for DefaultFormatter {
                 self.format_bytes(report.allocation_bytes),
                 of_reference(report.allocation_bytes),
                 relative_info.clone(),
-            ])
-            .add_row(vec![
-                "Reserve Left".to_string(),
+            ]);
+        let available = report.available_physical_bytes;
+        let planned = report.allocation_bytes;
+        let label = if planned > available { "Est. RAM shortfall" } else { "Est. available after" };
+        let difference = available.abs_diff(planned);
+        let of_usable = if report.total_physical_bytes == 0 {
+            "-".to_owned()
+        } else {
+            format!("{:.1}%", difference as f64 / report.total_physical_bytes as f64 * 100.0)
+        };
+        table = table.add_row(vec![label.to_owned(), self.format_bytes(difference), of_usable, "of usable RAM".to_owned()]);
+        // An available-based reserve is already the estimate on the preceding row.
+        if report.reference_bytes != available {
+            table = table.add_row(vec![
+                "RAM outside test".to_string(),
                 self.format_bytes(report.reserve_bytes),
                 of_reference(report.reserve_bytes),
                 relative_info,
-            ])
-            .add_row(vec![
-                "Reserve Rounding Diff".to_string(),
-                self.format_bytes_signed(rounding_diff),
-                "-".to_string(),
-                "Threads × per-thread rounding".to_string(),
-            ])
+            ]);
+        }
+        table.add_row(vec![
+            "Reserve Rounding Diff".to_string(),
+            self.format_bytes_signed(rounding_diff),
+            "-".to_string(),
+            "Threads × per-thread rounding".to_string(),
+        ])
     }
 
     fn format_extent_mode_with_size(

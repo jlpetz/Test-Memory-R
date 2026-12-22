@@ -199,6 +199,30 @@ fn consolidated_memory() {
     check("report_consolidated_memory", &text);
 }
 
+#[test]
+fn consolidated_memory_shows_available_after_rounding_and_shortfalls() {
+    let _turn = crate::golden::turn();
+    let mut report = test_support::consolidated_memory_report();
+    report.reference_bytes = 32 * GIB;
+    report.reference_name = "total installed";
+    report.target_bytes = Some(2 * GIB);
+    report.raw_allocation_bytes = 2 * GIB;
+    report.allocation_bytes = 2688 * MIB;
+    report.reserve_bytes = report.reference_bytes - report.allocation_bytes;
+    for (available, label, expected) in [
+        (4560 * MIB, "Est. available after", "1.83 GiB"),
+        (2688 * MIB, "Est. available after", "0.00 B"),
+        (2 * GIB, "Est. RAM shortfall", "640.00 MiB"),
+    ] {
+        report.available_physical_bytes = available;
+        let (result, text) = rendered(|reporter| reporter.report_consolidated_memory(&report));
+        result.unwrap();
+        let row = |name: &str| text.lines().find(|line| line.starts_with(name)).expect(name);
+        assert!(row(label).contains(expected), "{text}");
+        assert!(row("RAM outside test").contains("29.38 GiB"), "{text}");
+    }
+}
+
 /// An unsealed plan at 256 bits with a test run twice: the table and its notes (the cycle, the seal, the width;
 /// `test_support::test_configuration_report`). The plan-only golden has a sealed plan (`render/run_tests.rs`).
 #[test]

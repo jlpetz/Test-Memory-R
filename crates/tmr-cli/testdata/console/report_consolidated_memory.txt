@@ -15,6 +15,6 @@ Per Thread Raw          2.274 GiB           -
 Per Thread Round To      1.00 GiB           -  up                              
 Per Thread Rounded      3.000 GiB           -                                  
 Testing Allocation      18.00 GiB       66.0%  of available                    
-Reserve Left             9.29 GiB       34.0%  of available                    
+Est. available after     9.29 GiB       30.1%  of usable RAM                   
 Reserve Rounding Diff   -4.35 GiB           -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
