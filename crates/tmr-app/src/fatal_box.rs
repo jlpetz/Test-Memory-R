@@ -41,6 +41,10 @@ unsafe extern "system" {
 type HookProc = unsafe extern "system" fn(code: i32, wparam: usize, lparam: isize) -> isize;
 
 const MB_ICONERROR: u32 = 0x10;
+const MB_YESNO: u32 = 0x4;
+const MB_ICONWARNING: u32 = 0x30;
+const MB_DEFBUTTON2: u32 = 0x100;
+const IDYES: i32 = 6;
 const MB_SETFOREGROUND: u32 = 0x1_0000;
 const MB_TOPMOST: u32 = 0x4_0000;
 const WH_CBT: i32 = 5;
@@ -55,6 +59,15 @@ pub fn message_box(text: &str) {
     let (text, caption) = (wide(text), wide(CAPTION));
     // SAFETY: both are NUL-terminated UTF-16 that outlive the call, and there is no owner window
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) };
+}
+
+/// `question` with Yes and No, No the default: whether the user said Yes. Blocks the calling thread until it is answered.
+pub fn ask(question: &str) -> bool {
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(question), wide(CAPTION));
+    let kind = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    // SAFETY: both are NUL-terminated UTF-16 that outlive the call, and there is no owner window
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), caption.as_ptr(), kind) == IDYES }
 }
 
 /// ASCII `text` in a message box, for the CPU gate (main.rs), which must show it on a CPU with AVX but not the rest of x86-64-v3. Not

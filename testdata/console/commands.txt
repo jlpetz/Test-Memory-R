@@ -199,6 +199,8 @@ COMMAND LINE PARAMETERS:
   calibrate=always                    #   ...measured before every run's tests
   calibrate=off                       #   ...none: sizes from CPUID, and the seal's width from its rule
   --allow-admin                       # Start an elevated test without the confirmation prompt (required for unattended runs)
+  --allow-unprotected                 # Elevated, use locations other accounts can change: TMR's home, companions, scripts
+                                      #   WARNING: TMR runs as administrator what those accounts put there
   --serials                           # Keep the DIMMs' serials, the system's UUID and the machine's fingerprints in the
                                       #   output, log and results (left out by default)
 

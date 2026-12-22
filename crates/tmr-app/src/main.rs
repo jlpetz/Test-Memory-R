@@ -152,6 +152,23 @@ fn require_cpu_features() {
     }
 }
 
+/// An elevated window that other accounts' access to a location would stop asks instead (`tmr::home::waivable_startup_refusal`). Yes
+/// uses those locations for this launch and saves the account's switch for later ones. No, the default, exits, as the error box would.
+/// Only the elevated desktop's user can answer: Windows keeps the input of programs without administrator rights out of this box.
+#[cfg(feature = "gui")]
+fn allow_unprotected_if_asked() {
+    let Some(refusal) = tmr::home::waivable_startup_refusal() else { return };
+    if !fatal_box::ask(&format!("{refusal}\n\n{}", tmr::home::UNPROTECTED_QUESTION)) {
+        eprintln!("{refusal}");
+        exit(RunStatus::NotRun.exit_code());
+    }
+    // The window reports a home that still can't open; the switch's failure only means the next start asks again
+    if let Err(e) = tmr::home::allow_unprotected_and_remember() {
+        eprintln!("{e}");
+        fatal_box::message_box(&e);
+    }
+}
+
 fn main() {
     // --- Crash handling: install BEFORE anything else ---
 
@@ -192,6 +209,9 @@ fn main() {
         }
         exit(RunStatus::NotRun.exit_code());
     }
+    // The process's own, before the frontend is picked, so it never makes a launch a command line: a shortcut's `tmr.exe
+    // --allow-unprotected` opens the window. The helper above never takes it, as a standard process gives it its arguments.
+    tmr::home::take_unprotected_flag(&mut args);
     let asked = launch::take_mode(&mut args);
     let launch = launch::decide(&launch::probe(asked, args.len() > 1));
     if launch.refused {
@@ -243,6 +263,7 @@ fn main() {
     // too (tmr_gui's logger)
     #[cfg(feature = "gui")]
     if launch.mode == Mode::Gui {
+        allow_unprotected_if_asked();
         let closed = tmr_gui::main(args, include_bytes!("../tmr.ico"));
         tmr::companion_startup::shutdown();
         if let Some(error) = &closed.error {

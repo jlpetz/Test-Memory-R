@@ -376,6 +376,8 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     entry(out, "calibrate=always", "  ...measured before every run's tests")?;
     entry(out, "calibrate=off", "  ...none: sizes from CPUID, and the seal's width from its rule")?;
     entry(out, "--allow-admin", "Start an elevated test without the confirmation prompt (required for unattended runs)")?;
+    entry(out, "--allow-unprotected", "Elevated, use locations other accounts can change: TMR's home, companions, scripts")?;
+    more(out, "  WARNING: TMR runs as administrator what those accounts put there")?;
     entry(out, "--serials", "Keep the DIMMs' serials, the system's UUID and the machine's fingerprints in the")?;
     more(out, "  output, log and results (left out by default)")?;
     writeln!(out)?;
@@ -1489,12 +1491,14 @@ mod tests {
             let named = if key.starts_with("--") { format!("{key} ") } else { format!("{key}=") };
             assert!(starts.iter().any(|line| line.starts_with(&named)), "--help has no line for {key}");
         }
-        // And every flag a session takes, and the frontends' (`--gui` and `--cli`, tmr-app's launch.rs; `--start`, the window's), each named
-        // on a line, but --help itself and the short forms of it and of --version
+        // And every flag a session takes, and the frontends' (`--gui` and `--cli`, tmr-app's launch.rs; `--start`, the window's; and the
+        // process's `--allow-unprotected`, which tmr.exe takes first), each named on a line, but --help itself and the short forms of it
+        // and of --version
         let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || ",;:()".contains(c)).collect();
         let flags: Vec<&str> = crate::session::KNOWN_FLAGS
             .into_iter()
             .chain(["--gui", "--cli", "--start", "--demo", "--no-update-check", "--notifications", "--reset-settings"])
+            .chain([crate::home::UNPROTECTED_FLAG])
             .collect();
         for flag in flags.iter().filter(|flag| !["--help", "-h", "-?", "-v"].contains(flag)) {
             assert!(words.contains(flag), "--help names no {flag}");

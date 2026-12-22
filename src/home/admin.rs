@@ -1,11 +1,14 @@
 //! Elevated storage. Check the ancestry on a fixed local drive. A custom root may already be administrator-controlled;
 //! the default root and managed subfolders require TMR's private descriptor. Window consent is a checked file in private settings.
+//! `--allow-unprotected`, or the account's switch beside that consent, waives the owner and permission checks for the process. The path's
+//! shape, its drive and the refusal of links still apply. The switch is read before the home opens, so its own checks are never waived.
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -28,6 +31,83 @@ use windows::core::{GUID, HSTRING, PWSTR};
 // Owner Rights gets read-control only. Otherwise the creator of a child could implicitly change its DACL under a filtered token.
 const PRIVATE: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)";
 const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+/// This launch's `--allow-unprotected`
+static LAUNCH_WAIVER: AtomicBool = AtomicBool::new(false);
+/// The account's saved switch, as the home's selection read it or Settings last set it
+static SAVED_WAIVER: AtomicBool = AtomicBool::new(false);
+const UNPROTECTED_HINT: &str = "To use it anyway, start TMR with --allow-unprotected, then turn on Settings \u{2192} Allow unprotected locations in the \
+     window to keep that for your account. Only do this if you trust every account that can change these locations: TMR uses, and runs \
+     as administrator, what they put there.";
+
+/// Whether owner and permission checks are waived for this process
+fn waived() -> bool {
+    LAUNCH_WAIVER.load(Ordering::Relaxed) || SAVED_WAIVER.load(Ordering::Relaxed)
+}
+
+pub(super) fn waive_for_launch() {
+    LAUNCH_WAIVER.store(true, Ordering::Relaxed);
+}
+
+pub(super) fn set_saved_waiver(on: bool) {
+    SAVED_WAIVER.store(on, Ordering::Relaxed);
+}
+
+/// Read the account's switch before the home opens. It must pass every check of its own, with nothing waived, except those of the folders
+/// above the home, which are what it waives: an account that can change one of those still can't make a folder owned by Administrators.
+pub(super) fn load_saved_waiver(requested: Option<&Path>, sid: &str) {
+    set_saved_waiver(saved_waiver(requested, sid));
+}
+
+fn saved_waiver(requested: Option<&Path>, sid: &str) -> bool {
+    let Ok(home) = home_path(requested) else { return false };
+    local_path(&home).is_ok()
+        && check_as(&home, root_access(requested), false).is_ok()
+        && check_as(&home.join("settings"), Access::Private, false).is_ok()
+        && consent_as(&Switch::Unprotected.path(&home, sid), Switch::Unprotected, false)
+}
+
+/// Why a location was refused. A refusal of who can change it is waivable: `--allow-unprotected` or its switch accepts it.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    message: String,
+    waivable: bool,
+}
+
+impl Refusal {
+    pub(super) fn context(self, add: impl FnOnce(String) -> String) -> Self {
+        Self { message: add(self.message), ..self }
+    }
+
+    /// The message, and after a waivable refusal how to accept it anyway, and what that risks
+    pub(super) fn explained(self) -> String {
+        if self.waivable { format!("{}\n{UNPROTECTED_HINT}", self.message) } else { self.message }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self { message, waivable: false }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        refusal.message
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 struct Local(HLOCAL);
 impl Drop for Local {
     fn drop(&mut self) {
@@ -48,40 +128,74 @@ pub(super) fn known_folder(id: &GUID) -> Result<PathBuf, String> {
     }
 }
 
-fn location(requested: Option<&Path>) -> Result<(PathBuf, Access), String> {
-    let path = match requested {
+fn home_path(requested: Option<&Path>) -> Result<PathBuf, String> {
+    Ok(match requested {
         Some(path) => path.to_owned(),
         None => known_folder(&FOLDERID_ProgramFiles)?.join("TMR Admin"),
-    };
-    validate_location(&path).map_err(|e| format!("Cannot use administrator storage \"{}\". {e}", path.display()))?;
-    let root_access = if requested.is_some() { Access::CustomHome } else { Access::Private };
-    Ok((path, root_access))
+    })
+}
+
+fn root_access(requested: Option<&Path>) -> Access {
+    if requested.is_some() { Access::CustomHome } else { Access::Private }
+}
+
+fn location(requested: Option<&Path>) -> Result<(PathBuf, Access), Refusal> {
+    let path = home_path(requested)?;
+    validate_location(&path).map_err(|e| e.context(|e| format!("Cannot use administrator storage \"{}\". {e}", path.display())))?;
+    Ok((path, root_access(requested)))
 }
 
 /// Help and version queries can read an existing preference, including when they cannot create any files.
-pub(super) fn existing(requested: Option<&Path>) -> Result<PathBuf, String> {
+pub(super) fn existing(requested: Option<&Path>) -> Result<PathBuf, Refusal> {
     let (path, access) = location(requested)?;
     check(&path, access)?;
     check(&path.join("settings"), Access::Private)?;
     Ok(path)
 }
 
-pub(super) fn open(requested: Option<&Path>) -> Result<PathBuf, String> {
+pub(super) fn open(requested: Option<&Path>) -> Result<PathBuf, Refusal> {
     let (path, root_access) = location(requested)?;
-    directory(&path, root_access, false).and_then(|()| create_children(&path)).map_err(|e| {
-        if requested.is_some() {
-            format!("{e}. Set TMR_HOME to a fresh administrator-controlled folder or unset it for the default.")
-        } else {
-            format!(
-                "{e}. Close TMR and rename the existing {} folder to preserve its contents. Restart TMR to create a fresh home.",
-                path.display()
-            )
-        }
-    })?;
+    directory(&path, root_access, false).and_then(|()| create_children(&path)).map_err(|e| e.context(|e| remedy(requested, &path, e)))?;
     Ok(path)
 }
 
-fn validate_location(path: &Path) -> Result<(), String> {
+fn remedy(requested: Option<&Path>, path: &Path, e: String) -> String {
+    if requested.is_some() {
+        format!("{e}. Set TMR_HOME to a fresh administrator-controlled folder or unset it for the default.")
+    } else {
+        format!(
+            "{e}. Close TMR and rename the existing {} folder to preserve its contents. Restart TMR to create a fresh home.",
+            path.display()
+        )
+    }
+}
+
+/// What `open` would refuse that a waiver would accept, found without creating anything: the location, then the home and those of its
+/// folders that exist. `None` when nothing is refused, something else is, or the checks are already waived.
+pub(super) fn waivable_refusal(requested: Option<&Path>) -> Option<String> {
+    if waived() {
+        return None;
+    }
+    let probe = || -> Result<(), Refusal> {
+        let (path, root_access) = location(requested)?;
+        let folders = [(path.clone(), root_access)].into_iter().chain(CHILDREN.map(|child| (path.join(child), Access::Private)));
+        for (folder, access) in folders.filter(|(folder, _)| std::fs::symlink_metadata(folder).is_ok()) {
+            check(&folder, access).map_err(|e| e.context(|e| remedy(requested, &path, e)))?;
+        }
+        Ok(())
+    };
+    probe().err().filter(|refusal| refusal.waivable).map(String::from)
+}
+
+fn validate_location(path: &Path) -> Result<(), Refusal> {
+    for parent in local_path(path)? {
+        check(parent, Access::Ancestor)?;
+    }
+    Ok(())
+}
+
+/// An absolute path on a fixed local drive, with no '..' components: its folders from the drive root, the path itself excluded
+fn local_path(path: &Path) -> Result<Vec<&Path>, String> {
     if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
         || !path.is_absolute()
         || path.file_name().is_none()
@@ -102,19 +216,18 @@ fn validate_location(path: &Path) -> Result<(), String> {
     if unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(ancestors[0].as_os_str())) } != 3 {
         return Err("Expected a fixed local drive.".into());
     }
-    for parent in ancestors {
-        check(parent, Access::Ancestor)?;
-    }
-    Ok(())
+    Ok(ancestors)
 }
 
 /// Check every component from the fixed drive root. The immediate directory must also prevent planting a DLL next to an executable.
 pub(super) fn check_command(path: &Path) -> Result<(), String> {
-    let context = |e| format!("Cannot use administrator notification command \"{}\". {e}", path.display());
+    let context =
+        |e: Refusal| e.context(|e| format!("Cannot use administrator notification command \"{}\". {e}", path.display())).explained();
     validate_location(path).map_err(context)?;
     let parent = path.parent().ok_or("The command requires an absolute path")?;
     check(parent, Access::CustomHome).map_err(context)?;
-    open_setting(path).map(drop).map_err(|e| context(e.to_string()))
+    let file = open_plain_setting(path).map_err(|e| context(e.to_string().into()))?;
+    setting_permissions(&file, waived()).map_err(context)
 }
 
 pub(crate) fn program_files() -> Result<PathBuf, String> {
@@ -123,7 +236,8 @@ pub(crate) fn program_files() -> Result<PathBuf, String> {
 
 /// An elevated provider can load DLLs, plugins and configuration beside its executable. Check the entire installation before launch.
 pub(crate) fn check_companion_install(root: &Path) -> Result<(), String> {
-    check_install(root, false).map_err(|e| format!("Cannot use companion installation \"{}\". {e}", root.display()))
+    check_install(root, false)
+        .map_err(|e| e.context(|e| format!("Cannot use companion installation \"{}\". {e}", root.display())).explained())
 }
 
 /// The all-users installation gives desktop accounts write access to its four data directories. The helper uses none of them.
@@ -134,6 +248,7 @@ pub(crate) fn check_companion_helper(exe: &Path) -> Result<(), String> {
     {
         return Err("To authorize companion startup from a desktop, install TMR for all users in Program Files\\TMR.".into());
     }
+    // No hint: a standard process asks for this helper, and the helper never reads that process's --allow-unprotected
     check_install(&root, true)
         .and_then(|()| check(&installed, Access::InstallFile))
         .map_err(|e| format!("Cannot authorize the companion helper \"{}\". {e}", installed.display()))
@@ -145,7 +260,7 @@ pub(crate) fn companion_temp() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn check_install(root: &Path, tmr_data: bool) -> Result<(), String> {
+fn check_install(root: &Path, tmr_data: bool) -> Result<(), Refusal> {
     validate_location(root)?;
     let mut pending = vec![root.to_owned()];
     while let Some(dir) = pending.pop() {
@@ -172,7 +287,7 @@ fn check_install(root: &Path, tmr_data: bool) -> Result<(), String> {
 
 pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
     validate_location(path)?;
-    directory(path, Access::Private, true)
+    Ok(directory(path, Access::Private, true)?)
 }
 
 /// Where an elevated test process makes its throwaway home: `%ProgramFiles%\TMR Tests`, made with TMR's own permissions and left in
@@ -186,26 +301,57 @@ pub(super) fn test_parent() -> Result<PathBuf, String> {
     Ok(parent)
 }
 
-fn create_children(home: &Path) -> Result<(), String> {
-    for child in ["settings", "configs", "results", "logs"] {
+const CHILDREN: [&str; 4] = ["settings", "configs", "results", "logs"];
+
+fn create_children(home: &Path) -> Result<(), Refusal> {
+    for child in CHILDREN {
         private_directory(&home.join(child))?;
     }
     Ok(())
 }
 
-pub(super) fn consent(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(mut file) = open_setting(path) else { return false };
-    let mut record = [0; CONSENT.len()];
-    file.metadata().is_ok_and(|m| m.len() == record.len() as u64) && file.read_exact(&mut record).is_ok() && record == CONSENT
+/// A per-account switch in the protected `settings\`: a file of its own, holding only its record, written only by its toggle
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Switch {
+    /// Administrator runs without asking
+    Window,
+    /// `--allow-unprotected`, saved
+    Unprotected,
 }
 
-const CONSENT: &[u8] = b"TMR administrator window consent v1\n";
+impl Switch {
+    pub(super) fn path(self, home: &Path, sid: &str) -> PathBuf {
+        let name = match self {
+            Self::Window => "allow-window",
+            Self::Unprotected => "allow-unprotected",
+        };
+        home.join("settings").join(format!("{name}-{sid}.consent"))
+    }
 
-pub(super) fn set_consent(path: &Path, on: bool) -> Result<(), String> {
+    fn record(self) -> &'static [u8] {
+        match self {
+            Self::Window => b"TMR administrator window consent v1\n",
+            Self::Unprotected => b"TMR unprotected locations consent v1\n",
+        }
+    }
+}
+
+pub(super) fn consent(path: &Path, switch: Switch) -> bool {
+    consent_as(path, switch, waived())
+}
+
+fn consent_as(path: &Path, switch: Switch, waive: bool) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = open_setting_as(path, waive) else { return false };
+    let expected = switch.record();
+    let mut record = vec![0; expected.len()];
+    file.metadata().is_ok_and(|m| m.len() == record.len() as u64) && file.read_exact(&mut record).is_ok() && record == expected
+}
+
+pub(super) fn set_consent(path: &Path, switch: Switch, on: bool) -> Result<(), String> {
     if on {
-        crate::atomic_file::write(path, CONSENT).map(drop)?;
-        return if consent(path) { Ok(()) } else { Err(format!("Could not confirm the permissions of {}", path.display())) };
+        crate::atomic_file::write(path, switch.record()).map(drop)?;
+        return if consent(path, switch) { Ok(()) } else { Err(format!("Could not confirm the permissions of {}", path.display())) };
     }
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -214,7 +360,7 @@ pub(super) fn set_consent(path: &Path, on: bool) -> Result<(), String> {
     }
 }
 
-fn private_directory(path: &Path) -> Result<(), String> {
+fn private_directory(path: &Path) -> Result<(), Refusal> {
     directory(path, Access::Private, false)
 }
 
@@ -227,7 +373,7 @@ enum Access {
     InstallFile,
 }
 
-fn directory(path: &Path, access: Access, must_be_new: bool) -> Result<(), String> {
+fn directory(path: &Path, access: Access, must_be_new: bool) -> Result<(), Refusal> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: the descriptor allocated from constant SDDL is kept until CreateDirectoryW returns. The attributes are supplied on creation.
     unsafe {
@@ -242,14 +388,20 @@ fn directory(path: &Path, access: Access, must_be_new: bool) -> Result<(), Strin
         if let Err(e) = CreateDirectoryW(&HSTRING::from(path.as_os_str()), Some(&attrs))
             && (must_be_new || e.code() != ERROR_ALREADY_EXISTS.to_hresult())
         {
-            return Err(format!("Cannot create {}: {e}", path.display()));
+            return Err(format!("Cannot create {}: {e}", path.display()).into());
         }
     }
     check(path, access)
 }
 
-fn check(path: &Path, access: Access) -> Result<(), String> {
-    let check = || -> Result<(), String> {
+fn check(path: &Path, access: Access) -> Result<(), Refusal> {
+    check_as(path, access, waived())
+}
+
+/// `waive` skips the owner and permission checks, never the path's own: a plain directory or file, no link, the actual volume root.
+fn check_as(path: &Path, access: Access, waive: bool) -> Result<(), Refusal> {
+    let context = |e| format!("Protection check failed for \"{}\": {e}", path.display());
+    let open = || -> Result<std::fs::File, String> {
         let file = OpenOptions::new()
             .access_mode(READ_CONTROL.0)
             .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
@@ -270,23 +422,40 @@ fn check(path: &Path, access: Access) -> Result<(), String> {
                 return Err("expected the actual volume root; use the full drive path".into());
             }
         }
-        permissions(&file, access)?;
-        Ok(())
+        Ok(file)
     };
-    check().map_err(|e| format!("Protection check failed for \"{}\": {e}", path.display()))
+    let file = open().map_err(|e| Refusal::from(context(e)))?;
+    if waive {
+        return Ok(());
+    }
+    permissions(&file, access).map_err(|e| Refusal { message: context(e), waivable: true })
 }
 
 pub(super) fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::Error;
+    open_setting_as(path, waived())
+}
 
+fn open_setting_as(path: &Path, waive: bool) -> std::io::Result<std::fs::File> {
+    let file = open_plain_setting(path)?;
+    setting_permissions(&file, waive).map_err(|e| std::io::Error::other(e.message))?;
+    Ok(file)
+}
+
+fn open_plain_setting(path: &Path) -> std::io::Result<std::fs::File> {
     use windows::Win32::Foundation::GENERIC_READ;
     let file = OpenOptions::new().access_mode(GENERIC_READ.0 | READ_CONTROL.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err(Error::other("expected a plain settings file"));
+        return Err(std::io::Error::other("expected a plain settings file"));
     }
-    permissions(&file, Access::SettingsFile).map_err(Error::other)?;
     Ok(file)
+}
+
+fn setting_permissions(file: &std::fs::File, waive: bool) -> Result<(), Refusal> {
+    if waive {
+        return Ok(());
+    }
+    permissions(file, Access::SettingsFile).map_err(|message| Refusal { message, waivable: true })
 }
 
 fn permissions(file: &std::fs::File, access: Access) -> Result<(), String> {
@@ -423,7 +592,7 @@ mod tests {
     #[test]
     fn elevated_override_requires_an_absolute_local_folder() {
         for path in [r".", r"D:relative", r"D:\", r"D:\storage\..\tmr", r"\\server\share\data"] {
-            assert!(open(Some(Path::new(path))).unwrap_err().contains("absolute path"), "{path}");
+            assert!(open(Some(Path::new(path))).unwrap_err().to_string().contains("absolute path"), "{path}");
         }
     }
 
@@ -436,7 +605,9 @@ mod tests {
         private_directory(&parent).unwrap();
         crate::atomic_file::icacls(&parent, &["/grant", "*S-1-5-32-545:(M)"]);
         let requested = parent.join("storage");
-        let message = open(Some(&requested)).unwrap_err();
+        let refusal = open(Some(&requested)).unwrap_err();
+        assert!(refusal.waivable, "{refusal}");
+        let message = refusal.explained();
         assert!(message.contains(&format!("administrator storage \"{}\"", requested.display())), "{message}");
         assert!(message.contains(&format!("Protection check failed for \"{}\"", parent.display())), "{message}");
         assert!(message.contains("Modify access to ") && message.contains("S-1-5-32-545"), "{message}");
@@ -513,16 +684,66 @@ mod tests {
         private_directory(&settings).unwrap();
         let switch = settings.join("allow-window");
         let prefs = settings.join("window.json");
-        assert!(!consent(&switch));
-        set_consent(&switch, true).unwrap();
-        assert!(consent(&switch));
-        set_consent(&switch, false).unwrap();
+        assert!(!consent(&switch, Switch::Window));
+        set_consent(&switch, Switch::Window, true).unwrap();
+        assert!(consent(&switch, Switch::Window));
+        assert!(!consent(&switch, Switch::Unprotected), "each switch has its own record");
+        set_consent(&switch, Switch::Window, false).unwrap();
         crate::settings_file::save(&prefs, b"{}").unwrap();
         assert_eq!(crate::home::read_settings_file(&prefs, true).unwrap(), b"{}");
-        assert!(!consent(&switch));
+        assert!(!consent(&switch, Switch::Window));
         // A directory with precisely the administrator-home descriptor is still just a directory.
         private_directory(&switch).unwrap();
-        assert!(!consent(&switch));
-        assert!(set_consent(&switch, true).is_err());
+        assert!(!consent(&switch, Switch::Window));
+        assert!(set_consent(&switch, Switch::Window, true).is_err());
+    }
+
+    #[test]
+    fn only_a_refusal_of_who_can_change_a_location_offers_the_override() {
+        assert_eq!(Refusal::from("Expected a fixed local drive.").explained(), "Expected a fixed local drive.");
+        let grant = Refusal { message: "Protection check failed".into(), waivable: true }.context(|e| format!("Cannot use X. {e}"));
+        let text = grant.explained();
+        assert!(text.starts_with("Cannot use X. Protection check failed\n") && text.contains("--allow-unprotected"), "{text}");
+    }
+
+    #[test]
+    fn a_waiver_skips_owner_and_permission_checks_but_never_accepts_a_link() {
+        if !crate::memory::privileges::is_elevated() {
+            return;
+        }
+        let parent = crate::home::dir().join("waived-parent");
+        private_directory(&parent).unwrap();
+        crate::atomic_file::icacls(&parent, &["/grant", "*S-1-5-32-545:(M)"]);
+        assert!(check_as(&parent, Access::Ancestor, false).unwrap_err().waivable);
+        check_as(&parent, Access::Ancestor, true).unwrap();
+        let link = crate::home::dir().join("waived-link");
+        std::os::windows::fs::symlink_dir(&parent, &link).unwrap();
+        let refusal = check_as(&link, Access::Ancestor, true).unwrap_err();
+        assert!(!refusal.waivable && refusal.to_string().contains("expected a plain directory"), "{refusal}");
+    }
+
+    /// The saved switch is read past the folders above the home, which it waives, but never from a home or record that fails its own check.
+    #[test]
+    fn the_saved_waiver_needs_a_protected_home_but_not_protected_parents() {
+        if !crate::memory::privileges::is_elevated() {
+            return;
+        }
+        let sid = "S-1-5-21-1-2-3-1001";
+        let parent = crate::home::dir().join("waiver-parent");
+        let home = parent.join("home");
+        let settings = home.join("settings");
+        private_directory(&parent).unwrap();
+        private_directory(&home).unwrap();
+        private_directory(&settings).unwrap();
+        crate::atomic_file::icacls(&parent, &["/grant", "*S-1-5-32-545:(M)"]);
+        assert!(open(Some(&home)).unwrap_err().waivable, "the parent grant refuses the home");
+        assert!(!saved_waiver(Some(&home), sid), "no switch saved");
+        set_consent(&Switch::Window.path(&home, sid), Switch::Window, true).unwrap();
+        assert!(!saved_waiver(Some(&home), sid), "the administrator switch is not this one");
+        set_consent(&Switch::Unprotected.path(&home, sid), Switch::Unprotected, true).unwrap();
+        assert!(saved_waiver(Some(&home), sid));
+        assert!(!saved_waiver(Some(&home), "S-1-5-21-1-2-3-1002"), "another account's");
+        crate::atomic_file::icacls(&settings, &["/grant", "*S-1-5-32-545:(M)"]);
+        assert!(!saved_waiver(Some(&home), sid), "a settings folder others can change");
     }
 }

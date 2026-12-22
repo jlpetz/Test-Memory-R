@@ -161,6 +161,8 @@ pub struct Settings {
     pub start_on_open: bool,
     /// Display state of the protected per-account switch. Only its own toggle writes the switch.
     pub allow_admin: bool,
+    /// Display state of the per-account switch that keeps `--allow-unprotected`, written only by its own toggle, as `allow_admin`
+    pub allow_unprotected: bool,
     /// The run's output, log and results keep the DIMMs' serials, the system's UUID and the machine's fingerprints: the window runs with
     /// `--serials`. Off by default, as a run without `--serials` leaves them out (the owner, 2026-11-23)
     pub keep_serials: bool,
@@ -202,6 +204,7 @@ impl Default for Settings {
             custom_slots: Default::default(),
             start_on_open: false,
             allow_admin: false,
+            allow_unprotected: false,
             keep_serials: false,
             sanitize_bundles: true,
             parameters: None,

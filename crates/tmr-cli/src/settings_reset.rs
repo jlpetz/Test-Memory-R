@@ -19,6 +19,9 @@ pub(super) fn run(args: &[String], input: &mut dyn BufRead, out: &mut dyn Write)
     if let Some(path) = plan.admin_consent() {
         writeln!(out, "  This account's permission to run tests as administrator without asking: {}", path.display())?;
     }
+    if let Some(path) = plan.unprotected_consent() {
+        writeln!(out, "  This account's permission to use unprotected locations as administrator: {}", path.display())?;
+    }
     writeln!(out, "Saved test profiles, calibrations, logs, results and recordings are kept.")?;
     if !yes && !crate::prompts::explicit_yes(input, out, "Restore defaults?", &|| {}) {
         writeln!(out, "Settings reset cancelled.")?;

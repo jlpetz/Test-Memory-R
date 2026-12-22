@@ -33,6 +33,25 @@ such a folder too. The owner chose the full change over narrower fixes to each f
   `release.yml`'s staging and on every push, so a tag finds that step proven.
 - **The hardware kit** (`hw-pass\`, the test-host skill's scripts) adds `--allow-admin` and fetches from the admin home.
 
+## Unprotected locations (the owner, 2026-12-23)
+
+A tester's elevated start stopped because `C:\` gave Modify to another tool's sandbox group (`CodexSandboxUsers`).
+
+- **One waiver for every check, off by default.** `--allow-unprotected` (one launch) or the account's switch **Allow unprotected
+  locations** (`settings\allow-unprotected-<SID>.consent`, directly under the administrator switch) skips the owner and permission
+  checks for the whole process: the home, companions, notification commands and the folders above them. The path's shape, the fixed
+  drive and the refusal of links still apply. tmr.exe takes the flag before it picks the frontend; the companion helper never does.
+- **The switch is read before the home opens.** The home, its `settings\` and the record are checked with nothing waived; only the
+  folders above are skipped, as an account that can change one still can't make a folder owned by Administrators.
+- **First start in the window.** An elevated window refused only for this asks Yes/No (No the default) before the home opens; Yes
+  waives for the launch, opens the home and saves the switch. A preferences reset turns it off.
+- **Rejected:** a switch per area (TMR, companions, scripts): more ways to give away administrator rights, and the error names the fix.
+- **Not covered:** a standard TMR's companion helper. It can't read an administrator's switch, so its own check still applies.
+- **Open:** refuse on a folder above only the grants that can move or replace what is in it (Delete subfolders and files, change
+  permissions, take ownership, and Delete except on a drive root). Modify on `C:\` would then pass with no switch.
+- **On the dev box** the built-in Administrator (`FilterAdministratorToken` unset) owns the files it creates, so
+  `companion_launch_checks_nested_dependencies` fails under `cargo test` there (2026-12-23, before this change too).
+
 ## Commits
 
 6ce46dc (the home, the question, the switch, the installer), 99628fc (the question with stdout piped), f85a3e5 (a protected

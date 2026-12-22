@@ -27,9 +27,13 @@ fn selected() -> Result<&'static Home, String> {
         if !elevation().map_err(|e| format!("Cannot determine process elevation: {e}"))? {
             return Ok(Home { path: ordinary_home(), admin_sid: None });
         }
-        let path = admin::open(from_var().as_deref())
-            .map_err(|e| format!("{e}\nYou can run TMR as a standard user and use already-running companions."))?;
-        Ok(Home { path, admin_sid: Some(crate::memory::lsa::Token::read()?.user.to_string()) })
+        let requested = from_var();
+        let sid = crate::memory::lsa::Token::read()?.user.to_string();
+        admin::load_saved_waiver(requested.as_deref(), &sid);
+        let path = admin::open(requested.as_deref()).map_err(|e| {
+            e.context(|e| format!("{e}\nYou can run TMR as a standard user and use already-running companions.")).explained()
+        })?;
+        Ok(Home { path, admin_sid: Some(sid) })
     })
     .as_ref()
     .map_err(Clone::clone)
@@ -149,31 +153,97 @@ pub(crate) fn existing_window_settings() -> Option<serde_json::Map<String, serde
         return existing(home.as_ref().ok()?);
     }
     let home = if elevation().ok()? {
-        Home {
-            path: admin::existing(from_var().as_deref()).ok()?,
-            admin_sid: Some(crate::memory::lsa::Token::read().ok()?.user.to_string()),
-        }
+        let (requested, sid) = (from_var(), crate::memory::lsa::Token::read().ok()?.user.to_string());
+        admin::load_saved_waiver(requested.as_deref(), &sid);
+        Home { path: admin::existing(requested.as_deref()).ok()?, admin_sid: Some(sid) }
     } else {
         Home { path: ordinary_home(), admin_sid: None }
     };
     existing(&home)
 }
 
-pub(crate) fn consent_path() -> Option<PathBuf> {
+fn switch_path(switch: admin::Switch) -> Option<PathBuf> {
     let home = selected().ok()?;
-    Some(home.path.join("settings").join(format!("allow-window-{}.consent", home.admin_sid.as_ref()?)))
+    Some(switch.path(&home.path, home.admin_sid.as_ref()?))
+}
+
+pub(crate) fn consent_path() -> Option<PathBuf> {
+    switch_path(admin::Switch::Window)
 }
 
 /// Read the per-account administrator-window switch afresh. An absent or invalid record requires a prompt.
 pub fn window_consent() -> bool {
-    consent_path().is_some_and(|p| admin::consent(&p))
+    consent_path().is_some_and(|p| admin::consent(&p, admin::Switch::Window))
 }
 
 /// An explicit change in Settings or a full preferences reset can revoke this switch.
 pub fn set_window_consent(on: bool) -> Result<(), String> {
     let path = consent_path().ok_or("Administrator window settings require an elevated launch")?;
     let _held = crate::settings_file::lock_sidecar(&path)?;
-    admin::set_consent(&path, on)
+    admin::set_consent(&path, admin::Switch::Window, on)
+}
+
+/// The flag that lets an elevated TMR use locations that other accounts can change, for one launch
+pub const UNPROTECTED_FLAG: &str = "--allow-unprotected";
+
+/// Take `--allow-unprotected` out of `args` and apply it to this process. tmr.exe does this before either frontend starts. The companion
+/// helper never does: a standard process supplies its arguments.
+pub fn take_unprotected_flag(args: &mut Vec<String>) {
+    if take_flag(args, UNPROTECTED_FLAG) {
+        admin::waive_for_launch();
+    }
+}
+
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    let len = args.len();
+    args.retain(|arg| arg != flag);
+    args.len() != len
+}
+
+pub(crate) fn unprotected_consent_path() -> Option<PathBuf> {
+    switch_path(admin::Switch::Unprotected)
+}
+
+/// The per-account switch that keeps `--allow-unprotected` for this home, read afresh for display. Startup reads it with full checks.
+pub fn unprotected_consent() -> bool {
+    unprotected_consent_path().is_some_and(|p| admin::consent(&p, admin::Switch::Unprotected))
+}
+
+/// Settings' switch. It applies to this process at once, and to the account's later elevated starts in this home.
+pub fn set_unprotected_consent(on: bool) -> Result<(), String> {
+    let path = unprotected_consent_path().ok_or("Administrator window settings require an elevated launch")?;
+    let _held = crate::settings_file::lock_sidecar(&path)?;
+    admin::set_consent(&path, admin::Switch::Unprotected, on)?;
+    admin::set_saved_waiver(on);
+    Ok(())
+}
+
+/// The window's question when only other accounts' access to a location stops an elevated start (tmr.exe's `allow_unprotected_if_asked`)
+pub const UNPROTECTED_QUESTION: &str = "Allow unprotected locations for your account, and start TMR?\n\nYes: TMR, as administrator, uses and \
+     runs what any account that can change these locations puts there. Settings \u{2192} Allow unprotected locations turns this off \
+     again.\nNo: TMR exits.";
+
+/// Before the home is selected, the elevated home's refusal when only `--allow-unprotected` or its saved switch would accept it. It reads,
+/// and creates nothing. `None` when TMR isn't elevated, the home is already selected, or it would open or fail for another reason.
+pub fn waivable_startup_refusal() -> Option<String> {
+    if HOME.get().is_some() || !elevation().ok()? {
+        return None;
+    }
+    let (requested, sid) = (from_var(), crate::memory::lsa::Token::read().ok()?.user.to_string());
+    admin::load_saved_waiver(requested.as_deref(), &sid);
+    admin::waivable_refusal(requested.as_deref())
+}
+
+/// The window's yes to `UNPROTECTED_QUESTION`: waive the checks for this launch, open the home and save the account's switch there.
+pub fn allow_unprotected_and_remember() -> Result<(), String> {
+    admin::waive_for_launch();
+    initialize()?;
+    set_unprotected_consent(true)
+}
+
+/// A full preferences reset removed the switch: stop applying it to this process.
+pub(crate) fn unprotected_consent_cleared() {
+    admin::set_saved_waiver(false);
 }
 
 /// Settings files belonging to the elevated home are read with their security descriptor checked on the open handle.
@@ -408,6 +478,15 @@ mod tests {
             assert_eq!(calls, expected_calls);
             assert_eq!(error.raw_os_error(), code.map(|code| code.0 as i32));
         }
+    }
+
+    /// `take_unprotected_flag` applies it to the process, which no test may do: the other elevated tests check refusals.
+    #[test]
+    fn the_unprotected_flag_is_taken_wherever_it_is_given() {
+        let mut args: Vec<String> = ["tmr", UNPROTECTED_FLAG, "plan=quick", UNPROTECTED_FLAG].map(String::from).into();
+        assert!(take_flag(&mut args, UNPROTECTED_FLAG));
+        assert_eq!(args, ["tmr", "plan=quick"]);
+        assert!(!take_flag(&mut args, UNPROTECTED_FLAG));
     }
 
     #[test]

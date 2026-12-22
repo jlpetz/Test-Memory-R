@@ -18,6 +18,7 @@ pub struct PreferencesReset {
     window: PathBuf,
     notifications: PathBuf,
     admin_consent: Option<PathBuf>,
+    unprotected_consent: Option<PathBuf>,
     legacy_window: Option<PathBuf>,
 }
 
@@ -29,6 +30,7 @@ impl PreferencesReset {
             window: home::dir().join(FOLDER).join(&name),
             notifications: NotificationSettings::path()?,
             admin_consent: home::consent_path(),
+            unprotected_consent: home::unprotected_consent_path(),
             legacy_window: (!home::elevated()).then(|| home::dir().join(name)),
         })
     }
@@ -45,11 +47,17 @@ impl PreferencesReset {
         self.admin_consent.as_deref()
     }
 
+    /// The account's saved `--allow-unprotected`, which a reset turns off with the administrator switch
+    pub fn unprotected_consent(&self) -> Option<&Path> {
+        self.unprotected_consent.as_deref()
+    }
+
     /// Keep exact recovery copies, including damaged JSON, then install defaults. Other TMR updates to these files use the same locks.
     pub fn restore(&self) -> Result<Vec<PathBuf>, String> {
         let _window = lock(&self.window)?;
         let _notifications = lock_sidecar(&self.notifications)?;
         let _consent = self.admin_consent().map(lock_sidecar).transpose()?;
+        let _unprotected = self.unprotected_consent().map(lock_sidecar).transpose()?;
         let id = new_reset_id()?;
         // Open windows compare this marker under the save lock so a stale placement save cannot resurrect the old preferences.
         let defaults = serde_json::to_vec(&serde_json::json!({(RESET_ID): id})).map_err(|e| e.to_string())?;
@@ -59,7 +67,7 @@ impl PreferencesReset {
             Change::read(self.window.clone(), Some(defaults))?,
             Change::read(self.notifications.clone(), Some(quiet))?,
         ];
-        if let Some(consent) = &self.admin_consent {
+        for consent in [&self.admin_consent, &self.unprotected_consent].into_iter().flatten() {
             files.push(Change::read(consent.clone(), None)?);
         }
         let mut copies = Vec::new();
@@ -83,6 +91,9 @@ impl PreferencesReset {
             }
             error
         })?;
+        if self.unprotected_consent.is_some() {
+            home::unprotected_consent_cleared();
+        }
         Ok(copies)
     }
 }
@@ -154,6 +165,7 @@ mod tests {
             window: home.join(FOLDER).join("window.json"),
             notifications: home.join("notifications.json"),
             admin_consent: None,
+            unprotected_consent: None,
             legacy_window: Some(home.join("window.json")),
         }
     }
@@ -165,6 +177,9 @@ mod tests {
         let consent = PathBuf::from(dir.file("allow-window-test.consent"));
         fs::write(&consent, b"old consent").unwrap();
         plan.admin_consent = Some(consent.clone());
+        let unprotected = PathBuf::from(dir.file("allow-unprotected-test.consent"));
+        fs::write(&unprotected, b"old unprotected switch").unwrap();
+        plan.unprotected_consent = Some(unprotected.clone());
         let calibration = plan.window.with_file_name("tmr-cfg.json");
         fs::write(&calibration, b"calibration bytes").unwrap();
         fs::write(&plan.window, [0xff, 0xfe]).unwrap();
@@ -173,9 +188,15 @@ mod tests {
         fs::write(&plan.notifications, b"damaged notification profile").unwrap();
 
         let copies = plan.restore().unwrap();
-        assert_eq!(copies.len(), 4);
+        assert_eq!(copies.len(), 5);
         let originals: Vec<_> = copies.iter().map(|p| fs::read(p).unwrap()).collect();
-        for bytes in [b"old consent".as_slice(), &[0xff, 0xfe], br#"{"start_on_open":true}"#, b"damaged notification profile"] {
+        for bytes in [
+            b"old consent".as_slice(),
+            b"old unprotected switch",
+            &[0xff, 0xfe],
+            br#"{"start_on_open":true}"#,
+            b"damaged notification profile",
+        ] {
             assert!(originals.iter().any(|v| v == bytes));
         }
         let new = fs::read(&plan.window).unwrap();
@@ -186,7 +207,7 @@ mod tests {
         let profile: NotificationSettings = serde_json::from_slice(&fs::read(&plan.notifications).unwrap()).unwrap();
         assert_eq!(profile, NotificationSettings::restored(window[RESET_ID].as_str().unwrap()));
         assert_eq!(fs::read(&calibration).unwrap(), b"calibration bytes");
-        assert!(!consent.exists());
+        assert!(!consent.exists() && !unprotected.exists());
 
         plan.restore().unwrap();
         assert_ne!(fs::read(&plan.window).unwrap(), new);

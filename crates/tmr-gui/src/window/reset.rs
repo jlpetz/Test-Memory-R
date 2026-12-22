@@ -39,6 +39,7 @@ impl Window {
                     let (settings, problems) = Settings::load();
                     self.settings = settings;
                     self.settings.allow_admin = tmr::home::window_consent();
+                    self.settings.allow_unprotected = tmr::home::unprotected_consent();
                     self.launch_allows_admin = context.input().0.iter().any(|arg| arg == "--allow-admin");
                     self.settings_pending = false;
                     self.windows_language = system_language();
@@ -79,6 +80,9 @@ impl Window {
                 );
                 if let Some(path) = plan.admin_consent() {
                     scope.push_str(&format!("\n\n{}\n{}", self.tr(P::RestoreAdmin), path.display()));
+                }
+                if let Some(path) = plan.unprotected_consent() {
+                    scope.push_str(&format!("\n\n{}\n{}", self.tr(P::RestoreUnprotected), path.display()));
                 }
                 let style = self.style();
                 let restore = style

@@ -91,7 +91,7 @@ takes the privilege away again (from you, or from the `Group:` or `User:` named)
 Once the privilege is granted and you have signed in again, run TMR normally: it needs
 administrator rights only to grant or remove the privilege. Started as administrator anyway (Run
 as administrator, an elevated console, or an account that is always elevated, such as the
-built-in Administrator), TMR still runs, with two differences:
+built-in Administrator), TMR still runs, with three differences:
 
 - **It keeps its files in a home of its own**, `%ProgramFiles%\TMR Admin` unless `TMR_HOME` names
   another, not beside `tmr.exe`: its own configs, results, logs, calibrations and window settings
@@ -103,6 +103,16 @@ built-in Administrator), TMR still runs, with two differences:
   same for one run, for example `tmr --allow-admin plan=quick`, and a run with no console to
   answer from (a script, a scheduled task, a remote session) needs it: without it, the run exits
   with status 2. A config can't set it.
+- **It refuses locations other accounts can change**: its home, the companions it starts, a
+  notification script, and every folder above them. The message names the path, the access and
+  the account. If you trust every account that can change them (a tool you use may have given its
+  sandbox group Modify on `C:\`, for example), you can allow them. When this stops the window from
+  starting, TMR asks: **Yes** starts it and turns on **Settings → Allow unprotected locations**,
+  under the administrator switch, for your account in that home. That switch turns it off again,
+  or on when a companion or script is refused later. On the console, `--allow-unprotected` allows
+  them for one run, for example `tmr --allow-unprotected plan=quick`, and a console run follows
+  the switch too. **Warning:** TMR then uses, and runs as administrator, whatever those accounts
+  put there, such as a replaced companion or notification script.
 
 `--setup-large-pages` and `--remove-large-pages` never ask, and granting the privilege ends the run
 so you can sign in again.
@@ -872,7 +882,8 @@ the quiet factory profile with built-in cues and no commands. Ordinary settings 
 `%LOCALAPPDATA%\TMR\notifications.json`. Administrator settings live in
 `settings\notifications-<SID>.json` under the verified administrator home. An elevated command
 runs as administrator. Its target and containing path must pass TMR’s administrator ownership
-and permission checks. Put scripts and their helpers in an administrator-controlled folder.
+and permission checks, unless you allow unprotected locations. Put scripts and their helpers in an
+administrator-controlled folder.
 Elevated commands start in the protected TMR home with Windows system paths. Shared run plans
 cannot configure these actions.
 
@@ -1092,6 +1103,8 @@ doesn't qualify: your own account can change it. A folder in `C:\Program Files`,
 permissions only administrators and Windows itself can change, and checks them at every start. If
 they are no longer as TMR made them, it stops and says so: close TMR and rename the folder to keep
 what is in it (or point `TMR_HOME` at a new one), and the next start makes a new home.
+**Allow unprotected locations** ([Running as Administrator](#running-as-administrator)) skips
+these ownership and permission checks; TMR still makes its folders with its own permissions.
 `--setup-large-pages` and `--remove-large-pages` still run meanwhile, with no log file.
 
 Run as administrator, TMR starts with none of the files of its normal runs: its own calibrations,
@@ -1135,7 +1148,8 @@ To recover from a bad preference, choose **Settings → General → Restore defa
 `tmr --reset-settings`. The confirmation identifies the affected settings files. It resets the window and run preferences,
 recorder, integrations, and the account’s event actions. Manage the Windows sign-in registration separately in General.
 For an administrator launch it also clears
-that account’s saved permission to start a test without asking. TMR keeps recoverable copies of the previous settings.
+that account’s saved permission to start a test without asking, and turns off **Allow unprotected locations**. TMR keeps
+recoverable copies of the previous settings.
 The CLI works with damaged preferences and accepts `--reset-settings --yes` for unattended recovery. Saved test profiles,
 measured calibrations, logs, results and recordings stay in place.
 

@@ -205,6 +205,7 @@ pub(crate) enum Message {
     StartOnOpen(bool),
     OpenAtSignIn(bool),
     AllowAdmin(bool),
+    AllowUnprotected(bool),
     AdminAnswer(ContentDialogResult),
     SaveCalibration(ContentDialogResult),
     KeepSerials(bool),
@@ -868,6 +869,7 @@ impl Component for Window {
         tmr::runtime_versions::capture_gui(crate::runtime_version::windows_app_runtime_version);
         let (mut settings, problems) = Settings::load();
         settings.allow_admin = tmr::home::window_consent();
+        settings.allow_unprotected = tmr::home::unprotected_consent();
         let windows_language = system_language();
         if requested.is_none() && matches!(settings.language, LanguagePreference::Fixed(_)) && settings.language_windows.is_none() {
             settings.language_windows = windows_language;
@@ -1499,6 +1501,14 @@ impl Component for Window {
                         self.model.errors.push(e);
                     }
                     self.settings.allow_admin = tmr::home::window_consent();
+                }
+            }
+            Message::AllowUnprotected(on) => {
+                if tmr::home::elevated() {
+                    if let Err(e) = tmr::home::set_unprotected_consent(on) {
+                        self.model.errors.push(e);
+                    }
+                    self.settings.allow_unprotected = tmr::home::unprotected_consent();
                 }
             }
             Message::StartOnOpen(on) => {
@@ -2889,7 +2899,7 @@ impl Window {
             (&self.settings, self.language),
             context.callback(Message::StartOnOpen),
             context.callback(Message::KeepSerials),
-            (tmr::home::elevated(), context.callback(Message::AllowAdmin)),
+            (tmr::home::elevated(), context.callback(Message::AllowAdmin), context.callback(Message::AllowUnprotected)),
             context.callback(Message::Meters),
             (self.settings_writable() && self.settings.can_save(), context.callback(Message::Priority)),
         );
@@ -3518,7 +3528,8 @@ struct GeneralControls {
 
 fn settings_content(
     p: Style<'_>, (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
-    on_serials: impl IntoPayloadCallback<bool>, (elevated, on_admin): (bool, impl IntoPayloadCallback<bool>),
+    on_serials: impl IntoPayloadCallback<bool>,
+    (elevated, on_admin, on_unprotected): (bool, impl IntoPayloadCallback<bool>, impl IntoPayloadCallback<bool>),
     on_meters: impl IntoPayloadCallback<Option<usize>>, (editable, on_priority): (bool, Callback<PriorityEdit>),
 ) -> GeneralControls {
     let start = switch_row(p, lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
@@ -3541,7 +3552,15 @@ fn settings_content(
     let panel = StackPanel::new().spacing(p.appearance.item_spacing);
     let run = if elevated {
         let admin = switch_row(p, lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
-        panel.children((priorities, serials, admin))
+        // Directly under the administrator switch: both are this account's, in this elevated home
+        let tip = lang.text(P::UnprotectedTip);
+        let unprotected = switch_row(
+            p,
+            lang.text(P::UnprotectedSwitch),
+            ToggleSwitch::new().is_on(settings.allow_unprotected).automation_help_text(tip).on_toggled(on_unprotected),
+        )
+        .tooltip_with(crate::chart::chart_tooltip(tip));
+        panel.children((priorities, serials, admin, unprotected))
     } else {
         panel.children((priorities, serials))
     };
