@@ -35,9 +35,9 @@ const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-185329
 static LAUNCH_WAIVER: AtomicBool = AtomicBool::new(false);
 /// The account's saved switch, as the home's selection read it or Settings last set it
 static SAVED_WAIVER: AtomicBool = AtomicBool::new(false);
-const UNPROTECTED_HINT: &str = "To use it anyway, start TMR with --allow-unprotected, then turn on Settings \u{2192} Allow unprotected locations in the \
-     window to keep that for your account. Only do this if you trust every account that can change these locations: TMR uses, and runs \
-     as administrator, what they put there.";
+const UNPROTECTED_HINT: &str = "To use it anyway, start TMR as administrator with --allow-unprotected, then turn on Settings \u{2192} Allow \
+     unprotected locations in the window to keep that for your account. Only do this if you trust every account that can change these \
+     locations: TMR uses, and runs as administrator, what they put there.";
 
 /// Whether owner and permission checks are waived for this process
 fn waived() -> bool {
@@ -50,6 +50,11 @@ pub(super) fn waive_for_launch() {
 
 pub(super) fn set_saved_waiver(on: bool) {
     SAVED_WAIVER.store(on, Ordering::Relaxed);
+}
+
+/// The account's saved switch as last loaded or set, which is what applies (`load_saved_waiver`)
+pub(super) fn saved_waiver_on() -> bool {
+    SAVED_WAIVER.load(Ordering::Relaxed)
 }
 
 /// Read the account's switch before the home opens. It must pass every check of its own, with nothing waived, except those of the folders
@@ -236,22 +241,63 @@ pub(crate) fn program_files() -> Result<PathBuf, String> {
 
 /// An elevated provider can load DLLs, plugins and configuration beside its executable. Check the entire installation before launch.
 pub(crate) fn check_companion_install(root: &Path) -> Result<(), String> {
-    check_install(root, false)
-        .map_err(|e| e.context(|e| format!("Cannot use companion installation \"{}\". {e}", root.display())).explained())
+    companion_install(root).map_err(Refusal::explained)
+}
+
+fn companion_install(root: &Path) -> Result<(), Refusal> {
+    check_install(root, false).map_err(|e| e.context(|e| format!("Cannot use companion installation \"{}\". {e}", root.display())))
 }
 
 /// The all-users installation gives desktop accounts write access to its four data directories. The helper uses none of them.
 pub(crate) fn check_companion_helper(exe: &Path) -> Result<(), String> {
+    let (root, installed) = helper_install(exe)?;
+    // No hint: the helper's refusal reaches nobody, and its question (`waivable_companion_refusal`) comes before this check
+    Ok(helper_protection(&root, &installed)?)
+}
+
+/// The standard process's check before it asks Windows to elevate the helper. A refusal of who can change a location is left to the
+/// helper, which alone can read the administrator's switch or ask: this check, at the standard process's rights, protects nothing.
+pub(crate) fn precheck_companion_helper(exe: &Path) -> Result<(), String> {
+    let (root, installed) = helper_install(exe)?;
+    leave_waivable(helper_protection(&root, &installed))
+}
+
+fn leave_waivable(checked: Result<(), Refusal>) -> Result<(), String> {
+    match checked {
+        Err(refusal) if !refusal.waivable => Err(refusal.into()),
+        _ => Ok(()),
+    }
+}
+
+/// What the companion helper's question is about: a waivable refusal of its own installation or of a companion's. `None` when the
+/// checks are waived, or nothing is refused only for who can change it (any other refusal stops the launch at its own check).
+pub(crate) fn waivable_companion_refusal(exe: &Path, installs: &[PathBuf]) -> Option<String> {
+    if waived() {
+        return None;
+    }
+    let (root, installed) = helper_install(exe).ok()?;
+    first_waivable(std::iter::once(helper_protection(&root, &installed)).chain(installs.iter().map(|install| companion_install(install))))
+}
+
+fn first_waivable(checks: impl IntoIterator<Item = Result<(), Refusal>>) -> Option<String> {
+    checks.into_iter().find_map(|checked| checked.err().filter(|refusal| refusal.waivable)).map(String::from)
+}
+
+/// The installed copy the helper must be, and its folder. Its identity is never waived.
+fn helper_install(exe: &Path) -> Result<(PathBuf, PathBuf), String> {
     let root = program_files()?.join("TMR");
     let installed = root.join("tmr.exe");
     if !std::fs::canonicalize(exe).and_then(|actual| std::fs::canonicalize(&installed).map(|expected| actual == expected)).unwrap_or(false)
     {
         return Err("To authorize companion startup from a desktop, install TMR for all users in Program Files\\TMR.".into());
     }
-    // No hint: a standard process asks for this helper, and the helper never reads that process's --allow-unprotected
-    check_install(&root, true)
-        .and_then(|()| check(&installed, Access::InstallFile))
-        .map_err(|e| format!("Cannot authorize the companion helper \"{}\". {e}", installed.display()))
+    Ok((root, installed))
+}
+
+fn helper_protection(root: &Path, installed: &Path) -> Result<(), Refusal> {
+    check_install(root, true)
+        .and_then(|()| check(installed, Access::InstallFile))
+        .map_err(|e| e.context(|e| format!("Cannot authorize the companion helper \"{}\". {e}", installed.display())))
 }
 
 pub(crate) fn companion_temp() -> Result<PathBuf, String> {
@@ -704,6 +750,29 @@ mod tests {
         let grant = Refusal { message: "Protection check failed".into(), waivable: true }.context(|e| format!("Cannot use X. {e}"));
         let text = grant.explained();
         assert!(text.starts_with("Cannot use X. Protection check failed\n") && text.contains("--allow-unprotected"), "{text}");
+    }
+
+    /// The standard TMR leaves a refusal of who can change a location to its helper, which can ask; the helper asks about the first one.
+    #[test]
+    fn only_the_helper_decides_on_installs_other_accounts_can_change() {
+        if !crate::memory::privileges::is_elevated() {
+            return;
+        }
+        let open = crate::home::dir().join("companion-open");
+        let install = open.join("Companion");
+        private_directory(&open).unwrap();
+        private_directory(&install).unwrap();
+        std::fs::write(install.join("companion.exe"), b"fixture").unwrap();
+        crate::atomic_file::icacls(&open, &["/grant", "*S-1-5-32-545:(M)"]);
+        assert_eq!(leave_waivable(companion_install(&install)), Ok(()));
+        let asked = first_waivable([Ok(()), companion_install(&install)]).unwrap();
+        assert!(asked.contains("Cannot use companion installation") && asked.contains("Modify access to "), "{asked}");
+        let linked = crate::home::dir().join("companion-linked");
+        private_directory(&linked).unwrap();
+        std::os::windows::fs::symlink_dir(&install, linked.join("plugins")).unwrap();
+        let refused = leave_waivable(companion_install(&linked)).unwrap_err();
+        assert!(refused.contains("expected a plain"), "{refused}");
+        assert_eq!(first_waivable([companion_install(&linked)]), None, "a link is no question: it is refused");
     }
 
     #[test]

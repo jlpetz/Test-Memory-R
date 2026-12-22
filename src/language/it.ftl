@@ -315,6 +315,7 @@ Gauges = Solo indicatori
 AdminSwitch = Consenti esecuzioni come amministratore senza chiedere per il mio account in questa cartella
 UnprotectedSwitch = Consenti percorsi non protetti
 UnprotectedTip = Come amministratore, TMR rifiuta qualsiasi percorso che usa e che un account standard potrebbe modificare: la sua cartella, le applicazioni che avvia, uno script di notifica e le cartelle superiori. Attivalo per usarli comunque con il tuo account in questa cartella. ATTENZIONE: un programma senza diritti di amministratore potrebbe sostituire un’applicazione o uno script, e TMR lo eseguirebbe come amministratore.
+UnprotectedNeedsAdmin = *Richiede l’amministratore per verificarlo o cambiarlo
 PreferenceSave = Le preferenze modificate durante il test vengono salvate alla fine.
 RunSetup = Configura test
 Demo = Demo

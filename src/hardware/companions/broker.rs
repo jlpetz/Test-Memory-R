@@ -24,8 +24,8 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::StationsAndDesktops::{GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS};
 use windows::Win32::System::Threading::{
-    GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, WSF_VISIBLE};
@@ -39,7 +39,32 @@ const MAX_FRAME: usize = 8192;
 
 pub(super) enum LaunchError {
     Cancelled,
+    /// The helper's administrator answered No to its question (`crate::home::companion_helper_allows`)
+    Unprotected,
     Other(String),
+}
+
+/// The helper's exit code for that No, which its parent reads when the helper ends before it connects
+pub(super) const DECLINED_EXIT: i32 = 10;
+/// How long the parent waits for the helper to connect. The helper's question comes first, and an administrator may take a while.
+const CONNECT_WAIT: Duration = Duration::from_secs(300);
+
+/// Why the helper ended without serving
+pub(super) enum Refused {
+    Declined,
+    Error(String),
+}
+
+impl From<String> for Refused {
+    fn from(error: String) -> Self {
+        Self::Error(error)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(error: &str) -> Self {
+        Self::Error(error.into())
+    }
 }
 impl From<String> for LaunchError {
     fn from(s: String) -> Self {
@@ -194,7 +219,7 @@ pub(super) struct Broker {
 
 impl Broker {
     pub(super) fn open() -> Result<Self, LaunchError> {
-        crate::home::check_companion_helper(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+        crate::home::precheck_companion_helper(&std::env::current_exe().map_err(|e| e.to_string())?)?;
         let pid = std::process::id();
         // SAFETY: Windows returns a new random GUID by value.
         let nonce = format!("{:032x}", unsafe { CoCreateGuid() }.map_err(|e| e.to_string())?.to_u128());
@@ -236,7 +261,13 @@ impl Broker {
                 Err(e) => return Err(e.to_string().into()),
             }
             // SAFETY: process owns the valid child handle for this bounded wait.
-            if start.elapsed() > Duration::from_secs(10) || unsafe { WaitForSingleObject(command.hProcess, 20) == WAIT_OBJECT_0 } {
+            let exited = unsafe { WaitForSingleObject(command.hProcess, 20) == WAIT_OBJECT_0 };
+            let mut code = 0;
+            // SAFETY: as above; the exit code is read only once the helper has ended.
+            if exited && unsafe { GetExitCodeProcess(command.hProcess, &mut code) }.is_ok() && code as i32 == DECLINED_EXIT {
+                return Err(LaunchError::Unprotected);
+            }
+            if exited || start.elapsed() > CONNECT_WAIT {
                 return Err("The elevated companion launcher did not connect. Check the installed TMR version.".to_string().into());
             }
         }
@@ -285,7 +316,7 @@ impl Broker {
     }
 }
 
-pub(super) fn serve(args: &[String]) -> Result<(), String> {
+pub(super) fn serve(args: &[String], ask: &dyn Fn(&str) -> bool) -> Result<(), Refused> {
     let [_, pid, nonce] = args else { return Err("Invalid companion helper arguments".into()) };
     let pid: u32 = pid.parse().map_err(|_| "Invalid parent process")?;
     let name = pipe_name(pid, nonce)?;
@@ -295,7 +326,12 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
     // SAFETY: pin the proposed parent PID before connecting, so the image, pipe peer and token refer to the same process.
     let parent =
         unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|e| e.to_string())?.0) };
-    crate::home::check_companion_helper(&parent_image(HANDLE(parent.as_raw_handle()))?)?;
+    let image = parent_image(HANDLE(parent.as_raw_handle()))?;
+    // Before connecting, as its parent waits for that: whether to use what other accounts can change, the administrator's switch or answer
+    if !crate::home::companion_helper_allows(&image, &super::owned::install_roots(), ask)? {
+        return Err(Refused::Declined);
+    }
+    crate::home::check_companion_helper(&image)?;
     let mut pipe = client(&name, pid)?;
     let sid = parent_sid(HANDLE(parent.as_raw_handle()))?;
     let mut manager = Manager::default();
@@ -313,7 +349,7 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
                 Vec::new()
             }
             Operation::Shutdown => {
-                return send(&mut pipe, &manager.shutdown());
+                return Ok(send(&mut pipe, &manager.shutdown())?);
             }
         };
         send(&mut pipe, &report)?;
@@ -323,6 +359,13 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declined_question_has_an_exit_code_of_its_own() {
+        use crate::frontend::RunStatus;
+        let statuses = [RunStatus::Passed, RunStatus::Failed, RunStatus::NotRun, RunStatus::Interrupted];
+        assert!(statuses.iter().all(|status| status.exit_code() != DECLINED_EXIT));
+    }
     #[test]
     fn helper_accepts_only_a_local_instance_and_the_requested_client_and_session() {
         let nonce = "0123456789abcdef0123456789abcdef";

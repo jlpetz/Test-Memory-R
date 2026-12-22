@@ -45,8 +45,16 @@ A tester's elevated start stopped because `C:\` gave Modify to another tool's sa
   folders above are skipped, as an account that can change one still can't make a folder owned by Administrators.
 - **First start in the window.** An elevated window refused only for this asks Yes/No (No the default) before the home opens; Yes
   waives for the launch, opens the home and saves the switch. A preferences reset turns it off.
+- **A standard TMR's companion helper** reads the switch of the account that approved its UAC prompt and, when its own install, a
+  companion's or the home is refused only for this, asks the same Yes/No before it connects (the parent waits up to 5 minutes). No
+  exits 10, which the parent reports. The parent's own check leaves these refusals to the helper: at a standard process's rights it
+  protects nothing. Only the elevated side asks, so a program without administrator rights can't answer for it.
+- **A window that isn't elevated** greys the switch; its link starts `tmr.exe --tmr-unprotected-switch` as administrator, which shows
+  the state, offers the change and returns the state as its exit code. The window never says which state to set.
+- **The flag does nothing without elevation**: only the helper's checks would see it, and they follow the switch alone.
+- **Hidden start.** Both elevated modes start with `SW_HIDE` (no console flash on older builds), which Windows applies to a process's
+  first window; the box shows a throwaway window first to take it (tmr.exe's `fatal_box::ask`). Proven only on a desktop.
 - **Rejected:** a switch per area (TMR, companions, scripts): more ways to give away administrator rights, and the error names the fix.
-- **Not covered:** a standard TMR's companion helper. It can't read an administrator's switch, so its own check still applies.
 - **Open:** refuse on a folder above only the grants that can move or replace what is in it (Delete subfolders and files, change
   permissions, take ownership, and Delete except on a drive root). Modify on `C:\` would then pass with no switch.
 - **On the dev box** the built-in Administrator (`FilterAdministratorToken` unset) owns the files it creates, so

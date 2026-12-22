@@ -36,6 +36,13 @@ unsafe extern "system" {
     fn MessageBoxA(owner: *mut c_void, text: *const u8, caption: *const u8, kind: u32) -> i32;
     fn SetWindowsHookExW(id: i32, hook: Option<HookProc>, module: *mut c_void, thread: u32) -> *mut c_void;
     fn CallNextHookEx(hook: *mut c_void, code: i32, wparam: usize, lparam: isize) -> isize;
+    #[allow(clippy::too_many_arguments)]
+    fn CreateWindowExW(
+        ex_style: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, width: i32, height: i32, parent: *mut c_void,
+        menu: *mut c_void, instance: *mut c_void, param: *const c_void,
+    ) -> *mut c_void;
+    fn ShowWindow(window: *mut c_void, show: i32) -> i32;
+    fn DestroyWindow(window: *mut c_void) -> i32;
 }
 
 type HookProc = unsafe extern "system" fn(code: i32, wparam: usize, lparam: isize) -> isize;
@@ -45,6 +52,11 @@ const MB_YESNO: u32 = 0x4;
 const MB_ICONWARNING: u32 = 0x30;
 const MB_DEFBUTTON2: u32 = 0x100;
 const IDYES: i32 = 6;
+const SW_HIDE: u16 = 0;
+const SW_SHOWNORMAL: i32 = 1;
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_CAPTION: u32 = 0x00C0_0000;
+const WS_EX_TOOLWINDOW: u32 = 0x80;
 const MB_SETFOREGROUND: u32 = 0x1_0000;
 const MB_TOPMOST: u32 = 0x4_0000;
 const WH_CBT: i32 = 5;
@@ -64,10 +76,47 @@ pub fn message_box(text: &str) {
 /// `question` with Yes and No, No the default: whether the user said Yes. Blocks the calling thread until it is answered.
 pub fn ask(question: &str) -> bool {
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    take_hidden_start();
     let (text, caption) = (wide(question), wide(CAPTION));
     let kind = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
     // SAFETY: both are NUL-terminated UTF-16 that outlive the call, and there is no owner window
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), caption.as_ptr(), kind) == IDYES }
+}
+
+/// A process started hidden (the companion helper and Settings' check, `SW_HIDE` so that no console flashes) has Windows hide the first
+/// window it shows, which would be the question box. Show a window of its own first to take that: a captioned popup like the box, off
+/// screen, never painted, destroyed at once. Started any other way, there is nothing to take.
+fn take_hidden_start() {
+    use windows::Win32::System::Threading::{GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW};
+    let mut startup = STARTUPINFOW::default();
+    // SAFETY: fills the local structure; it can't fail
+    unsafe { GetStartupInfoW(&mut startup) };
+    if startup.dwFlags & STARTF_USESHOWWINDOW != STARTF_USESHOWWINDOW || startup.wShowWindow != SW_HIDE {
+        return;
+    }
+    let class = "STATIC".encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    // SAFETY: a top-level window of a system class, no parent, menu or creation data, its class name alive for the call; shown and
+    // destroyed on this thread
+    unsafe {
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP | WS_CAPTION,
+            -32000,
+            -32000,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        if !window.is_null() {
+            ShowWindow(window, SW_SHOWNORMAL);
+            DestroyWindow(window);
+        }
+    }
 }
 
 /// ASCII `text` in a message box, for the CPU gate (main.rs), which must show it on a CPU with AVX but not the rest of x86-64-v3. Not

@@ -97,6 +97,16 @@ struct Install {
     enhanced: bool,
 }
 
+/// The installation folder each companion would start from, as `Install::find` picks it, for the helper's question before it connects
+pub(super) fn install_roots() -> Vec<PathBuf> {
+    let Ok(program_files) = crate::home::program_files() else { return Vec::new() };
+    [Companion::Zen, Companion::Libre]
+        .into_iter()
+        .filter_map(|kind| Install::locate(&program_files, kind, false).ok())
+        .filter_map(|install| install.exe.parent().map(Path::to_path_buf))
+        .collect()
+}
+
 impl Install {
     fn find(kind: Companion, pipe: bool) -> Result<Self, String> {
         let install = Self::locate(&crate::home::program_files()?, kind, pipe).map_err(|e| e.to_string())?;

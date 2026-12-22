@@ -152,6 +152,24 @@ fn require_cpu_features() {
     }
 }
 
+/// An elevated helper's question, in a box. A build without the window has no box: No.
+fn ask(question: &str) -> bool {
+    #[cfg(feature = "gui")]
+    return fatal_box::ask(question);
+    #[cfg(not(feature = "gui"))]
+    {
+        eprintln!("{question}");
+        false
+    }
+}
+
+/// An elevated helper's failure, which nobody would see on a console it hasn't got
+fn report(error: &str) {
+    eprintln!("{error}");
+    #[cfg(feature = "gui")]
+    fatal_box::message_box(error);
+}
+
 /// An elevated window that other accounts' access to a location would stop asks instead (`tmr::home::waivable_startup_refusal`). Yes
 /// uses those locations for this launch and saves the account's switch for later ones. No, the default, exits, as the error box would.
 /// Only the elevated desktop's user can answer: Windows keeps the input of programs without administrator rights out of this box.
@@ -202,12 +220,18 @@ fn main() {
     // 3. The frontend, decided before anything prints, so the CPU gate below knows whether to show its text in a message box as well, and
     //    has a console to print it on when the CLI needs one opened. In the window's mode the crash box's thread starts now (`fatal_box`).
     let mut args: Vec<String> = std::env::args().collect();
+    // The elevated processes a standard TMR starts: the companion helper, and Settings' check of Allow unprotected locations. Each asks
+    // its administrator in a box of its own (`ask`); the standard process never answers for it.
     if args.get(1).is_some_and(|arg| arg == "--tmr-companion-helper") {
         require_cpu_features();
-        if let Some(Ok(())) = tmr::companion_startup::helper_main(&args[1..]) {
-            return;
+        match tmr::companion_startup::helper_main(&args[1..], &ask) {
+            Some(0) => return,
+            code => exit(code.unwrap_or(RunStatus::NotRun.exit_code())),
         }
-        exit(RunStatus::NotRun.exit_code());
+    }
+    if args.get(1).is_some_and(|arg| arg == tmr::home::UNPROTECTED_SWITCH_MODE) {
+        require_cpu_features();
+        exit(tmr::home::unprotected_switch_main(&ask, &report));
     }
     // The process's own, before the frontend is picked, so it never makes a launch a command line: a shortcut's `tmr.exe
     // --allow-unprotected` opens the window. The helper above never takes it, as a standard process gives it its arguments.

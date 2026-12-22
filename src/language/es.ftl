@@ -315,6 +315,7 @@ Gauges = Solo indicadores
 AdminSwitch = Permitir en esta carpeta ejecuciones de administrador sin preguntar para mi cuenta
 UnprotectedSwitch = Permitir ubicaciones sin protección
 UnprotectedTip = Como administrador, TMR rechaza cualquier ubicación que use y que una cuenta estándar pueda modificar: su carpeta, las aplicaciones que inicia, un script de notificación y las carpetas superiores. Actívalo para usarlas de todos modos con tu cuenta en esta carpeta. ADVERTENCIA: un programa sin derechos de administrador podría sustituir una aplicación o un script, y TMR lo ejecutaría como administrador.
+UnprotectedNeedsAdmin = *Requiere administrador para comprobarlo o cambiarlo
 PreferenceSave = Las preferencias modificadas durante la prueba se guardan al finalizar.
 RunSetup = Configurar prueba
 Demo = Demo

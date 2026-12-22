@@ -358,6 +358,7 @@ phrases! {
     AdminSwitch,
     UnprotectedSwitch,
     UnprotectedTip,
+    UnprotectedNeedsAdmin,
     PreferenceSave,
     RunSetup,
     Demo,

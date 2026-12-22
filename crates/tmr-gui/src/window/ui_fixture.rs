@@ -85,7 +85,7 @@ impl Fixture {
                     (&self.settings, lang),
                     |_: bool| {},
                     |_: bool| {},
-                    (true, |_: bool| {}, |_: bool| {}),
+                    (true, |_: bool| {}, |_: bool| {}, (false, || {})),
                     |_: Option<usize>| {},
                     (true, ctx.callback(Msg::Priority)),
                 );

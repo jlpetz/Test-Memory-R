@@ -315,6 +315,7 @@ Gauges = 仅仪表
 AdminSwitch = 允许我的账户在此目录以管理员身份运行时跳过确认
 UnprotectedSwitch = 允许未受保护的位置
 UnprotectedTip = 以管理员身份运行时，TMR 不会使用标准帐户可以更改的任何位置：它的目录、它启动的配套应用、通知脚本以及它们的上级文件夹。打开后，将为我的帐户在此目录中照常使用它们。警告：没有管理员权限的程序可能替换配套应用或脚本，而 TMR 会以管理员身份运行它。
+UnprotectedNeedsAdmin = *需要管理员权限才能查看或更改
 PreferenceSave = 测试期间更改的设置将在结束时保存。
 RunSetup = 运行设置
 Demo = 演示

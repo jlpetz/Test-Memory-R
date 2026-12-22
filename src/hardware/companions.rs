@@ -148,6 +148,14 @@ impl Session {
                     self.declined = Some(selection);
                     return Err("Companion startup: Windows elevation was declined.".into());
                 }
+                Err(broker::LaunchError::Unprotected) => {
+                    self.declined = Some(selection);
+                    return Err(
+                        "Companion startup: the administrator declined to use locations that other accounts can change. Answer Yes \
+                                when TMR asks, or turn on Settings \u{2192} Allow unprotected locations."
+                            .into(),
+                    );
+                }
                 Err(broker::LaunchError::Other(e)) => return Err(e),
             };
             self.broker = Some(broker);
@@ -193,11 +201,20 @@ impl Drop for Session {
 }
 
 /// Early executable-only dispatch. The broker never parses a test command line or loads GUI settings.
-pub fn helper_main(args: &[String]) -> Option<Result<(), String>> {
+/// The elevated helper (`broker::serve`) and its exit code: 0 once it has served, `broker::DECLINED_EXIT` when its administrator said No
+/// to `ask`, RunStatus::NotRun's code otherwise. `None` when `args` aren't the helper's.
+pub fn helper_main(args: &[String], ask: &dyn Fn(&str) -> bool) -> Option<i32> {
     if args.first().map(String::as_str) != Some("--tmr-companion-helper") {
         return None;
     }
-    Some(broker::serve(args))
+    Some(match broker::serve(args, ask) {
+        Ok(()) => 0,
+        Err(broker::Refused::Declined) => broker::DECLINED_EXIT,
+        Err(broker::Refused::Error(e)) => {
+            log::error!("{e}");
+            crate::frontend::RunStatus::NotRun.exit_code()
+        }
+    })
 }
 
 #[cfg(test)]

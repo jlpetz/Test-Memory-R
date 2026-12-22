@@ -106,13 +106,21 @@ built-in Administrator), TMR still runs, with three differences:
 - **It refuses locations other accounts can change**: its home, the companions it starts, a
   notification script, and every folder above them. The message names the path, the access and
   the account. If you trust every account that can change them (a tool you use may have given its
-  sandbox group Modify on `C:\`, for example), you can allow them. When this stops the window from
-  starting, TMR asks: **Yes** starts it and turns on **Settings → Allow unprotected locations**,
-  under the administrator switch, for your account in that home. That switch turns it off again,
-  or on when a companion or script is refused later. On the console, `--allow-unprotected` allows
-  them for one run, for example `tmr --allow-unprotected plan=quick`, and a console run follows
-  the switch too. **Warning:** TMR then uses, and runs as administrator, whatever those accounts
-  put there, such as a replaced companion or notification script.
+  sandbox group Modify on `C:\`, for example), an administrator can allow them for their account:
+  - When this stops the window from starting, TMR asks. **Yes** starts it and turns on
+    **Settings → Allow unprotected locations**, under the administrator switch, for your account
+    in that home. That switch turns it off again, or on when a companion or script is refused later.
+  - Run normally, TMR starts companions through an administrator helper, after the UAC prompt.
+    The helper asks the same question when it needs to; **No** starts no companions.
+  - In a window that isn't elevated the switch is greyed. **\*Requires administrator to check or
+    change** shows its state after the UAC prompt and offers to change it. It is the switch of the
+    account that approves the prompt.
+  - On the console, `--allow-unprotected` allows them for one elevated run, for example
+    `tmr --allow-unprotected plan=quick`; without elevation it does nothing. A console run follows
+    the switch too.
+
+  **Warning:** TMR then uses, and runs as administrator, whatever those accounts put there, such
+  as a replaced companion or notification script.
 
 `--setup-large-pages` and `--remove-large-pages` never ask, and granting the privilege ends the run
 so you can sign in again.

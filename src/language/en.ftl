@@ -315,6 +315,7 @@ Gauges = Gauges only
 AdminSwitch = Allow administrator runs without asking in this home for my account
 UnprotectedSwitch = Allow unprotected locations
 UnprotectedTip = Run as administrator, TMR refuses any location it uses that a standard account could change: its home, the companions it starts, a notification script and the folders above them. Turn this on to use them anyway, for your account in this home. WARNING: a program without administrator rights could then replace a companion or script, and TMR would run it as administrator.
+UnprotectedNeedsAdmin = *Requires administrator to check or change
 PreferenceSave = Preferences changed during testing are saved at the end of the run.
 RunSetup = Run setup
 Demo = Demo

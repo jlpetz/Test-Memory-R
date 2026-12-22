@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 mod admin;
+mod switch_mode;
 
-pub(crate) use admin::{check_companion_helper, check_companion_install, companion_temp, program_files};
+use admin::waivable_companion_refusal;
+pub(crate) use admin::{check_companion_helper, check_companion_install, companion_temp, precheck_companion_helper, program_files};
+pub use switch_mode::{UNPROTECTED_SWITCH_MODE, check_unprotected_as_administrator, unprotected_switch_main};
 
 pub use crate::memory::privileges::elevation;
 
@@ -186,10 +189,11 @@ pub fn set_window_consent(on: bool) -> Result<(), String> {
 /// The flag that lets an elevated TMR use locations that other accounts can change, for one launch
 pub const UNPROTECTED_FLAG: &str = "--allow-unprotected";
 
-/// Take `--allow-unprotected` out of `args` and apply it to this process. tmr.exe does this before either frontend starts. The companion
-/// helper never does: a standard process supplies its arguments.
+/// Take `--allow-unprotected` out of `args` and, in an elevated process, apply it. tmr.exe does this before either frontend starts. The
+/// companion helper never does: a standard process supplies its arguments. Without elevation it does nothing: only the helper's checks
+/// would see it, and they follow the administrator's switch alone.
 pub fn take_unprotected_flag(args: &mut Vec<String>) {
-    if take_flag(args, UNPROTECTED_FLAG) {
+    if take_flag(args, UNPROTECTED_FLAG) && elevation().unwrap_or(false) {
         admin::waive_for_launch();
     }
 }
@@ -226,12 +230,41 @@ pub const UNPROTECTED_QUESTION: &str = "Allow unprotected locations for your acc
 /// Before the home is selected, the elevated home's refusal when only `--allow-unprotected` or its saved switch would accept it. It reads,
 /// and creates nothing. `None` when TMR isn't elevated, the home is already selected, or it would open or fail for another reason.
 pub fn waivable_startup_refusal() -> Option<String> {
-    if HOME.get().is_some() || !elevation().ok()? {
+    if HOME.get().is_some() {
         return None;
     }
-    let (requested, sid) = (from_var(), crate::memory::lsa::Token::read().ok()?.user.to_string());
-    admin::load_saved_waiver(requested.as_deref(), &sid);
-    admin::waivable_refusal(requested.as_deref())
+    load_unprotected_switch()?;
+    admin::waivable_refusal(from_var().as_deref())
+}
+
+/// The companion helper's question when the TMR that asked for it isn't elevated (`UNPROTECTED_COMPANION_QUESTION`), before it connects:
+/// asked when its installation, a companion's or its home is refused only for who can change it, and the account's switch is off. Yes
+/// waives the checks for the helper and saves the switch, as the window's question does. `Ok(false)` is No: no companion starts.
+pub(crate) fn companion_helper_allows(exe: &Path, installs: &[PathBuf], ask: &dyn Fn(&str) -> bool) -> Result<bool, String> {
+    load_unprotected_switch();
+    let refused = waivable_companion_refusal(exe, installs).or_else(|| admin::waivable_refusal(None));
+    let Some(refusal) = refused else { return Ok(true) };
+    if !ask(&format!("{refusal}\n\n{UNPROTECTED_COMPANION_QUESTION}")) {
+        return Ok(false);
+    }
+    allow_unprotected_and_remember()?;
+    Ok(true)
+}
+
+/// The companion helper's question, after the refusal it is about
+pub const UNPROTECTED_COMPANION_QUESTION: &str = "Allow unprotected locations for your account, and start the companions?\n\nYes: TMR, as \
+     administrator, uses and runs what any account that can change these locations puts there. Settings \u{2192} Allow unprotected \
+     locations turns this off again.\nNo: TMR doesn't start them.";
+
+/// Read the account's saved switch in an elevated process that hasn't selected its home yet: the window's question, the companion helper
+/// and the Settings check. `None` when the process isn't elevated.
+fn load_unprotected_switch() -> Option<()> {
+    if !elevation().ok()? {
+        return None;
+    }
+    let sid = crate::memory::lsa::Token::read().ok()?.user.to_string();
+    admin::load_saved_waiver(from_var().as_deref(), &sid);
+    Some(())
 }
 
 /// The window's yes to `UNPROTECTED_QUESTION`: waive the checks for this launch, open the home and save the account's switch there.

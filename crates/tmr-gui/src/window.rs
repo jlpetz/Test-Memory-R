@@ -206,6 +206,8 @@ pub(crate) enum Message {
     OpenAtSignIn(bool),
     AllowAdmin(bool),
     AllowUnprotected(bool),
+    CheckUnprotected,
+    UnprotectedChecked(Result<Option<bool>, String>),
     AdminAnswer(ContentDialogResult),
     SaveCalibration(ContentDialogResult),
     KeepSerials(bool),
@@ -303,6 +305,8 @@ pub(crate) struct Window {
     startup_registered: bool,
     startup_error: Option<String>,
     launch_allows_admin: bool,
+    /// A window that isn't elevated is checking Allow unprotected locations as administrator (`Message::CheckUnprotected`)
+    checking_unprotected: bool,
     admin_answer: Option<mpsc::SyncSender<bool>>,
     calibration_curve: calibration_curve::Page,
     recorder_viewer: recording_viewer::Page,
@@ -943,6 +947,7 @@ impl Component for Window {
             startup_registered: false,
             startup_error: None,
             launch_allows_admin,
+            checking_unprotected: false,
             admin_answer: None,
             calibration_curve: Default::default(),
             recorder_viewer: Default::default(),
@@ -1509,6 +1514,20 @@ impl Component for Window {
                         self.model.errors.push(e);
                     }
                     self.settings.allow_unprotected = tmr::home::unprotected_consent();
+                }
+            }
+            // Without elevation the switch is the administrator's: TMR started as administrator shows it and asks there, then reports back
+            Message::CheckUnprotected if !tmr::home::elevated() && !self.checking_unprotected => {
+                self.checking_unprotected = true;
+                context.spawn_background(|_| Message::UnprotectedChecked(tmr::home::check_unprotected_as_administrator()));
+            }
+            Message::CheckUnprotected => {}
+            Message::UnprotectedChecked(result) => {
+                self.checking_unprotected = false;
+                match result {
+                    Ok(Some(on)) => self.settings.allow_unprotected = on,
+                    Ok(None) => {}
+                    Err(e) => self.model.errors.push(e),
                 }
             }
             Message::StartOnOpen(on) => {
@@ -2899,7 +2918,12 @@ impl Window {
             (&self.settings, self.language),
             context.callback(Message::StartOnOpen),
             context.callback(Message::KeepSerials),
-            (tmr::home::elevated(), context.callback(Message::AllowAdmin), context.callback(Message::AllowUnprotected)),
+            (
+                tmr::home::elevated(),
+                context.callback(Message::AllowAdmin),
+                context.callback(Message::AllowUnprotected),
+                (self.checking_unprotected, context.callback(|()| Message::CheckUnprotected)),
+            ),
             context.callback(Message::Meters),
             (self.settings_writable() && self.settings.can_save(), context.callback(Message::Priority)),
         );
@@ -3529,7 +3553,12 @@ struct GeneralControls {
 fn settings_content(
     p: Style<'_>, (settings, lang): (&crate::settings::Settings, Language), on_start: impl IntoPayloadCallback<bool>,
     on_serials: impl IntoPayloadCallback<bool>,
-    (elevated, on_admin, on_unprotected): (bool, impl IntoPayloadCallback<bool>, impl IntoPayloadCallback<bool>),
+    (elevated, on_admin, on_unprotected, (checking, on_check)): (
+        bool,
+        impl IntoPayloadCallback<bool>,
+        impl IntoPayloadCallback<bool>,
+        (bool, impl IntoUnitCallback),
+    ),
     on_meters: impl IntoPayloadCallback<Option<usize>>, (editable, on_priority): (bool, Callback<PriorityEdit>),
 ) -> GeneralControls {
     let start = switch_row(p, lang.text(P::StartOnOpen), ToggleSwitch::new().is_on(settings.start_on_open).on_toggled(on_start));
@@ -3550,19 +3579,26 @@ fn settings_content(
     ));
     let priorities = priority_controls(p, lang, settings.priorities, editable, on_priority);
     let panel = StackPanel::new().spacing(p.appearance.item_spacing);
+    let tip = lang.text(P::UnprotectedTip);
+    let unprotected = ToggleSwitch::new().is_on(settings.allow_unprotected).automation_help_text(tip);
     let run = if elevated {
         let admin = switch_row(p, lang.text(P::AdminSwitch), ToggleSwitch::new().is_on(settings.allow_admin).on_toggled(on_admin));
         // Directly under the administrator switch: both are this account's, in this elevated home
-        let tip = lang.text(P::UnprotectedTip);
-        let unprotected = switch_row(
-            p,
-            lang.text(P::UnprotectedSwitch),
-            ToggleSwitch::new().is_on(settings.allow_unprotected).automation_help_text(tip).on_toggled(on_unprotected),
-        )
-        .tooltip_with(crate::chart::chart_tooltip(tip));
+        let unprotected = switch_row(p, lang.text(P::UnprotectedSwitch), unprotected.on_toggled(on_unprotected))
+            .tooltip_with(crate::chart::chart_tooltip(tip));
         panel.children((priorities, serials, admin, unprotected))
     } else {
-        panel.children((priorities, serials))
+        // The administrator's switch, greyed: its link checks and changes it as administrator, where the question is asked
+        let row = switch_row(p, lang.text(P::UnprotectedSwitch), unprotected.is_enabled(false));
+        let check = p.native_surface(
+            HyperlinkButton::new()
+                .is_enabled(!checking)
+                .automation_name(lang.text(P::UnprotectedNeedsAdmin))
+                .content(p.label().text(lang.text(P::UnprotectedNeedsAdmin)))
+                .on_click(on_check),
+        );
+        let unprotected = StackPanel::new().children((row, check)).tooltip_with(crate::chart::chart_tooltip(tip));
+        panel.children((priorities, serials, unprotected))
     };
     let hint = p.text().text(lang.text(P::PreferenceSave)).text_wrapping(TextWrapping::Wrap);
     let run = StackPanel::new().spacing(p.appearance.item_spacing).children((run, hint));
