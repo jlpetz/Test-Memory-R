@@ -1,14 +1,31 @@
 # TODO 149. Empty-worker allocation report and rounding defaults
 
-**Status** — Native rounding now defaults to 16 MiB/up for ordinary runs. Waiting for PrimeBuild’s allocation log.
+**Status** — Reviewed PrimeBuild’s 0.1.5 allocation log. TMR stopped before testing when worker 6 received no pages.
 The previous 1 GiB/up default explains how an 8 GiB request across fourteen workers produced a 14 GiB plan.
-The number of bytes Windows granted and the reason it refused further pages on that machine are still unknown.
-The 5% locked 4 KiB tail and stop-before-testing behaviour are intentional. The empty-worker diagnostic now reports measured grants.
+Native rounding now defaults to 16 MiB/up for ordinary runs. The 5% locked 4 KiB tail is intentional.
+The 0.1.7 empty-worker diagnostic reports measured grants. A short recovery suggestion remains under consideration.
 [Contributor’s report](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7935053674) ·
 [Controlled reproduction and fallback checks](131-even-split-when-pages-run-short.md)
 
-When the log arrives, check the request, the rounded per-worker and total plan, the page limits, actual grants, and any Windows refusal
-codes recorded before the stop. Use those figures to explain this particular run.
+## PrimeBuild’s 2 GiB run
+
+The 5800X3D used 14 workers. With an explicit 64 MiB step rounded up, a 2 GiB target became 14 × 192 MiB = 2,688 MiB.
+The system reported 4.45 GiB available before the five-second feed wait. The lock-pages privilege was enabled and the 2 MiB probe succeeded.
+Windows granted four 128 MiB requests, one 32 MiB request and one 16 MiB request, all using 2 MiB pages on NUMA node 0.
+That gave TMR 560 MiB and left it 2,128 MiB short. Windows returned error 1450 on worker 6’s 16 MiB request at the configured floor.
+The worker held none of its planned 192 MiB. Filling that share on locked 4 KiB pages would require 100%, above the 5% per-worker cap.
+TMR released the grants before the first test. The evidence is consistent with fragmentation. Error 1450 does not identify the precise
+Windows resource limitation or indicate whether a smaller request would have succeeded.
+[Sanitised log and reporter’s follow-up](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7952232890)
+
+The reporter described a separate successful run with `minpage=reg-page` that obtained 560 MiB in large pages and 2.08 GiB in pageable
+4 KiB pages. Those pages can be tested, but their residency throughout the test is not guaranteed. A later run obtained its entire
+allocation in large pages. Both companions were already running during the failed run, so the three runs do not establish a companion effect.
+
+Two possible wording changes follow from the log. The empty-worker error could suggest freeing memory or restarting and retrying after
+startup settles. For a target, the CLI’s “Reserve Left” of 29.38 GiB counted all installed RAM outside the plan, including RAM already in use.
+At the recorded availability, the estimated available RAM after allocation was about 1.8 GiB. Naming these quantities explicitly would
+help users distinguish an oversized plan from a Windows refusal at allocation time.
 
 ## Empty-worker CLI output
 
