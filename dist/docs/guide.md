@@ -519,9 +519,9 @@ After a run, choose **Flight recorder** in the Run tab’s **Results** heading. 
 **Close** returns to the page you came from. **Esc** restores an expanded chart first, then returns to that page.
 
 TMR pairs files by their recorded run ID. It looks beside the result and in the matching `logs` folder for the dated recording or
-`Live.jsonl`. Keep the `.log` with the recording to see timestamped log events. Choose **Locate recording…** if you moved the JSONL.
-If the latest recording has already been replaced, you need that run’s dated copy. To inspect a recording on its own, open
-**Menu → Flight recorder**, then **Open recording…**. **Open latest** reads a fresh snapshot.
+`Live.jsonl`. Keep the `.log` with the recording to see timestamped log events. Choose **Locate matching recording…** if you moved that run's JSONL.
+If the latest recording has already been replaced, you need that run’s dated copy. **Open recording…** opens any standalone JSONL,
+including when you're already viewing another run. You can also reach it from **Menu → Flight recorder**. **Open latest** reads a fresh snapshot.
 
 The analyser opens with CPU package or representative CPU temperatures and individual DIMM temperatures where recorded.
 Expand **Sensors** and choose a unit to show its chart. The alphabetical checklist has one sensor per row.

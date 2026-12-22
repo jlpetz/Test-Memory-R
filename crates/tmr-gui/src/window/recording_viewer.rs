@@ -9,7 +9,8 @@ pub(crate) enum Action {
     Compare(Slot),
     Latest,
     Browse,
-    Picked(u64, Result<Vec<PathBuf>, String>),
+    Locate,
+    Picked { generation: u64, match_current_run: bool, files: Result<Vec<PathBuf>, String> },
     Loaded(u64, Result<Box<Snapshot>, String>),
     View(u64, recording_chart::Action),
     Owner(u64, usize),
@@ -82,10 +83,11 @@ impl Window {
                 }
             }
             Action::Latest => self.load_recording(Origin::File, Some(tmr::home::logs().join(tmr::live_history::LATEST_FILE)), context),
-            Action::Browse => {
+            Action::Browse | Action::Locate => {
                 let page = &self.recorder_viewer;
                 let generation = page.generation;
-                let title = self.tr(if !matches!(page.origin, Origin::File) { P::LocateRecording } else { P::OpenRecording });
+                let match_current_run = matches!(action, Action::Locate);
+                let title = self.tr(if match_current_run { P::LocateRecording } else { P::OpenRecording });
                 let ask = Open {
                     title,
                     filters: vec![(self.tr(P::LiveHistory), "*.jsonl")],
@@ -95,12 +97,13 @@ impl Window {
                     },
                     multiple: false,
                 };
-                dialogs::open(context, ask, move |paths| Message::Recording(Action::Picked(generation, paths)));
+                dialogs::open(context, ask, move |files| Message::Recording(Action::Picked { generation, match_current_run, files }));
             }
-            Action::Picked(generation, files) if self.recorder_viewer.generation == generation => match files {
+            Action::Picked { generation, match_current_run, files } if self.recorder_viewer.generation == generation => match files {
                 Ok(paths) => {
                     if let Some(path) = paths.into_iter().next() {
-                        self.load_recording(self.recorder_viewer.origin.clone(), Some(path), context);
+                        let origin = if match_current_run { self.recorder_viewer.origin.clone() } else { Origin::File };
+                        self.load_recording(origin, Some(path), context);
                     }
                 }
                 Err(error) => self.recorder_viewer.snapshot = Some(Err(error)),
@@ -157,29 +160,26 @@ impl Window {
         let style = self.style();
         let page = &self.recorder_viewer;
         let close = context.callback(|()| Message::ClosePanel(Panel::Recording));
-        let open = if !matches!(page.origin, Origin::File) { P::LocateRecording } else { P::OpenRecording };
-        let mut actions: Vec<View> = vec![
+        let related = match page.origin {
+            Origin::File => style
+                .button(Button::new(), self.tr(P::LatestRecording), ButtonStyle::Default)
+                .automation_id("tmr-recording-latest")
+                .on_click(context.callback(|()| Message::Recording(Action::Latest))),
+            _ => style
+                .button(Button::new(), self.tr(P::LocateRecording), ButtonStyle::Default)
+                .automation_id("tmr-recording-locate")
+                .on_click(context.callback(|()| Message::Recording(Action::Locate))),
+        };
+        let actions = (
             style
-                .button(Button::new(), self.tr(open), ButtonStyle::Default)
+                .button(Button::new(), self.tr(P::OpenRecording), ButtonStyle::Default)
                 .automation_id("tmr-recording-open")
-                .on_click(context.callback(|()| Message::Recording(Action::Browse)))
-                .into(),
-        ];
-        if matches!(page.origin, Origin::File) {
-            actions.push(
-                style
-                    .button(Button::new(), self.tr(P::LatestRecording), ButtonStyle::Default)
-                    .automation_id("tmr-recording-latest")
-                    .on_click(context.callback(|()| Message::Recording(Action::Latest)))
-                    .into(),
-            );
-        }
-        actions.push(
+                .on_click(context.callback(|()| Message::Recording(Action::Browse))),
+            related,
             style
                 .button(Button::new().element_ref(&self.panel_close_focus), self.tr(P::Close), ButtonStyle::Default)
                 .automation_id("tmr-panel-close")
-                .on_click(close.clone())
-                .into(),
+                .on_click(close.clone()),
         );
 
         let heading = Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((

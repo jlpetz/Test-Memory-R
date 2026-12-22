@@ -503,8 +503,10 @@ fn desktop_flight_recorder() {
     }
     let mut text = rows.into_iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");
     text.push('\n');
-    std::fs::write(path.with_extension("live.jsonl"), text).unwrap();
-    drive_window(test, &["-ProductionRoot", "-FlightRecorder", "-Baseline", &file.path]);
+    std::fs::write(path.with_extension("live.jsonl"), &text).unwrap();
+    let standalone = path.with_file_name("standalone.live.jsonl");
+    std::fs::write(&standalone, text.replace(id, "independent-capture")).unwrap();
+    drive_window(test, &["-ProductionRoot", "-FlightRecorder", "-Baseline", &file.path, "-Compared", standalone.to_str().unwrap()]);
 }
 
 fn drive_compare_window(test: &str, mode: &str) {

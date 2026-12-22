@@ -1549,6 +1549,12 @@ public static class TmrFixtureLayout {
             $null = Named $ztCpu $type::Text
             $null = Named $lhmCpu $type::Text
             $null = Named "LHM${dot}CPU Vcore" $type::Text
+            Open-FixtureFile $Compared -trigger (Id 'tmr-recording-locate')
+            $null = Text-Matching 'belongs to another run'
+            Open-FixtureFile $Compared -trigger (Id 'tmr-recording-open')
+            $null = Text-Matching '^standalone\.live\.jsonl'
+            $null = Id 'tmr-recording-latest'
+            $null = Id 'tmr-recording-selection'
             Click (Id 'tmr-panel-close')
             $null = Id 'tmr-history-heading'
             Close-FixtureWindow
