@@ -89,7 +89,7 @@ impl Window {
         let pct = |v: Option<u8>| v.map_or_else(|| "—".into(), |n| format!("{n}%"));
         let cpu = format!("CPU {}", pct(self.load.cpu_percent));
         let mem = match (free_pct, self.load.available_amount()) {
-            (Some(n), Some(amount)) => format!("{free_label} {n}% ({amount})"),
+            (Some(n), Some(amount)) => format!("{free_label} {n}%  {amount}"),
             _ => format!("{free_label} —"),
         };
         let about = format!("This PC · {cpu} · {mem}. Click to switch to {}.", MeterDisplay::OPTIONS[next].2);

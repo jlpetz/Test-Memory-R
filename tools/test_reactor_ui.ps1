@@ -2192,7 +2192,7 @@ public static class TmrFixtureLayout {
                 if ($captions.Count -ne 2) { return $false }
                 if ($mode -eq 'Gauges only') { return $captions[0] -ceq 'CPU' -and $captions[1] -ceq 'Free' }
                 $missing = [char]0x2014
-                return $captions[0] -cmatch "^CPU (?:\d+%|$missing)$" -and $captions[1] -cmatch "^Free (?:\d+% \(.+\)|$missing)$"
+                return $captions[0] -cmatch "^CPU (?:\d+%|$missing)$" -and $captions[1] -cmatch "^Free (?:\d+%  (?:<1|\d+(?:\.\d+)?) [MGTPE]iB|$missing)$"
             }
             Click $meters
         }

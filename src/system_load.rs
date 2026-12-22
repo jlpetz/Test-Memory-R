@@ -106,9 +106,9 @@ impl SystemLoad {
     pub fn ticker_for(self, language: crate::language::Language) -> String {
         let percent = |value: Option<u8>| value.map_or_else(|| " --".into(), |n| format!("{n:3}"));
         let amount = self.available_amount().unwrap_or_else(|| "--".into());
-        // Ten columns fit even "1024.0 GiB" just below a unit boundary. Reserve them before the first sample too.
+        // Keep Runtime in its fixed column, including before the first sample and just below a unit boundary ("1024.0 GiB").
         let label = language.text(crate::language::Phrase::MemoryFree);
-        format!("CPU {}% {label} {}% ({amount:>10})", percent(self.cpu_percent), percent(self.available_percent()))
+        format!("CPU {}% {label} {}%  {amount:>11}", percent(self.cpu_percent), percent(self.available_percent()))
     }
 }
 
@@ -169,17 +169,17 @@ mod tests {
         let render = |busy, available| SystemLoad { cpu_percent: Some(busy), memory: Some((available, 128 << 30)) }.ticker();
         let low = render(5, 3 << 30);
         let high = render(100, 128 << 30);
-        assert_eq!(low, "CPU   5% Free   2% (   3.0 GiB)");
-        assert_eq!(high, "CPU 100% Free 100% ( 128.0 GiB)");
+        assert_eq!(low, "CPU   5% Free   2%      3.0 GiB");
+        assert_eq!(high, "CPU 100% Free 100%    128.0 GiB");
         assert_eq!(low.len(), high.len());
-        assert_eq!(render(50, 0), "CPU  50% Free   0% (     0 MiB)");
-        assert_eq!(render(50, 32 * BYTES_PER_MIB), "CPU  50% Free   0% (    32 MiB)");
-        assert_eq!(render(50, BYTES_PER_GIB - 1), "CPU  50% Free   1% (  1023 MiB)");
-        assert_eq!(render(50, BYTES_PER_GIB), "CPU  50% Free   1% (   1.0 GiB)");
-        assert_eq!(render(50, BYTES_PER_MIB - 1), "CPU  50% Free   0% (    <1 MiB)");
+        assert_eq!(render(50, 0), "CPU  50% Free   0%        0 MiB");
+        assert_eq!(render(50, 32 * BYTES_PER_MIB), "CPU  50% Free   0%       32 MiB");
+        assert_eq!(render(50, BYTES_PER_GIB - 1), "CPU  50% Free   1%     1023 MiB");
+        assert_eq!(render(50, BYTES_PER_GIB), "CPU  50% Free   1%      1.0 GiB");
+        assert_eq!(render(50, BYTES_PER_MIB - 1), "CPU  50% Free   0%       <1 MiB");
         for memory in [None, Some((0, 0)), Some((129, 128))] {
             let unavailable = SystemLoad { cpu_percent: None, memory };
-            assert_eq!(unavailable.ticker(), "CPU  --% Free  --% (        --)");
+            assert_eq!(unavailable.ticker(), "CPU  --% Free  --%           --");
             assert_eq!((unavailable.available_amount(), unavailable.available_percent()), (None, None));
             assert_eq!((unavailable.used_bytes(), unavailable.used_percent()), (None, None));
         }
