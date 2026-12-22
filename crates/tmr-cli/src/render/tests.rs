@@ -47,7 +47,9 @@ fn events_print_as_their_golden() {
     let cases = vec![
         ("a plan the suite can't give", Run::NotRun(NotRun::Plan("plan stability: bug: no test Mem-Nope in the suite".to_string()))),
         ("every test left out", Run::NotRun(NotRun::NothingLeftToRun)),
-        ("allocation failed", Run::NotRun(NotRun::Allocation("thread 2: no memory left for its span".to_string()))),
+        ("allocation failed", Run::NotRun(NotRun::Allocation(
+            "Thread 2 received 0 B of its planned 1 GiB.\n   Total planned 3 GiB · obtained 2 GiB · short 1 GiB\n   minpage=large · maxpage=huge".into(),
+        ))),
         ("two tests left out", left_out(&["Mem-SimpleV2-512", "Mem-MirrorV2-512"])),
         (
             "seven tests left out",

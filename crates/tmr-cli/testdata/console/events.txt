@@ -3,7 +3,9 @@
 ## every test left out
 ❌ Nothing left to run
 ## allocation failed
-❌ Failed to allocate memory blocks: thread 2: no memory left for its span
+❌ Allocation stopped before testing. Thread 2 received 0 B of its planned 1 GiB.
+   Total planned 3 GiB · obtained 2 GiB · short 1 GiB
+   minpage=large · maxpage=huge
 
 ## two tests left out
 ℹ  Left out 2 test(s) this CPU can't run (no AVX-512F): Mem-SimpleV2-512, Mem-MirrorV2-512

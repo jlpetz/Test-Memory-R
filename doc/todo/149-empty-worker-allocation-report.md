@@ -3,35 +3,36 @@
 **Status** — Native rounding now defaults to 16 MiB/up for ordinary runs. Waiting for PrimeBuild’s allocation log.
 The previous 1 GiB/up default explains how an 8 GiB request across fourteen workers produced a 14 GiB plan.
 The number of bytes Windows granted and the reason it refused further pages on that machine are still unknown.
-The 5% locked 4 KiB tail and stop-before-testing behaviour are intentional. The diagnostic below is a proposal.
+The 5% locked 4 KiB tail and stop-before-testing behaviour are intentional. The empty-worker diagnostic now reports measured grants.
 [Contributor’s report](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7935053674) ·
 [Controlled reproduction and fallback checks](131-even-split-when-pages-run-short.md)
 
 When the log arrives, check the request, the rounded per-worker and total plan, the page limits, actual grants, and any Windows refusal
 codes recorded before the stop. Use those figures to explain this particular run.
 
-## Proposed CLI wording
+## Empty-worker CLI output
 
-The existing empty-worker diagnostic predates the capped fallback. The following example uses the simulated fourteen-worker run.
+The former empty-worker diagnostic predates the capped fallback. The following example uses the simulated fourteen-worker run.
 It grants six 1 GiB pages and zero 2 MiB pages, then releases everything before testing.
 
-**Current output**
+**Through 0.1.6**
 
 ```text
 ❌ Failed to allocate memory blocks: stitched: thread 6 got no memory with page sizes Regular..=Huge
 ```
 
-**Proposed output**
+**0.1.7**
 
 ```text
 ❌ Allocation stopped before testing. Thread 6 received 0 B of its planned 1 GiB.
    Total planned 14 GiB · obtained 6 GiB · short 8 GiB
-   minpage=reg-lock · maxpage=huge · Thread 6 needed 100% on locked 4 KiB pages (5% limit).
+   minpage=reg-lock · maxpage=huge · Thread 6 would need 100% on locked 4 KiB pages (limit 5%).
+   Last Windows refusal: thread 6, 16 MiB of 2MB large pages on any node · error 1450 ERROR_NO_SYSTEM_RESOURCES: …
 ```
 
-In this example the worker needs its entire share on regular pages. The limit applies separately to each worker. Build the
-explanation from the effective page settings and measured shortfall. A different page policy or a Windows refusal may need a
-different explanation. For allocation between blocks in a mixed plan, identify the affected block.
+In this example the worker needs its entire share on regular pages. The limit applies separately to each worker. The refusal
+line identifies the worker, request and Windows error returned on the last refusal, followed by the system's message in its
+own language. TMR omits that line when Windows refused no request. An allocation between blocks also identifies the affected block.
 
 ## Preventing rounding overshoot
 

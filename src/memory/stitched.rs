@@ -934,6 +934,8 @@ pub struct StitchedArena<V: VmOps = Win32Vm> {
     stride: usize,
     commit_method: CommitMethod,
     slices: Vec<Slice>,
+    /// The most recent Windows commit refusal across all threads, for the allocation failure that the frontend displays.
+    last_refusal: Option<(usize, Commit, u32)>,
     /// The part of the reservation not yet carved into slices: set only while `build_with` carves, or if carving failed partway.
     uncarved: Option<(usize, usize)>,
     /// How the arena holds its 4 KiB pages, once it has some (TODO 131): while it is `Locked`, every 4 KiB commit is locked as it is made.
@@ -990,6 +992,7 @@ impl<V: VmOps> StitchedArena<V> {
             stride: plan.stride,
             commit_method: req.commit_method,
             slices: Vec::with_capacity(req.threads.len()),
+            last_refusal: None,
             uncarved: Some((base, plan.reservation)),
             regular: None,
             working_set_raised: 0,
@@ -1007,10 +1010,7 @@ impl<V: VmOps> StitchedArena<V> {
         }
 
         if let Some(empty) = arena.slices.iter().find(|s| s.cursor == 0) {
-            return Err(format!(
-                "stitched: thread {} got no memory with page sizes {:?}..={:?}",
-                empty.thread_id, req.min_page, req.max_page
-            ));
+            return Err(arena.empty_worker_message(req, empty, target));
         }
         // What the large pages left short goes on locked 4 KiB pages, when every short thread is within its cap (TODO 131)
         if locked_tail && arena.short() > 0 && arena.slices.iter().all(|s| s.remaining() <= tail_cap(s.target)) {
@@ -1042,6 +1042,39 @@ impl<V: VmOps> StitchedArena<V> {
     /// Bytes the threads are still short of their targets, together
     fn short(&self) -> usize {
         self.slices.iter().map(Slice::remaining).sum()
+    }
+
+    fn empty_worker_message(&self, req: &StitchRequest, empty: &Slice, target: usize) -> String {
+        let short = self.short();
+        let obtained = target - short;
+        let obtained = if obtained == 0 { "0 B".to_string() } else { size_label(obtained) };
+        let setting = |page| match page {
+            PageSizeLevel::Regular => req.regular.label(),
+            PageSizeLevel::Large => "large",
+            PageSizeLevel::Huge => "huge",
+        };
+        let worker = empty.thread_id;
+        let mut message = format!(
+            "Thread {worker} received 0 B of its planned {}.\n   Total planned {} · obtained {obtained} · short {}\n   minpage={} · maxpage={}",
+            size_label(empty.target),
+            size_label(target),
+            size_label(short),
+            setting(req.min_page),
+            setting(req.max_page)
+        );
+        if req.min_page == PageSizeLevel::Regular && req.regular == RegularPages::Locked {
+            message.push_str(&format!(" · Thread {worker} would need 100% on locked 4 KiB pages (limit {TAIL_PERCENT}%)."));
+        }
+        if let Some((id, commit, code)) = self.last_refusal {
+            message.push_str(&format!(
+                "\n   Last Windows refusal: thread {id}, {} of {} pages on {} · {}",
+                size_label(commit.len),
+                page_label(commit.page),
+                node_label(commit.numa_node),
+                describe_error(code)
+            ));
+        }
+        message
     }
 
     /// A 4 KiB commit refused: the commit limit, the end of the build
@@ -1349,10 +1382,12 @@ impl<V: VmOps> Fill for StitchedArena<V> {
     fn request(&mut self, i: usize, len: usize, page: PageSizeLevel, node: Option<u32>) -> Result<Grant, String> {
         let addr = self.slices[i].next_addr();
         let grant = self.commit(i, len, page, node)?;
-        let refused = matches!(grant, Grant::Refused(_));
-        self.slices[i].commits.push(Commit { len, page, numa_node: node, refused });
+        let commit = Commit { len, page, numa_node: node, refused: matches!(grant, Grant::Refused(_)) };
+        self.slices[i].commits.push(commit);
         // A locked tail's commits, each as it's made (TODO 131): a refusal ends the build, and the arena's drop gives back what was taken
-        if !refused && page == PageSizeLevel::Regular && self.regular == Some(RegularPages::Locked) {
+        if let Grant::Refused(code) = grant {
+            self.last_refusal = Some((self.slices[i].thread_id, commit, code));
+        } else if page == PageSizeLevel::Regular && self.regular == Some(RegularPages::Locked) {
             self.vm.lock(addr, len).map_err(|code| {
                 format!(
                     "stitched: locking thread {}'s {} of 4 KiB pages in RAM failed: {}. minpage=reg-page takes the tail unlocked, or {}",
@@ -2456,7 +2491,9 @@ mod tests {
         let mut req = StitchRequest::new(threads(&[GIB; 2], &[None; 2]));
         req.min_page = PageSizeLevel::Large;
         let err = StitchedArena::build_with(vm.clone(), &req).unwrap_err();
-        assert!(err.contains("thread 1 got no memory"), "{err}");
+        assert!(err.contains("Thread 1 received 0 B of its planned 1 GiB."), "{err}");
+        assert!(err.contains("Total planned 2 GiB · obtained 1 GiB · short 1 GiB"), "{err}");
+        assert!(err.contains("minpage=large · maxpage=huge") && !err.contains("5%"), "{err}");
         let s = vm.state();
         assert!(s.regions.is_empty(), "{:?}", s.regions);
         assert_eq!(s.huge_pages[&None], 1);
@@ -2471,7 +2508,15 @@ mod tests {
         req.regular = RegularPages::Locked;
 
         let error = StitchedArena::build_with(vm.clone(), &req).unwrap_err();
-        assert!(error.contains("thread 6"), "{error}");
+        assert_eq!(
+            error,
+            format!(
+                "Thread 6 received 0 B of its planned 1 GiB.\n   Total planned 14 GiB · obtained 6 GiB · short 8 GiB\n   \
+             minpage=reg-lock · maxpage=huge · Thread 6 would need 100% on locked 4 KiB pages (limit 5%).\n   \
+             Last Windows refusal: thread 6, 16 MiB of 2MB large pages on any node · {}",
+                describe_error(ERROR_NO_SYSTEM_RESOURCES)
+            )
+        );
         {
             let state = vm.state();
             assert!(state.regions.is_empty());
@@ -2515,8 +2560,24 @@ mod tests {
         let mut req = StitchRequest::new(threads(&[GIB; 2], &[None; 2]));
         req.min_page = PageSizeLevel::Large;
         let err = StitchedArena::build_with(vm.clone(), &req).unwrap_err();
-        assert!(err.contains("thread 0 got no memory"), "{err}");
+        assert!(err.contains("Thread 0 received 0 B of its planned 1 GiB."), "{err}");
+        assert!(err.contains("Total planned 2 GiB · obtained 0 B · short 2 GiB"), "{err}");
+        assert!(err.contains("error 1314 ERROR_PRIVILEGE_NOT_HELD"), "{err}");
         assert!(vm.state().regions.is_empty());
+    }
+
+    #[test]
+    fn a_share_smaller_than_a_huge_page_reports_no_windows_refusal() {
+        let vm = FakeVm::default();
+        let mut req = StitchRequest::new(threads(&[128 * MIB], &[None]));
+        req.min_page = PageSizeLevel::Huge;
+        let error = StitchedArena::build_with(vm.clone(), &req).unwrap_err();
+        assert_eq!(
+            error,
+            "Thread 0 received 0 B of its planned 128 MiB.\n   Total planned 128 MiB · obtained 0 B · short 128 MiB\n   minpage=huge · maxpage=huge"
+        );
+        let state = vm.state();
+        assert!(state.commits.is_empty() && state.regions.is_empty());
     }
 
     /// A refusal that is not exhaustion (87: a bad request) ends the build with the hint instead of stepping down to 2 MiB pages, and

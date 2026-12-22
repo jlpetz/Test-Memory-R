@@ -196,7 +196,7 @@ The test supplies six 1 GiB pages and zero 2 MiB pages for fourteen 1 GiB shares
 and TMR releases all six pages. With `minpage=reg-page`, the same simulated supply covers all fourteen shares, including 8 GiB on
 pageable 4 KiB pages. The actual supply and Windows refusal reason on the reporter’s PC remain unknown.
 
-[TODO 149](149-empty-worker-allocation-report.md) tracks PrimeBuild’s pending log, proposed CLI wording and finer native rounding defaults.
+[TODO 149](149-empty-worker-allocation-report.md) tracks PrimeBuild’s pending log, the new CLI diagnostic and finer native rounding defaults.
 
 ## Run setup rounding and allocation warnings
 

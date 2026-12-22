@@ -1623,7 +1623,7 @@ fn not_run(why: &NotRun) -> String {
         NotRun::NoTestMatches { filter, plan: Some(plan) } => format!("No test of plan {plan} matches filter '{filter}'"),
         NotRun::NoTestMatches { filter, plan: None } => format!("No tests match filter '{filter}'"),
         NotRun::NothingLeftToRun => "Nothing left to run: this CPU can run none of the tests".to_string(),
-        NotRun::Allocation(e) => format!("Failed to allocate memory blocks: {e}"),
+        NotRun::Allocation(e) => format!("Allocation stopped before testing. {e}"),
     }
 }
 

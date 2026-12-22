@@ -177,7 +177,7 @@ fn not_run(why: &NotRun) -> String {
         }
         NotRun::NothingLeftToRun => text.push_str("❌ Nothing left to run\n"),
         NotRun::Allocation(e) => {
-            let _ = writeln!(text, "❌ Failed to allocate memory blocks: {}\n", e);
+            let _ = writeln!(text, "❌ Allocation stopped before testing. {e}\n");
         }
     }
     text
