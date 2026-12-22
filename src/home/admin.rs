@@ -33,7 +33,7 @@ const PRIVATE: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)";
 const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 /// This launch's `--allow-unprotected`
 static LAUNCH_WAIVER: AtomicBool = AtomicBool::new(false);
-/// The account's saved switch, as the home's selection read it or Settings last set it
+/// The account's switch, or a Yes to its question, this launch. Settings or a reset turning the switch off clears it.
 static SAVED_WAIVER: AtomicBool = AtomicBool::new(false);
 const UNPROTECTED_HINT: &str = "To use it anyway, start TMR as administrator with --allow-unprotected, then turn on Settings \u{2192} Allow \
      unprotected locations in the window to keep that for your account. Only do this if you trust every account that can change these \
@@ -59,13 +59,17 @@ pub(super) fn saved_waiver_on() -> bool {
 
 /// Read the account's switch before the home opens. It must pass every check of its own, with nothing waived, except those of the folders
 /// above the home, which are what it waives: an account that can change one of those still can't make a folder owned by Administrators.
+/// It only ever turns the waiver on: a Yes earlier in the launch stands until Settings or a reset turns it off.
 pub(super) fn load_saved_waiver(requested: Option<&Path>, sid: &str) {
-    set_saved_waiver(saved_waiver(requested, sid));
+    if saved_waiver(requested, sid) {
+        set_saved_waiver(true);
+    }
 }
 
 fn saved_waiver(requested: Option<&Path>, sid: &str) -> bool {
     let Ok(home) = home_path(requested) else { return false };
-    local_path(&home).is_ok()
+    // The folders above may be unprotected, which the switch waives, but never links (`check_as` waived keeps that)
+    local_path(&home).is_ok_and(|parents| parents.into_iter().all(|parent| check_as(parent, Access::Ancestor, true).is_ok()))
         && check_as(&home, root_access(requested), false).is_ok()
         && check_as(&home.join("settings"), Access::Private, false).is_ok()
         && consent_as(&Switch::Unprotected.path(&home, sid), Switch::Unprotected, false)
@@ -269,14 +273,22 @@ fn leave_waivable(checked: Result<(), Refusal>) -> Result<(), String> {
     }
 }
 
-/// What the companion helper's question is about: a waivable refusal of its own installation or of a companion's. `None` when the
-/// checks are waived, or nothing is refused only for who can change it (any other refusal stops the launch at its own check).
-pub(crate) fn waivable_companion_refusal(exe: &Path, installs: &[PathBuf]) -> Option<String> {
+/// What the companion helper's question is about: a waivable refusal of its own installation, a companion's or the default home. The
+/// parent's identity and any other refusal of the helper's own installation stop it first, so neither asks. `None` when the checks are
+/// waived or nothing is refused only for who can change it (another refusal of a companion stops that companion at its own check).
+pub(crate) fn companion_question(exe: &Path, installs: &[PathBuf]) -> Result<Option<String>, String> {
+    let (root, installed) = helper_install(exe)?;
     if waived() {
-        return None;
+        return Ok(None);
     }
-    let (root, installed) = helper_install(exe).ok()?;
-    first_waivable(std::iter::once(helper_protection(&root, &installed)).chain(installs.iter().map(|install| companion_install(install))))
+    let own = helper_protection(&root, &installed);
+    if let Err(refusal) = &own
+        && !refusal.waivable
+    {
+        return Err(refusal.to_string());
+    }
+    let installs = installs.iter().map(|install| companion_install(install));
+    Ok(first_waivable(std::iter::once(own).chain(installs)).or_else(|| waivable_refusal(None)))
 }
 
 fn first_waivable(checks: impl IntoIterator<Item = Result<(), Refusal>>) -> Option<String> {
@@ -799,6 +811,7 @@ mod tests {
         }
         let sid = "S-1-5-21-1-2-3-1001";
         let parent = crate::home::dir().join("waiver-parent");
+        let linked = crate::home::dir().join("waiver-linked-parent");
         let home = parent.join("home");
         let settings = home.join("settings");
         private_directory(&parent).unwrap();
@@ -812,6 +825,8 @@ mod tests {
         set_consent(&Switch::Unprotected.path(&home, sid), Switch::Unprotected, true).unwrap();
         assert!(saved_waiver(Some(&home), sid));
         assert!(!saved_waiver(Some(&home), "S-1-5-21-1-2-3-1002"), "another account's");
+        std::os::windows::fs::symlink_dir(&parent, &linked).unwrap();
+        assert!(!saved_waiver(Some(&linked.join("home")), sid), "the same home reached through a link above it");
         crate::atomic_file::icacls(&settings, &["/grant", "*S-1-5-32-545:(M)"]);
         assert!(!saved_waiver(Some(&home), sid), "a settings folder others can change");
     }

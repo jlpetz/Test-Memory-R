@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 mod admin;
 mod switch_mode;
 
-use admin::waivable_companion_refusal;
 pub(crate) use admin::{check_companion_helper, check_companion_install, companion_temp, precheck_companion_helper, program_files};
 pub use switch_mode::{UNPROTECTED_SWITCH_MODE, check_unprotected_as_administrator, unprotected_switch_main};
 
@@ -240,14 +239,19 @@ pub fn waivable_startup_refusal() -> Option<String> {
 /// The companion helper's question when the TMR that asked for it isn't elevated (`UNPROTECTED_COMPANION_QUESTION`), before it connects:
 /// asked when its installation, a companion's or its home is refused only for who can change it, and the account's switch is off. Yes
 /// waives the checks for the helper and saves the switch, as the window's question does. `Ok(false)` is No: no companion starts.
+/// The helper keeps to the default administrator home, as for its temporary files (`companion_temp`): it reads and saves the switch
+/// there, never in a `TMR_HOME` the standard account's environment could name.
 pub(crate) fn companion_helper_allows(exe: &Path, installs: &[PathBuf], ask: &dyn Fn(&str) -> bool) -> Result<bool, String> {
-    load_unprotected_switch();
-    let refused = waivable_companion_refusal(exe, installs).or_else(|| admin::waivable_refusal(None));
-    let Some(refusal) = refused else { return Ok(true) };
+    let sid = crate::memory::lsa::Token::read()?.user.to_string();
+    admin::load_saved_waiver(None, &sid);
+    let Some(refusal) = admin::companion_question(exe, installs)? else { return Ok(true) };
     if !ask(&format!("{refusal}\n\n{UNPROTECTED_COMPANION_QUESTION}")) {
         return Ok(false);
     }
-    allow_unprotected_and_remember()?;
+    admin::set_saved_waiver(true);
+    let path = admin::Switch::Unprotected.path(&admin::open(None)?, &sid);
+    let _held = crate::settings_file::lock_sidecar(&path)?;
+    admin::set_consent(&path, admin::Switch::Unprotected, true)?;
     Ok(true)
 }
 
@@ -267,9 +271,10 @@ fn load_unprotected_switch() -> Option<()> {
     Some(())
 }
 
-/// The window's yes to `UNPROTECTED_QUESTION`: waive the checks for this launch, open the home and save the account's switch there.
+/// The window's yes to `UNPROTECTED_QUESTION`: waive the checks, open the home and save the account's switch there. The waiver is the
+/// switch's, not the launch flag's, so turning the switch off in Settings ends it in this process too.
 pub fn allow_unprotected_and_remember() -> Result<(), String> {
-    admin::waive_for_launch();
+    admin::set_saved_waiver(true);
     initialize()?;
     set_unprotected_consent(true)
 }

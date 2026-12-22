@@ -55,6 +55,14 @@ A tester's elevated start stopped because `C:\` gave Modify to another tool's sa
 - **Hidden start.** Both elevated modes start with `SW_HIDE` (no console flash on older builds), which Windows applies to a process's
   first window; the box shows a throwaway window first to take it (tmr.exe's `fatal_box::ask`). Proven only on a desktop.
 - **Rejected:** a switch per area (TMR, companions, scripts): more ways to give away administrator rights, and the error names the fix.
+- **Review (2026-12-23), fixed before 0.1.7:** a startup Yes set the launch waiver, so turning the switch off didn't end it; the helper
+  read and saved the switch in `TMR_HOME`'s home but checked the default one (it keeps to the default home now); the helper asked before
+  checking its parent's identity; reading the switch skipped the link check on the folders above the home.
+- **Review, open:** (a) where the home itself fails its own check the switch is saved and shown on but never honoured, so every start
+  asks again (fails safe); (b) an elevated `--allow-unprotected` launch asks nothing, so a standard program that gets an administrator
+  to approve its UAC prompt for TMR gets the waiver (the helper refuses arguments for that reason); (c) the Settings check elevates the
+  running exe, which may be a portable copy, where the helper insists on `Program Files\TMR\tmr.exe`; (d) closing the window while the
+  helper's question is open can hold companion shutdown for up to its 5-minute connect wait.
 - **Open:** refuse on a folder above only the grants that can move or replace what is in it (Delete subfolders and files, change
   permissions, take ownership, and Delete except on a drive root). Modify on `C:\` would then pass with no switch.
 - **Under Git Bash** the token's default owner is the account, not Administrators, and Backup and Restore are enabled (Astra's
