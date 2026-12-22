@@ -15,6 +15,12 @@ Authenticode signatures. [Download the latest release](https://github.com/jlpetz
 TMR is still pre-1.0 and its settings and file formats may change. **An unstable overclock can freeze,
 crash or restart your PC during a test.** Save your work and close other programs first.
 
+**For repeatable test results, restart Windows before each run.** Let startup apps and services settle
+before pressing **Start**. As programs use and release memory, free physical RAM can become fragmented.
+Windows may still grant plenty of 2 MiB large pages when it cannot find an aligned 1 GiB span for a huge page.
+Check the granted page sizes in TMR’s allocation report when comparing runs.
+[Windows large-page support](https://learn.microsoft.com/en-us/windows/win32/memory/large-page-support)
+
 ## Contents
 
 - [Screenshots](#screenshots)
