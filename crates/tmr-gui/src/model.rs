@@ -1492,6 +1492,7 @@ pub enum FileReport {
 #[derive(Debug, Default)]
 pub struct CompareTab {
     paths: [Option<PathBuf>; Slot::ALL.len()],
+    transcripts: [Option<crate::recording_sources::Transcript>; Slot::ALL.len()],
     pub skipped: usize,
     /// A first successful read expands Compare. Keep the reader's layout choice until the last file is removed.
     pub expanded: Option<bool>,
@@ -1512,19 +1513,30 @@ impl CompareTab {
         self.paths[slot.index()].as_ref()
     }
 
+    pub(crate) fn transcript(&self, slot: Slot) -> Option<&crate::recording_sources::Transcript> {
+        self.transcripts[slot.index()].as_ref()
+    }
+
+    pub(crate) fn set_transcript(&mut self, slot: Slot, transcript: crate::recording_sources::Transcript) {
+        self.transcripts[slot.index()] = Some(transcript);
+    }
+
     pub fn set(&mut self, slot: Slot, path: PathBuf) {
         self.invalidate();
         self.paths[slot.index()] = Some(path);
+        self.transcripts[slot.index()] = None;
     }
 
     pub fn swap_with_baseline(&mut self, slot: Slot) {
         self.invalidate();
         self.paths.swap(Slot::Baseline.index(), slot.index());
+        self.transcripts.swap(Slot::Baseline.index(), slot.index());
     }
 
     pub fn clear(&mut self, slot: Slot) {
         self.invalidate();
         self.paths[slot.index()] = None;
+        self.transcripts[slot.index()] = None;
         if self.paths.iter().all(Option::is_none) {
             self.expanded = None;
         }
@@ -1539,6 +1551,7 @@ impl CompareTab {
         self.skipped = files.len().saturating_sub(Slot::ALL.len());
         let mut files = files.into_iter();
         self.paths = std::array::from_fn(|_| files.next());
+        self.transcripts = Default::default();
         true
     }
 
@@ -1558,6 +1571,16 @@ impl CompareTab {
     pub fn finished(&mut self, generation: u64, result: Result<FileReport, String>) {
         if self.loading && self.generation == generation {
             self.loading = false;
+            let result = result.and_then(|report| {
+                for slot in Slot::ALL {
+                    if let Some(source) = self.transcript(slot)
+                        && report.chart(slot).and_then(|chart| chart.run_id.as_deref()) != Some(source.run_id.as_str())
+                    {
+                        return Err(format!("The results file no longer matches {}.", source.path.display()));
+                    }
+                }
+                Ok(report)
+            });
             if result.is_ok() {
                 self.expanded.get_or_insert(true);
             }
@@ -1577,7 +1600,13 @@ impl CompareTab {
 
     /// Context for the file in this slot, including after a preceding slot was removed.
     pub fn chart(&self, slot: Slot) -> Option<&ChartRun> {
-        match self.result()?.as_ref().ok()? {
+        self.result()?.as_ref().ok()?.chart(slot)
+    }
+}
+
+impl FileReport {
+    fn chart(&self, slot: Slot) -> Option<&ChartRun> {
+        match self {
             FileReport::One { slot: found, chart, .. } => (*found == slot).then_some(chart),
             FileReport::Many { slots, charts, .. } => slots.iter().zip(charts).find(|(s, _)| **s == slot).map(|(_, chart)| chart),
         }

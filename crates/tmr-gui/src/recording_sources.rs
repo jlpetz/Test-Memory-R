@@ -5,6 +5,8 @@ mod tests;
 mod transcript;
 
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,9 +22,53 @@ pub(crate) struct LoadedRecording {
     pub outcome: Option<RunStatus>,
 }
 
+/// A transcript selected in Compare identifies the result JSON used by the report, the recorder, Open in Run and Share.
+#[derive(Clone, Debug)]
+pub(crate) struct Transcript {
+    pub path: PathBuf,
+    pub run_id: String,
+}
+
+pub(crate) fn result_for_log(log: &Path) -> Result<(PathBuf, Transcript), String> {
+    let header = || -> std::io::Result<String> {
+        let mut reader = BufReader::new(File::open(log)?.take(64 * 1024));
+        let mut header = String::new();
+        while reader.fill_buf()?.starts_with(b"#") {
+            reader.read_line(&mut header)?;
+        }
+        Ok(header)
+    };
+    let header = header().map_err(|e| format!("{}: {e}", log.display()))?;
+    let id = tmr::logfile::read_run_id(header.as_bytes())
+        .map_err(|e| format!("{}: {e}", log.display()))?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| format!("{} has no run ID to match a results file.", log.display()))?;
+    let mut stems = Vec::new();
+    push_stem(&mut stems, log.file_stem());
+    // Only accept a simple stem in TMR's header format. Never follow an embedded path from another machine.
+    if let Some(stem) = header.lines().find_map(|line| line.strip_prefix("# paired result file: results/")?.strip_suffix(".json")) {
+        push_stem(&mut stems, Some(OsStr::new(stem)));
+    }
+    let dirs = companion_dirs(log, "logs", "results");
+    let candidates = neighbors(&dirs, &stems, "json").into_iter().chain(dirs.iter().map(|dir| dir.join("checkpoint.json")));
+    candidates
+        .filter(|path| path.is_file())
+        .find(|path| tmr::commands::has_run_id(path, &id))
+        .map(|path| (path, Transcript { path: log.to_owned(), run_id: id }))
+        .ok_or_else(|| {
+            format!("No results JSON with the same run ID as {} was found. Choose its results JSON or run bundle.", log.display())
+        })
+}
+
 /// Open a result's matching capture, a recording by itself, or a user-located recording for a particular result.
 pub(crate) fn load(
     result: Option<(&Path, Option<&str>)>, recording: Option<&Path>, cancelled: &dyn Fn() -> bool,
+) -> Result<LoadedRecording, String> {
+    load_with_log(result, recording, None, cancelled)
+}
+
+pub(crate) fn load_with_log(
+    result: Option<(&Path, Option<&str>)>, recording: Option<&Path>, log: Option<&Path>, cancelled: &dyn Fn() -> bool,
 ) -> Result<LoadedRecording, String> {
     let identity = result
         .map(|(path, expected)| {
@@ -38,12 +84,15 @@ pub(crate) fn load(
     let (path, recording) = match (recording, result.zip(identity.as_ref())) {
         (Some(path), _) => (path.to_owned(), recording::read_matching(path, id, cancelled)?),
         (None, Some((path, identity))) => {
-            let (recordings, _) = result_neighbors(path, identity);
+            let (mut recordings, _) = result_neighbors(path, identity);
+            if let Some(log) = log {
+                recordings.insert(0, log.with_extension("live.jsonl"));
+            }
             discover(recordings, &identity.run_id, cancelled)?
         }
         (None, None) => return Err("Choose a result or flight recording.".into()),
     };
-    finish(path, recording, result, identity, cancelled)
+    finish(path, recording, result, identity, log, cancelled)
 }
 
 /// Nearby filenames only. A caller must verify identities again after opening its chosen files.
@@ -72,7 +121,7 @@ pub(crate) fn load_live(id: &str, log: &Path, recording: Option<&Path>, cancelle
             cancelled,
         )?
     };
-    finish(path, recording, None, None, cancelled)
+    finish(path, recording, None, None, None, cancelled)
 }
 
 fn discover(candidates: impl IntoIterator<Item = PathBuf>, id: &str, cancelled: &dyn Fn() -> bool) -> Result<(PathBuf, Recording), String> {
@@ -95,7 +144,8 @@ fn discover(candidates: impl IntoIterator<Item = PathBuf>, id: &str, cancelled: 
 }
 
 fn finish(
-    path: PathBuf, mut recording: Recording, result: Option<&Path>, identity: Option<ResultFileIdentity>, cancelled: &dyn Fn() -> bool,
+    path: PathBuf, mut recording: Recording, result: Option<&Path>, identity: Option<ResultFileIdentity>, log: Option<&Path>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<LoadedRecording, String> {
     let mut stems = Vec::new();
     push_stem(&mut stems, result.and_then(Path::file_stem));
@@ -113,8 +163,11 @@ fn finish(
             }
         }
     }
-    let log_path =
-        neighbors(&log_dirs, &stems, "log").into_iter().find(|p| !cancelled() && transcript::merge(p, &mut recording, cancelled));
+    let log_path = log
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(neighbors(&log_dirs, &stems, "log"))
+        .find(|p| !cancelled() && transcript::merge(p, &mut recording, cancelled));
     if cancelled() {
         return Err("Opening the recording was cancelled.".into());
     }

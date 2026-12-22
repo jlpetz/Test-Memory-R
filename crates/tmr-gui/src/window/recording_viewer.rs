@@ -22,7 +22,7 @@ pub(crate) enum Action {
 enum Origin {
     #[default]
     File,
-    Result(PathBuf, Option<String>),
+    Result(PathBuf, Option<String>, Option<PathBuf>),
     Live(String, PathBuf),
 }
 
@@ -30,22 +30,28 @@ enum Origin {
 pub(super) struct Page {
     generation: u64,
     origin: Origin,
-    task: Option<ComponentTask>,
-    snapshot: Option<Result<Box<Snapshot>, String>>,
+    task: Option<(ComponentTask, Origin)>,
+    snapshot: Option<Box<Snapshot>>,
+    error: Option<String>,
     viewport_ref: ElementRef<ScrollView>,
     owner: Option<usize>,
     size: (f64, f64),
 }
 
 impl Page {
-    pub(super) fn close(&mut self) {
+    fn cancel_load(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        if let Some(task) = self.task.take() {
+        if let Some((task, _)) = self.task.take() {
             task.cancel();
         }
+        self.error = None;
+        self.owner = None;
+    }
+
+    pub(super) fn close(&mut self) {
+        self.cancel_load();
         self.origin = Origin::File;
         self.snapshot = None;
-        self.owner = None;
     }
 }
 
@@ -66,11 +72,11 @@ impl Window {
         match action {
             Action::Run => {
                 if let Some(path) = self.recorded_result_path().map(std::path::Path::to_path_buf) {
-                    let id = match &self.history {
-                        Some(view) => view.run.run_id.clone(),
-                        None => self.live_recording.as_ref().map(|(id, _)| id.clone()),
+                    let (id, log) = match &self.history {
+                        Some(view) => (view.run.run_id.clone(), view.run.model.log_path.clone()),
+                        None => (self.live_recording.as_ref().map(|(id, _)| id.clone()), None),
                     };
-                    self.load_recording(Origin::Result(path, id), None, context);
+                    self.load_recording(Origin::Result(path, id, log), None, context);
                 } else if self.has_run_recording_entry()
                     && let Some((id, path)) = self.live_recording.clone()
                 {
@@ -79,7 +85,10 @@ impl Window {
             }
             Action::Compare(slot) => {
                 if let Some(path) = self.model.compare.path(slot).cloned() {
-                    self.load_recording(Origin::Result(path, None), None, context);
+                    let source = self.model.compare.transcript(slot);
+                    let id = source.map(|s| s.run_id.clone());
+                    let log = source.map(|s| s.path.clone());
+                    self.load_recording(Origin::Result(path, id, log), None, context);
                 }
             }
             Action::Latest => self.load_recording(Origin::File, Some(tmr::home::logs().join(tmr::live_history::LATEST_FILE)), context),
@@ -92,7 +101,7 @@ impl Window {
                     title,
                     filters: vec![(self.tr(P::LiveHistory), "*.jsonl")],
                     folder: match &page.origin {
-                        Origin::Result(path, _) => path.parent().map_or_else(tmr::home::logs, |p| p.to_owned()),
+                        Origin::Result(path, ..) => path.parent().map_or_else(tmr::home::logs, |p| p.to_owned()),
                         _ => tmr::home::logs(),
                     },
                     multiple: false,
@@ -106,27 +115,35 @@ impl Window {
                         self.load_recording(origin, Some(path), context);
                     }
                 }
-                Err(error) => self.recorder_viewer.snapshot = Some(Err(error)),
+                Err(error) => self.recorder_viewer.error = Some(error),
             },
             Action::Loaded(generation, snapshot) if self.recorder_viewer.generation == generation => {
-                self.recorder_viewer.task = None;
-                self.recorder_viewer.snapshot = Some(snapshot);
+                let page = &mut self.recorder_viewer;
+                let Some((_, origin)) = page.task.take() else { return };
+                match snapshot {
+                    Ok(snapshot) => {
+                        page.origin = origin;
+                        page.snapshot = Some(snapshot);
+                        page.error = None;
+                    }
+                    Err(error) => page.error = Some(error),
+                }
                 let _ = context.run_window(move |window| Message::Recording(Action::Owner(generation, window.as_raw() as usize)));
             }
             Action::Owner(generation, owner) if self.recorder_viewer.generation == generation => self.recorder_viewer.owner = Some(owner),
             Action::Wheel(generation, action) if self.recorder_viewer.generation == generation => {
-                if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
+                if let Some(snapshot) = &mut self.recorder_viewer.snapshot {
                     snapshot.1.apply(action, &snapshot.0.recording);
                 }
             }
             Action::View(generation, action) if self.recorder_viewer.generation == generation => {
-                if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
+                if let Some(snapshot) = &mut self.recorder_viewer.snapshot {
                     snapshot.1.apply(action, &snapshot.0.recording);
                 }
             }
             Action::Size(w, h) => {
                 self.recorder_viewer.size = (w, h);
-                if let Some(Ok(snapshot)) = &mut self.recorder_viewer.snapshot {
+                if let Some(snapshot) = &mut self.recorder_viewer.snapshot {
                     snapshot.1.clear_hover();
                 }
             }
@@ -135,17 +152,23 @@ impl Window {
     }
 
     fn load_recording(&mut self, origin: Origin, path: Option<PathBuf>, context: &ComponentContext<Self>) {
+        // Retain the requested run for Locate even if the first lookup fails. An open from within the viewer changes origin on success.
+        if self.panel != Some(Panel::Recording) {
+            self.recorder_viewer.origin.clone_from(&origin);
+        }
         self.panel = Some(Panel::Recording);
-        self.recorder_viewer.close();
-        self.recorder_viewer.origin.clone_from(&origin);
+        self.recorder_viewer.cancel_load();
         let generation = self.recorder_viewer.generation;
-        let archive = if let Origin::Result(result, _) = &origin { self.archive_for_result(result) } else { None };
-        self.recorder_viewer.task = Some(context.spawn_background(move |task| {
+        let archive = if let Origin::Result(result, ..) = &origin { self.archive_for_result(result) } else { None };
+        let source = origin.clone();
+        let task = context.spawn_background(move |task| {
             let _archive = archive;
             let cancelled = || task.is_cancelled();
-            let parsed = match origin {
+            let parsed = match source {
                 Origin::File => recording_sources::load(None, path.as_deref(), &cancelled),
-                Origin::Result(result, id) => recording_sources::load(Some((&result, id.as_deref())), path.as_deref(), &cancelled),
+                Origin::Result(result, id, log) => {
+                    recording_sources::load_with_log(Some((&result, id.as_deref())), path.as_deref(), log.as_deref(), &cancelled)
+                }
                 Origin::Live(id, log) => recording_sources::load_live(&id, &log, path.as_deref(), &cancelled),
             }
             .map(|loaded| {
@@ -153,7 +176,8 @@ impl Window {
                 Box::new((loaded, viewport))
             });
             Message::Recording(Action::Loaded(generation, parsed))
-        }));
+        });
+        self.recorder_viewer.task = Some((task, origin));
     }
 
     pub(super) fn recording_panel(&self, context: &mut ViewContext<Self>) -> View {
@@ -191,10 +215,24 @@ impl Window {
                 .automation_heading_level(AutomationHeadingLevel::Level1),
             StackPanel::new().grid_column(1).orientation(Orientation::Horizontal).spacing(style.appearance.item_spacing).children(actions),
         ));
+        let mut header: Vec<View> = vec![heading.into()];
+        if let Some(error) = &page.error {
+            header.push(
+                style
+                    .text()
+                    .text(error)
+                    .foreground(brush(style.error))
+                    .is_text_selection_enabled(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .automation_id("tmr-recording-error")
+                    .into(),
+            );
+        }
+        let header = StackPanel::new().spacing(style.appearance.item_spacing).children(header);
         let body: View = match &page.snapshot {
-            None => style.text().text(self.tr(P::ReadingRecording)).into(),
-            Some(Err(error)) => style.text().text(error).is_text_selection_enabled(true).text_wrapping(TextWrapping::Wrap).into(),
-            Some(Ok(snapshot)) => {
+            _ if page.task.is_some() => style.text().text(self.tr(P::ReadingRecording)).into(),
+            None => Border::new().into(),
+            Some(snapshot) => {
                 let (loaded, viewport) = &**snapshot;
                 let filename = |p: &std::path::Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let log = loaded.log_path.as_deref().map_or_else(|| self.tr(P::NoMatchingLog).to_owned(), filename);
@@ -252,7 +290,7 @@ impl Window {
             }
         };
         let escape = match &page.snapshot {
-            Some(Ok(snapshot)) if snapshot.1.is_expanded() => {
+            Some(snapshot) if page.task.is_none() && snapshot.1.is_expanded() => {
                 let generation = page.generation;
                 context.callback(move |()| Message::Recording(Action::View(generation, recording_chart::Action::Expand(None))))
             }
@@ -273,7 +311,7 @@ impl Window {
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::STAR])
                     .row_spacing(style.appearance.group_spacing)
-                    .children((heading, Border::new().grid_row(1).content(body))),
+                    .children((header, Border::new().grid_row(1).content(body))),
             )
             .into()
     }

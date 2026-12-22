@@ -2,9 +2,31 @@
 use std::path::Path;
 
 use super::*;
+use crate::recording_sources::Transcript;
 use crate::run_bundle::{self, Contents, Opened};
 
-type ImportedFiles = Result<Vec<(PathBuf, Option<Opened>)>, String>;
+#[derive(Debug)]
+pub(crate) struct ComparisonFile {
+    result: PathBuf,
+    archive: Option<Opened>,
+    transcript: Option<Transcript>,
+}
+
+type ImportedFiles = Result<Vec<ComparisonFile>, String>;
+
+fn import_comparison_file(path: PathBuf) -> Result<ComparisonFile, String> {
+    if run_bundle::is_bundle(&path) {
+        let opened = run_bundle::open(&path)?;
+        Ok(ComparisonFile { result: opened.result.clone(), archive: Some(opened), transcript: None })
+    } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log")) {
+        let (result, transcript) = crate::recording_sources::result_for_log(&path)?;
+        Ok(ComparisonFile { result, archive: None, transcript: Some(transcript) })
+    } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl")) {
+        Err("To open a flight recording (.jsonl), use Menu → Flight recorder → Open recording…".into())
+    } else {
+        Ok(ComparisonFile { result: path, archive: None, transcript: None })
+    }
+}
 
 pub(crate) enum Action {
     Run,
@@ -27,6 +49,14 @@ pub(super) struct Page {
 }
 
 impl Window {
+    pub(super) fn compare_source_path(&self, slot: Slot) -> Option<&Path> {
+        self.model
+            .compare
+            .transcript(slot)
+            .map(|s| s.path.as_path())
+            .or_else(|| self.model.compare.path(slot).map(|path| self.source_path_for_result(path)))
+    }
+
     pub(super) fn source_path_for_result<'a>(&'a self, path: &'a Path) -> &'a Path {
         self.sharing.imports.iter().find(|run| run.result == path).map_or(path, |run| &run.archive)
     }
@@ -57,30 +87,20 @@ impl Window {
         }
         let limit = if slot.is_some() { 1 } else { Slot::ALL.len() };
         let skipped = paths.len().saturating_sub(limit);
-        if !paths.iter().take(limit).any(|p| run_bundle::is_bundle(p)) {
-            self.apply_picked(slot, paths, skipped, context);
+        if paths.iter().take(limit).all(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))) {
+            self.apply_picked_selection(slot, paths, skipped);
+            self.compare(context);
             return;
         }
         self.sharing.generation = self.sharing.generation.wrapping_add(1);
         let generation = self.sharing.generation;
         context.spawn_background(move |_| {
-            let selected = paths
-                .into_iter()
-                .take(limit)
-                .map(|path| {
-                    if run_bundle::is_bundle(&path) {
-                        let opened = run_bundle::open(&path)?;
-                        Ok((opened.result.clone(), Some(opened)))
-                    } else {
-                        Ok((path, None))
-                    }
-                })
-                .collect();
+            let selected = paths.into_iter().take(limit).map(import_comparison_file).collect();
             Message::Share(Action::Imported(generation, slot, skipped, selected))
         });
     }
 
-    fn apply_picked(&mut self, slot: Option<Slot>, paths: Vec<PathBuf>, skipped: usize, context: &ComponentContext<Self>) {
+    fn apply_picked_selection(&mut self, slot: Option<Slot>, paths: Vec<PathBuf>, skipped: usize) {
         if let Some(slot) = slot {
             if let Some(path) = paths.into_iter().next() {
                 self.model.compare.set(slot, path);
@@ -89,16 +109,16 @@ impl Window {
             self.model.compare.set_files(paths);
             self.model.compare.skipped = skipped;
         }
-        self.compare(context);
     }
 
     pub(super) fn share_compare_result(&mut self, slot: Slot, context: &ComponentContext<Self>) {
         if let Some(path) = self.model.compare.path(slot).cloned() {
-            self.prepare_share(path, None, context);
+            let source = self.model.compare.transcript(slot);
+            self.prepare_share(path, source.map(|s| s.run_id.clone()), source.map(|s| s.path.clone()), context);
         }
     }
 
-    fn prepare_share(&mut self, path: PathBuf, expected: Option<String>, context: &ComponentContext<Self>) {
+    fn prepare_share(&mut self, path: PathBuf, expected: Option<String>, log: Option<PathBuf>, context: &ComponentContext<Self>) {
         self.sharing.share_generation = self.sharing.share_generation.wrapping_add(1);
         let generation = self.sharing.share_generation;
         self.sharing.preview = None;
@@ -108,7 +128,10 @@ impl Window {
         let lease = self.sharing.lease.clone();
         context.spawn_background(move |_| {
             let _lease = lease;
-            Message::Share(Action::Preview(generation, run_bundle::inspect(&path, expected.as_deref()).map(Box::new)))
+            Message::Share(Action::Preview(
+                generation,
+                run_bundle::inspect_with_log(&path, expected.as_deref(), log.as_deref()).map(Box::new),
+            ))
         });
     }
 
@@ -120,21 +143,31 @@ impl Window {
                         Some(history) => history.run.run_id.clone(),
                         None => self.live_recording.as_ref().map(|(id, _)| id.clone()),
                     };
-                    self.prepare_share(path, id, context);
+                    let log = self.history.as_ref().and_then(|history| history.run.model.log_path.clone());
+                    self.prepare_share(path, id, log, context);
                 }
             }
             Action::Imported(gen_id, slot, skipped, result) if gen_id == self.sharing.generation => match result {
                 Ok(selected) => {
-                    let paths = selected
-                        .into_iter()
-                        .map(|(path, archive)| {
-                            self.sharing.imports.extend(archive);
-                            path
-                        })
-                        .collect();
-                    self.apply_picked(slot, paths, skipped, context);
+                    let mut paths = Vec::new();
+                    let mut transcripts = Vec::new();
+                    for (position, file) in Slot::ALL.into_iter().zip(selected) {
+                        self.sharing.imports.extend(file.archive);
+                        if let Some(source) = file.transcript {
+                            transcripts.push((slot.unwrap_or(position), source));
+                        }
+                        paths.push(file.result);
+                    }
+                    self.apply_picked_selection(slot, paths, skipped);
+                    for (position, source) in transcripts {
+                        self.model.compare.set_transcript(position, source);
+                    }
+                    self.compare(context);
                 }
-                Err(e) => self.sharing.result = Some(e),
+                Err(error) => {
+                    self.history_load.cancel();
+                    self.history_load.error = Some(error);
+                }
             },
             Action::Preview(gen_id, preview) if gen_id == self.sharing.share_generation => {
                 self.sharing.preparing = false;
@@ -228,5 +261,58 @@ impl Window {
         }
         dialog
             .content(style.surface(selectable_dialog_text(style, page.result.as_deref().unwrap_or_else(|| self.tr(P::BundleFindingFiles)))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_picked_transcript_opens_the_saved_report_and_its_verified_recording() {
+        let saved = tmr::test_support::results_file_performance();
+        let result = PathBuf::from(&saved.path);
+        let id = tmr::commands::result_file_identity(&result, &|| false).unwrap().run_id;
+        let log = result.with_file_name("renamed.log");
+        let name = result.file_name().unwrap().to_str().unwrap();
+        fs::write(&log, format!("# paired result file: results/{name}\n# run id: {id}\n")).unwrap();
+        let capture = log.with_extension("live.jsonl");
+        let header = serde_json::json!({"format":"tmr.live","version":3,"run_id":id,"sample_period_ms":1000});
+        let sample = serde_json::json!({"kind":"sample","run_id":id,"seq":1,"run_ms":0,"at_unix_ms":1000,"ended":true});
+        fs::write(&capture, format!("{header}\n{sample}\n")).unwrap();
+
+        let ComparisonFile { result: selected, archive, transcript } = import_comparison_file(log.clone()).unwrap();
+        let source = transcript.unwrap();
+        assert_eq!(selected, result);
+        assert!(archive.is_none());
+        let mut tab = crate::model::CompareTab::default();
+        let read = |tab: &mut crate::model::CompareTab, source: Transcript| {
+            tab.set(Slot::Baseline, selected.clone());
+            tab.set_transcript(Slot::Baseline, source);
+            let (gen_id, selection) = tab.next().unwrap();
+            tab.finished(gen_id, crate::model::compare(&selection));
+        };
+        read(&mut tab, source.clone());
+        assert!(tab.chart(Slot::Baseline).is_some());
+        let recording =
+            crate::recording_sources::load_with_log(Some((&selected, Some(&source.run_id))), None, Some(&source.path), &|| false).unwrap();
+        assert_eq!((recording.path, recording.log_path), (capture.clone(), Some(log.clone())));
+        let share = crate::run_bundle::inspect_with_log(&selected, Some(&source.run_id), Some(&source.path)).unwrap();
+        assert_eq!((share.log, share.recording), (Some(log.clone()), Some(capture.clone())));
+        assert_eq!(HistoricalRun::load_with_log(selected.clone(), Some(&source)).unwrap().model.log_path, Some(log));
+        assert!(import_comparison_file(capture).unwrap_err().contains("Flight recorder"));
+
+        let mut replacement: serde_json::Value = serde_json::from_slice(&fs::read(&selected).unwrap()).unwrap();
+        replacement["metadata"]["run_id"] = "new-run".into();
+        fs::write(&selected, replacement.to_string()).unwrap();
+        read(&mut tab, source.clone());
+        assert!(tab.result().unwrap().as_ref().unwrap_err().contains("no longer matches"));
+        assert!(HistoricalRun::load_with_log(selected.clone(), Some(&source)).is_err());
+        assert!(crate::run_bundle::inspect_with_log(&selected, Some(&source.run_id), Some(&source.path)).is_err());
+        assert!(
+            crate::recording_sources::load_with_log(Some((&selected, Some(&source.run_id))), None, Some(&source.path), &|| false).is_err()
+        );
     }
 }

@@ -823,7 +823,7 @@ impl Window {
 }
 
 /// The Open dialog's filter for results files
-const RESULTS_FILES_PATTERN: &str = "*.json;*.zip";
+const RESULTS_FILES_PATTERN: &str = "*.json;*.log;*.zip";
 
 const MENU_ACTIONS: [P; 11] = [
     P::Demo,
@@ -1294,8 +1294,8 @@ impl Component for Window {
                 }
             }
             Message::CopyComparePath(slot, part) => {
-                if let Some(path) = self.model.compare.path(slot)
-                    && let Some(text) = part.value(self.source_path_for_result(path))
+                if let Some(path) = self.compare_source_path(slot)
+                    && let Some(text) = part.value(path)
                 {
                     self.report_copy_feedback(copy_to_clipboard(&text), context);
                 }

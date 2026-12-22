@@ -515,7 +515,8 @@ offers the last sample and opens the logs folder.
 #### Inspect a flight recording
 
 After a run, choose **Flight recorder** in the Run tab’s **Results** heading. In **Compare → Selected files** each result has its own
-**Flight recorder** button. It is also available after **Open in Run**. The analyser fills the window and resizes when you maximise it.
+**Flight recorder** button. You can choose the run's transcript (`.log`) in Compare when its matching result JSON is beside it or in the
+sibling `results` folder. The recorder is also available after **Open in Run**. The analyser fills the window and resizes when you maximise it.
 **Close** returns to the page you came from. **Esc** restores an expanded chart first, then returns to that page.
 
 TMR pairs files by their recorded run ID. It looks beside the result and in the matching `logs` folder for the dated recording or

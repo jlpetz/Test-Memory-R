@@ -69,7 +69,12 @@ pub(crate) fn is_staged_result(path: &Path) -> bool {
             .is_some_and(|name| name.starts_with("tmr-run-bundle-"))
 }
 
+#[cfg(test)]
 pub(crate) fn inspect(result: &Path, expected_id: Option<&str>) -> Result<Contents, String> {
+    inspect_with_log(result, expected_id, None)
+}
+
+pub(crate) fn inspect_with_log(result: &Path, expected_id: Option<&str>, transcript: Option<&Path>) -> Result<Contents, String> {
     check_size(result, 64 * MIB)?;
     let identity = result_file_identity(result, &|| false)?;
     if identity.run_id.len() > 128 || identity.run_id.chars().any(char::is_control) {
@@ -80,8 +85,9 @@ pub(crate) fn inspect(result: &Path, expected_id: Option<&str>) -> Result<Conten
     }
     let (recordings, logs) = crate::recording_sources::result_neighbors(result, &identity);
     let id = &identity.run_id;
-    let recording = recordings.into_iter().find(|p| crate::recording::has_run_id(p, id));
-    let log = logs.into_iter().find(|p| log_matches(p, id));
+    let recording =
+        transcript.map(|p| p.with_extension("live.jsonl")).into_iter().chain(recordings).find(|p| crate::recording::has_run_id(p, id));
+    let log = transcript.map(Path::to_owned).into_iter().chain(logs).find(|p| log_matches(p, id));
     let calibration = if let Some(id) = identity.calibration_id {
         let installed = Capture::path_for_id(&id)?;
         let sibling = result.with_file_name(installed.file_name().expect("calibration filename"));

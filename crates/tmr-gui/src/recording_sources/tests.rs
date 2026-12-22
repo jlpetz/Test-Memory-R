@@ -37,6 +37,36 @@ fn sample(id: &str, ms: u64) -> serde_json::Value {
 }
 
 #[test]
+fn selected_transcript_requires_a_matching_result_even_when_neighbors_share_its_name() {
+    let root = home("recording-selected-log");
+    let logs = root.join("logs");
+    let results = root.join("results");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&results).unwrap();
+    let log = logs.join("renamed.LOG");
+    let matched = results.join("original.json");
+    let checkpoint = results.join("checkpoint.json");
+    result(&log.with_extension("json"), "other");
+    result(&matched, "A");
+    result(&checkpoint, "other");
+    fs::write(&log, "# paired result file: results/original.json\n# run id: A\n").unwrap();
+    assert_eq!(result_for_log(&log).unwrap().0, matched);
+
+    fs::remove_file(&matched).unwrap();
+    assert!(result_for_log(&log).is_err(), "a same-name result and a checkpoint for other runs must both be rejected");
+    fs::write(&checkpoint, r#"{"metadata":{"run_id":"A"},"overall_stats":{"in_progress":true}}"#).unwrap();
+    assert_eq!(result_for_log(&log).unwrap().0, checkpoint);
+    assert!(result_file_identity(&checkpoint, &|| false).unwrap().status.is_none());
+
+    fs::remove_file(&checkpoint).unwrap();
+    result(&root.join("outside.json"), "A");
+    fs::write(&log, "# paired result file: results/../outside.json\n# run id: A\n").unwrap();
+    assert!(result_for_log(&log).is_err(), "a header cannot redirect the search outside its local directories");
+    fs::write(&log, "test data\n# run id: A\n").unwrap();
+    assert!(result_for_log(&log).unwrap_err().contains("has no run ID"));
+}
+
+#[test]
 fn renamed_result_resolves_by_id_and_can_locate_an_independently_renamed_recording() {
     let root = home("recording-lookup");
     let results = root.join("results");

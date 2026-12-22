@@ -45,8 +45,13 @@ impl ArchivedSteps {
 }
 
 impl HistoricalRun {
+    #[cfg(test)]
     pub(crate) fn load(path: PathBuf) -> Result<Self, String> {
-        let history = tmr::commands::history::load(&path, LOG_KEPT)?;
+        Self::load_with_log(path, None)
+    }
+
+    pub(crate) fn load_with_log(path: PathBuf, transcript: Option<&crate::recording_sources::Transcript>) -> Result<Self, String> {
+        let history = tmr::commands::history::load_with_log(&path, LOG_KEPT, transcript.map(|s| (s.path.as_path(), s.run_id.as_str())))?;
         // No live feeds, topology detection or setup events run against this model.
         let mut model = Model::new(&[]);
         model.sections = sections(&history);

@@ -39,13 +39,23 @@ pub struct SavedLog {
 
 /// Read the JSON once and keep at most `keep_lines` lines of the matching log. A missing log still leaves the entire JSON inspectable.
 pub fn load(path: &Path, keep_lines: usize) -> Result<History, String> {
+    load_with_log(path, keep_lines, None)
+}
+
+pub fn load_with_log(path: &Path, keep_lines: usize, transcript: Option<(&Path, &str)>) -> Result<History, String> {
     let name = path.to_str().ok_or_else(|| "The results path cannot be represented as text".to_string())?;
     let result = TestRunResult::load_from_file(name).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some((log, id)) = transcript
+        && result.metadata.run_id.as_deref() != Some(id)
+    {
+        return Err(format!("The results file no longer matches {}.", log.display()));
+    }
     let wanted = log_latency::wanted(&result);
-    let (log, logged_latency) = match paired_log(path, result.metadata.run_id.as_deref(), keep_lines, &wanted) {
-        Ok((log, tables)) => (Ok(log), tables),
-        Err(e) => (Err(e), BTreeMap::new()),
-    };
+    let (log, logged_latency) =
+        match paired_log(path, result.metadata.run_id.as_deref(), keep_lines, &wanted, transcript.map(|(log, _)| log)) {
+            Ok((log, tables)) => (Ok(log), tables),
+            Err(e) => (Err(e), BTreeMap::new()),
+        };
     Ok(History {
         saved: super::summarize(&result),
         run_id: result.metadata.run_id,
@@ -61,11 +71,11 @@ pub fn load(path: &Path, keep_lines: usize) -> Result<History, String> {
 }
 
 fn paired_log(
-    path: &Path, id: Option<&str>, keep_lines: usize, wanted: &log_latency::Wanted<'_>,
+    path: &Path, id: Option<&str>, keep_lines: usize, wanted: &log_latency::Wanted<'_>, selected: Option<&Path>,
 ) -> Result<(SavedLog, log_latency::Tables), String> {
     let id = id.filter(|s| !s.trim().is_empty()).ok_or("This result has no saved run ID to match a log.")?;
     let mut reasons = Vec::new();
-    for candidate in crate::sanitize::partner_paths(path, "logs", "log") {
+    for candidate in selected.map(Path::to_owned).into_iter().chain(crate::sanitize::partner_paths(path, "logs", "log")) {
         let read = || -> Result<_, String> {
             let mut file = File::open(&candidate).map_err(|e| e.to_string())?;
             if crate::logfile::read_run_id(BufReader::new(&mut file)).map_err(|e| e.to_string())?.as_deref() != Some(id) {
@@ -114,11 +124,11 @@ mod tests {
         std::fs::create_dir(standard.parent().unwrap()).unwrap();
         std::fs::write(&standard, "# run id: different\nother machine's log").unwrap();
         let wanted = BTreeMap::new();
-        assert!(paired_log(&path, Some("matching"), 2, &wanted).is_err());
-        assert!(paired_log(&path, None, 2, &wanted).is_err());
+        assert!(paired_log(&path, Some("matching"), 2, &wanted, None).is_err());
+        assert!(paired_log(&path, None, 2, &wanted, None).is_err());
         let beside = path.with_extension("log");
         std::fs::write(&beside, "# run id: matching\nfirst\nsecond\nthird").unwrap();
-        let (log, _) = paired_log(&path, Some("matching"), 2, &wanted).unwrap();
+        let (log, _) = paired_log(&path, Some("matching"), 2, &wanted, None).unwrap();
         assert_eq!((log.path, log.total), (beside, 4));
         assert_eq!(log.lines.into_iter().collect::<Vec<_>>(), ["second", "third"]);
     }

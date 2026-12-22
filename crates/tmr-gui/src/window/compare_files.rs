@@ -30,7 +30,7 @@ impl Window {
         let p = self.style();
         let letter = slot.letter();
         let tab = &self.model.compare;
-        let file = tab.path(slot).map(|path| self.source_path_for_result(path));
+        let file = self.compare_source_path(slot);
         let role = self.compare_role(slot, baseline);
         let label = if role == letter { letter.to_owned() } else { format!("{letter} · {role}") };
         let mut details = format!("{label}\n{}", file.map_or_else(|| self.tr(P::NoSelection).into(), |path| path.display().to_string()));

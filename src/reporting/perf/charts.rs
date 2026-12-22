@@ -103,6 +103,7 @@ impl ChartPoint {
 
 #[derive(Clone, Debug, Default)]
 pub struct ChartRun {
+    pub run_id: Option<String>,
     /// The page mix and placement actually serving each visit, indexed by allocation ID.
     pub allocations: std::collections::BTreeMap<u32, ChartAllocation>,
     pub context: String,
@@ -249,6 +250,7 @@ impl ChartRun {
             notes.insert(0, "This checkpoint has no performance measurements to plot.".into());
         }
         Self {
+            run_id: result.metadata.run_id.clone(),
             context,
             allocations,
             cpu: cpu.clone(),

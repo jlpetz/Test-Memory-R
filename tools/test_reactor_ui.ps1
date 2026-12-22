@@ -1551,6 +1551,10 @@ public static class TmrFixtureLayout {
             $null = Named "LHM${dot}CPU Vcore" $type::Text
             Open-FixtureFile $Compared -trigger (Id 'tmr-recording-locate')
             $null = Text-Matching 'belongs to another run'
+            $null = Id 'tmr-recording-voltage-selection'
+            if ((Id 'tmr-recording-chart-height').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -ne 100) {
+                throw 'An unsuccessful Locate changed the previous chart height'
+            }
             Open-FixtureFile $Compared -trigger (Id 'tmr-recording-open')
             $null = Text-Matching '^standalone\.live\.jsonl'
             $null = Id 'tmr-recording-latest'

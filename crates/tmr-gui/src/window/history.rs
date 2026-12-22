@@ -93,10 +93,11 @@ impl Window {
         self.history_load.cancel();
         self.history_load.loading = true;
         let generation = self.history_load.generation;
+        let transcript = self.model.compare.transcript(slot).cloned();
         let archive = self.archive_for_result(&path);
         context.spawn_background(move |_| {
             let _archive = archive;
-            Message::Inspected(generation, HistoricalRun::load(path).map(Box::new))
+            Message::Inspected(generation, HistoricalRun::load_with_log(path, transcript.as_ref()).map(Box::new))
         });
     }
 
