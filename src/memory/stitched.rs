@@ -2462,6 +2462,33 @@ mod tests {
         assert_eq!(s.huge_pages[&None], 1);
     }
 
+    #[test]
+    fn an_empty_worker_stops_with_a_locked_tail_but_can_take_pageable_pages() {
+        let vm = FakeVm::default();
+        vm.state().huge_pages.insert(None, 6);
+        vm.state().large_bytes.insert(None, 0);
+        let mut req = StitchRequest::new(threads(&[GIB; 14], &[None; 14]));
+        req.regular = RegularPages::Locked;
+
+        let error = StitchedArena::build_with(vm.clone(), &req).unwrap_err();
+        assert!(error.contains("thread 6"), "{error}");
+        {
+            let state = vm.state();
+            assert!(state.regions.is_empty());
+            assert_eq!(state.huge_pages[&None], 6);
+            assert!(state.commits.iter().all(|&(page, _, _)| page != PageSizeLevel::Regular));
+        }
+
+        req.regular = RegularPages::Pageable;
+        let arena = StitchedArena::build_with(vm.clone(), &req).unwrap();
+        let spans = arena.spans();
+        assert_eq!(spans.len(), 14);
+        assert!(spans.iter().all(|span| span.len == GIB));
+        assert_eq!(spans.iter().map(|span| span.bytes_at(PageSizeLevel::Regular)).sum::<usize>(), 8 * GIB);
+        drop(arena);
+        assert!(vm.state().regions.is_empty());
+    }
+
     /// A missing privilege walks both ladders like a dry pool before falling to 4 KiB.
     #[test]
     fn no_privilege_drops_to_regular() {

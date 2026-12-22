@@ -165,6 +165,40 @@ calls in 2.64 s, the threads and nodes tables headed `4 KiB locked`, SimpleV2 at
 0.1.2 ran every short case and passed, testing less than it planned. The tail run's test speed matched 0.1.2's (82,034 against
 81,998 MiB/s, one run each). Not checked: a standard (non-admin) account's raise; a tail of several GiB.
 
+## Fixed targets and an empty worker on 0.1.5–0.1.6 (2026-12-22)
+
+PrimeBuild reported that an 8 GiB target planned 14 GiB on a 32 GiB Ryzen 7 5800X3D. Their 585 MiB per-thread figure identifies
+fourteen workers (8192 MiB ÷ 14 = 585.14 MiB). Rounding up to 1 GiB each explains the 14 GiB plan. All three native modes use
+`ShareRounding::fit`.
+For a target, its limit is installed RAM. The GUI estimate and the runner consequently agree on the oversized total.
+[Report and owner’s reply](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7935053674)
+
+| Requested | 8 workers | 14 workers | 16 workers |
+| --- | ---: | ---: | ---: |
+| 8 GiB | 8 GiB | 14 GiB | 16 GiB |
+| 16 GiB | 16 GiB | 28 GiB | 16 GiB |
+
+These are the compiled planner’s results with 32 GiB installed, 24 GiB available and default rounding. The native Run setup screen on
+the eight-logical-CPU development VM also showed 8 and 16 GiB with eight workers and 12 GiB for an 8 GiB request with six workers.
+Using `blkroundtarget=16MiB blkround=down` with 14 workers produced 7.875 GiB for the 8 GiB request. These checks used no test memory.
+
+The empty-worker check dates to 2 October (`c116e3c`). The capped, locked 4 KiB fallback arrived on 22 November. Its cap applies to
+each worker’s planned share. A worker missing 16 MiB of 320 MiB qualifies at exactly 5%. A worker that received zero is 100% short.
+On allocation failure the runner reports `NotRun::Allocation` and returns before the first step.
+
+To reproduce the reported message with simulated pages, run this from the repository root:
+
+```powershell
+cargo test -p test-memory-r-engine --lib an_empty_worker_stops_with_a_locked_tail_but_can_take_pageable_pages
+```
+
+The test supplies six 1 GiB pages and zero 2 MiB pages for fourteen 1 GiB shares. With `minpage=reg-lock`, worker 6 receives zero
+and TMR releases all six pages. With `minpage=reg-page`, the same simulated supply covers all fourteen shares, including 8 GiB on
+pageable 4 KiB pages. The actual supply and Windows refusal reason on the reporter’s PC remain unknown.
+
+The diagnostic follow-up is to report the missing bytes, affected workers and applicable page policy for an empty worker. Its early
+return currently bypasses the detailed message used when workers receive partial shares.
+
 ## Run setup rounding and allocation warnings
 
 The owner chose to keep the defaults and fitting rules for every mode. Run setup exposes the direction and granularity, the signed
