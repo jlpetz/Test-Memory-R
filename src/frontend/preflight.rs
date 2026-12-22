@@ -144,8 +144,12 @@ impl SetupSettings {
     }
 
     pub fn memory_request(&self, args: &[String]) -> Result<MemoryRequest, String> {
-        let values = preview_params(args, |key| key == "memory" || MemoryAllocationConfig::BLOCK_PARAMS.contains(&key))?;
+        let values = preview_params(args, |key| {
+            matches!(key, "memory" | "minpage" | "maxpage") || MemoryAllocationConfig::BLOCK_PARAMS.contains(&key)
+        })?;
         let mut blocks = self.blocks.clone();
+        blocks.min_page_size = crate::params::get_string(&values, "minpage", &blocks.min_page_size);
+        blocks.max_page_size = crate::params::get_string(&values, "maxpage", &blocks.max_page_size);
         for key in MemoryAllocationConfig::BLOCK_PARAMS {
             if let Some(crate::params::ParamValue::String(value)) = values.get(key) {
                 blocks.set_block_param(key, value);
@@ -297,16 +301,49 @@ mod tests {
             (e.test_bytes, e.used_bytes, e.headroom_bytes, e.headroom)
         };
         use MemoryHeadroom::{Exceeds, Low, Within};
-        assert_eq!(estimate(&["memory=50%"]), (16 * gib, 37 * gib, 9 * gib, Within));
+        let half_available = 25 * gib / 2;
+        assert_eq!(estimate(&["memory=50%"]), (half_available, 37 * gib, half_available, Within));
         assert_eq!(estimate(&["memory=50%-target"]), (32 * gib, 37 * gib, 0, Exceeds { shortfall_bytes: 7 * gib }));
         assert_eq!(estimate(&["memory=8GiB-target"]), (8 * gib, 37 * gib, 17 * gib, Within));
         assert_eq!(estimate(&["memory=8GiB-from-total"]), (56 * gib, 37 * gib, 0, Exceeds { shortfall_bytes: 31 * gib }));
-        assert_eq!(estimate(&["memory=50%", "blkround=down"]), (12 * gib, 37 * gib, 13 * gib, Within));
-        assert_eq!(estimate(&["--quick-test"]), (12 * gib, 37 * gib, 13 * gib, Within));
+        assert_eq!(estimate(&["memory=50%", "blkround=down", "blkroundtarget=1GiB"]), (12 * gib, 37 * gib, 13 * gib, Within));
+        assert_eq!(estimate(&["--quick-test"]), (10 * gib, 37 * gib, 15 * gib, Within));
         assert_eq!(estimate(&["memory=0%-target"]), (0, 37 * gib, 25 * gib, Within));
         assert_eq!(estimate(&["memory=0%"]), (25 * gib, 37 * gib, 0, Low { remaining_bytes: 0 }));
         assert!(settings.memory_request(&["blkround=sideways".into()]).is_err());
         assert!(settings.memory_request(&[]).unwrap().estimate(0, 64 * gib, load).is_none());
+    }
+
+    #[test]
+    fn fourteen_worker_target_uses_the_effective_floor_including_huge_only() {
+        let mib = 1u64 << 20;
+        let gib = 1u64 << 30;
+        let estimate = |spec: &str, installed| {
+            let args: Vec<_> = spec.split_whitespace().map(str::to_owned).collect();
+            let load = crate::system_load::SystemLoad { memory: Some((installed, installed)), ..Default::default() };
+            SetupSettings::default().memory_request(&args).unwrap().estimate(14, installed, load).unwrap().allocation
+        };
+        for (spec, share_mib, step_mib) in [
+            ("memory=8GiB-target", 592, 16),
+            ("memory=8GiB-target maxpage=huge", 592, 16),
+            ("memory=8GiB-target minpage=large maxpage=large", 592, 16),
+            ("memory=8GiB-target largefloor=32MiB", 608, 32),
+            ("memory=8GiB-target minpage=large maxpage=huge blkroundtarget=32MiB", 608, 32),
+            ("memory=8GiB-target minpage=huge maxpage=huge", 1024, 1024),
+            ("memory=8GiB-target blkroundtarget=1GiB", 1024, 1024),
+        ] {
+            let plan = estimate(spec, 32 * gib);
+            assert_eq!(plan.per_thread_bytes, share_mib * mib, "{spec}");
+            assert_eq!(plan.allocation_bytes, 14 * share_mib * mib, "{spec}");
+            assert_eq!(plan.rounding_step_bytes, step_mib * mib, "{spec}");
+        }
+        // Fourteen 2 GiB shares would exceed installed memory. The only smaller usable share is one huge page.
+        let capped = estimate("memory=15GiB-target minpage=huge maxpage=huge", 20 * gib);
+        assert_eq!(capped.per_thread_bytes, gib);
+        assert_eq!(capped.rounding_step_bytes, gib);
+        assert_eq!(capped.allocation_bytes, 14 * gib);
+        let invalid = ["minpage=huge".into(), "maxpage=huge".into(), "blkroundtarget=16MiB".into()];
+        assert!(SetupSettings::default().memory_request(&invalid).is_err());
     }
 
     #[test]
@@ -320,9 +357,9 @@ mod tests {
                 .estimate(4, 64 * gib, crate::system_load::SystemLoad { memory: Some((available, 50 * gib)), ..Default::default() })
                 .unwrap()
         };
-        // Four workers round the 7 GiB request to 8 GiB. Exactly 1 GiB free is 2% of 50 GiB usable.
-        assert_eq!(estimate("7GiB-target", 9 * gib).headroom, MemoryHeadroom::Within);
-        let below = estimate("7GiB-target", 9 * gib - 1);
+        // Four workers round 2044 MiB up to 2 GiB each. Exactly 1 GiB free is 2% of 50 GiB usable.
+        assert_eq!(estimate("8176MiB-target", 9 * gib).headroom, MemoryHeadroom::Within);
+        let below = estimate("8176MiB-target", 9 * gib - 1);
         assert_eq!(below.headroom, MemoryHeadroom::Low { remaining_bytes: gib - 1 });
         assert_eq!(below.test_bytes, 8 * gib);
         let english = crate::language::Language::English;
@@ -350,13 +387,13 @@ mod tests {
             (plain(lang.memory_estimate(&estimate)), plain(lang.memory_rounding_details(&estimate)))
         };
         let (line, details) = preview("memory=8GiB-target", 6, 64 * gib, 40 * gib);
-        assert!(line.contains("Rounding +4 GiB"));
-        assert!(details.contains("Before rounding 8 GiB · 6 × 2 GiB = 12 GiB"));
-        assert!(details.contains("blkround=up · blkroundtarget=1 GiB"));
+        assert!(line.contains("Rounding +64 MiB"));
+        assert!(details.contains("Before rounding 8 GiB · 6 × 1376 MiB = 8256 MiB"));
+        assert!(details.contains("blkround=up · blkroundtarget=16 MiB"));
         let (line, _) = preview("memory=8GiB-target blkround=down", 6, 64 * gib, 40 * gib);
-        assert!(line.contains("Rounding −2 GiB"));
+        assert!(line.contains("Rounding −32 MiB"));
         // Raw allocation is based on available memory after the reserve (5 GiB), not the reserve argument itself (3 GiB).
-        let (line, details) = preview("memory=3GiB", 2, 64 * gib, 8 * gib);
+        let (line, details) = preview("memory=3GiB blkroundtarget=1GiB", 2, 64 * gib, 8 * gib);
         assert!(line.contains("Rounding +1 GiB"));
         assert!(details.contains("Before rounding 5 GiB"));
         // The installed-capacity clamp is distinct from rounding; an oversized target can still be divided exactly.
@@ -367,7 +404,7 @@ mod tests {
         let (line, details) = preview("memory=0%", 3, 8 * gib, 3 * gib - 1);
         assert!(line.contains("Rounding −48 MiB"));
         assert!(details.contains("blkround=down · blkroundtarget=16 MiB"));
-        assert!(details.contains("Configured up / 1 GiB"));
+        assert!(details.contains("Configured up / 16 MiB"));
         let (line, _) = preview("memory=0%", 1, 8 * gib, 16 * mib + 1);
         assert!(line.contains("Rounding −1 B"));
     }

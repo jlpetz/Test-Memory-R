@@ -145,16 +145,20 @@ The Memory report's 4 KB column says which kind a run took.
   **Target GiB** sets the total to test before rounding. The two reserve modes first subtract the chosen amount from
   their respective bases. With 32 GiB installed and 24 GiB available, reserving 8 GiB leaves 16 GiB to test from
   available RAM or 24 GiB from installed RAM. A zero target leaves nothing to test.
-  TMR splits the test amount among the selected workers, then rounds each share. An 8 GiB target with the native
-  default of **Up / 1 GiB** gives four workers 2 GiB each (8 GiB total) or six workers 2 GiB each (12 GiB total).
+  TMR splits the test amount among the selected workers, then rounds each share. The native default is **Up / 16 MiB**.
+  An 8 GiB target gives eight workers exactly 1 GiB each. With fourteen workers, each share rounds up to 592 MiB
+  for a total of 8 GiB + 96 MiB.
   The estimate shows the rounded total, RAM already in use and the reserve left for Windows. It shows the rounding
   adjustment when the total changes. Expand **Rounding** to see the calculation or change **Direction**
-  (`blkround=up|down|nearest`) and **Granularity** (`blkroundtarget`). With six workers, **Down / 16 MiB** gives
-  8,160 MiB, just 32 MiB below the target. **Use run default** restores the plan or config value for that control.
+  (`blkround=up|down|nearest`) and **Granularity** (`blkroundtarget`). For the same fourteen workers, **Down / 16 MiB**
+  gives 576 MiB each, or 128 MiB below the 8 GiB target. Set **Up / 1 GiB** if you want whole-GiB shares.
+  **Use run default** restores the plan or config value for that control.
   TM5 configs normally round down to their Lock Memory Granularity. Both the estimate and the CLI allocation report
   flag a projected shortfall or a reserve below 2% of Windows-usable RAM.
   For advanced settings, `largechunk` sets the initial request size for 2 MiB pages. `largefloor` sets the smallest
-  such request and the finest rounding step. A custom `blkroundtarget` must be a multiple of that floor and fit
+  such request and supplies the rounding step when no granularity is specified. Huge-page-only runs
+  (`minpage=huge maxpage=huge`) use a 1 GiB floor. TMR reports an incompatible explicit step before starting.
+  A custom `blkroundtarget` must be a multiple of the applicable floor and fit
   within the larger of `largechunk` and `hugechunk`. If rounding would exceed the mode’s reference amount, TMR tries
   a smaller step. The expanded calculation shows the rule it used.
   TMR measures availability again at Start. Loading a config inherits its settings until you choose an override.
@@ -972,7 +976,7 @@ settings. There are deliberate differences:
   sizes chunks; it does not limit the amount of memory the test covers in TMR.
 - **Rounding.** Each thread's share rounds down to the config's Lock Memory Granularity (at
   least 16 MiB, in steps of 16 MiB), as TM5 does, so the config's Reserved Memory for Windows is
-  kept. TMR's own plans round up to whole GiB, which can take part of the reserve. `blkround=` and
+  kept. TMR's own plans round up, normally to 16 MiB, which can take part of the reserve. `blkround=` and
   `blkroundtarget=` override either.
 - **2 MB pages** are asked for 64 MB at a time (TMR's own plans: 128 MB), so when they run short
   the threads end closer together. TM5 has no such setting; `largechunk=` overrides it.

@@ -461,6 +461,12 @@ fn run_session(
         }
     }
 
+    // Check the requested page range and rounding together before offering privilege changes or starting a run.
+    let mut share_rounding = match alloc_config.share_rounding() {
+        Ok(rounding) => rounding,
+        Err(error) => return Ok(SessionEnd::Stopped(Stopped::Invalid(error))),
+    };
+
     // Display startup mode and parameters
     // Display build type (helps identify performance issues in logs)
     let build_type = if cfg!(debug_assertions) { "Debug (unoptimized)" } else { "Release (optimized)" };
@@ -619,6 +625,7 @@ fn run_session(
             let pageable = crate::memory::allocator::RegularPages::Pageable.label();
             alloc_config.min_page_size = pageable.to_string();
             alloc_config.max_page_size = pageable.to_string();
+            share_rounding = alloc_config.share_rounding()?;
         }
         // Before anything is allocated: the question's answer, or the grant's failure, said why
         LargePages::Quit => return Ok(SessionEnd::Stopped(Stopped::NeedsLargePages)),
@@ -711,9 +718,6 @@ fn run_session(
         crate::cpu_selection::startup_topology(&cores, &request, &choice, pinning_config.enable_pinning, is_hybrid_cpu(topology));
     show_the_machine(&*fe, system, Setup::CpuTopology { report: Box::new(report), smt_p_cores, e_cores_skipped_first });
 
-    // Calculate memory layout using enhanced system
-    // Checks the block sizes too, so a bad one stops the run before anything is allocated
-    let share_rounding = alloc_config.share_rounding()?;
     let enhanced_layout = enhanced_memory_strategy.create_layout(actual_threads, share_rounding)?;
 
     fe.event(Setup::Starting.into());
@@ -1150,6 +1154,13 @@ mod tests {
         fn ask_large_pages(&self, _: &LargePageQuestion) -> LargePageAnswer {
             LargePageAnswer::Quit
         }
+    }
+
+    #[test]
+    fn incompatible_huge_only_rounding_stops_in_preflight() {
+        let args = ["tmr", "--startup-debug", "minpage=huge", "maxpage=huge", "blkroundtarget=16MiB"];
+        let result = run(args.map(str::to_owned).to_vec(), Arc::new(Quiet)).unwrap();
+        assert!(matches!(result, SessionEnd::Stopped(Stopped::Invalid(e)) if e.contains("blkroundtarget=16MiB") && e.contains("1 GiB")));
     }
 
     #[test]

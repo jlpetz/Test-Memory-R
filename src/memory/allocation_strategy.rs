@@ -248,19 +248,19 @@ impl std::fmt::Display for RoundDirection {
     }
 }
 
-/// How each thread's share is rounded before any allocator runs (`blkroundtarget`, `blkround`). The default, up to whole GiB, lets a share
-/// be whole 1 GiB pages. Checked against the block sizes by `MemoryAllocationConfig::share_rounding`.
+/// How each thread's share is rounded before allocation (`blkroundtarget`, `blkround`). The allocation config resolves both the
+/// requested step and the finest step the configured page range can use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShareRounding {
     pub step_bytes: u64,
     pub direction: RoundDirection,
-    /// The finest step (`largefloor`): where [`ShareRounding::fit`] stops stepping down.
+    /// The finest step (`largefloor`, or 1 GiB for huge-only runs): where [`ShareRounding::fit`] stops stepping down.
     pub floor_bytes: u64,
 }
 
 impl Default for ShareRounding {
     fn default() -> Self {
-        Self { step_bytes: BYTES_PER_GIB, direction: RoundDirection::Up, floor_bytes: 16 * BYTES_PER_MIB }
+        crate::config::MemoryAllocationConfig::default().share_rounding().expect("valid built-in rounding defaults")
     }
 }
 
@@ -518,7 +518,7 @@ impl EnhancedMemoryStrategy {
         if allocation_result.per_thread_bytes == 0 {
             if allocation_result.rounding_asked.is_some() {
                 return Err(format!(
-                    "memory={} leaves {} MiB per thread, less than largefloor ({} MiB); use fewer threads or a smaller reserve",
+                    "memory={} leaves {} MiB per thread, below the minimum rounding step ({} MiB); use fewer threads or a smaller reserve",
                     self.describe_spec(),
                     allocation_result.per_thread_raw_bytes / BYTES_PER_MIB,
                     rounding.floor_bytes / BYTES_PER_MIB
@@ -607,7 +607,7 @@ mod tests {
         let mem_info = mem_info_55_25_gib_available();
         let available = mem_info.available_physical_bytes;
         let mode = AllocationMode::ReserveFromAvailable { reserve: ReserveAmount::Percentage(10.0) };
-        let rounding = ShareRounding::default();
+        let rounding = ShareRounding { step_bytes: BYTES_PER_GIB, ..Default::default() };
         for threads in [1, 3, 4, 16, 64] {
             let r = mode.calculate_allocation_with_threads(&mem_info, threads, rounding);
             assert_eq!(r.allocation_bytes, r.per_thread_bytes * threads as u64);
@@ -661,7 +661,7 @@ mod tests {
         // is exact. Nearest gets there at 256 MiB, rounding down to 13.75 GiB.
         let none = AllocationMode::ReserveFromAvailable { reserve: ReserveAmount::Percentage(0.0) };
         let fit = |direction: RoundDirection| {
-            let rounding = ShareRounding { direction, ..Default::default() };
+            let rounding = ShareRounding { step_bytes: BYTES_PER_GIB, direction, ..Default::default() };
             let r = none.calculate_allocation_with_threads(&mem_info, 4, rounding);
             assert_eq!(r.rounding_asked, Some(rounding));
             (r.rounding_step_bytes / BYTES_PER_MIB, r.per_thread_bytes / BYTES_PER_MIB)
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(fit(RoundDirection::Nearest), (256, 14080));
 
         // When nothing fits rounding up, down to the floor does: 3 × 1000 MiB in 2990 MiB.
-        let r = ShareRounding::default();
+        let r = ShareRounding { step_bytes: BYTES_PER_GIB, ..Default::default() };
         let mib = |m: u64| m * BYTES_PER_MIB;
         assert_eq!(r.fit(mib(1000), 3, mib(2990)), (mib(992), ShareRounding { step_bytes: mib(16), direction: RoundDirection::Down, ..r }));
         assert_eq!(r.fit(mib(1000), 3, mib(3072)), (mib(1024), r));
@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(huge_step.fit(mib(1000), 4, mib(4096)), (mib(1024), r));
 
         // Nearest: a tie rounds up.
-        let half = ShareRounding { direction: RoundDirection::Nearest, ..Default::default() };
+        let half = ShareRounding { direction: RoundDirection::Nearest, ..r };
         assert_eq!(half.apply(BYTES_PER_GIB / 2), BYTES_PER_GIB);
         assert_eq!(half.apply(BYTES_PER_GIB / 2 - 1), 0);
         // Exact multiples stay put in every direction.

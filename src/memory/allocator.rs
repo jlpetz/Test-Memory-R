@@ -201,7 +201,7 @@ mod tests {
 
         let rounding = |step: &str, hugechunk: &str, largefloor: &str| {
             let config = crate::config::MemoryAllocationConfig {
-                share_round_step: step.to_string(),
+                share_round_step: Some(step.to_string()),
                 huge_chunk: hugechunk.to_string(),
                 large_floor: largefloor.to_string(),
                 ..Default::default()

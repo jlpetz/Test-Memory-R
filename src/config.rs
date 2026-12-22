@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::ErrorMode;
 use crate::constants::{BYTES_PER_MIB, gib_to_bytes};
 use crate::memory::allocation_strategy::{AllocationMode, EnhancedMemoryStrategy, ReserveAmount, RoundDirection, ShareRounding};
-use crate::memory::allocator::{BlockSizing, DEFAULT_LARGE_CHUNK};
+use crate::memory::allocator::{BlockSizing, DEFAULT_LARGE_CHUNK, PageSizeLevel};
 use crate::runner::TestSuiteTiming;
 use crate::tests::{CacheTarget, ChunkMode, ExtentMode, TestMemoryConfig, TestTiming, parse_size_string};
 
@@ -177,8 +177,8 @@ pub struct MemoryAllocationConfig {
     pub large_floor: String, // `largefloor`: smallest 2 MiB-page request
 
     // Per-thread share rounding before any allocator runs, checked by `share_rounding`
-    #[serde(default = "default_share_round_step")]
-    pub share_round_step: String, // `blkroundtarget`: round each thread's share to a multiple of this
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_round_step: Option<String>, // `blkroundtarget`: unset follows the allocation floor and minimum page size
     #[serde(default = "default_share_round")]
     pub share_round: String, // `blkround`: "up", "down", "nearest"
 }
@@ -196,9 +196,6 @@ fn default_huge_chunk() -> String {
 fn default_large_floor() -> String {
     "16MiB".to_string()
 }
-fn default_share_round_step() -> String {
-    "1GiB".to_string()
-}
 fn default_share_round() -> String {
     "up".to_string()
 }
@@ -211,7 +208,7 @@ impl Default for MemoryAllocationConfig {
             huge_chunk: default_huge_chunk(),
             large_chunk: None,
             large_floor: default_large_floor(),
-            share_round_step: default_share_round_step(),
+            share_round_step: None,
             share_round: default_share_round(),
         }
     }
@@ -223,18 +220,14 @@ impl MemoryAllocationConfig {
 
     /// Sets the field a `BLOCK_PARAMS` key names. Returns false for any other key.
     pub fn set_block_param(&mut self, key: &str, value: &str) -> bool {
-        if key == "largechunk" {
-            self.large_chunk = Some(value.to_string());
-            return true;
-        }
-        let field = match key {
-            "hugechunk" => &mut self.huge_chunk,
-            "largefloor" => &mut self.large_floor,
-            "blkroundtarget" => &mut self.share_round_step,
-            "blkround" => &mut self.share_round,
+        match key {
+            "hugechunk" => self.huge_chunk = value.to_string(),
+            "largechunk" => self.large_chunk = Some(value.to_string()),
+            "largefloor" => self.large_floor = value.to_string(),
+            "blkroundtarget" => self.share_round_step = Some(value.to_string()),
+            "blkround" => self.share_round = value.to_string(),
             _ => return false,
-        };
-        *field = value.to_string();
+        }
         true
     }
 
@@ -251,15 +244,39 @@ impl MemoryAllocationConfig {
     }
 
     /// `blkroundtarget` and `blkround`, parsed and checked. The step must be a multiple of `largefloor`, so the smallest request can fill a
-    /// share exactly, and no bigger than the largest request (`hugechunk` or `largechunk`). `largefloor` is also the finest step a share
-    /// falls back to when rounding would pass the memory there is.
+    /// share exactly, and no bigger than the largest request (`hugechunk` or `largechunk`). With no explicit step, use the smallest
+    /// permitted allocation. Huge-page-only shares and their fallback steps must also be whole 1 GiB pages.
     pub fn share_rounding(&self) -> Result<ShareRounding, String> {
         self.block_and_share_sizing().map(|(_, rounding)| rounding)
     }
 
     pub(crate) fn block_and_share_sizing(&self) -> Result<(BlockSizing, ShareRounding), String> {
+        let (sizing, mut rounding) = self.configured_sizing()?;
+        let huge_only = PageSizeLevel::from_config_str(&self.min_page_size) == PageSizeLevel::Huge
+            && PageSizeLevel::from_config_str(&self.max_page_size) == PageSizeLevel::Huge;
+        if huge_only {
+            let page = PageSizeLevel::Huge.bytes() as u64;
+            if let Some(value) = &self.share_round_step
+                && !rounding.step_bytes.is_multiple_of(page)
+            {
+                return Err(format!(
+                    "blkroundtarget={value} cannot be used with minpage=huge maxpage=huge. \
+                     Choose a whole multiple of 1 GiB, or omit blkroundtarget to use 1 GiB."
+                ));
+            }
+            rounding.step_bytes = rounding.step_bytes.max(page);
+            rounding.floor_bytes = page;
+        }
+        Ok((sizing, rounding))
+    }
+
+    /// Validate block sizes and rounding independently of the page range. A manifest can override an embedded plan's page policy.
+    pub(crate) fn configured_sizing(&self) -> Result<(BlockSizing, ShareRounding), String> {
         let sizing = self.block_sizing()?;
-        let step = parse_size_string(&self.share_round_step).map_err(|e| format!("blkroundtarget={}: {e}", self.share_round_step))?;
+        let step = match &self.share_round_step {
+            Some(value) => parse_size_string(value).map_err(|e| format!("blkroundtarget={value}: {e}"))?,
+            None => sizing.large_floor,
+        };
         let mib = |b: usize| b / BYTES_PER_MIB as usize;
         let top = sizing.largest_request();
         if step < sizing.large_floor || !step.is_multiple_of(sizing.large_floor) || step > top {
@@ -2669,7 +2686,7 @@ impl LegacyConfig {
         let step_mib = (self.memory_setup.lock_granularity_mb as usize).max(1).next_multiple_of(floor_mib);
         MemoryAllocationConfig {
             share_round: RoundDirection::Down.to_string(),
-            share_round_step: format!("{step_mib}MiB"),
+            share_round_step: Some(format!("{step_mib}MiB")),
             large_chunk: Some(IMPORT_LARGE_CHUNK.to_string()),
             ..defaults
         }
@@ -3036,6 +3053,52 @@ mod tests {
         assert_eq!(id_ranges(vec![15, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]), "1, 3-15");
         assert_eq!(id_ranges(vec![2]), "2");
         assert_eq!(id_ranges(vec![7, 6, 9]), "6, 7, 9");
+    }
+
+    #[test]
+    fn an_omitted_native_rounding_step_follows_largefloor_and_an_explicit_step_survives_export() {
+        let mut alloc: MemoryAllocationConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(alloc.share_rounding().unwrap(), ShareRounding {
+            step_bytes: 16 * BYTES_PER_MIB,
+            direction: RoundDirection::Up,
+            floor_bytes: 16 * BYTES_PER_MIB,
+        });
+        alloc.set_block_param("largefloor", "32MiB");
+        alloc.set_block_param("largechunk", "256MiB");
+        assert_eq!(alloc.share_rounding().unwrap().step_bytes, 32 * BYTES_PER_MIB);
+        let json = serde_json::to_value(alloc).unwrap();
+        assert!(json.get("share_round_step").is_none());
+        let mut restored: MemoryAllocationConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.share_rounding().unwrap().step_bytes, 32 * BYTES_PER_MIB);
+
+        restored.set_block_param("blkroundtarget", "1GiB");
+        let pinned = serde_json::to_value(&restored).unwrap();
+        assert_eq!(pinned["share_round_step"], "1GiB");
+        let old_plan: MemoryAllocationConfig = serde_json::from_value(pinned).unwrap();
+        assert_eq!(old_plan.share_rounding().unwrap().step_bytes, 1024 * BYTES_PER_MIB);
+        restored.set_block_param("blkroundtarget", "16MiB");
+        assert!(restored.share_rounding().unwrap_err().contains("multiple of largefloor"));
+    }
+
+    #[test]
+    fn huge_only_rounds_to_whole_pages_and_never_falls_back_below_one_page() {
+        let mut alloc = MemoryAllocationConfig { min_page_size: "1GB".into(), huge_chunk: "4GiB".into(), ..Default::default() };
+        let gib = PageSizeLevel::Huge.bytes() as u64;
+        let pages = |alloc: &MemoryAllocationConfig| {
+            let rounding = alloc.share_rounding().unwrap();
+            (rounding.step_bytes, rounding.floor_bytes)
+        };
+        assert_eq!(pages(&alloc), (gib, gib));
+        alloc.set_block_param("blkroundtarget", "3GiB");
+        assert_eq!(pages(&alloc), (3 * gib, gib));
+        for incompatible in ["256MiB", "1536MiB"] {
+            alloc.set_block_param("blkroundtarget", incompatible);
+            let error = alloc.share_rounding().unwrap_err();
+            assert!(error.contains(&format!("blkroundtarget={incompatible}")), "{error}");
+            assert!(error.contains("minpage=huge maxpage=huge") && error.contains("omit blkroundtarget to use 1 GiB"), "{error}");
+        }
+        alloc.min_page_size = "large".into();
+        assert_eq!(pages(&alloc), (1536 * BYTES_PER_MIB, 16 * BYTES_PER_MIB));
     }
 
     /// TODO 131: an import rounds each share down to the `.cfg`'s Lock Memory Granularity, as TM5 does, never up into the reserve; at

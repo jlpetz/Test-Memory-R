@@ -274,6 +274,29 @@ mod tests {
     }
 
     #[test]
+    fn huge_only_step_validation_uses_manifest_settings_and_invocation_overrides() {
+        let mut config = ModernConfig::create_demo_config();
+        config.system.memory_allocation.min_page_size = "huge".into();
+        config.system.memory_allocation.set_block_param("blkroundtarget", "16MiB");
+        let mut recipe = Manifest::new("Huge pages".into());
+        recipe.add_plan("Test".into(), PlanDefinition::Config { config: Box::new(config.clone()) });
+        let step = |recipe: &Manifest, args: &[String]| -> Result<u64, String> {
+            let resolved = Resolved::from_recipe(recipe.clone(), args)?;
+            Ok(resolved.blocks[0].resources.allocator.share_rounding()?.step_bytes)
+        };
+        assert!(step(&recipe, &[]).unwrap_err().contains("blkroundtarget=16MiB cannot be used with minpage=huge maxpage=huge"));
+        assert_eq!(step(&recipe, &["minpage=large".into()]).unwrap(), 16 * crate::constants::BYTES_PER_MIB);
+        recipe.run.settings.insert("blkroundtarget".into(), "1GiB".into());
+        assert_eq!(step(&recipe, &[]).unwrap(), crate::constants::BYTES_PER_GIB);
+        assert!(step(&recipe, &["blkroundtarget=32MiB".into()]).unwrap_err().contains("blkroundtarget=32MiB"));
+
+        config.system.memory_allocation.set_block_param("largefloor", "32MiB");
+        recipe.plans.insert("unused".into(), PlanDefinition::Config { config: Box::new(config) });
+        let error = recipe.validate().unwrap_err();
+        assert!(error.contains("plan unused") && error.contains("multiple of largefloor"), "{error}");
+    }
+
+    #[test]
     fn manifest_workers_use_the_saved_priority_unless_the_plan_or_invocation_overrides_it() {
         use ThreadPriority::{AboveNormal, High, Normal, Realtime};
 

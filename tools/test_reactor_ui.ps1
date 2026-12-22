@@ -622,32 +622,34 @@ if ($ProductionRoot) {
             }
             # One worker keeps these estimates reproducible on desktops with different CPU counts.
             $arguments.SetValue('cputype=cores cpus=1 skip-cores=0 memory=4.5GiB-target')
-            $null = Wait-For 'inherited upward rounding from 4.5 to 5 GiB' {
-                (Estimate-Text) -match 'Test 5\.0 GiB.*Rounding \+512 MiB'
+            $null = Wait-For '4.5 GiB fits the native rounding step exactly' {
+                $estimate = Estimate-Text
+                $estimate -match 'Test 4\.5 GiB' -and $estimate -notmatch 'Rounding'
             }
             Click (Id 'tmr-rounding-toggle')
             $null = Wait-For 'expanded calculation shows requested amount and effective rule' {
                 $details = (Find $element::AutomationIdProperty 'tmr-rounding-details').Current.Name -replace '[\u2068\u2069]', ''
-                $details -match 'Before rounding 4\.5 GiB' -and $details -match 'blkround=up.*blkroundtarget=1 GiB'
+                $details -match 'Before rounding 4\.5 GiB' -and $details -match 'blkround=up.*blkroundtarget=16 MiB'
+            }
+            Choose-SetupItem 'tmr-rounding-step' '1 GiB'
+            $null = Wait-For 'explicit whole-GiB step rounds the estimate up' {
+                $arguments.Current.Value -match '(?:^| )blkroundtarget=1GiB(?: |$)' -and
+                    (Estimate-Text) -match 'Test 5\.0 GiB.*Rounding \+512 MiB'
             }
             Choose-SetupItem 'tmr-rounding-direction' 'Down'
             $null = Wait-For 'direction override rounds the estimate down' {
                 $arguments.Current.Value -match '(?:^| )blkround=down(?: |$)' -and
                     (Estimate-Text) -match 'Test 4\.0 GiB.*Rounding [-\u2212]512 MiB'
             }
-            Choose-SetupItem 'tmr-rounding-step' '16 MiB'
-            $null = Wait-For 'exact target at the smaller step clears the rounding adjustment' {
-                $estimate = Estimate-Text
-                $arguments.Current.Value -match '(?:^| )blkroundtarget=16MiB(?: |$)' -and
-                    $estimate -match 'Test 4\.5 GiB' -and $estimate -notmatch 'Rounding'
-            }
             Choose-SetupItem 'tmr-rounding-direction' 'Use run default'
             $null = Wait-For 'inheriting direction preserves the explicit step' {
-                $arguments.Current.Value -notmatch '(?:^| )blkround=' -and $arguments.Current.Value -match '(?:^| )blkroundtarget=16MiB(?: |$)'
+                $arguments.Current.Value -notmatch '(?:^| )blkround=' -and $arguments.Current.Value -match '(?:^| )blkroundtarget=1GiB(?: |$)' -and
+                    (Estimate-Text) -match 'Test 5\.0 GiB.*Rounding \+512 MiB'
             }
             Choose-SetupItem 'tmr-rounding-step' 'Use run default'
             $null = Wait-For 'inheriting the step restores the original estimate' {
-                $arguments.Current.Value -notmatch '(?:^| )blkroundtarget=' -and (Estimate-Text) -match 'Test 5\.0 GiB.*Rounding \+512 MiB'
+                $estimate = Estimate-Text
+                $arguments.Current.Value -notmatch '(?:^| )blkroundtarget=' -and $estimate -match 'Test 4\.5 GiB' -and $estimate -notmatch 'Rounding'
             }
             Click (Id 'tmr-rounding-toggle')
         } finally {

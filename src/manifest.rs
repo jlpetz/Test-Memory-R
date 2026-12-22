@@ -278,7 +278,7 @@ impl Manifest {
                 PlanDefinition::Config { config } => (|| {
                     config.validate_version()?;
                     config.validate_system()?;
-                    config.system.memory_allocation.share_rounding()?;
+                    config.system.memory_allocation.configured_sizing()?;
                     if config.plan()?.steps.is_empty() {
                         return Err("no enabled steps".to_string());
                     }

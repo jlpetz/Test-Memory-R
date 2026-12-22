@@ -451,17 +451,18 @@ page pool) TMR splits into **three independent stages**.
 ### 2.1 Stage 1 — allocation
 
 `create_layout` (`allocation_strategy.rs`) turns `memory=` into one share per thread, the same
-for every thread, rounded to a multiple of `blkroundtarget` (1 GiB by default) in the `blkround`
-direction (up by default, out of the reserve; a TM5 import rounds down to its Lock Memory
-Granularity, as TM5 does, TODO 131):
+for every thread, rounded in the `blkround` direction (up by default). The native rounding step follows
+`largefloor` (normally 16 MiB) unless a config or `blkroundtarget` sets one. With both page limits set to huge,
+the default step is 1 GiB and an explicit step must be a whole multiple of 1 GiB. TMR checks this before allocation.
+TM5 imports round down to their Lock Memory Granularity (TODO 131).
 
 ```
   per_thread_raw = (reference − reserve) / threads        reference: available for
   per_thread     = round(per_thread_raw, blkroundtarget)    -from-available, installed otherwise
   per_thread × threads > reference?  →  the same at each smaller power of two, down to
-                                        largefloor; if none fits, down to largefloor
+                                        the effective floor; if none fits, round down at that floor
 
-  10 % reserve, 6 threads:  53.73 × 0.9 / 6 = 8.059 GiB
+  Explicit blkroundtarget=1GiB, 10 % reserve, 6 threads:  53.73 × 0.9 / 6 = 8.059 GiB
       up to 1 GiB:   9.0 GiB × 6 = 54 GiB, more than 53.73
       up to 512 MiB: 8.5 GiB × 6 = 51 GiB                       ✓
 ```
@@ -619,7 +620,7 @@ CLI (`params.rs`), all overridable from JSON:
 |---|---|---|
 | `memory=20%` / `2GiB` / `2048MB` | 1 | Total reservation. `-from-available` (default, TM5-like), `-from-total`, `-target` |
 | `minpage=` / `maxpage=` (JSON `min_page_size` / `max_page_size`) | 1 | `huge`, `large`, `reg-lock`, `reg-page` (`allocator::PAGE_SETTINGS`). `minpage=` names the 4 KiB kind (TODO 131): `reg-lock`, the default, takes 4 KiB pages only where the large pages leave a thread short, up to 5% of its share (`stitched::TAIL_PERCENT`), locked (the working-set minimum raised, then `VirtualLock`; either refused stops the run); `reg-page` takes whatever is left, pageable and uncapped; `large` or `huge` take none. A thread still short stops the run before testing. Every page 4 KiB and locked waits for phase 2 |
-| `blkroundtarget=1GiB`, `blkround=up` | 1 | Round each thread's share to a multiple of this: `up` (default), `down` or `nearest`. Never past the reference figure: a smaller step instead, down to `largefloor`. A multiple of `largefloor`, no bigger than `hugechunk` / `largechunk` |
+| `blkroundtarget=16MiB`, `blkround=up` | 1 | Round each share up, down or to nearest. The native default rounds up at the effective floor, normally 16 MiB (1 GiB for huge pages only). An explicit step must be a multiple of the floor and fit within the larger of `hugechunk` and `largechunk`. If rounding would exceed the reference amount, try finer steps down to the floor, then round down. |
 | `largefloor=16MiB` | 1 | Smallest 2 MiB-page request (16 MiB–1 GiB): a refusal this small means the node is out of 2 MiB pages |
 | `hugechunk=1GiB`, `largechunk=128MiB` | 1 | First size of each 1 GiB / 2 MiB-page request, halved on refusal. Bigger means fewer OS calls on large machines and a coarser split. The commits merge, so the smaller 2 MiB default only costs calls, and spreads a node's 2 MiB shortfall over all its threads |
 | `cpus=50%`, `cputype=`, `skip-cores=`, `cpu-stride=` | 1 | Thread count → the divisor for `per_thread_target`. The core order spreads the threads across the L3s (CCDs, memory domains) and NUMA nodes (TODO 108); `cpu-stride=` takes them by core number instead |

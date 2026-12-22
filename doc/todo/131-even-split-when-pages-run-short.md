@@ -196,11 +196,10 @@ The test supplies six 1 GiB pages and zero 2 MiB pages for fourteen 1 GiB shares
 and TMR releases all six pages. With `minpage=reg-page`, the same simulated supply covers all fourteen shares, including 8 GiB on
 pageable 4 KiB pages. The actual supply and Windows refusal reason on the reporter’s PC remain unknown.
 
-The diagnostic follow-up is to report the missing bytes, affected workers and applicable page policy for an empty worker. Its early
-return currently bypasses the detailed message used when workers receive partial shares.
+[TODO 149](149-empty-worker-allocation-report.md) tracks PrimeBuild’s pending log, proposed CLI wording and finer native rounding defaults.
 
 ## Run setup rounding and allocation warnings
 
-The owner chose to keep the defaults and fitting rules for every mode. Run setup exposes the direction and granularity, the signed
-change from rounding, and the per-worker calculation. The CLI uses the GUI’s thresholds for a single headroom warning. A target
-ceiling or finer defaults can be reconsidered after users have tried the controls.
+Run setup exposes the direction and granularity, the signed change from rounding, and the per-worker calculation. The CLI uses the
+GUI’s thresholds for a single headroom warning. The controls initially shipped with the 1 GiB/up native default. TODO 149 reduced
+the usual step to 16 MiB after the owner reviewed the estimates.

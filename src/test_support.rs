@@ -139,7 +139,7 @@ pub fn two_l3_cpu_topology_report() -> CpuTopologyReport {
     startup_topology(&synthetic(&[0; 16], 8, 16, false), &request, false)
 }
 
-/// `memory=50%` on a 32 GiB box, six threads, each share rounded up to whole GiB.
+/// `memory=50% blkroundtarget=1GiB` on a 32 GiB box with six threads.
 pub fn consolidated_memory_report() -> ConsolidatedMemoryReport {
     use crate::memory::allocation_strategy::{AllocationMode, ReserveAmount, ShareRounding, SystemMemoryInfo};
     let mem_info = SystemMemoryInfo {
@@ -151,7 +151,7 @@ pub fn consolidated_memory_report() -> ConsolidatedMemoryReport {
         memory_load_percent: 12,
     };
     let mode = AllocationMode::ReserveFromAvailable { reserve: ReserveAmount::Percentage(50.0) };
-    let allocation = mode.calculate_allocation_with_threads(&mem_info, 6, ShareRounding::default());
+    let allocation = mode.calculate_allocation_with_threads(&mem_info, 6, ShareRounding { step_bytes: GIB, ..Default::default() });
     crate::reporting::converters::create_consolidated_memory_report(&mem_info, &allocation)
 }
 

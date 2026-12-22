@@ -270,8 +270,14 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     entry(out, "hugechunk=1GiB", "First 1GB-page request size, halved on refusal (power of two, >= 1GiB)")?;
     entry(out, "largechunk=128MiB", "First 2MB-page request size, halved on refusal (default 128MiB)")?;
     entry(out, "largefloor=16MiB", "Smallest 2MB-page request (16MiB-1GiB)")?;
-    entry(out, "blkroundtarget=1GiB", "Per-worker rounding step, a multiple of largefloor up to the largest chunk")?;
-    entry(out, "blkround=up", "Round each share up (default), down, or to nearest (ties up)")?;
+    let rounding = crate::memory::allocation_strategy::ShareRounding::default();
+    entry(
+        out,
+        &format!("blkroundtarget={}MiB", rounding.step_bytes / crate::constants::BYTES_PER_MIB),
+        "Per-worker rounding defaults to largefloor. Huge-only runs use whole GiB.",
+    )?;
+    more(out, "  Set a multiple of the applicable floor up to the largest chunk.")?;
+    entry(out, &format!("blkround={}", rounding.direction), "Default rounding direction. Choose up, down or nearest (ties round up).")?;
     let cap = crate::memory::stitched::TAIL_PERCENT;
     entry(out, "minpage=large", "Smallest page the run takes: huge (1GB), large (2MB; a thread short")?;
     more(out, "  of them stops the run), reg-lock (the default: 4KB pages where the larger run short,")?;

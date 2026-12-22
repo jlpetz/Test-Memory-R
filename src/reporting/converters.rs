@@ -782,11 +782,11 @@ mod tests {
                 total_virtual_bytes: 64 * gib,
                 memory_load_percent: 0,
             };
-            let plan =
-                AllocationMode::parse(spec).unwrap().estimate_allocation(mem.total_installed_bytes, available, 6, ShareRounding::default());
+            let rounding = ShareRounding { step_bytes: gib, ..Default::default() };
+            let plan = AllocationMode::parse(spec).unwrap().estimate_allocation(mem.total_installed_bytes, available, 6, rounding);
             create_consolidated_memory_report(&mem, &plan).warnings
         };
-        // With six workers the 8 GiB target rounds to 12 GiB. One GiB is exactly 2% of usable memory.
+        // With six workers and a 1 GiB step the 8 GiB target rounds to 12 GiB. One GiB is exactly 2% of usable memory.
         assert!(warnings("8GiB-target", 13 * gib).is_empty());
         assert!(warnings("52GiB-from-total", 24 * gib).is_empty());
         assert_eq!(warnings("8GiB-target", 10 * gib), ["🧪 Planned allocation exceeds available RAM by 2.00 GiB."]);
