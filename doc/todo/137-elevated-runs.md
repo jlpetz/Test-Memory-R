@@ -57,8 +57,8 @@ A tester's elevated start stopped because `C:\` gave Modify to another tool's sa
 - **Rejected:** a switch per area (TMR, companions, scripts): more ways to give away administrator rights, and the error names the fix.
 - **Open:** refuse on a folder above only the grants that can move or replace what is in it (Delete subfolders and files, change
   permissions, take ownership, and Delete except on a drive root). Modify on `C:\` would then pass with no switch.
-- **On the dev box** the built-in Administrator (`FilterAdministratorToken` unset) owns the files it creates, so
-  `companion_launch_checks_nested_dependencies` fails under `cargo test` there (2026-12-23, before this change too).
+- **On the dev box** the built-in Administrator (`FilterAdministratorToken` unset) owns the files it creates, which failed
+  `companion_launch_checks_nested_dependencies`; the test now sets its DLL's owner to Administrators (2026-12-23).
 
 ## Commits
 

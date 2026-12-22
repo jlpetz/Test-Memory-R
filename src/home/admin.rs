@@ -629,7 +629,10 @@ mod tests {
         private_directory(&plugins).unwrap();
         let dll = plugins.join("fixture.dll");
         std::fs::write(&dll, b"fixture").unwrap();
-        assert!(check_companion_install(&root).is_ok());
+        // As an installer leaves it. A new file's owner is the token's default: Administrators in one elevated session, the account itself
+        // in another (the dev box's built-in Administrator, 2026-12-23), whose file the install check refuses.
+        crate::atomic_file::icacls(&dll, &["/setowner", "*S-1-5-32-544"]);
+        assert_eq!(check_companion_install(&root), Ok(()));
         // A directory link cannot supply trusted DLLs, even when it points back into this protected tree.
         std::os::windows::fs::symlink_dir(&plugins, root.join("redirected")).unwrap();
         assert!(check_companion_install(&root).is_err());
