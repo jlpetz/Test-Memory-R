@@ -256,6 +256,22 @@ mod tests {
     }
 
     #[test]
+    fn loading_shipped_tmr_config_and_plan_uses_native_rounding() {
+        use crate::memory::allocation_strategy::RoundDirection;
+        let check = |allocation: &MemoryAllocationConfig| {
+            let rounding = allocation.share_rounding().unwrap();
+            assert_eq!((rounding.step_bytes, rounding.direction), (16 * crate::constants::BYTES_PER_MIB, RoundDirection::Up));
+        };
+        let config = crate::config::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/dist/configs/access_geometry.json")).unwrap();
+        check(&config.system.memory_allocation);
+        let manifest = serde_json::from_str(include_str!("../../dist/configs/cold-warm.tmrplan.json")).unwrap();
+        let plan = Resolved::from_recipe(manifest, &[]).unwrap();
+        for block in &plan.blocks {
+            check(&block.resources.allocator);
+        }
+    }
+
+    #[test]
     fn allocation_validates_resolved_resources_and_first_sweep_honours_cli() {
         let mut recipe = recipe();
         assert!(Resolved::from_recipe(recipe.clone(), &[]).err().unwrap().contains("memory"));
