@@ -66,6 +66,12 @@ voltage and fan speed onto synchronized panels. Fan speed is available when pres
 representative CPU and DIMM temperatures. All channels retain their source identity. Test boundaries use a dashed, editable
 theme colour. The overview supports new selections, panning and dragging either edge. Right-click restores the previous view.
 
+From 0.1.7, Full captures can also show panels for the other recorded units. CPU and DIMM temperatures remain the opening view.
+The alphabetical sensor checkboxes keep their state when a chart or feed is hidden. Select a shown group to browse its sensors,
+then select it again to hide the chart. Expand one chart to use its scale in the overview. Restore returns to the shared time
+range and previous chart height. In a multi-chart view the height slider ranges from fitting the plots together to giving each
+the height of a single chart.
+
 In the Petz007 08-35-46 capture, 138 recorder ticks produced 63 measurements on each of two DIMM temperature channels and eight
 voltage rails. The repeated successful polls connect adjacent measurements. The 18.090 s and 18.065 s gaps remain visible.
 

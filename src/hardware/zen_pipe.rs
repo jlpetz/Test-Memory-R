@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::integrations::SensorScope;
 use super::pipe::Client;
 use super::poll::{Diagnostics, Outcome, micros};
 use super::{FeedData, Integrations, MAX_INPUT, PollError, label, zen};
@@ -20,6 +21,7 @@ pub(super) struct Reader<'a> {
     client: Client<'a>,
     want_timings: bool,
     want_live: bool,
+    scope: SensorScope,
     timings: Option<(String, Value)>,
     configure: String,
     instance: Option<String>,
@@ -38,6 +40,7 @@ impl<'a> Reader<'a> {
             client,
             want_timings: settings.zen_timings,
             want_live: settings.zen_sensors,
+            scope: settings.sensor_scope,
             timings: None,
             instance: None,
             catalog: Catalog::Legacy,
@@ -131,7 +134,7 @@ impl<'a> Reader<'a> {
             Catalog::Negotiated(revision) => Some(revision),
             _ => None,
         };
-        let result = live_reply(&reply, self.instance.as_deref(), negotiated, diag);
+        let result = live_reply(&reply, self.instance.as_deref(), negotiated, self.scope, diag);
         *diag.parse_us.get_or_insert(0) += micros(start.elapsed());
         result
     }
@@ -192,7 +195,9 @@ fn catalog_revision(directory: &Value, instance: Option<&str>) -> Result<i64, Po
     Ok(revision)
 }
 
-fn live_reply(reply: &Value, instance: Option<&str>, discovered: Option<i64>, diag: &mut Diagnostics) -> Result<FeedData, PollError> {
+fn live_reply(
+    reply: &Value, instance: Option<&str>, discovered: Option<i64>, scope: SensorScope, diag: &mut Diagnostics,
+) -> Result<FeedData, PollError> {
     let stamp = zen::refresh(&reply["refresh"]).ok_or("invalid live hardware refresh metadata")?;
     if instance.is_some_and(|id| id != stamp.instance_id) {
         return Err("live hardware refresh came from a different configured instance".into());
@@ -212,7 +217,7 @@ fn live_reply(reply: &Value, instance: Option<&str>, discovered: Option<i64>, di
     // Earlier pipe providers supplied the stamp only on the outer envelope. A file has the same stamp inside the snapshot.
     diag.provider_refresh = Some(stamp);
     let sampled = zen::sampled_at(doc, chrono::Utc::now(), diag)?;
-    Ok(FeedData { readings: zen::readings(doc), sampled_at_unix_ms: Some(sampled), fresh: true, timings: None })
+    Ok(FeedData { readings: zen::readings(doc, scope), sampled_at_unix_ms: Some(sampled), fresh: true, timings: None })
 }
 
 #[cfg(test)]
@@ -302,6 +307,7 @@ mod tests {
             zen_timings: false,
             zen_transport: super::super::ZenTransport::NamedPipe,
             zen_interval_ms: Some(1750),
+            sensor_scope: SensorScope::Full,
             ..Default::default()
         };
         let mut reader = Reader::with_client(&settings, Client::new(prefix, &names));
@@ -314,9 +320,9 @@ mod tests {
             assert_eq!(value("dimm/spd-50/dimm_temp_c"), first);
             assert_eq!(value("dimm/spd-51/dimm_temp_c"), second);
             assert_eq!(value("cpu/tdie"), Some(63.5));
-            assert_eq!(value("chip/board/0"), None);
+            assert_eq!(value("chip/board/0"), Some(99.5));
             let rail = data.readings.iter().find(|r| r.id.ends_with("/vdd_mv")).unwrap();
-            assert_eq!((rail.unit, rail.value), ("V", Some(1.3)));
+            assert_eq!((rail.unit.as_str(), rail.value), ("V", Some(1.3)));
             let temperature = data.readings.iter().find(|r| r.id.ends_with("/dimm_temp_c")).unwrap();
             assert!(matches!(temperature.temperature, Some(super::super::temperatures::Temperature::Dimm { .. })));
         }
@@ -372,7 +378,7 @@ mod tests {
         for invalid in [Value::Null, json!(9), json!(11)] {
             let mut sample = batch(10);
             sample["catalog_revision"] = invalid;
-            assert!(live_reply(&sample, Some(INSTANCE), Some(10), &mut Diagnostics::default()).is_err());
+            assert!(live_reply(&sample, Some(INSTANCE), Some(10), SensorScope::Light, &mut Diagnostics::default()).is_err());
         }
     }
 
@@ -509,12 +515,12 @@ mod tests {
         let mut reply = batch(1);
         reply["snapshot"].as_object_mut().unwrap().remove("refresh");
         reply["snapshot"]["schema_version"] = json!("1.0");
-        assert!(live_reply(&reply, Some(INSTANCE), None, &mut Diagnostics::default()).is_ok());
-        assert!(live_reply(&reply, Some("different-instance"), None, &mut Diagnostics::default()).is_err());
+        assert!(live_reply(&reply, Some(INSTANCE), None, SensorScope::Light, &mut Diagnostics::default()).is_ok());
+        assert!(live_reply(&reply, Some("different-instance"), None, SensorScope::Light, &mut Diagnostics::default()).is_err());
         reply["refresh"]["completed_at_unix_ms"] = json!(0);
-        assert!(live_reply(&reply, Some(INSTANCE), None, &mut Diagnostics::default()).is_err());
+        assert!(live_reply(&reply, Some(INSTANCE), None, SensorScope::Light, &mut Diagnostics::default()).is_err());
         let mut reply = batch(3);
         reply["snapshot"]["refresh"]["sequence"] = json!(2);
-        assert!(live_reply(&reply, Some(INSTANCE), None, &mut Diagnostics::default()).is_err());
+        assert!(live_reply(&reply, Some(INSTANCE), None, SensorScope::Light, &mut Diagnostics::default()).is_err());
     }
 }

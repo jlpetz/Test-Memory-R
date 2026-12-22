@@ -277,9 +277,11 @@ struct LegacyPoll {
 
 pub(super) struct Sensors {
     sources: Vec<Source>,
+    other_units: Vec<String>,
     // Catalog indices in v3, named readings in v2. Both address exactly the same traces.
     columns: Vec<[Option<usize>; 2]>,
     legacy_columns: BTreeMap<(usize, String), [Option<usize>; 2]>,
+    legacy_definitions: BTreeMap<(usize, String, String), [Option<usize>; 2]>,
     traces: Vec<Trace>,
     legacy: Option<LegacyPoll>,
     focus: Option<u64>,
@@ -291,8 +293,10 @@ impl Sensors {
     pub(super) fn new(header: &Value, focus: Option<u64>) -> Result<Self, String> {
         let mut sensors = Self {
             sources: Vec::new(),
+            other_units: Vec::new(),
             columns: Vec::new(),
             legacy_columns: BTreeMap::new(),
+            legacy_definitions: BTreeMap::new(),
             traces: Vec::new(),
             legacy: None,
             focus,
@@ -336,14 +340,22 @@ impl Sensors {
 
     fn register(&mut self, source: usize, row: &Value) -> [Option<usize>; 2] {
         let id = string(row, "id");
-        if id.is_empty() || id.len() > 256 {
+        if id.is_empty() || id.len() > 512 {
             return [None; 2];
         }
-        let unit = match string(row, "unit") {
+        let Some(symbol) = row["unit"].as_str().map(str::trim) else { return [None; 2] };
+        let unit = match symbol {
             "°C" => SensorUnit::Temperature,
             "V" => SensorUnit::Voltage,
             name if name.eq_ignore_ascii_case("rpm") => SensorUnit::Fan,
-            _ => return [None; 2],
+            _ if symbol.len() > 256 || symbol.chars().any(char::is_control) => return [None; 2],
+            _ => {
+                let index = self.other_units.iter().position(|u| u == symbol).unwrap_or_else(|| {
+                    self.other_units.push(symbol.to_owned());
+                    self.other_units.len() - 1
+                });
+                SensorUnit::Other(index)
+            }
         };
         let recorded_label = string(row, "label");
         let source_name = &self.sources[source].name;
@@ -396,11 +408,23 @@ impl Sensors {
     pub(super) fn definition(&mut self, row: &Value) -> Result<(), String> {
         let source = self.source(string(row, "source"))?;
         let id = string(row, "id");
-        if self.legacy_columns.len() >= MAX_COLUMNS || id.len() > 256 {
-            return Err("Too many or invalid v2 sensor definitions.".into());
+        let unit = string(row, "unit").trim();
+        if id.is_empty() || id.len() > 256 || unit.len() > 256 {
+            return Err("Invalid v2 sensor definition.".into());
         }
-        let trace = self.register(source, row);
-        self.legacy_columns.insert((source, id.to_string()), trace);
+        // A v2 writer could redefine a sensor's label or unit. Reactivate its old trace when a unit returns.
+        let key = (source, id.to_owned(), unit.to_owned());
+        let trace = if let Some(&trace) = self.legacy_definitions.get(&key) {
+            trace
+        } else {
+            if self.legacy_definitions.len() >= MAX_COLUMNS {
+                return Err("Too many distinct v2 sensor definitions.".into());
+            }
+            let trace = self.register(source, row);
+            self.legacy_definitions.insert(key, trace);
+            trace
+        };
+        self.legacy_columns.insert((source, id.to_owned()), trace);
         Ok(())
     }
 
@@ -539,6 +563,7 @@ impl Sensors {
 
     pub(super) fn finish(mut self, recording: &mut Recording) {
         self.flush_v2(recording.period_ms);
+        recording.other_units = self.other_units;
         let mut preferred = BTreeMap::new();
         for (i, trace) in self.traces.iter().enumerate().filter(|(_, t)| t.has_value && t.identity.priority != u8::MAX) {
             let best = preferred.entry((trace.source, &trace.identity.device)).or_insert((trace.identity.priority, i));

@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, ZenTransport};
+use tmr::frontend::{Companion, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, SensorScope, ZenTransport};
 
 use super::resources::Dot;
 use super::*;
@@ -18,6 +18,7 @@ pub(crate) enum Edit {
     Timings(bool),
     Zen(bool),
     Libre(bool),
+    Scope(SensorScope),
     ZenTransport(ZenTransport),
     LhmTransport(LhmTransport),
     Companion(Companion, CompanionEdit),
@@ -171,6 +172,7 @@ impl Window {
             Edit::WaitSeconds(seconds) if current.wait_for_feeds => next.wait_seconds = seconds,
             Edit::Fail(on) if current.wait_for_feeds => next.fail_on_timeout = on,
             Edit::WaitSeconds(_) | Edit::Fail(_) => return,
+            Edit::Scope(scope) => next.sensor_scope = scope,
             Edit::Interval(index) => {
                 let Some(seconds) = index.and_then(|i| Integrations::INTERVALS.get(i)) else { return };
                 next.sample_seconds = *seconds;
@@ -384,6 +386,21 @@ fn settings_content(
         action(P::AutomaticPath, file_enabled && settings.zen_file.is_some(), || Edit::AutomaticPath),
     ));
     let period_edit = edit.clone();
+    let scope_edit = edit.clone();
+    let scope_help = tr(P::SensorCollectionHelp);
+    let scope = ComboBox::new()
+        .automation_id("tmr-sensor-collection")
+        .automation_name(tr(P::SensorCollection))
+        .automation_help_text(scope_help)
+        .is_enabled(editable)
+        .items_source([tr(P::SensorCollectionLight).to_owned(), tr(P::SensorCollectionFull).to_owned()])
+        .selected_index(usize::from(settings.sensor_scope == SensorScope::Full))
+        .on_selection_changed(move |i| match i {
+            Some(0) => scope_edit.call(Edit::Scope(SensorScope::Light)),
+            Some(1) => scope_edit.call(Edit::Scope(SensorScope::Full)),
+            _ => {}
+        })
+        .tooltip_with(crate::chart::chart_tooltip(scope_help));
     let period = ComboBox::new()
         .automation_name(tr(P::IntegrationInterval))
         .is_enabled(editable)
@@ -474,7 +491,11 @@ fn settings_content(
         settings_section(
             s,
             tr(P::Recording),
-            rows().children((recorder, settings_row(s, label(P::IntegrationInterval), s.native_surface(period)))),
+            rows().children((
+                recorder,
+                settings_row(s, label(P::SensorCollection), s.native_surface(scope)),
+                settings_row(s, label(P::IntegrationInterval), s.native_surface(period)),
+            )),
         ),
         settings_section(s, tr(P::RunStartup), startup),
         settings_section(s, "ZenTimings", rows().keyed_children(zen)),

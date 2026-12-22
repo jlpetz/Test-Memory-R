@@ -10,6 +10,24 @@ use super::poll::{Diagnostics, ProviderRefresh, Refresh};
 use super::{FeedData, Reading, ZenFile, libre, temperatures, zen_pipe};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SensorScope {
+    #[default]
+    Light,
+    Full,
+}
+
+impl SensorScope {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "light" => Some(Self::Light),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LhmTransport {
     #[default]
@@ -80,6 +98,7 @@ pub struct Integrations {
     pub zen_timings: bool,
     pub zen_sensors: bool,
     pub libre_sensors: bool,
+    pub sensor_scope: SensorScope,
     pub zen_transport: ZenTransport,
     pub lhm_transport: LhmTransport,
     pub zen_file: Option<PathBuf>,
@@ -105,6 +124,7 @@ impl Default for Integrations {
             zen_timings: true,
             zen_sensors: true,
             libre_sensors: true,
+            sensor_scope: SensorScope::Light,
             zen_transport: ZenTransport::File,
             lhm_transport: LhmTransport::Http,
             zen_file: None,
@@ -154,6 +174,13 @@ impl Integrations {
                 } else {
                     problems.push(format!("integrations.{key} must be true or false"));
                 }
+            }
+        }
+        if let Some(value) = fields.get("sensor_scope") {
+            if let Some(scope) = value.as_str().and_then(SensorScope::parse) {
+                settings.sensor_scope = scope;
+            } else {
+                problems.push("integrations.sensor_scope must be light or full".into());
             }
         }
         if let Some(value) = fields.get("zen_transport") {
@@ -588,7 +615,7 @@ impl Companion {
                 zen_pipe::Reader::new(settings).poll(true, true, true, start + super::collector::READER_BUDGET, &mut diagnostics).ok()
             }
             Self::Zen => ZenFile::new(settings, false).poll_measured(true, &mut diagnostics).ok(),
-            Self::Libre => libre::feed(settings.lhm_transport),
+            Self::Libre => libre::feed(settings.lhm_transport, settings.sensor_scope),
         };
         if start.elapsed() > super::collector::READER_BUDGET {
             view.unavailable(self);

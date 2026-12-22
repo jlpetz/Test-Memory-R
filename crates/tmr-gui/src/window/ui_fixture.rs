@@ -257,6 +257,7 @@ impl Component for Fixture {
                 integrations::Edit::Timings(on) => self.feeds.zen_timings = on,
                 integrations::Edit::Zen(on) => self.feeds.zen_sensors = on,
                 integrations::Edit::Libre(on) => self.feeds.libre_sensors = on,
+                integrations::Edit::Scope(scope) => self.feeds.sensor_scope = scope,
                 integrations::Edit::ZenTransport(transport) => self.feeds.zen_transport = transport,
                 integrations::Edit::LhmTransport(transport) => self.feeds.lhm_transport = transport,
                 integrations::Edit::Companion(source, edit) => edit.apply(source, &mut self.feeds),

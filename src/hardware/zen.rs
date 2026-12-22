@@ -11,6 +11,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::HSTRING;
 
+use super::integrations::SensorScope;
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, RefreshSource};
 use super::{MAX_INPUT, PollError, Reading, label};
 use crate::run_context::RunDifference;
@@ -167,7 +168,7 @@ pub(super) fn shareable(doc: &Value) -> bool {
         && !private_data(doc)
 }
 
-const DIMM_CHANNELS: [(&str, &str, &str, f64); 6] = [
+const DIMM_CHANNELS: &[(&str, &str, &str, f64)] = &[
     ("dimm_temp_c", "DIMM", "°C", 1.0),
     ("spd_hub_temp_c", "SPD hub", "°C", 1.0),
     ("pmic_temp_c", "PMIC", "°C", 1.0),
@@ -213,17 +214,43 @@ pub fn recorded_zen_dimm_label(id: &str, label: &str) -> Option<String> {
     Some(dimm_channel_label(&format!("#{number}"), name))
 }
 
-pub(super) fn readings(doc: &Value) -> Vec<Reading> {
+fn sensor_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
+}
+
+fn sensor_unit(value: &Value) -> Option<&str> {
+    if value.is_null() {
+        return Some("");
+    }
+    let unit = value.as_str()?.trim();
+    (unit.len() <= 64 && !unit.chars().any(char::is_control)).then_some(if unit == "C" { "°C" } else { unit })
+}
+
+// A null observation still declares a channel. Booleans, text, module indexes and provider min/max history are not sensor samples.
+fn numeric(value: &Value) -> bool {
+    value.is_number() || value.is_null()
+}
+
+pub(super) fn readings(doc: &Value, scope: SensorScope) -> Vec<Reading> {
+    let full = scope == SensorScope::Full;
     let mut out = Vec::new();
-    if let Some(raw) = doc.pointer("/readings/cpu_tdie_c") {
+    if let Some(raw) = doc.pointer("/readings/cpu_tdie_c").filter(|v| numeric(v)) {
         let mut reading = Reading::new("cpu/tdie".into(), "CPU (Tctl/Tdie)".into(), "°C", raw.as_f64());
         reading.temperature = Some(super::temperatures::Temperature::Cpu(0, super::temperatures::CpuTemperature::Die("Tctl/Tdie")));
         out.push(reading);
     }
     if let Some(power) = doc.pointer("/readings/power_table").and_then(Value::as_object) {
         for (key, raw) in power {
-            if key.ends_with("_v") && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
-                out.push(Reading::new(format!("power_table/{key}"), key.trim_end_matches("_v").to_ascii_uppercase(), "V", raw.as_f64()));
+            if numeric(raw) && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+                let (name, unit) = if let Some(name) = key.strip_suffix("_v") {
+                    (name, "V")
+                } else if full && let Some(name) = key.strip_suffix("_mhz") {
+                    (name, "MHz")
+                } else {
+                    continue;
+                };
+                let reading = Reading::new(format!("power_table/{key}"), name.to_ascii_uppercase(), unit, raw.as_f64());
+                out.push(if unit == "V" { reading } else { reading.record_only() });
             }
         }
     }
@@ -239,8 +266,8 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
             .unwrap_or_else(|| format!("dimm/{index}"));
         let slot = dimm["slot"].as_str().map(label).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#{index}"));
         let slot = spd_number(&id, &slot).map_or(slot, |n| format!("#{n}"));
-        for (key, name, unit, scale) in DIMM_CHANNELS {
-            if let Some(raw) = dimm.get(key) {
+        for &(key, name, unit, scale) in DIMM_CHANNELS {
+            if let Some(raw) = dimm.get(key).filter(|v| numeric(v)) {
                 let mut reading =
                     Reading::new(format!("{id}/{key}"), dimm_channel_label(&slot, name), unit, raw.as_f64().map(|v| v * scale));
                 if matches!(key, "dimm_temp_c" | "spd_hub_temp_c") {
@@ -250,7 +277,57 @@ pub(super) fn readings(doc: &Value) -> Vec<Reading> {
                 out.push(reading);
             }
         }
+        if full && let Some(fields) = dimm.as_object() {
+            for (key, raw) in fields {
+                if !numeric(raw) || DIMM_CHANNELS.iter().any(|c| c.0 == key) {
+                    continue;
+                }
+                // Zen's DIMM catalog specifies the unit in the field suffix; compact pipe replies carry the same keys.
+                let Some((name, unit)) = key.rsplit_once('_') else { continue };
+                let unit = match unit {
+                    "c" => "°C",
+                    "mv" => "mV",
+                    "w" => "W",
+                    _ => continue,
+                };
+                if key.len() <= 64 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+                    out.push(
+                        Reading::new(format!("{id}/{key}"), dimm_channel_label(&slot, &name.replace('_', " ")), unit, raw.as_f64())
+                            .record_only(),
+                    );
+                }
+            }
+        }
     }
+    if !full {
+        return out;
+    }
+    for item in doc.pointer("/readings/sensors/items").and_then(Value::as_array).into_iter().flatten() {
+        let Some(raw) = item.get("value").filter(|v| numeric(v)) else { continue };
+        let Some(unit) = sensor_unit(&item["unit"]) else { continue };
+        let name = item["name"].as_str().unwrap_or("");
+        let group = item["group"].as_str().unwrap_or("");
+        let id = if let Some(id) = sensor_id(&item["id"]) {
+            id.to_owned()
+        } else if item["id"].is_null() && !name.is_empty() {
+            // Legacy snapshots can omit IDs. Escape each component independently so order and embedded slashes cannot alias devices.
+            let escape = |part: &str| part.replace('~', "~0").replace('/', "~1");
+            let id = format!("sensor/{}/{}/{}", escape(group), escape(item["type"].as_str().unwrap_or("")), escape(name));
+            if id.len() > 512 || id.chars().any(char::is_control) {
+                continue;
+            }
+            id
+        } else {
+            continue;
+        };
+        let title = match (group, name) {
+            (_, "") => label(&id),
+            ("", name) => label(name),
+            (group, name) => label(&format!("{group} / {name}")),
+        };
+        out.push(Reading::new(id, title, unit, raw.as_f64()).record_only());
+    }
+    // Decode the same sensor fields for compact and full snapshots. Directory pointers in an imported file can also name private metadata.
     out
 }
 

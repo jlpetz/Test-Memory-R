@@ -1,12 +1,15 @@
+mod sensors;
+
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use sensors::Sensors;
 use serde_json::Value;
 
+use super::integrations::SensorScope;
 use super::pipe::Client;
 use super::poll::{Diagnostics, Outcome, ProviderRefresh, micros};
-use super::temperatures::{CpuTemperature, Temperature};
 use super::{FeedData, LhmTransport, MAX_INPUT, MAX_REFRESH_AGE, PollError, Reading, label};
 
 pub(crate) const DISCOVERY_HTTP_BUDGET: Duration = Duration::from_millis(400);
@@ -14,29 +17,30 @@ pub(crate) const RUN_HTTP_BUDGET: Duration = Duration::from_millis(800);
 const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
 
-pub(super) fn feed(transport: LhmTransport) -> Option<FeedData> {
-    Reader::new(transport).poll(Instant::now() + DISCOVERY_HTTP_BUDGET, true, &mut Diagnostics::default()).ok()
+pub(super) fn feed(transport: LhmTransport, scope: SensorScope) -> Option<FeedData> {
+    Reader::new(transport, scope).poll(Instant::now() + DISCOVERY_HTTP_BUDGET, true, &mut Diagnostics::default()).ok()
 }
 
-pub(super) enum Reader {
-    Http,
-    Pipe(Client<'static>),
+pub(super) struct Reader {
+    pipe: Option<Client<'static>>,
+    sensors: Sensors,
 }
 
 impl Reader {
-    pub(super) fn new(transport: LhmTransport) -> Self {
-        match transport {
-            LhmTransport::Http => Self::Http,
-            LhmTransport::NamedPipe => Self::Pipe(Client::new("LibreHardwareMonitor.Snapshot", &[
-                "LibreHardwareMonitor.Windows.Forms.exe", "LibreHardwareMonitor.exe",
-            ])),
-        }
+    pub(super) fn new(transport: LhmTransport, scope: SensorScope) -> Self {
+        let pipe = match transport {
+            LhmTransport::Http => None,
+            LhmTransport::NamedPipe => {
+                Some(Client::new("LibreHardwareMonitor.Snapshot", &["LibreHardwareMonitor.Windows.Forms.exe", "LibreHardwareMonitor.exe"]))
+            }
+        };
+        Self { pipe, sensors: Sensors::new(scope) }
     }
 
     pub(super) fn poll(&mut self, deadline: Instant, startup: bool, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
-        let data = match self {
-            Self::Http => poll_at(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics)?,
-            Self::Pipe(client) => {
+        let data = match &mut self.pipe {
+            None => poll_http(SocketAddr::from((Ipv4Addr::LOCALHOST, 8085)), deadline, diagnostics, &mut self.sensors)?,
+            Some(client) => {
                 let started = Instant::now();
                 let response = client.request(b"LATEST", MAX_INPUT, deadline, &mut diagnostics.outcome);
                 let received = Instant::now();
@@ -46,7 +50,7 @@ impl Reader {
                     diagnostics.os_error = e.raw_os_error();
                     format!("named pipe {:?}: {e}", diagnostics.outcome)
                 })?;
-                decode(&bytes, received, diagnostics)?
+                decode(&bytes, received, diagnostics, &mut self.sensors)?
             }
         };
         if startup {
@@ -67,7 +71,12 @@ fn check_startup_refresh(diagnostics: &mut Diagnostics, now: i64) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn poll_at(addr: SocketAddr, deadline: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
+    poll_http(addr, deadline, diagnostics, &mut Sensors::new(SensorScope::Light))
+}
+
+fn poll_http(addr: SocketAddr, deadline: Instant, diagnostics: &mut Diagnostics, sensors: &mut Sensors) -> Result<FeedData, PollError> {
     let started = Instant::now();
     let response = read_response(addr, deadline, &mut diagnostics.outcome);
     let received = Instant::now();
@@ -76,12 +85,12 @@ pub(super) fn poll_at(addr: SocketAddr, deadline: Instant, diagnostics: &mut Dia
         diagnostics.timed_out = matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock);
         format!("HTTP {:?}: {e}", diagnostics.outcome)
     })?;
-    decode(&bytes[start..], received, diagnostics)
+    decode(&bytes[start..], received, diagnostics, sensors)
 }
 
-fn decode(bytes: &[u8], received: Instant, diagnostics: &mut Diagnostics) -> Result<FeedData, PollError> {
+fn decode(bytes: &[u8], received: Instant, diagnostics: &mut Diagnostics, sensors: &mut Sensors) -> Result<FeedData, PollError> {
     diagnostics.outcome = Outcome::Parse;
-    let readings = parse_tree(bytes, diagnostics);
+    let readings = parse_tree(bytes, diagnostics, sensors);
     diagnostics.parse_us = Some(micros(received.elapsed()));
     let readings = readings?;
     diagnostics.outcome = Outcome::Ok;
@@ -171,18 +180,18 @@ fn length(header: &[u8]) -> io::Result<Option<usize>> {
     Ok(size)
 }
 
-pub(super) fn parse(data: &[u8]) -> Option<Vec<Reading>> {
-    parse_tree(data, &mut Diagnostics::default()).ok()
+pub(super) fn parse(data: &[u8], scope: SensorScope) -> Option<Vec<Reading>> {
+    parse_tree(data, &mut Diagnostics::default(), &mut Sensors::new(scope)).ok()
 }
 
-fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics) -> Result<Vec<Reading>, PollError> {
+fn parse_tree(data: &[u8], diagnostics: &mut Diagnostics, sensors: &mut Sensors) -> Result<Vec<Reading>, PollError> {
     let tree: Value = serde_json::from_slice(data).map_err(|e| format!("JSON parse: {e}"))?;
     if let Some(message) = tree["error"].as_str() {
         return Err(format!("LHM: {}", label(message)).into());
     }
     tree["Children"].as_array().ok_or("JSON parse: sensor tree lacks a Children array")?;
     let mut out = Vec::new();
-    visit(&tree, &mut out);
+    visit(&tree, sensors, &mut out);
     diagnostics.refresh_advertised = tree.get("Refresh").is_some();
     diagnostics.provider_refresh = provider_refresh(&tree["Refresh"]);
     Ok(out)
@@ -192,67 +201,13 @@ fn provider_refresh(value: &Value) -> Option<ProviderRefresh> {
     ProviderRefresh::checked(value["InstanceId"].as_str()?, value["Sequence"].as_i64()?, value["CompletedAtUnixMs"].as_i64()?)
 }
 
-fn visit(node: &Value, out: &mut Vec<Reading>) {
-    if let Some(reading) = sensor(node) {
+fn visit(node: &Value, sensors: &mut Sensors, out: &mut Vec<Reading>) {
+    if let Some(reading) = sensors::reading(node, sensors) {
         out.push(reading);
     }
     for child in node["Children"].as_array().into_iter().flatten() {
-        visit(child, out);
+        visit(child, sensors, out);
     }
-}
-
-fn sensor(node: &Value) -> Option<Reading> {
-    let id = node["SensorId"].as_str()?;
-    let name = label(node["Text"].as_str()?);
-    let mut path = id.strip_prefix('/')?.split('/');
-    let hw = path.next()?;
-    let dimm = hw == "memory" && path.next()? == "dimm";
-    if !dimm && !matches!(hw, "amdcpu" | "intelcpu") {
-        return None;
-    }
-    let device = path.next()?.parse::<u32>().ok()?;
-    let kind = path.next()?;
-    let index = path.next()?.parse::<u32>().ok()?;
-    if path.next().is_some() || id.len() > 96 {
-        return None;
-    }
-    let lower = name.to_ascii_lowercase();
-    let cpu_temp = CpuTemperature::named(&lower);
-    let unit = match (kind, node["Type"].as_str()?) {
-        ("temperature", "Temperature") if dimm && index == 0 => "°C",
-        ("temperature", "Temperature")
-            if !dimm && (cpu_temp.is_some() || ["package", "tctl", "tdie", "ccd"].iter().any(|word| lower.contains(word))) =>
-        {
-            "°C"
-        }
-        // Amd17Cpu assigns voltage indices 0 and 1 to core and SoC SVI telemetry. Higher indices can be
-        // per-core VIDs. IntelCpu reports MSR-derived voltage requests. A display rename cannot turn one into a measured rail.
-        ("voltage", "Voltage") if hw == "amdcpu" && index <= 1 && lower.contains("svi") && !lower.contains("vid") => "V",
-        _ => return None,
-    };
-    let raw = &node["RawValue"];
-    let value = raw.as_f64().or_else(|| {
-        let raw = raw.as_str()?.trim();
-        let (number, scale) = if unit == "V"
-            && let Some(mv) = raw.strip_suffix("mV")
-        {
-            (mv, 0.001)
-        } else {
-            (raw.strip_suffix(unit).unwrap_or(raw), 1.0)
-        };
-        Some(number.trim().replace(',', ".").parse::<f64>().ok()? * scale)
-    });
-    let prefix = if dimm { format!("DIMM #{device}") } else { format!("CPU #{device}") };
-    let display = if name.is_empty() || name == prefix { prefix } else { format!("{prefix} {name}") };
-    let mut reading = Reading::new(id.to_owned(), display, unit, value);
-    if unit == "°C" {
-        reading.temperature = if dimm {
-            Some(Temperature::Dimm { index: device.into(), label: format!("#{device}"), spd_hub: false })
-        } else {
-            cpu_temp.map(|metric| Temperature::Cpu(device, metric))
-        };
-    }
-    Some(reading)
 }
 
 #[cfg(test)]
@@ -275,6 +230,67 @@ mod tests {
             assert_eq!(check_startup_refresh(&mut diagnostics, now).is_ok(), accepted);
             assert_eq!(diagnostics.outcome, if accepted { Outcome::Ok } else { Outcome::Stale });
         }
+    }
+
+    #[test]
+    fn full_snapshot_preserves_numeric_channels_across_provider_versions_and_device_reordering() {
+        use std::collections::BTreeMap;
+
+        use serde_json::json;
+
+        let node = |id, kind, name, raw, display| json!({"SensorId": id, "Type": kind, "Text": name, "RawValue": raw, "Value": display});
+        let mut tree = json!({"Text":"Private host", "Children":[
+            {"Text":"Private Wi-Fi name", "Children":[node("/nic/%7Bprivate-a%7D/throughput/7", "Throughput", "Upload Speed", json!(0), "0.0 KB/s")]},
+            {"Text":"Private LAN name", "Children":[node("/nic/%7Bprivate-b%7D/throughput/7", "Throughput", "Upload Speed", json!(2048), "2.0 KB/s")]},
+            node("/lpc/nct6687d/0/fan/0", "Fan", "CPU Fan", json!(1230), "1230 RPM"),
+            node("/amdcpu/0/clock/0", "Clock", "Bus Speed", json!(99.9942551), "100.0 MHz"),
+            node("/amdcpu/0/power/0", "Power", "Package", Value::Null, "-"),
+            node("/amdcpu/0/load/0", "Load", "CPU Total", json!(13.0900002), "13.1 %"),
+            node("/memory/dimm/0/timing/20", "Timing", "Minimum Cycle Time", json!(0.416000009), "0.416 ns"),
+            node("/intelcpu/0/temperature/0", "Temperature", "CPU Package", json!(40.0), "104.0 °F"),
+            node("/vram/data/2", "Data", "Memory Used", json!(13674287100.0), "12.7 GB"),
+            node("/ram/data/1", "Data", "Memory Available", json!(12.25), "12.3 GB"),
+            node("/nic/%7Bprivate-a%7D/data/2", "Data", "Data Uploaded", json!(0.025), "0.0 GB"),
+            node("/nic/%7Bprivate-b%7D/data/2", "Data", "Data Uploaded", json!(26_843_546), "25.6 MB"),
+            node("/hdd/1/data/0", "Data", "Total Reads", json!("12.0 GB"), "12.0 GB"),
+            node("/gpu-amd/0/smalldata/1", "SmallData", "Memory Used", json!(32.0), "32.0 MB"),
+        ]});
+        let mut sensors = Sensors::new(SensorScope::Full);
+        let mut parse = |tree: &Value| {
+            parse_tree(&serde_json::to_vec(tree).unwrap(), &mut Diagnostics::default(), &mut sensors)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.id, (r.label, r.unit, r.value)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let readings = parse(&tree);
+        assert_eq!(readings.len(), 14);
+        for (id, (label, _, _)) in &readings {
+            assert!(!id.to_lowercase().contains("private") && !label.to_lowercase().contains("private"));
+        }
+        assert_eq!(readings["/device/0/throughput/7"].0, "Network adapter #0 Upload Speed");
+        assert_eq!(readings["/device/1/throughput/7"].0, "Network adapter #1 Upload Speed");
+        for (id, unit, value) in [
+            ("/device/0/throughput/7", "B/s", Some(0.0)),
+            ("/device/1/throughput/7", "B/s", Some(2048.0)),
+            ("/lpc/nct6687d/0/fan/0", "RPM", Some(1230.0)),
+            ("/amdcpu/0/clock/0", "MHz", Some(99.9942551)),
+            ("/amdcpu/0/power/0", "W", None),
+            ("/amdcpu/0/load/0", "%", Some(13.0900002)),
+            ("/memory/dimm/0/timing/20", "ns", Some(0.416000009)),
+            ("/intelcpu/0/temperature/0", "°C", Some(40.0)),
+            ("/vram/data/2", "B", Some(13674287100.0)),
+            ("/ram/data/1", "B", Some(12.25 * 1073741824.0)),
+            ("/device/0/data/2", "B", Some(0.025 * 1073741824.0)),
+            ("/device/1/data/2", "B", Some(26_843_546.0)),
+            ("/hdd/1/data/0", "B", Some(12.0 * 1073741824.0)),
+            ("/gpu-amd/0/smalldata/1", "B", Some(32.0 * 1048576.0)),
+        ] {
+            let (_, found_unit, found_value) = &readings[id];
+            assert_eq!((found_unit.as_str(), *found_value), (unit, value), "{id}");
+        }
+        tree["Children"].as_array_mut().unwrap().reverse();
+        assert_eq!(parse(&tree), readings);
     }
 
     // Keep the server connected to exercise the read deadline, or close immediately to exercise EOF.
@@ -330,7 +346,7 @@ mod tests {
         let mut tree = json!({"Children": [sensor]});
         let mut diagnostics = Diagnostics::default();
         let mut read = |tree: &Value| {
-            let readings = parse_tree(&serde_json::to_vec(tree).unwrap(), &mut diagnostics).unwrap();
+            let readings = parse_tree(&serde_json::to_vec(tree).unwrap(), &mut diagnostics, &mut Sensors::new(SensorScope::Light)).unwrap();
             assert_eq!(readings.len(), 1);
             assert_eq!(readings[0].value, tree["Children"][0]["RawValue"].as_f64());
             serde_json::to_value(&diagnostics).unwrap().get("provider_refresh").cloned()

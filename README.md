@@ -158,6 +158,8 @@ and pairing IDs remain. Check custom names before posting.
 To add sensors, enable the Live Snapshot JSON export in ZenTimings or the local HTTP server in
 LibreHardwareMonitor. Then select the feeds under **Settings → Integrations**. Choose **Start with TMR**
 or launch the companions yourself. TMR reuses apps that are already running.
+**Sensor collection** defaults to **Light** for CPU, DIMM and selected voltage readings. Choose **Full** to record all
+published channels, including fan speed, clocks and power when available. The recorder opens on CPU and DIMM temperatures in either mode.
 
 - **ZenTimings** exports applied AMD memory timings and supported DDR5 temperatures and voltages
   through its Live Snapshot JSON file from v140.665. For DDR4 DIMM temperatures, use v141.706 or later.

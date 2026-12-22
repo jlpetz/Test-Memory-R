@@ -76,24 +76,55 @@ pub(crate) enum SensorUnit {
     Temperature,
     Voltage,
     Fan,
+    Other(usize),
 }
 
 impl SensorUnit {
-    pub const ALL: [Self; 3] = [Self::Temperature, Self::Voltage, Self::Fan];
+    pub fn index(self) -> usize {
+        match self {
+            Self::Temperature => 0,
+            Self::Voltage => 1,
+            Self::Fan => 2,
+            Self::Other(i) => 3 + i,
+        }
+    }
 
-    pub fn title(self) -> &'static str {
+    pub fn key(self) -> String {
+        match self {
+            Self::Temperature => "temperature".into(),
+            Self::Voltage => "voltage".into(),
+            Self::Fan => "fan".into(),
+            Self::Other(i) => format!("unit-{i}"),
+        }
+    }
+
+    pub fn selection_id(self) -> String {
+        if self == Self::Temperature { "tmr-recording-selection".into() } else { format!("tmr-recording-{}-selection", self.key()) }
+    }
+
+    pub fn title(self, r: &Recording) -> &str {
         match self {
             Self::Temperature => "Temperature",
             Self::Voltage => "Voltage",
             Self::Fan => "Fan speed",
+            Self::Other(i) => match r.other_units[i].as_str() {
+                "W" => "Power",
+                "A" => "Current",
+                "MHz" => "Clock",
+                "%" => "Percentage",
+                "B/s" => "Data rate",
+                "" => "Unitless",
+                symbol => symbol,
+            },
         }
     }
 
-    pub fn symbol(self) -> &'static str {
+    pub fn symbol(self, r: &Recording) -> &str {
         match self {
             Self::Temperature => "°C",
             Self::Voltage => "V",
             Self::Fan => "RPM",
+            Self::Other(i) => &r.other_units[i],
         }
     }
 }
@@ -134,6 +165,7 @@ pub(crate) struct Recording {
     pub total_errors: u64,
     pub error_counts: [u64; 4],
     pub series: Vec<SensorSeries>,
+    pub other_units: Vec<String>,
     pub markers: Vec<Marker>,
     pub last_step: String,
     pub omitted_markers: u64,
@@ -141,6 +173,14 @@ pub(crate) struct Recording {
     counter_updates: Vec<CounterUpdate>,
     snapshot_bytes: u64,
     refined_ms: Option<u64>,
+}
+
+impl Recording {
+    pub fn units(&self) -> impl Iterator<Item = SensorUnit> {
+        [SensorUnit::Temperature, SensorUnit::Voltage, SensorUnit::Fan]
+            .into_iter()
+            .chain((0..self.other_units.len()).map(SensorUnit::Other))
+    }
 }
 
 fn string<'a>(row: &'a Value, key: &str) -> &'a str {

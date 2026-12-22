@@ -297,6 +297,7 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     )?;
     entry(out, "live-keep=latest", "Keep logs/Live.jsonl (latest, default) or a separate file for each run (paired).")?;
     entry(out, "wait-for-feeds=on", "Wait for enabled feeds before allocation or calibration (on/off, default off).")?;
+    entry(out, "sensor-scope=light", "Collect CPU and DIMM readings and selected rails (light), or all published sensors (full).")?;
     entry(out, "zen-transport=file", "Read ZenTimings via file (default) or named-pipe.")?;
     entry(out, "lhm-transport=http", "Read LibreHardwareMonitor via http (default) or named-pipe.")?;
     entry(out, "auto-detect=on", "Enable companion inputs (on/off). Choose each feed below.")?;

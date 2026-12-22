@@ -225,6 +225,21 @@ fn v2_assembles_split_polls_rejects_partial_values_and_derives_one_cpu_average()
 }
 
 #[test]
+fn v2_unit_redefinitions_are_reused_and_bounded_across_one_sensor_id() {
+    let mut sensors = Sensors::new(&json!({}), None).unwrap();
+    let mut row = json!({"source":"Feed","id":"same","unit":"unit-0"});
+    for i in 0..tmr_recorder::MAX_COLUMNS {
+        row["unit"] = json!(format!("unit-{i}"));
+        sensors.definition(&row).unwrap();
+    }
+    row["label"] = json!("Renamed channel");
+    row["unit"] = json!("unit-0");
+    sensors.definition(&row).unwrap();
+    row["unit"] = json!("unseen");
+    assert!(sensors.definition(&row).unwrap_err().contains("Too many distinct"));
+}
+
+#[test]
 fn long_trace_is_bounded_and_preserves_extrema_gaps_and_exact_error_neighbours() {
     let mut header = head();
     header["sources"] = json!(["ZenTimings"]);
@@ -277,6 +292,37 @@ fn sensor_catalog_preserves_rails_rpm_and_channels_without_values() {
         (SensorUnit::Voltage, None),
         (SensorUnit::Fan, Some((0., 0.)))
     ]);
+    assert!(rec.series.iter().all(|s| !s.preferred));
+}
+
+#[test]
+fn arbitrary_units_keep_their_values_and_share_a_scale_only_when_the_symbols_match() {
+    let mut header = head();
+    let long_id = format!("hardware/{}/Voltage/7", "a".repeat(490));
+    header["sources"] = json!(["ZenTimings", "LibreHardwareMonitor"]);
+    header["sensors"] = json!([
+        {"source":"ZenTimings","id":"fclk","label":"FCLK","unit":"MHz"},
+        {"source":"LibreHardwareMonitor","id":"clock/0","label":"Core clock","unit":"MHz"},
+        {"source":"LibreHardwareMonitor","id":"power/0","label":"Package power","unit":"W"},
+        {"source":"LibreHardwareMonitor","id":"factor/0","label":"Ratio","unit":""},
+        {"source":"LibreHardwareMonitor","id":"future/0","label":"New metric","unit":"widgets/s"},
+        {"source":"ZenTimings","id":"dimm/a/limit_high_c","label":"High threshold","unit":"°C"},
+        {"source":"ZenTimings","id":long_id,"label":"Remote rail","unit":"V"}
+    ]);
+    let mut tick = sample(1000, 1);
+    tick["feeds"] = json!([[999, 100999, 100990], [995, 100995, 100980]]);
+    tick["values"] = json!([2000, 5011.5, 42.25, 0, -0.03125, 85, 0.65]);
+    let rec = load(&[header, tick]);
+    let lookup = |id: &str| rec.series.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(lookup("fclk").unit, lookup("clock/0").unit);
+    assert_eq!(lookup("power/0").unit.title(&rec), "Power");
+    assert_eq!(lookup("factor/0").unit.title(&rec), "Unitless");
+    assert_eq!(lookup("future/0").unit.symbol(&rec), "widgets/s");
+    assert_eq!(lookup("future/0").bounds, Some((-0.03125, -0.03125)));
+    assert_eq!(lookup("clock/0").bounds, Some((5011.5, 5011.5)));
+    assert_eq!(lookup("factor/0").bounds, Some((0., 0.)));
+    assert_eq!(lookup(&long_id).bounds, Some((0.65, 0.65)));
+    assert_eq!(rec.other_units.len(), 4);
     assert!(rec.series.iter().all(|s| !s.preferred));
 }
 

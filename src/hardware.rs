@@ -20,7 +20,7 @@ use std::time::Instant;
 use chrono::Utc;
 pub(crate) use collector::{Frame, LHM_RUN_READER_BUDGET, Monitor, READER_BUDGET};
 pub use integrations::{
-    Companion, CompanionPriority, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, LiveFeed, ZenTransport,
+    Companion, CompanionPriority, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport, LiveFeed, SensorScope, ZenTransport,
 };
 pub(crate) use libre::{DISCOVERY_HTTP_BUDGET as LHM_DISCOVERY_HTTP_BUDGET, RUN_HTTP_BUDGET as LHM_RUN_HTTP_BUDGET};
 use serde::{Deserialize, Serialize};
@@ -41,14 +41,20 @@ fn label(text: &str) -> String {
 pub(crate) struct Reading {
     pub id: String,
     pub label: String,
-    pub unit: &'static str,
+    pub unit: String,
     pub value: Option<f64>,
     temperature: Option<temperatures::Temperature>,
+    ticker: bool,
 }
 
 impl Reading {
-    fn new(id: String, label: String, unit: &'static str, value: Option<f64>) -> Self {
-        Self { id, label, unit, value: value.filter(|v| v.is_finite()), temperature: None }
+    fn new(id: String, label: String, unit: impl Into<String>, value: Option<f64>) -> Self {
+        Self { id, label, unit: unit.into(), value: value.filter(|v| v.is_finite()), temperature: None, ticker: true }
+    }
+
+    fn record_only(mut self) -> Self {
+        self.ticker = false;
+        self
     }
 }
 
@@ -126,7 +132,7 @@ impl Coverage {
             };
             let s = source.entry(r.id.clone()).or_insert_with(|| SensorSummary {
                 label: r.label.clone(),
-                unit: r.unit.into(),
+                unit: r.unit.clone(),
                 observations: 0,
                 min: extreme(),
                 max: extreme(),
@@ -168,8 +174,8 @@ impl Cache {
         let mut cache = Self::default();
         cache.view.timing_line = zen::timing_line(&snapshot).expect("demo channel timings");
         cache.view.timings = FeedStatus::Captured;
-        let zen = zen::readings(&snapshot);
-        let libre = libre::parse(libre).expect("demo CPU readings");
+        let zen = zen::readings(&snapshot, integrations::SensorScope::Light);
+        let libre = libre::parse(libre, integrations::SensorScope::Light).expect("demo CPU readings");
         cache.view.zen = LiveFeed::demo(Companion::Zen, &zen);
         cache.view.libre = LiveFeed::demo(Companion::Libre, &libre);
         cache.update(ZEN, &zen);
@@ -192,6 +198,7 @@ impl Cache {
         // Keep unavailable sources silent until a user has actually seen readings from them.
         let parts: Vec<_> = readings
             .iter()
+            .filter(|r| r.ticker)
             .filter_map(|r| {
                 let v = r.value?;
                 Some(if r.unit == "V" { format!("{} {v:.3} V", r.label) } else { format!("{} {v:.1} °C", r.label) })
@@ -209,6 +216,7 @@ struct ZenFile {
     candidates: zen_discovery::Candidates,
     timings: bool,
     sensors: bool,
+    scope: integrations::SensorScope,
     report: bool,
     explicit: bool,
 }
@@ -224,6 +232,7 @@ impl ZenFile {
             candidates: zen_discovery::Candidates { paths: settings.zen_file.clone().into_iter().collect(), export_disabled: false },
             timings: settings.zen_timings,
             sensors: settings.zen_sensors,
+            scope: settings.sensor_scope,
             explicit: settings.zen_file.is_some(),
             report,
         }
@@ -326,7 +335,7 @@ impl ZenFile {
             Err(reason) if keep_stale && zen::supported(&doc) => {
                 return Ok(ZenCandidate::Stale(
                     FeedData {
-                        readings: if startup && self.sensors { zen::readings(&doc) } else { Vec::new() },
+                        readings: if startup && self.sensors { zen::readings(&doc, self.scope) } else { Vec::new() },
                         sampled_at_unix_ms: diagnostics.refresh_at_unix_ms,
                         fresh: false,
                         timings: None,
@@ -336,7 +345,7 @@ impl ZenFile {
             }
             Err(reason) => return Err(reason.into()),
         };
-        let readings = if self.sensors { zen::readings(&doc) } else { Vec::new() };
+        let readings = if self.sensors { zen::readings(&doc, self.scope) } else { Vec::new() };
         let timings = if startup && self.timings {
             match zen::timing_line(&doc) {
                 Ok(text) if zen::shareable(&doc) => {

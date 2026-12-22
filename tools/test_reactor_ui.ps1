@@ -1483,22 +1483,39 @@ public static class TmrFixtureLayout {
             $null = Named $ztCpu $type::Text
             $null = Named $lhmCpu $type::Text
             Click (Id 'tmr-recording-sensors')
-            $ztChoice = Named "ZenTimings${dot}CPU Tctl/Tdie${dot}cpu/tdie" $type::Button
-            $lhmChoice = Named "LibreHardwareMonitor${dot}CPU Tctl/Tdie${dot}cpu/tdie" $type::Button
-            $null = Wait-For 'both picker buttons to show the source of their identically named CPU readings' {
-                (Find $element::NameProperty $ztCpu $type::Text $ztChoice) -and (Find $element::NameProperty $lhmCpu $type::Text $lhmChoice)
-            }
-            Click (Named 'Voltage' $type::Button)
-            Click (Named 'Show all' $type::Button)
+            Assert-Toggle "ZenTimings${dot}CPU Tctl/Tdie${dot}cpu/tdie" $true $true
+            Assert-Toggle "LibreHardwareMonitor${dot}CPU Tctl/Tdie${dot}cpu/tdie" $true $true
+            $voltageGroup = 'tmr-recording-group-voltage'
+            $rail = "LibreHardwareMonitor${dot}CPU Vcore${dot}/amdcpu/0/voltage/0"
+            Click (Id $voltageGroup)
             $null = Id 'tmr-recording-voltage-selection'
             $null = Id 'tmr-recording-selection'
+            Assert-Toggle $rail $true $true
+            Toggle $rail
+            Assert-Toggle $rail $false $true
+            Click (Id $voltageGroup)
+            $null = Wait-For 'voltage chart to hide with its picker still open' {
+                !(Find $element::AutomationIdProperty 'tmr-recording-voltage-selection') -and (Find $element::NameProperty $rail $type::CheckBox)
+            }
+            Click (Id $voltageGroup)
+            $null = Id 'tmr-recording-voltage-selection'
+            Assert-Toggle $rail $false $true
+            Toggle $rail
+            (Id 'tmr-recording-chart-height').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue(100)
+            Click (Id 'tmr-recording-expand-voltage')
+            $null = Wait-For 'expanded voltage chart and pinned overview' {
+                (Find $element::AutomationIdProperty 'tmr-recording-voltage-selection') -and
+                    !(Find $element::AutomationIdProperty 'tmr-recording-selection') -and (Find $element::AutomationIdProperty 'tmr-recording-overview')
+            }
+            Click (Id 'tmr-recording-expand-voltage')
+            $null = Id 'tmr-recording-selection'
+            $null = Wait-For 'restored chart height' {
+                (Id 'tmr-recording-chart-height').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq 100
+            }
             $feed = 'Show LHM channels'
             Toggle $feed
             Assert-Toggle $feed $false $true
-            $lhmRail = Named "LibreHardwareMonitor${dot}CPU Vcore${dot}/amdcpu/0/voltage/0" $type::Button
-            if ($lhmRail.Current.IsEnabled -or !(Find $element::NameProperty "LHM${dot}CPU Vcore" $type::Text $lhmRail)) {
-                throw 'The hidden feed must keep its channels labelled and disabled in the picker'
-            }
+            Assert-Toggle $rail $true $false
             Click (Id 'tmr-recording-sensors')
             $null = Wait-For 'only ZenTimings CPU and voltage labels, without prefixes, in the legend' {
                 (Find $element::NameProperty 'CPU Tctl/Tdie' $type::Text) -and (Find $element::NameProperty 'A1 VDD' $type::Text) -and
@@ -2110,8 +2127,8 @@ public static class TmrFixtureLayout {
             (On-SameRow $label $both) -and (On-SameRow $both $textOnly) -and (On-SameRow $textOnly $gauges)
         }
         Select-MainTab 'Integrations'
-        Assert-SettingsOrder @('Sensor feeds', 'Auto-detect companions', "ZenTimings${dot}timings at run start", "ZenTimings${dot}live temperatures and voltages",
-            "LibreHardwareMonitor${dot}live temperatures and voltages", 'Recording', 'Flight recorder', 'Keep a dated recording for each run', 'Sensor and recorder interval',
+        Assert-SettingsOrder @('Sensor feeds', 'Auto-detect companions', "ZenTimings${dot}timings at run start", "ZenTimings${dot}live sensors",
+            "LibreHardwareMonitor${dot}live sensors", 'Recording', 'Flight recorder', 'Keep a dated recording for each run', 'Sensor collection', 'Sensor and recorder interval',
             'Run startup', 'Wait for enabled feeds before starting', 'Maximum wait (seconds)', 'Fail startup if a feed times out or the recording cannot start',
             'ZenTimings', 'ZenTimings connection', "ZenTimings snapshot file${dot}Use standard locations", 'Expected ZenTimings export interval',
             'LibreHardwareMonitor', 'LibreHardwareMonitor connection')
@@ -2136,6 +2153,15 @@ public static class TmrFixtureLayout {
         Assert-Toggle 'Keep a dated recording for each run' $true $true
         Toggle 'Flight recorder'
         Assert-Toggle 'Flight recorder' $false $true
+        $sensorScope = 'tmr-sensor-collection'
+        Assert-ComboSelection $sensorScope 'Light'
+        Set-SettingsScroll 50
+        $scopeCombo = Id $sensorScope
+        $scopeCombo.SetFocus()
+        if (!$scopeCombo.Current.IsEnabled -or $scopeCombo.Current.HelpText -notmatch '120 MiB.*280 MiB') {
+            throw 'Sensor collection must stay editable with recording off and explain the example sizes'
+        }
+        Select-ComboItem $scopeCombo 'Full'
         Select-MainTab 'General'
         Assert-Toggle 'Flight recorder' $false $true
         Toggle 'Flight recorder'
@@ -2144,6 +2170,9 @@ public static class TmrFixtureLayout {
         Select-MainTab 'Integrations'
         Assert-Toggle 'Flight recorder' $true $true
         Assert-Toggle 'Keep a dated recording for each run' $false $true
+        Assert-ComboSelection $sensorScope 'Full'
+        (Id $sensorScope).SetFocus()
+        Select-ComboItem (Id $sensorScope) 'Light'
         Select-MainTab 'Run notifications'
         Assert-SettingsOrder @('When TMR starts', 'When a test plan starts', 'First error', 'End of run', 'Passed', 'Failed')
         $null = Wait-For 'sound selector, Choose and Play sharing one compact row at the minimum width' {
@@ -2222,7 +2251,7 @@ public static class TmrFixtureLayout {
         $previous = New-Object TmrResultInput+Point
         if (![TmrResultInput]::GetPhysicalCursorPos([ref]$previous)) { throw 'Could not save the dashboard test cursor' }
         try {
-            foreach ($title in "Notifications${dot}", 'Flight recorder', "LibreHardwareMonitor${dot}live temperatures and voltages") {
+            foreach ($title in "Notifications${dot}", 'Flight recorder', "LibreHardwareMonitor${dot}live sensors") {
                 $short = $title.StartsWith('Notifications')
                 $control = if ($title -eq 'Flight recorder') { $type::Button } else { $type::Text }
                 $statusDot = Wait-For "dashboard dot for $title" {
@@ -2555,8 +2584,8 @@ $null = Named "Notifications${dot}On" $type::Button
 Open-Page Feeds
 $auto = 'Auto-detect companions'
 $timings = "ZenTimings${dot}timings at run start"
-$zen = "ZenTimings${dot}live temperatures and voltages"
-$libre = "LibreHardwareMonitor${dot}live temperatures and voltages"
+$zen = "ZenTimings${dot}live sensors"
+$libre = "LibreHardwareMonitor${dot}live sensors"
 Assert-Toggle $auto $false $true
 Assert-Toggle $timings $true $false
 Assert-Toggle $zen $false $false

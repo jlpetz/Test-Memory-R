@@ -124,6 +124,7 @@ COMMAND LINE PARAMETERS:
   live=off                            # Record the whole run in one JSONL file. Defaults on with full or compact. Use record=off live=on for history alone.
   live-keep=latest                    # Keep logs/Live.jsonl (latest, default) or a separate file for each run (paired).
   wait-for-feeds=on                   # Wait for enabled feeds before allocation or calibration (on/off, default off).
+  sensor-scope=light                  # Collect CPU and DIMM readings and selected rails (light), or all published sensors (full).
   zen-transport=file                  # Read ZenTimings via file (default) or named-pipe.
   lhm-transport=http                  # Read LibreHardwareMonitor via http (default) or named-pipe.
   auto-detect=on                      # Enable companion inputs (on/off). Choose each feed below.

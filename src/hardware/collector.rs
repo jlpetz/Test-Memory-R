@@ -197,7 +197,7 @@ impl Feed {
             let registered = &readings[..readings.len().min(room)];
             for r in registered {
                 self.columns.insert(r.id.clone(), catalog.len());
-                catalog.push(Column { source: self.name.into(), id: r.id.clone(), label: r.label.clone(), unit: r.unit.into() });
+                catalog.push(Column { source: self.name.into(), id: r.id.clone(), label: r.label.clone(), unit: r.unit.clone() });
             }
             frame.values.resize(catalog.len(), None);
             self.discovery = if !fresh {
@@ -346,7 +346,7 @@ impl Monitor {
             feeds.push(feed);
         }
         if Companion::Libre.enabled(settings) {
-            let mut reader = libre::Reader::new(settings.lhm_transport);
+            let mut reader = libre::Reader::new(settings.lhm_transport, settings.sensor_scope);
             feeds.push(Feed::start(LIBRE, progress.timeline.clone(), priority, move |req, diagnostics| {
                 reader.poll(req.lhm_http_deadline(Instant::now()), !matches!(req.phase, PollPhase::Runtime(_)), diagnostics)
             }));

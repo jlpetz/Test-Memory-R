@@ -36,17 +36,17 @@ impl ProviderClock {
 
 /// The full supported descriptor set before applying the shared JSONL column cap. Readings have already been sorted and de-duplicated.
 pub(super) struct LiveDiscovery {
-    sensors: Vec<(String, &'static str)>,
+    sensors: Vec<(String, String)>,
     clock: ProviderClock,
 }
 
 impl LiveDiscovery {
     fn new(readings: &[Reading], clock: ProviderClock) -> Self {
-        Self { sensors: readings.iter().map(|r| (r.id.clone(), r.unit)).collect(), clock }
+        Self { sensors: readings.iter().map(|r| (r.id.clone(), r.unit.clone())).collect(), clock }
     }
 
     fn matches(&self, readings: &[Reading]) -> bool {
-        self.sensors.iter().map(|(id, unit)| (id.as_str(), *unit)).eq(readings.iter().map(|r| (r.id.as_str(), r.unit)))
+        self.sensors.iter().map(|(id, unit)| (id, unit)).eq(readings.iter().map(|r| (&r.id, &r.unit)))
     }
 
     fn revalidate(&mut self, source: &str, reply: &mut Reply, diag: &Diagnostics) -> Result<(), PollError> {
@@ -549,7 +549,7 @@ mod tests {
                         "repeat" => {}
                         "stale" => reply.fresh = false,
                         "different ID" => reply.readings[0].id = "other".into(),
-                        "different unit" => reply.readings[0].unit = "V",
+                        "different unit" => reply.readings[0].unit = "V".into(),
                         "ambiguous" => reply.readings.push(reply.readings[0].clone()),
                         "null" => reply.readings[0].value = None,
                         _ => unreachable!(),

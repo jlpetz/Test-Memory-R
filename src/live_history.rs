@@ -15,7 +15,7 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLA
 
 use crate::hardware::{
     Companion, Frame, HistoryStatus, Integrations, LHM_DISCOVERY_HTTP_BUDGET, LHM_RUN_HTTP_BUDGET, LHM_RUN_READER_BUDGET, LhmTransport,
-    Monitor, READER_BUDGET, ZenTransport,
+    Monitor, READER_BUDGET, SensorScope, ZenTransport,
 };
 use crate::progress::{ProgressSnapshot, ProgressTracker};
 
@@ -51,6 +51,8 @@ type Header = RecordingHeader<TmrMetadata>;
 
 #[derive(Serialize, Deserialize)]
 struct TmrMetadata {
+    #[serde(default)]
+    sensor_scope: SensorScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lhm_transport: Option<LhmTransport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +109,7 @@ fn new_header(id: &str, stem: String, gui: bool, history_only: bool, settings: &
     let http = transport == Some(LhmTransport::Http);
     let pipe = transport == Some(LhmTransport::NamedPipe);
     let metadata = TmrMetadata {
+        sensor_scope: settings.sensor_scope,
         lhm_transport: transport,
         zen_transport: Companion::Zen.enabled(settings).then_some(settings.zen_transport),
         lhm_http_budget_ms: http.then_some(LHM_RUN_HTTP_BUDGET.as_millis() as u64),
@@ -639,6 +642,7 @@ impl Recorder {
                         | "feed-wait-seconds"
                         | "fail-on-timeout"
                         | "lhm-transport"
+                        | "sensor-scope"
                         | "zen-transport"
                         | "auto-detect"
                         | "zen-timings"

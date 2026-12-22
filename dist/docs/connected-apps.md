@@ -86,10 +86,10 @@ Omitting `--snapshot-file` uses the saved Live Snapshot setting. For live readin
 In **Settings → Integrations → ZenTimings connection** select **Local named pipe**, or pass `zen-transport=named-pipe`
 for one run. **ZenTimings snapshot file** is the default.
 
-- For timings with LHM temperatures, enable **ZenTimings · timings at run start** and **LibreHardwareMonitor · live
-  temperatures and voltages**. Leave **ZenTimings · live temperatures and voltages** off. TMR requests the applied timings
+- For timings with LHM sensors, enable **ZenTimings · timings at run start** and **LibreHardwareMonitor · live sensors**.
+  Leave **ZenTimings · live sensors** off. TMR requests the applied timings
   once for the recording header. Only LHM supplies live sensor rows.
-- For live ZenTimings temperatures or voltages, enable **ZenTimings · live temperatures and voltages**. TMR requests the live groups for the
+- For live ZenTimings readings, enable **ZenTimings · live sensors**. TMR requests the live groups for the
   session. ZenTimings returns its effective refresh interval and releases the request when the session ends. For unattended
   capture, enable **Wait for enabled feeds** so TMR can confirm the sensor list across two hardware refreshes.
 - For a standalone JSON file from the same private build, run `ZenTimings.exe --export-timings timings.json`.
@@ -108,9 +108,10 @@ The pipe defaults to the account running ZenTimings. To grant a second local aut
    Forms build containing PR #2579. `0.0.0.0` listens on all network interfaces. [Upstream loopback fix](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/pull/2579) · [Official builds](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor#nightly-builds)
 3. Switch on **Options → Remote Web Server → Run**. On the same PC, open `http://127.0.0.1:8085/data.json` in a browser.
    TMR needs the JSON tree to open without a login. It connects only to that address and port. [Web server controls](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.Designer.cs#L968-L996)
-4. Enable **LibreHardwareMonitor · live temperatures and voltages** in TMR’s **Integrations** tab. Leave the app running.
-   A green `LHM` dot means TMR received usable readings. Available sensors include CPU and DIMM temperatures and measured AMD
-   core/SoC voltages. The dot confirms receipt of usable readings. TMR also records the completion time and sequence of
+4. Enable **LibreHardwareMonitor · live sensors** in TMR’s **Integrations** tab. Leave the app running.
+   A green `LHM` dot means TMR received usable readings. **Sensor collection → Light** includes CPU and DIMM temperatures and
+   measured AMD core/SoC voltages. **Full** also includes fans, clocks, power and other published channels. A category needs
+   to be enabled in LHM for it to publish those sensors. TMR also records the completion time and sequence of
    LHM's hardware update when the server supplies them. [Recording fields](guide.md#memory-timings-temperatures-and-voltages)
 
 ### Use a local named pipe with the lab build

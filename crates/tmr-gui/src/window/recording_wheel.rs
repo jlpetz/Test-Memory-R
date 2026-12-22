@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode_None, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
-    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId,
+    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_HelpTextPropertyId, UIA_IsOffscreenPropertyId,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::core::Result;
@@ -75,8 +75,9 @@ fn observe(owner: usize, generation: u64, completion: ComponentCompletion<Messag
     let client: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
     // SAFETY: The client belongs to this MTA. The string VARIANT for AutomationId lives through the call.
     let by_id = |id: &str| unsafe { client.CreatePropertyCondition(UIA_AutomationIdPropertyId, &id.into()) };
-    let mut filter = by_id("tmr-recording-detail-scroll")?;
-    for id in ["tmr-recording-selection", "tmr-recording-voltage-selection", "tmr-recording-fan-selection", "tmr-overview-selection"] {
+    // SAFETY: This MTA owns the client; the help-text VARIANT lives through the call. It identifies every unit's detail chart.
+    let mut filter = unsafe { client.CreatePropertyCondition(UIA_HelpTextPropertyId, &super::recording_chart::DETAIL_HELP.into())? };
+    for id in ["tmr-recording-detail-scroll", "tmr-overview-selection"] {
         // SAFETY: The existing and temporary conditions are both owned COM references from this client, alive through this call.
         filter = unsafe { client.CreateOrCondition(&filter, &by_id(id)?)? };
     }

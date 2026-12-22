@@ -25,7 +25,7 @@ impl Default for TraceAppearance {
 
 impl TraceAppearance {
     /// Statistics for the observed range at the cursor, using the same visible pixel grouping as the plot.
-    pub(super) fn range_at(self, series: &SensorSeries, span: Span, width: f64, at: u64) -> Option<String> {
+    pub(super) fn range_at(self, series: &SensorSeries, recording: &Recording, span: Span, width: f64, at: u64) -> Option<String> {
         if self.mode != Mode::Range || at < span.from || at > span.to {
             return None;
         }
@@ -41,17 +41,14 @@ impl TraceAppearance {
             }
         });
         let b = sample?;
-        let amount = |v| sensors::amount(series.unit, v);
         Some(format!(
-            "{}–{} · {} readings · {}–{} {} · mean {} {}{}",
+            "{}–{} · {} readings · {}–{} · mean {}{}",
             precise_time(b.from),
             precise_time(b.to),
             b.count,
-            amount(b.min),
-            amount(b.max),
-            series.unit.symbol(),
-            amount(b.mean),
-            series.unit.symbol(),
+            sensors::amount(series.unit, b.min),
+            sensors::measurement(series.unit, b.max, recording),
+            sensors::measurement(series.unit, b.mean, recording),
             if b.has_gap { " · contains a gap" } else { "" }
         ))
     }
@@ -307,8 +304,9 @@ mod tests {
         assert!(svg.contains("M0.20 89.50h0.01M2.10 21.50h0.01"));
         assert!(svg.contains("77.50") && svg.contains("97.50"), "the extrema come from the raw observations");
         let appearance = TraceAppearance { mode: Mode::Range, width: 2 };
-        assert!(appearance.range_at(&condensed, scale.span, scale.width, 2).unwrap().contains("3 readings"));
-        assert!(appearance.range_at(&condensed, scale.span, scale.width, 12).is_none());
+        let recording = Recording::default();
+        assert!(appearance.range_at(&condensed, &recording, scale.span, scale.width, 2).unwrap().contains("3 readings"));
+        assert!(appearance.range_at(&condensed, &recording, scale.span, scale.width, 12).is_none());
 
         let series = SensorSeries {
             points: [Some(4.), Some(8.), None, Some(10.)]

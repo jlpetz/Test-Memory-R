@@ -221,6 +221,31 @@ definitions, the one-time timings snapshot and failures.
 
 ## Fixed sensor columns and one row per collector tick (v3, 2026-12-02)
 
+### Light and Full collection in 0.1.7
+
+Light preserves the previous live channels. Full admits numeric sensors from the same published ZenTimings snapshot or pipe batch
+and LHM tree. Choosing Full changes TMR’s decoding and storage. The provider requests, refresh intervals and startup timing capture
+are the same in both profiles. The header records the choice in `sensor_scope`. Its ordered sensor columns are fixed for that run.
+
+| 48 hours of uncompressed JSONL | 1-second interval | 2-second interval | 5-second interval |
+|---|---:|---:|---:|
+| Light, based on two recorded Ryzen runs | 239–244 MiB | 120–122 MiB | 48–49 MiB |
+| Full, 66 ZenTimings + 203 LHM channels on the Ryzen 5 8600G | 562 MiB | 281 MiB | 112 MiB |
+
+The Light estimates use the mean complete sample size from the 21 December shakedown. Daddy-Petz had 18 columns and Petz007
+had 21. The Full estimate combines Petz007’s 18 December LHM HTTP tree and 20 December ZenTimings pipe snapshot with mean
+non-value sample overhead from its 21 December run. Passing the saved snapshots through the production Full decoders yielded
+a 2,115-byte JSON values array, including missing values. At one sample every two seconds, the estimate is
+`(1,293 + 2,115) × 86,400 / 1,048,576 ≈ 281 MiB`. The earlier estimate using the unconverted provider values was 278 MiB.
+The 5700X ZenTimings snapshot yielded 53 channels, including seven fans. A matching full LHM tree was unavailable for that host.
+These estimates exclude one-time header and error-event bytes. Actual sensor counts, numeric precision and workload diagnostics vary.
+
+Each file contains one run. Recovery can identify individual samples by their run ID, even in older headerless segments.
+In the 2,588-sample 5700X file the sample IDs used 113,872 bytes (2.96% of the raw file). Omitting them saved 548 bytes
+after gzip compression at level 6. The v3 format retains the IDs.
+
+### Discovery
+
 The owner chose a fixed catalog for each run. During setup two independent readers discover the enabled companions together,
 with a shared deadline of 500 ms before the suite clock starts. The collector registers each supported provider ID, including a
 reported sensor with a null value. Ambiguous duplicate IDs are omitted. A readable stale ZenTimings file can describe columns.

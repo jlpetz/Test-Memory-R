@@ -72,7 +72,13 @@ fn a_long_negotiated_zen_pipe_period_is_fresh_between_updates() {
     let now = "2026-11-05T10:00:45Z".parse().unwrap();
     let sampled = zen::sampled_at(&doc, now, &mut diag).unwrap();
     let mut live = HardwareView::waiting(&Integrations::default()).zen;
-    live.receive_batch(Companion::Zen, &zen::readings(&doc), Some(sampled), now.timestamp_millis(), Some(&diag));
+    live.receive_batch(
+        Companion::Zen,
+        &zen::readings(&doc, integrations::SensorScope::Light),
+        Some(sampled),
+        now.timestamp_millis(),
+        Some(&diag),
+    );
     assert_eq!(live.status(std::time::Instant::now() + std::time::Duration::from_secs(10)), FeedStatus::Receiving);
     assert!(zen::sampled_at(&doc, now + chrono::TimeDelta::minutes(3), &mut diag).is_err());
 }
@@ -110,15 +116,78 @@ fn zen_preserves_per_module_rails_and_spd_temperatures() {
     };
     let doc = json!({"readings":{"power_table":{"fclk_mhz":2000,"vddcr_soc_v":1.2153,"vdd_misc_v":null},
         "dimm":[dimm(0,"A1",38.25,1380),dimm(1,"B1",39.25,1365)]}});
-    let by_id: BTreeMap<_, _> = zen::readings(&doc).into_iter().map(|r| (r.id, (r.label, r.unit, r.value))).collect();
-    assert_eq!(by_id.len(), 12);
+    let by_id: BTreeMap<_, _> =
+        zen::readings(&doc, integrations::SensorScope::Full).into_iter().map(|r| (r.id, (r.label, r.unit, r.value))).collect();
+    assert_eq!(by_id.len(), 13);
+    assert_eq!(by_id["power_table/fclk_mhz"], ("FCLK".into(), "MHz".into(), Some(2000.0)));
     assert_eq!(by_id["power_table/vdd_misc_v"].2, None);
     assert_eq!(by_id["dimm/1/pmic_temp_c"].2, None);
-    assert_eq!(by_id["dimm/1/spd_hub_temp_c"], ("B1 SPD hub".into(), "°C", Some(39.25)));
+    assert_eq!(by_id["dimm/1/spd_hub_temp_c"], ("B1 SPD hub".into(), "°C".into(), Some(39.25)));
     assert_eq!(by_id["dimm/0/vddq_mv"].1, "V");
     assert!((by_id["dimm/0/vddq_mv"].2.unwrap() - 1.380).abs() < 1e-10);
     assert!((by_id["dimm/1/vddq_mv"].2.unwrap() - 1.365).abs() < 1e-10);
     assert_eq!(by_id["power_table/vddcr_soc_v"].2, Some(1.2153));
+}
+
+#[test]
+fn zen_full_records_the_published_sensors_once_and_light_keeps_the_original_channels() {
+    use integrations::SensorScope;
+
+    let fan = "hardware/SuperIO/Nuvoton%20NCT6797D/0/Fan/6";
+    let mut doc = json!({"readings": {
+        "cpu_tdie_c":41.5,
+        "power_table":{"fclk_mhz":1996.2,"vddcr_soc_v":1.1875},
+        "dimm":[{"id":"dimm/spd-52","module_index":1,"slot":"SPD 0x52","spd_hub_temp_c":39.0,
+                 "vdd_mv":1365,"vin_bulk_mv":5110,"total_power_w":0.125,"dimm_temp_limit_crit_c":null,"pmic_high_temp":false}],
+        "sensors":{"hidden_by_user":2,"items":[
+            {"group":"Nuvoton NCT6797D","name":"Fan #7","id":fan,"type":"fan","unit":"RPM","value":0,"min":0,"max":3534},
+            {"group":"SVI3 Telemetry","name":"Core current","id":"svicore","type":"current","unit":"A","value":12.5},
+            {"group":"Board","name":"Air","type":"temperature","unit":"C","value":null},
+            {"group":"Board","name":"A/B","type":"factor","unit":null,"value":1.0},
+            {"group":"Board","name":"State","type":"state","value":true}
+        ]}
+    }});
+    let shape = |doc: &Value, scope| {
+        let rows = zen::readings(doc, scope);
+        let count = rows.len();
+        let mapped: BTreeMap<_, _> = rows.into_iter().map(|r| (r.id, (r.label, r.unit, r.value))).collect();
+        assert_eq!(mapped.len(), count, "duplicate sensor identities");
+        mapped
+    };
+    let light = shape(&doc, SensorScope::Light);
+    assert_eq!(light.keys().map(String::as_str).collect::<Vec<_>>(), [
+        "cpu/tdie", "dimm/spd-52/spd_hub_temp_c", "dimm/spd-52/vdd_mv", "power_table/vddcr_soc_v"
+    ]);
+    let compact = shape(&doc, SensorScope::Full);
+    assert_eq!(compact.len(), 12);
+    for (id, value) in &light {
+        assert_eq!(compact.get(id), Some(value));
+    }
+    assert_eq!(compact[fan], ("Nuvoton NCT6797D / Fan #7".into(), "RPM".into(), Some(0.0)));
+    assert_eq!(compact["dimm/spd-52/vin_bulk_mv"].2, Some(5110.0));
+    assert_eq!(compact["dimm/spd-52/vin_bulk_mv"].1, "mV");
+    assert_eq!(compact["dimm/spd-52/total_power_w"].1, "W");
+    assert_eq!(compact["dimm/spd-52/dimm_temp_limit_crit_c"].2, None);
+    assert_eq!(compact["sensor/Board/temperature/Air"].1, "°C");
+    assert_eq!(compact["sensor/Board/factor/A~1B"].1, "");
+    doc["readings"]["dimm"][0]["module_serial_number"] = json!(100041);
+    doc["readings"]["channels"] = json!([
+        {"id":fan,"label":"Nuvoton / fan","unit":"RPM","pointer":"/readings/sensors/items/0/value"},
+        {"id":"dimm/spd-52/vdd_mv","label":"VDD","unit":"mV","pointer":"/readings/dimm/0/vdd_mv"},
+        {"id":"extra","label":"Value","unit":"RPM","pointer":"/readings/dimm/0/module_serial_number"},
+        {"id":"cpu/tdie","label":"CPU","unit":"V","pointer":"/readings/dimm/0/module_serial_number"}
+    ]);
+    assert_eq!(shape(&doc, SensorScope::Full), compact);
+    doc["readings"]["sensors"]["items"].as_array_mut().unwrap().reverse();
+    doc["readings"]["channels"] = Value::Null;
+    assert_eq!(shape(&doc, SensorScope::Full), compact);
+    let readings = zen::readings(&doc, SensorScope::Full);
+    let mut cache = Cache::default();
+    cache.update(ZEN, &readings);
+    let full_ticker = cache.lines();
+    cache.update(ZEN, &zen::readings(&doc, SensorScope::Light));
+    assert_eq!(full_ticker, cache.lines());
+    assert!(full_ticker[0].contains("DIMM #2 VDD 1.365 V") && !full_ticker[0].contains("Fan #7"));
 }
 
 #[test]
@@ -128,7 +197,7 @@ fn address_based_dimm_numbers_follow_the_bus_across_gaps_and_reordering() {
         {"module_index":1,"id":"dimm/spd-50","dimm_temp_c":45.5},
         {"module_index":2,"id":"dimm/spd-53","slot":"A2","dimm_temp_c":44}
     ]}});
-    let readings = zen::readings(&doc);
+    let readings = zen::readings(&doc, integrations::SensorScope::Light);
     let labels: BTreeMap<_, _> = readings.iter().map(|r| (r.id.as_str(), r.label.as_str())).collect();
     assert_eq!(labels["dimm/spd-52/spd_hub_temp_c"], "DIMM #2 SPD hub");
     assert_eq!(labels["dimm/spd-52/vddq_mv"], "DIMM #2 VDDQ");
@@ -156,7 +225,7 @@ fn file_snapshot_uses_its_native_batch_stamp_and_registers_cpu_die_temperature()
     assert_eq!(data.sampled_at_unix_ms, Some(completed));
     assert_eq!(data.timings.unwrap().1["schema_version"], "1.1");
     assert_eq!(temperatures::summary(Companion::Zen, &data.readings), ["CPU Tctl/Tdie 39.8 °C", "ZT DIMM A2 42.5 °C"]);
-    let ids: BTreeMap<_, _> = data.readings.iter().map(|r| (r.id.as_str(), (r.unit, r.value))).collect();
+    let ids: BTreeMap<_, _> = data.readings.iter().map(|r| (r.id.as_str(), (r.unit.as_str(), r.value))).collect();
     assert_eq!(ids["cpu/tdie"], ("°C", Some(39.75)));
     assert_eq!(ids["dimm/spd-51/vdd_mv"], ("V", Some(1.35)));
     doc["refresh"]["sequence"] = json!(0);
@@ -165,7 +234,7 @@ fn file_snapshot_uses_its_native_batch_stamp_and_registers_cpu_die_temperature()
     assert!(zen::sampled_at(&doc, now, &mut poll::Diagnostics::default()).is_err());
 }
 
-fn source_tree() -> Vec<Reading> {
+fn source_tree(scope: integrations::SensorScope) -> Vec<Reading> {
     let node = |id: &str, kind, name, value: Value| json!({"SensorId":id,"Type":kind,"Text":name,"RawValue":value});
     let mut sensors: Vec<_> =
         (0..4).map(|i| node(&format!("/memory/dimm/{i}/temperature/0"), "Temperature", "Memory", json!("39,25 °C"))).collect();
@@ -181,20 +250,31 @@ fn source_tree() -> Vec<Reading> {
         node("/amdcpu/0/voltage/6", "Voltage", "Renamed SVI2", json!(1.33)),
     ]);
     let tree = json!({"Children":[{"Children":sensors}]});
-    libre::parse(&serde_json::to_vec(&tree).unwrap()).unwrap()
+    libre::parse(&serde_json::to_vec(&tree).unwrap(), scope).unwrap()
 }
 
 #[test]
-fn libre_filters_actual_readings_by_identity_and_normalizes_units() {
-    let sensors = source_tree();
-    assert_eq!(sensors.len(), 9);
-    for (n, sensor) in sensors[..4].iter().enumerate() {
+fn libre_light_keeps_its_previous_channels_and_full_adds_limits_gpu_and_vid_requests() {
+    use integrations::SensorScope;
+
+    let light = source_tree(SensorScope::Light);
+    assert_eq!(light.len(), 9);
+    for (n, sensor) in light[..4].iter().enumerate() {
         assert_eq!(sensor.id, format!("/memory/dimm/{n}/temperature/0"));
-        assert_eq!((sensor.unit, sensor.value), ("°C", Some(39.25)));
+        assert_eq!((sensor.unit.as_str(), sensor.value), ("°C", Some(39.25)));
     }
-    assert_eq!(sensors[4].value, None);
-    assert_eq!((sensors[8].unit, sensors[8].value), ("V", Some(1.19)));
-    assert!(libre::parse(br#"{"error":"not a sensor tree"}"#).is_none());
+    assert_eq!(light[4].value, None);
+    assert_eq!((light[8].unit.as_str(), light[8].value), ("V", Some(1.19)));
+    let full = source_tree(SensorScope::Full);
+    assert_eq!(full.len(), 13);
+    assert_eq!(full.iter().filter(|r| r.ticker).map(|r| &r.id).collect::<Vec<_>>(), light.iter().map(|r| &r.id).collect::<Vec<_>>());
+    assert_eq!(temperatures::summary(Companion::Libre, &light), temperatures::summary(Companion::Libre, &full));
+    let readings: BTreeMap<_, _> = full.iter().map(|r| (r.id.as_str(), r)).collect();
+    assert_eq!(readings["/gpu-amd/0/temperature/0"].value, Some(65.0));
+    assert_eq!(readings["/memory/dimm/0/temperature/1"].value, Some(85.0));
+    assert_eq!(readings["/intelcpu/0/voltage/1"].label, "CPU #0 Vcore (VID request)");
+    assert_eq!(readings["/amdcpu/0/voltage/6"].label, "CPU #0 Renamed SVI2 (VID request)");
+    assert!(libre::parse(br#"{"error":"not a sensor tree"}"#, SensorScope::Full).is_none());
 }
 
 #[test]
@@ -392,8 +472,10 @@ fn a_live_zen_feed_expires_after_three_observed_intervals_or_the_snapshot_age_li
     use std::time::{Duration, Instant};
 
     let mut view = HardwareView::waiting(&Integrations::default());
-    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":41}]}}));
-    let older = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":38}]}}));
+    let readings =
+        zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":41}]}}), integrations::SensorScope::Light);
+    let older =
+        zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":38}]}}), integrations::SensorScope::Light);
     let feed = &mut view.zen;
     feed.receive(Companion::Zen, &readings, Some(1000), 1000);
     let now = Instant::now();
@@ -417,7 +499,8 @@ fn a_live_zen_feed_expires_after_three_observed_intervals_or_the_snapshot_age_li
 fn zen_cadence_distinguishes_a_slow_export_from_a_slower_requested_target() {
     use std::time::{Duration, Instant};
 
-    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":41}]}}));
+    let readings =
+        zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"slot":"A2","dimm_temp_c":41}]}}), integrations::SensorScope::Light);
     let settings = Integrations::default();
     for (expected, state) in [(None, FeedStatus::SlowCadence), (Some(4), FeedStatus::Receiving)] {
         let mut view = HardwareView::waiting(&Integrations { zen_expected_seconds: expected, ..settings.clone() });
@@ -452,7 +535,7 @@ fn zen_cadence_distinguishes_a_slow_export_from_a_slower_requested_target() {
 fn zen_cadence_excludes_late_polls_and_requires_multiple_advances() {
     use std::time::Instant;
 
-    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"dimm_temp_c":42}]}}));
+    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"dimm_temp_c":42}]}}), integrations::SensorScope::Light);
     let mut view = HardwareView::waiting(&Integrations::default());
     for stamp in (0..=48_000).step_by(6000) {
         // The producer publishes every two seconds. TMR repeats a poll after 200 ms, then misses the next two exports.
@@ -484,7 +567,7 @@ fn cpu_display_prefers_reported_core_metrics_and_uses_only_current_core_temperat
             })
             .collect();
         let bytes = serde_json::to_vec(&json!({"Children":nodes})).unwrap();
-        temperatures::summary(Companion::Libre, &libre::parse(&bytes).unwrap())
+        temperatures::summary(Companion::Libre, &libre::parse(&bytes, integrations::SensorScope::Light).unwrap())
     };
     assert_eq!(
         summary(&[

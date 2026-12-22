@@ -86,8 +86,7 @@ impl Targets {
                 let value = point.value.expect("a hover target has a recorded sensor reading");
                 let scale = self.scale.expect("a visible observation has a scale");
                 let name = labels::sensor(series, include_source);
-                let text =
-                    format!("{name} · {} {} · {}", sensors::amount(series.unit, value), series.unit.symbol(), precise_time(point.ms));
+                let text = format!("{name} · {} · {}", sensors::measurement(series.unit, value, &self.recording), precise_time(point.ms));
                 (scale.x(point.ms), scale.y(value), text, "tmr-recording-reading-tooltip", p.accent)
             }
             Hit::Event { span, pointer_y } => {

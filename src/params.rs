@@ -24,6 +24,7 @@ pub enum ParamValue {
     Usize(usize),
     Bool(bool),
     CompanionPriority(CompanionPriority),
+    SensorScope(crate::hardware::SensorScope),
     ProviderIntervalMs(Option<u32>),
 }
 
@@ -240,6 +241,15 @@ impl ParamRegistry {
                 "on" => Ok(ParamValue::Bool(true)),
                 "off" => Ok(ParamValue::Bool(false)),
                 _ => Err(format!("live '{v}': use on or off")),
+            },
+        });
+        params.insert("sensor-scope", ParamDef {
+            key: "sensor-scope",
+            can_override_config: true,
+            parser: |v| {
+                crate::hardware::SensorScope::parse(v)
+                    .map(ParamValue::SensorScope)
+                    .ok_or_else(|| format!("Invalid sensor-scope '{v}': use light or full"))
             },
         });
         params.insert("zen-transport", ParamDef {
@@ -658,6 +668,9 @@ pub fn get_bool(validated: &HashMap<String, ParamValue>, key: &str, default: boo
 /// Read the run's integration preferences and apply any one-run overrides without saving them.
 pub(crate) fn integration_settings(args: &HashMap<String, ParamValue>) -> crate::hardware::Integrations {
     let mut settings = crate::hardware::Integrations::saved();
+    if let Some(ParamValue::SensorScope(scope)) = args.get("sensor-scope") {
+        settings.sensor_scope = *scope;
+    }
     if let Some(ParamValue::String(value)) = args.get("zen-transport")
         && let Some(transport) = crate::hardware::ZenTransport::parse(value)
     {
@@ -730,17 +743,20 @@ mod tests {
 
     #[test]
     fn readiness_arguments_override_saved_preferences_for_one_run() {
-        let args =
-            ["wait-for-feeds=on", "feed-wait-seconds=17", "fail-on-timeout=on", "lhm-transport=named-pipe", "zen-transport=named-pipe"]
-                .map(str::to_owned);
+        let args = [
+            "wait-for-feeds=on", "feed-wait-seconds=17", "fail-on-timeout=on", "lhm-transport=named-pipe", "zen-transport=named-pipe",
+            "sensor-scope=full",
+        ]
+        .map(str::to_owned);
         let settings = super::integration_settings(&super::parse_and_validate_args(&args).unwrap());
         assert!(settings.wait_for_feeds && settings.fail_startup());
         assert_eq!(settings.wait_seconds, 17);
         assert_eq!(settings.zen_transport, crate::hardware::ZenTransport::NamedPipe);
         assert_eq!(settings.lhm_transport, crate::hardware::LhmTransport::NamedPipe);
+        assert_eq!(settings.sensor_scope, crate::hardware::SensorScope::Full);
         for arg in [
             "wait-for-feeds=yes", "feed-wait-seconds=0", "feed-wait-seconds=-1", "fail-on-timeout=invalid", "lhm-transport=auto",
-            "zen-transport=http",
+            "zen-transport=http", "sensor-scope=unknown",
         ] {
             assert!(super::parse_and_validate_args(&[arg.into()]).is_err(), "{arg}");
         }

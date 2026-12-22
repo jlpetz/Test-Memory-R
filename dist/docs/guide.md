@@ -498,6 +498,10 @@ window gauges and recorder share the same observations. The recording stores ava
 
 **Flight recorder** in **Settings → General** and **Settings → Integrations** controls the same preference for full and compact runs in both
 frontends. The `.log` and result `.json` follow the separate `record=` setting above.
+Under **Settings → Integrations → Recording**, **Sensor collection** chooses which live channels enter the recording.
+**Light** (default) keeps the usual CPU and DIMM readings and selected voltage rails. **Full** records all numeric sensor
+channels the enabled companions publish at discovery, up to 2,048 in total. Use `sensor-scope=light` or `sensor-scope=full`
+to override the saved choice for one run. Both open with CPU and DIMM temperatures selected in the analyser.
 A TMR JSON test plan can set `"live": true` or `false` under `"system"`. A `live=on` or
 `live=off` argument overrides the plan and saved preference. With `record=off`, only an explicit
 `live=on` or `"live": true` enables history. After an interrupted history-only GUI run, the window
@@ -512,7 +516,7 @@ offers the last sample and opens the logs folder.
 
 After a run, choose **Flight recorder** in the Run tab’s **Results** heading. In **Compare → Selected files** each result has its own
 **Flight recorder** button. It is also available after **Open in Run**. The analyser fills the window and resizes when you maximise it.
-**Close** or **Esc** returns to the page you came from.
+**Close** returns to the page you came from. **Esc** restores an expanded chart first, then returns to that page.
 
 TMR pairs files by their recorded run ID. It looks beside the result and in the matching `logs` folder for the dated recording or
 `Live.jsonl`. Keep the `.log` with the recording to see timestamped log events. Choose **Locate recording…** if you moved the JSONL.
@@ -520,10 +524,15 @@ If the latest recording has already been replaced, you need that run’s dated c
 **Menu → Flight recorder**, then **Open recording…**. **Open latest** reads a fresh snapshot.
 
 The analyser opens with CPU package or representative CPU temperatures and individual DIMM temperatures where recorded.
-Expand **Sensors** to select individual recorded channels. In a recording with both feeds, toggle **ZT** (ZenTimings) or
+Expand **Sensors** and choose a unit to show its chart and browse an alphabetical checklist. Click an already shown unit
+to browse it. Clicking it again while its list is open hides its chart. Showing the chart again restores your checked channels.
+Opening a unit for the first time selects its available channels if it has no defaults. **Defaults** restores the CPU/DIMM view.
+In a recording with both feeds, toggle **ZT** (ZenTimings) or
 **LHM** (LibreHardwareMonitor) to hide or restore that feed's selected channels. The picker prefixes each channel with its source.
 The legend, hover tooltip and reading inspector use the same prefixes while channels from multiple feeds are visible.
-Temperature, voltage and fan speed each have a panel with its own units.
+Each unit has its own vertical scale. With multiple charts shown, drag **Chart height** from fit to full height and scroll
+between charts. **Expand** in a chart heading temporarily gives that chart the detail view and overview. **Restore** brings
+back the other charts at the same zoom and height.
 The panels share one elapsed-time axis and cursor. A channel marked **no readings** was registered but returned no numeric values.
 **Test transitions** in the legend shows or hides step names and dashed boundaries on all plots. Errors and click-to-inspect remain available.
 Hover over a step name to read it in full. Hover over an error line for its details, or click it to inspect nearby sensor readings.
@@ -600,8 +609,15 @@ To match a history to a log or result, check the header’s `run_id` in either l
 After a history-only run’s file is reused, recovery can still find older GUI logs. **Dismiss**
 acknowledges an older interruption you have already inspected.
 
-The file grows until the run ends. At the default interval, one day has about 43,200 samples plus any failed checks and their
-summaries. A background writer hands each complete line to Windows. If its 256-event queue
+The file grows until the run ends. At the default two-second interval, 48 hours produces about 86,400 samples plus any
+failed checks and their summaries. The **Light** profile on the two Ryzen lab desktops projected to **120–122 MiB for 48 hours**
+at two seconds. For **Full** on a Ryzen 5 8600G with 66 ZenTimings and 203 LHM channels, budget about **280 MiB
+for 48 hours** at two seconds, **560 MiB** at one second, or **110 MiB** at five seconds. These raw JSONL estimates use
+saved provider values and measured sample overhead. The actual size depends on the enabled devices, numeric precision and
+error events. To estimate your own recording, measure the file's growth over ten representative minutes and multiply by 288.
+ZenTimings' applied timing table is stored once in the header when that option is enabled.
+
+A background writer hands each complete line to Windows. If its 256-event queue
 fills, a gap in `seq` shows how many collector rows were dropped. At an orderly stop,
 TMR records dropped check detail and exact first and last detection times and counts for each
 affected step and error class. It drains the queue, writes an `ended: true` sample and requests a disk sync.
@@ -622,13 +638,14 @@ The temperature line shows the current CPU core average, hottest core and DIMM t
 LibreHardwareMonitor's reported core average and maximum, or calculates them from the cores present in that poll. On CPUs exposing
 only CCD, die, package or control temperatures, the line names the measurement. A DIMM temperature takes precedence over its SPD hub
 reading within ZenTimings. When both companions report a DIMM, the source labels keep their slot identities separate. A lost feed's
-temperatures disappear. Enabled voltage readings and captured timings are available in recorded data.
+temperatures disappear. **Full** retains the numeric sensor channels published by each enabled feed at discovery,
+including fan RPM, clocks, power and load where available. The viewer's sensor choices affect display only.
 
 TMR accepts startup timings from a fresh schema 1.0 snapshot with serial numbers and raw dumps omitted. **Compare** shows changes
 by channel and field, including `PHYRDL`, `REFI` and `RFC`, alongside throughput and the change in median latency for steps that
 measured it. Intel runs can use LibreHardwareMonitor for sensors. Applied Intel timings are currently unavailable.
 
-Each sensor has a source, a provider ID and a unit (`°C` or `V`). A LibreHardwareMonitor DIMM index identifies a module in that
+Each sensor has a source, an ID and its unit, such as `°C`, `V`, `RPM` or `MHz`. A LibreHardwareMonitor DIMM index identifies a module in that
 provider. Only a reported slot label or an independent hardware check can tie it to a motherboard slot.
 By default, before the first step TMR gives the enabled readers a shared 500 ms discovery window. For unattended runs,
 **Settings → Integrations → Wait for enabled feeds before starting** checks all selected inputs before allocation or

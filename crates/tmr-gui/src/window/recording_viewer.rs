@@ -251,12 +251,19 @@ impl Window {
                     .into()
             }
         };
+        let escape = match &page.snapshot {
+            Some(Ok(snapshot)) if snapshot.1.is_expanded() => {
+                let generation = page.generation;
+                context.callback(move |()| Message::Recording(Action::View(generation, recording_chart::Action::Expand(None))))
+            }
+            _ => close,
+        };
         Border::new()
             .automation_id("tmr-recording-viewer")
             .padding(style.appearance.group_spacing)
             .on_key_up(RoutedCallback::new(move |e: KeyEventInfo| {
                 if e.key == VirtualKey::ESCAPE {
-                    close.call(());
+                    escape.call(());
                     true
                 } else {
                     false
