@@ -80,7 +80,7 @@ try {
     if ($LASTEXITCODE) { throw "Could not enumerate staged tests ($LASTEXITCODE)." }
     $names = @($listed | ForEach-Object { if ($_ -cmatch '^window::ui_fixture::(desktop_[a-z0-9_]+): test$') { $Matches[1] } })
     if (!$names.Count) { throw 'The bundle did not list any interactive desktop tests.' }
-    if (!$Test.Count) { $Test = $names }
+    if (!$Test.Count) { $Test = @($names | Where-Object { $_ -cne 'desktop_readme_gallery' }) }
     foreach ($name in $Test) { if ($name -cnotin $names) { throw "Unknown desktop test: $name" } }
     $receipt.selected = @($Test)
     $receipt.status = 'ready'
@@ -88,9 +88,11 @@ try {
         # Scope the runner's environment to the native fixture processes and restore it even after failure.
         $priorDriver = $env:TMR_GUI_TEST_DRIVER
         $priorChild = $env:TMR_TEST_REACTOR_WINDOW
+        $priorGallery = $env:TMR_GUI_GALLERY
         try {
             $env:TMR_GUI_TEST_DRIVER = $driver
             $env:TMR_TEST_REACTOR_WINDOW = $null
+            $env:TMR_GUI_GALLERY = Join-Path $dir 'readme-gallery'
             foreach ($name in $Test) {
                 [TmrGuiSession]::Check($actualSession)
                 $log = Join-Path $dir "$name.log"
@@ -104,6 +106,7 @@ try {
         } finally {
             $env:TMR_GUI_TEST_DRIVER = $priorDriver
             $env:TMR_TEST_REACTOR_WINDOW = $priorChild
+            $env:TMR_GUI_GALLERY = $priorGallery
         }
         if (@($receipt.tests.Values | Where-Object { $_ -ne 0 }).Count) { throw 'One or more GUI fixtures failed. See their logs.' }
         $receipt.status = 'passed'

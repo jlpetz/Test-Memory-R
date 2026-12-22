@@ -1,7 +1,7 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure, [switch]$FlightRecorder,
-    [string]$Baseline, [string]$Compared, [string]$Checkpoint, [string]$CompareFolder, [switch]$PlanBuilder)
+    [string]$Baseline, [string]$Compared, [string]$Checkpoint, [string]$CompareFolder, [switch]$PlanBuilder, [switch]$ReadmeGallery)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -1166,7 +1166,7 @@ if ($ProductionRoot) {
         $text = $caption.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         $text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::ForegroundColorAttribute)
     }
-    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars -or $CompareFolder -or $FlightRecorder) {
+    if ($SettingsLayout -or $Placement -or $CompareCharts -or $CompareBars -or $CompareFolder -or $FlightRecorder -or $ReadmeGallery) {
         # Compare with the client area in the same physical screen coordinates as UIA, including on a scaled display.
         Add-Type -AssemblyName WindowsBase
         Add-Type -TypeDefinition @'
@@ -1292,6 +1292,11 @@ public static class TmrFixtureLayout {
                 $true
             }
             Assert-FilesCollapsed
+        }
+        if ($ReadmeGallery) {
+            . (Join-Path $PSScriptRoot 'capture_readme_gallery.ps1')
+            Close-FixtureWindow
+            return
         }
         if ($FlightRecorder) {
             $ztCpu = "ZT${dot}CPU Tctl/Tdie"

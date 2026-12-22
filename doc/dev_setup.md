@@ -102,6 +102,12 @@ Omit `-Test` to run all desktop fixtures serially. The runner prints a receipt p
 a known receipt folder for automation. Test results and scratch preferences use that account's temporary storage.
 The development checkout and Rust toolchain are needed only when preparing the bundle.
 
+**README screenshots.** Request `-Test desktop_readme_gallery` in the batch to capture the dashboard, Compare and flight recorder.
+The capture uses the GUI’s simulated run and generated recordings with the two lab CPU models. It needs no lab connection.
+The three PNGs are in `readme-gallery` beside the receipt. Review the images and copy them into `doc/images`.
+Windows Nightly CI includes this capture when a push to `main` changes release notes or when run manually.
+Download the `readme-gallery` artifact to review the three images before tagging.
+
 On a host with a manually managed test desktop, an administrator can dispatch the same bundle. Use the session ID of the dedicated account
 from `query session` in place of `3`:
 

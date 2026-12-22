@@ -1,6 +1,7 @@
 name: Windows Nightly CI
 
 on:
+  workflow_dispatch:  # Refresh the README gallery on demand.
   push:
     branches: [ main ]
   pull_request:
@@ -13,6 +14,8 @@ jobs:
     steps:
     - name: 📥 Checkout repository
       uses: actions/checkout@v7
+      with:
+        fetch-depth: 2
 
     # The shared local/CI build and manifest tools need Python's standard library, including 3.11's tomllib.
     # Select it explicitly; build_environment.ps1 must preserve this PATH precedence when adding the SDK tools.
@@ -88,12 +91,39 @@ jobs:
     - name: 🧪 Run tests
       run: cargo +nightly nextest run --workspace --all-targets --no-fail-fast
 
+    - name: Select README gallery for release preparation
+      if: github.event_name != 'pull_request'
+      id: gallery
+      shell: pwsh
+      env:
+        BEFORE_PUSH: ${{ github.event.before }}
+      run: |
+        $capture = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+        if (!$capture) {
+            $notes = 'dist/release-notes'
+            if ($env:BEFORE_PUSH -match '^0+$') {
+                $capture = $true
+            } else {
+                git cat-file -e "$env:BEFORE_PUSH^{commit}" 2>$null
+                if ($LASTEXITCODE) {
+                    git fetch --no-tags --depth=1 origin $env:BEFORE_PUSH
+                    if ($LASTEXITCODE) { throw 'Could not identify the previous main revision.' }
+                }
+                git diff --quiet $env:BEFORE_PUSH HEAD -- $notes
+                if ($LASTEXITCODE -gt 1) { throw 'Could not check for release notes.' }
+                $capture = $LASTEXITCODE -eq 1
+            }
+        }
+        "capture=$($capture.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+        exit 0
+
     # The desktop tests drive real WinUI windows serially in the interactive runner session.
     # Install the x64 runtime only when needed. The installer and SHA-256 are from Microsoft's 2.7.0 winget manifest.
     - name: Test the WinUI window with Windows UI Automation
       shell: powershell
       env:
         TMR_GUI_TEST_DESKTOP: hosted-ci
+        CAPTURE_GALLERY: ${{ steps.gallery.outputs.capture }}
       run: |
         $ErrorActionPreference = 'Stop'
         $runtime = Get-AppxPackage -Name Microsoft.WindowsAppRuntime.2 | Where-Object {
@@ -108,8 +138,23 @@ jobs:
             $installation = Start-Process -FilePath $installer -ArgumentList '--quiet' -Wait -PassThru -WindowStyle Hidden
             if ($installation.ExitCode -ne 0) { throw "Windows App Runtime installer exited $($installation.ExitCode)" }
         }
-        cargo +nightly nextest run --workspace --all-targets --run-ignored only --test-threads 1 --no-fail-fast -E 'package(test-memory-r-gui) & test(window::ui_fixture::desktop_)'
+        $tests = 'package(test-memory-r-gui) & test(window::ui_fixture::desktop_)'
+        if ($env:CAPTURE_GALLERY -eq 'true') {
+            $env:TMR_GUI_GALLERY = Join-Path $env:RUNNER_TEMP 'readme-gallery'
+        } else {
+            $tests += ' - test(=window::ui_fixture::desktop_readme_gallery)'
+        }
+        cargo +nightly nextest run --workspace --all-targets --run-ignored only --test-threads 1 --no-fail-fast -E $tests
         exit $LASTEXITCODE
+
+    - name: Save the README screenshots for review
+      if: steps.gallery.outputs.capture == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: readme-gallery
+        path: ${{ runner.temp }}/readme-gallery/*.png
+        retention-days: 7
+        if-no-files-found: error
 
     # Cargo.lock against the RustSec advisories: a vulnerability fails the job, a warning (an
     # unmaintained crate) is only listed. Plain cargo-audit: actions-rs/audit-check is archived, and

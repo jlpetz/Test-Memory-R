@@ -73,7 +73,7 @@ $dirs = @('tools', 'dist\configs')
 foreach ($dir in $dirs) { $null = [IO.Directory]::CreateDirectory((Join-Path $bundle $dir)) }
 Copy-Item -LiteralPath $exe[0] -Destination (Join-Path $bundle 'tmr-gui-tests.exe')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run_gui_test_session.ps1') -Destination $bundle
-foreach ($file in @('tools\test_reactor_ui.ps1', 'dist\configs\access_geometry.json')) {
+foreach ($file in @('tools\test_reactor_ui.ps1', 'tools\capture_readme_gallery.ps1', 'dist\configs\access_geometry.json')) {
     Copy-Item -LiteralPath (Join-Path $repo $file) -Destination (Join-Path $bundle $file)
 }
 $runAs = $sid.Translate([Security.Principal.NTAccount]).Value

@@ -426,6 +426,18 @@ fn desktop_compare_charts() {
 }
 
 #[test]
+#[ignore = "release documentation capture on the dedicated or hosted test desktop"]
+fn desktop_readme_gallery() {
+    let test = "window::ui_fixture::desktop_readme_gallery";
+    if std::env::var_os(CHILD).is_some() {
+        drive_main_window(test, &[]);
+        return;
+    }
+    let source = tmr::test_support::results_file_performance();
+    drive_window(test, &["-ProductionRoot", "-ReadmeGallery", "-Baseline", &source.path]);
+}
+
+#[test]
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_compare_bar_layouts() {
     drive_compare_window("window::ui_fixture::desktop_compare_bar_layouts", "-CompareBars");
@@ -628,6 +640,12 @@ fn drive_main_window(test: &str, driver_args: &[&str]) {
 }
 
 const CHILD: &str = "TMR_TEST_REACTOR_WINDOW";
+
+// The dashboard demo models a 32 GiB Ryzen, independent of the machine generating the screenshot.
+pub(super) fn gallery_load() -> Option<tmr::system_load::SystemLoad> {
+    (std::env::var_os(CHILD).is_some() && std::env::args().any(|arg| arg == "window::ui_fixture::desktop_readme_gallery"))
+        .then_some(tmr::system_load::SystemLoad { cpu_percent: Some(18), memory: Some((24 << 30, 32 << 30)) })
+}
 
 fn drive_window(test: &str, driver_args: &[&str]) {
     let driver_path = if let Some(path) = std::env::var_os("TMR_GUI_TEST_DRIVER") {

@@ -1124,6 +1124,8 @@ impl Component for Window {
             }
             Message::ToggleConfig | Message::Preset(..) | Message::MemoryMode(_) | Message::MemoryAmount(..) | Message::CpuSlider(..) => {}
             Message::LoadSample(sampler, sample) => {
+                #[cfg(test)]
+                let sample = ui_fixture::gallery_load().unwrap_or(sample);
                 self.load = sample;
                 self.check_integrations(context);
                 resources::sample(sampler, Duration::from_secs(3), context);

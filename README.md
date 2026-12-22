@@ -8,14 +8,18 @@ source to model a similar test structure, then used Claude AI (with a little bit
 reimplement it in Rust for modern 64-bit Windows (11 or Server 2022+) and today's hardware (AVX2, DDR4
 or DDR5).
 
-**Status: 0.1.2, an early release.** TMR works, but it is young: its settings and files may
-change between versions until 1.0. **An unstable overclock can freeze, crash or restart your PC
-while TMR runs**, as any memory test can: save your work and close other programs first.
+Run your usual TM5 config, compare the bandwidth and latency of two memory tunes, or inspect the last
+recorded temperatures before a crash. The Windows installer, executable and uninstaller have timestamped
+Authenticode signatures. [Download the latest release](https://github.com/jlpetz/Test-Memory-R/releases/latest)
+
+TMR is still pre-1.0 and its settings and file formats may change. **An unstable overclock can freeze,
+crash or restart your PC during a test.** Save your work and close other programs first.
 
 ## Contents
 
 - [Screenshots](#screenshots)
 - [Install and run](#install-and-run) · [User guide](dist/docs/guide.md) · [Test reference](dist/docs/tests/README.md)
+- [Compare memory tunes](#compare-memory-tunes)
 - [Flight recorder and optional sensors](#flight-recorder-and-optional-sensors)
 - [Key changes from TM5](#key-changes-from-tm5)
 - [Design tradeoffs](#design-tradeoffs)
@@ -28,9 +32,10 @@ while TMR runs**, as any memory test can: save your work and close other program
 
 ## Screenshots
 
-The window, during a stability run: the throughput chart, each finished step, and a step's report.
+**Menu → Demo** replays a simulated run without stressing memory. In this example, four errors appear
+during the second step. The throughput plot shows when each was reported.
 
-![TMR's window during a stability run: progress, the throughput chart, the steps done and one step's report](doc/images/tmr_gui.PNG)
+![Run dashboard in the default narrow skin with CPU and Free gauges, a throughput plot and four simulated errors](doc/images/tmr_gui.PNG)
 
 The window is WinUI 3, through [Reactor](https://github.com/microsoft/windows-rs/blob/master/crates/libs/reactor/readme.md)
 (`windows-reactor`, from Microsoft's windows-rs). It was chosen because it proved very light in
@@ -38,7 +43,14 @@ testing, even in a VM with no GPU, so it leaves the machine to the test. The mon
 new output and holds your place when you scroll back. In the Log and run reports, **Copy** takes the
 whole displayed report or Log excerpt, and **As text** lets you select individual lines across rows.
 
-The console, with its progress ticker at the bottom.
+**Settings → Appearance** has light and dark skins, a narrow layout, adjustable fonts and three
+editable Custom slots. Save or load a theme file to share its colours, spacing and chart styles.
+
+<details>
+<summary>Console screenshot and terminal setup</summary>
+
+The console prints each step’s report above a single progress line. The current ticker also shows
+CPU usage (%) and free RAM (% and GiB). The screenshot is from an earlier build.
 
 ![TMR in a console: each step's report, its threads' table, and the progress ticker](doc/images/tmr_cli.PNG)
 
@@ -60,6 +72,8 @@ PowerShell for all users, install the 7.6 LTS line's MSI instead:
 ```
 winget install --id Microsoft.PowerShell --exact --version 7.6.10.0 --source winget --installer-type wix
 ```
+
+</details>
 
 ## Install and run
 
@@ -86,32 +100,69 @@ tests; `--allow-admin` skips the question, as a run with no console to answer fr
 results file describes the system it came from; see [Privacy](#privacy) below for what that includes
 and how to leave identifiers out before you post one.
 
+## Compare memory tunes
+
+To test two BIOS profiles with the same requested allocation, open **Run setup**, choose **Target GiB**
+and set the slider to **8 GiB**. Set **Workers → Exact count** to **4** to request 2 GiB per worker.
+Check **Estimate · Test** before starting. Native plans normally round each worker’s share up to the next
+16 MiB multiple. The same 8 GiB target across 14 workers gives 592 MiB each, or 8 GiB + 96 MiB in total.
+Expand **Rounding** to change the step or direction. The estimate shows the adjustment and how much RAM
+Windows would have left. For the four-worker performance run, choose **Plan → perf** or use this command.
+
+```powershell
+tmr plan=perf memory=8GiB-target cpus=4
+```
+
+Open **Final summary → As chart** after a performance run, or **Compare → Choose files…** to load up to eight
+saved runs. A is the baseline. The example uses the lab’s Ryzen 7 5700X and Ryzen 5 8600G models with simulated
+readings. DRAM read bandwidth went from 59.5 GiB/s in A to
+65.1 GiB/s in B (+5.6 GiB/s, +9.4%). L1 read bandwidth was identical. The warning symbols flag different
+test conditions, including the CPU model here. Hover over a row for details, including its worker count and
+working set. Latency charts show the median (P50) and the recorded P5, P95 and P99.
+At each matched traffic rate, the turnaround curve plots read latency under write traffic minus read latency under read traffic.
+
+![Two simulated runs in Compare with aligned A and B bars for read, write and copy bandwidth](doc/images/tmr-compare.png)
+
+For a longer experiment, **Run setup → Plan builder** can combine TM5 configs, built-in plans and
+working-set sweeps in one `.tmrplan.json` file. The included example measures read latency, runs
+stuck-bit and moving-inversions tests, then repeats the latency sweep on the same allocation.
+[Example plan](dist/configs/cold-warm.tmrplan.json) · [Plan builder guide](dist/docs/plan-manifests.md)
+
 ## Flight recorder and optional sensors
 
 On full and compact runs, TMR writes progress, error counts, CPU use and available memory to `logs\Live.jsonl` every
 two seconds by default. This works with TMR alone. After a crash, the last complete entry shows how far the test got.
 To keep dated recordings, turn on **Keep a dated recording for each run** in **Settings → General** or **Settings → Integrations**, or use
-`live-keep=paired` on the CLI. The recorder and the Integrations tab are available from `v0.1.3`.
+`live-keep=paired` on the CLI. Otherwise the next run in **Keep latest** mode replaces the previous recording.
 
-After a test, open **Run → Results → Flight recorder** to inspect temperatures alongside test transitions and errors.
-For a saved result use **Compare → Selected files → Flight recorder** on its row. The recording guide covers file matching and zoom.
+After a test, open **Flight recorder** in the Run tab's **Results** heading or beside a saved run in
+**Compare → Files**. Choose **First error** to see nearby sensor readings, then drag across the plot
+to zoom in. In this simulated recording the solid red lines mark errors and dashed lines separate test
+steps. **Sensors** lets you select channels or hide a feed when both companions report the same DIMM.
+
+![Flight recorder in the ASUS ROG skin plotting CPU and two DIMM temperatures across three minutes, with two error markers](doc/images/tmr-flight-recorder.png)
+
+**Share run…** packages the saved result and any matching log, recording and calibration curve in a
+`.tmrrun.zip` that someone else can open in Compare. Sanitizing is on by default. It removes known
+identifiers and personal paths from the exported copies. Hardware models, measurements, timestamps
+and pairing IDs remain. Check custom names before posting.
+[Sharing guide](dist/docs/guide.md#share-or-open-a-run-bundle) ·
 [Inspect a flight recording](dist/docs/guide.md#inspect-a-flight-recording)
 
-To see whether a DIMM warmed up before the first error, start the companion you want before pressing **Start**.
-**ZenTimings v140.665** or later can export applied AMD timings and available DDR5 temperatures and voltages. For DDR4
-DIMM temperatures from ZenTimings, use **v141.706** or later. **LibreHardwareMonitor v0.9.5** or later can supply CPU
-and DIMM temperatures on AMD or Intel. Enable ZenTimings’ live JSON file or LibreHardwareMonitor’s local web feed, then
-choose the inputs in **Menu → Settings → Integrations** or click their dots below **Notify** and **Rec** in the header.
-**Rec** is blue when the flight recorder is enabled for the next run and green while writing.
+To add sensors, enable the Live Snapshot JSON export in ZenTimings or the local HTTP server in
+LibreHardwareMonitor. Then select the feeds under **Settings → Integrations**. Choose **Start with TMR**
+or launch the companions yourself. TMR reuses apps that are already running.
 
-For readings about every two seconds, we tested ZenTimings v143.791 with **Auto Refresh** at **2000 ms**, Live Snapshot
-**Write at most every** at **1 second**, and TMR’s sensor interval at **2 seconds**. Keeping the write minimum shorter than
-Auto Refresh usually lets ZenTimings publish on each refresh. Under load, TMR can still read the same snapshot twice.
+- **ZenTimings** exports applied AMD memory timings and supported DDR5 temperatures and voltages
+  through its Live Snapshot JSON file from v140.665. For DDR4 DIMM temperatures, use v141.706 or later.
+  Compare lists recorded timing changes by channel and field.
+- **LibreHardwareMonitor** v0.9.5 or later supplies supported readings on AMD and Intel through its
+  local HTTP feed. You can use it for live temperatures while ZenTimings captures timings once at startup.
 
-For live sensor readings, leave **Settings → General → Worker thread priority** at **Above normal**. This gives the
-sensor apps more opportunity to respond when all CPUs are busy. For runs without live sensors, choose **High** if you
-want to give the test more scheduling priority.
-[Connected apps and minimum versions](dist/docs/connected-apps.md) · [Measured collection cost](dist/docs/connected-apps.md#measured-collection-cost) · [Recording and recovery](dist/docs/guide.md#live-history)
+The default **Above normal** worker priority gives the sensor apps time to respond under load.
+The setup guide covers provider refresh intervals, waiting for fresh readings before a test and
+which optional features require a compatible companion build.
+[Connected apps](dist/docs/connected-apps.md) · [Measured collection cost](dist/docs/connected-apps.md#measured-collection-cost) · [Recording and recovery](dist/docs/guide.md#live-history)
 
 ## Key changes from TM5
 
