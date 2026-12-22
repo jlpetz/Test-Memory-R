@@ -2210,6 +2210,41 @@ public static class TmrFixtureLayout {
         $null = Text-Matching '(?s)Version .+Licence:' $build
         Close-MainDialog
         $null = Wait-For 'keyboard focus back on Menu after About' { (Find $element::NameProperty 'Menu' $type::Button).Current.HasKeyboardFocus }
+        # Auto-detection is off in this fixture. Exercise both an editable recorder dot and a read-only feed at minimum width.
+        Initialize-ResultInput
+        $previous = New-Object TmrResultInput+Point
+        if (![TmrResultInput]::GetPhysicalCursorPos([ref]$previous)) { throw 'Could not save the dashboard test cursor' }
+        try {
+            foreach ($title in "Notifications${dot}", 'Flight recorder', "LibreHardwareMonitor${dot}live temperatures and voltages") {
+                $short = $title.StartsWith('Notifications')
+                $control = if ($title -eq 'Flight recorder') { $type::Button } else { $type::Text }
+                $statusDot = Wait-For "dashboard dot for $title" {
+                    foreach ($node in $window.FindAll($scope, (Condition $element::ControlTypeProperty $control))) {
+                        if (!$node.Current.IsOffscreen -and $node.Current.Name.StartsWith($title) -and ($short -or $node.Current.Name.Contains('Preview before the run.'))) {
+                            return $node
+                        }
+                    }
+                }
+                $expected = $statusDot.Current.Name -replace '\r\n?', "`n"
+                $bounds = $statusDot.Current.BoundingRectangle
+                Check-ResultWindow
+                [TmrResultInput]::MovePointer([int]($bounds.Left + $bounds.Width / 2), [int]($bounds.Top + $bounds.Height / 2))
+                $textBounds = Wait-For "complete $title tooltip" {
+                    $tip = Find $element::ControlTypeProperty $type::ToolTip
+                    if (!$tip) { return }
+                    $text = Find $element::ControlTypeProperty $type::Text $null $tip
+                    if (!$text -or (Text-Value $text) -cne $expected) { return }
+                    $rect = $text.Current.BoundingRectangle
+                    if ($rect.Height -gt 0 -and $tip.Current.BoundingRectangle.Contains($rect)) { return $rect }
+                }
+                # Measure a single line with the same native text style and DPI; the long tips must add lines beyond their explicit breaks.
+                if ($short) { $lineHeight = $textBounds.Height; continue }
+                $lines = $expected.Split("`n").Count
+                if ($textBounds.Height -le ($lines + 0.5) * $lineHeight -or $textBounds.Width -gt 271 * $scale) {
+                    throw "$title tooltip did not wrap: $textBounds, $lines explicit lines, $lineHeight px per line"
+                }
+            }
+        } finally { $null = [TmrResultInput]::SetPhysicalCursorPos($previous.X, $previous.Y) }
         $presenter.SetWindowVisualState('Maximized')
         $strip = Wait-For 'the visible Word bits button on the restored maximized dashboard' {
             $frame = Client-Frame

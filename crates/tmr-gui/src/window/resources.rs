@@ -53,9 +53,10 @@ pub(super) fn dot(s: Style<'_>, label: &str, mark: Dot, color: Color, tip: Strin
         .column_spacing(s.appearance.item_spacing / 2.)
         .margin(margin)
         .children((icon, s.text_at(12.).grid_column(1).text(label).foreground(brush(color)).automation_name(&tip)));
+    let tooltip = crate::chart::chart_tooltip(&tip);
     let Some((on, change)) = toggle else {
         // A read-only status still shows its full health colour and tooltip during a run or demo.
-        return content.tooltip(tip);
+        return content.tooltip_with(tooltip);
     };
     Button::new()
         .style(ButtonStyle::Subtle)
@@ -66,7 +67,7 @@ pub(super) fn dot(s: Style<'_>, label: &str, mark: Dot, color: Color, tip: Strin
         })
         .automation_name(&tip)
         .content(content)
-        .tooltip(tip)
+        .tooltip_with(tooltip)
 }
 
 pub(super) fn sample(monitor: SystemMonitor, delay: Duration, context: &ComponentContext<Window>) {
