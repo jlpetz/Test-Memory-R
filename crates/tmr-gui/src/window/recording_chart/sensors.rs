@@ -156,10 +156,12 @@ impl Channels {
                 };
                 let bottom = (low / step).floor() * step;
                 let top = ((high / step).ceil() * step).max(bottom + step);
-                if bottom.is_finite() && top.is_finite() && (top - bottom).is_finite() && bottom < top {
-                    self.ranges[unit.index()] = Some((bottom, top));
-                }
-                let limits = self.ranges[unit.index()].unwrap();
+                let limits = if bottom.is_finite() && top.is_finite() && (top - bottom).is_finite() && bottom < top {
+                    (bottom, top)
+                } else {
+                    (low, high)
+                };
+                self.ranges[unit.index()] = Some(limits);
                 let labels = axis_labels(unit, limits);
                 self.tick_width = self.tick_width.max(labels.iter().map(String::len).max().unwrap_or(0));
                 self.ticks[unit.index()] = labels;
