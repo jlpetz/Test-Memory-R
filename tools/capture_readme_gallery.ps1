@@ -6,14 +6,37 @@ $galleryClock = [Diagnostics.Stopwatch]::StartNew()
 $hwnd = [TmrFixtureLayout]::GetAncestor($hwnd, 2)
 $work = [TmrFixtureLayout]::WorkArea($hwnd)
 $scale = [TmrFixtureLayout]::GetDpiForWindow($hwnd) / 96.0
-[TmrFixtureLayout]::Move($hwnd, $work.Left + 8, $work.Top + 2)
-$clientWidth = [int][Math]::Min(1000 * $scale, $work.Right - $work.Left - 25)
-$clientHeight = [int][Math]::Min(840 * $scale, $work.Bottom - $work.Top - 53)
-[TmrFixtureLayout]::ResizeClient($hwnd, $clientWidth, $clientHeight)
-$null = Wait-For 'sized screenshot fixture' {
-    $frame = Client-Frame
-    ($frame.Width -eq $clientWidth -and $frame.Height -eq $clientHeight)
+$presenter = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+if ($presenter.Current.WindowVisualState -ne 'Normal') {
+    $presenter.SetWindowVisualState('Normal')
+    $null = Wait-For 'restored screenshot fixture' { $presenter.Current.WindowVisualState -eq 'Normal' }
 }
+$outer = [TmrFixtureLayout]::OuterBounds($hwnd)
+$client = Client-Frame
+$workWidth = $work.Right - $work.Left
+$workHeight = $work.Bottom - $work.Top
+$chromeWidth = $outer.Right - $outer.Left - $client.Width
+$chromeHeight = $outer.Bottom - $outer.Top - $client.Height
+$clientWidth = [int][Math]::Min(1000 * $scale, $workWidth - $chromeWidth)
+$clientHeight = [int][Math]::Min(840 * $scale, $workHeight - $chromeHeight)
+$maximize = $clientWidth -lt 720 * $scale -or $clientHeight -lt 680 * $scale
+Write-Host "Gallery work area ${workWidth}x${workHeight}, scale $scale, window trim ${chromeWidth}x${chromeHeight}, requested client ${clientWidth}x${clientHeight}, maximize=$maximize"
+if ($maximize) {
+    # The normal window cannot shrink below its 720 x 680 DIP client minimum.
+    $presenter.SetWindowVisualState('Maximized')
+} else {
+    [TmrFixtureLayout]::Move($hwnd, $work.Left, $work.Top)
+    [TmrFixtureLayout]::ResizeClient($hwnd, $clientWidth, $clientHeight)
+}
+$viewport = Wait-For 'sized screenshot fixture within its monitor work area' {
+    $frame = Client-Frame
+    if ($frame.IsEmpty -or $frame.Width -le 0 -or $frame.Height -le 0 -or $frame.Left -lt $work.Left -or $frame.Top -lt $work.Top -or
+        $frame.Right -gt $work.Right -or $frame.Bottom -gt $work.Bottom) { return }
+    if ($maximize) {
+        if ($presenter.Current.WindowVisualState -eq 'Maximized') { return $frame }
+    } elseif ([Math]::Abs($frame.Width - $clientWidth) -le 1 -and [Math]::Abs($frame.Height - $clientHeight) -le 1) { return $frame }
+}
+Write-Host "Gallery uses client $viewport"
 
 function Save-ReadmeWindow($name) {
     Add-Type -AssemblyName System.Drawing

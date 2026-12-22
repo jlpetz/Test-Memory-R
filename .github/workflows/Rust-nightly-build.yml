@@ -100,7 +100,6 @@ jobs:
       run: |
         $capture = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
         if (!$capture) {
-            $notes = 'dist/release-notes'
             if ($env:BEFORE_PUSH -match '^0+$') {
                 $capture = $true
             } else {
@@ -109,8 +108,8 @@ jobs:
                     git fetch --no-tags --depth=1 origin $env:BEFORE_PUSH
                     if ($LASTEXITCODE) { throw 'Could not identify the previous main revision.' }
                 }
-                git diff --quiet $env:BEFORE_PUSH HEAD -- $notes
-                if ($LASTEXITCODE -gt 1) { throw 'Could not check for release notes.' }
+                git diff --quiet $env:BEFORE_PUSH HEAD -- dist/release-notes tools/capture_readme_gallery.ps1
+                if ($LASTEXITCODE -gt 1) { throw 'Could not check for release notes or gallery changes.' }
                 $capture = $LASTEXITCODE -eq 1
             }
         }
