@@ -19,7 +19,15 @@ const BASE_NAME: &str = "live_snapshot_device_config";
 const SETTINGS_NAME: &str = "settings_export.xml";
 const MAX_SETTINGS: usize = 64 * 1024;
 
-pub(super) fn paths() -> Result<Vec<PathBuf>, PollError> {
+pub(super) const EXPORT_DISABLED: &str = "Enable Live Snapshot JSON in ZenTimings. Snapshot export is switched off.";
+
+#[derive(Debug, Default)]
+pub(super) struct Candidates {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) export_disabled: bool,
+}
+
+pub(super) fn paths() -> Result<Candidates, PollError> {
     let mut running = Vec::new();
     let _ = process::visit_named(&["ZenTimings.exe"], |pid| {
         if let Ok(image) = process::image_path(pid)
@@ -46,16 +54,28 @@ fn add_unique(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
     true
 }
 
-fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Result<Vec<PathBuf>, PollError> {
+fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Result<Candidates, PollError> {
     let mut visited = Vec::new();
     let mut paths = Vec::new();
+    let mut disabled = false;
+    let mut enabled = false;
     for (dir, active) in running.iter().cloned().map(|d| (d, true)).chain(known.map(|d| (d, false))) {
         if !add_unique(&mut visited, &dir) {
             continue;
         }
         let mut diag = Diagnostics::default();
         let path = match zen::read_local(&dir.join(SETTINGS_NAME), "xml", MAX_SETTINGS, &mut diag) {
-            Ok(bytes) => configured_path(&dir, &bytes),
+            Ok(bytes) => match configured_export(&dir, &bytes) {
+                Some(Export::Json(path)) => {
+                    enabled |= active || running.is_empty();
+                    Some(path)
+                }
+                Some(Export::Disabled) => {
+                    disabled |= active || running.is_empty();
+                    None
+                }
+                None => None,
+            },
             // The conventional name also works with older exports and when a companion has yet to start in a known directory.
             Err(_) if matches!(diag.os_error, Some(2 | 3)) => Some(dir.join(format!("{BASE_NAME}.json"))),
             Err(_) => None,
@@ -69,16 +89,24 @@ fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Resu
             }
         }
     }
-    if paths.is_empty() {
+    // Settings from a running copy take precedence over those left by other installations.
+    let export_disabled = disabled && !enabled;
+    if paths.is_empty() && !export_disabled {
         return Err(
             "no enabled local ZenTimings JSON Live Snapshot found; check the export format or choose the snapshot file in Integrations"
                 .into(),
         );
     }
-    Ok(paths)
+    Ok(Candidates { paths, export_disabled })
 }
 
-fn configured_path(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+#[derive(Debug, PartialEq)]
+enum Export {
+    Disabled,
+    Json(PathBuf),
+}
+
+fn configured_export(dir: &Path, bytes: &[u8]) -> Option<Export> {
     // Zen writes UTF-8 XML, including older versions whose StringWriter incorrectly declared UTF-16. Input is bounded before parsing.
     // SAFETY: SHCreateMemStream copies the supplied bytes into a new stream. The size is bounded by MAX_SETTINGS.
     let stream = unsafe { SHCreateMemStream(Some(bytes)) }?;
@@ -139,15 +167,17 @@ fn configured_path(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
         }
     }
     let [enabled, format, directory, name] = fields;
-    if !matches!(enabled.as_deref().map(str::trim), Some("true" | "1")) || format.as_deref().is_some_and(|s| s.trim() != "Json") {
-        return None;
+    match enabled.as_deref().map(str::trim) {
+        Some("false" | "0") => return Some(Export::Disabled),
+        Some("true" | "1") if format.as_deref().is_none_or(|s| s.trim() == "Json") => {}
+        _ => return None,
     }
     let dir = directory.as_deref().filter(|d| !d.trim().is_empty()).map_or(dir, Path::new);
     if !zen::local_path(dir) {
         return None;
     }
     let base = clean_basename(name.as_deref().unwrap_or_default());
-    Some(dir.join(format!("{base}.json")))
+    Some(Export::Json(dir.join(format!("{base}.json"))))
 }
 
 fn xml_text(reader: &IXmlReader, name: bool) -> Option<String> {
@@ -206,14 +236,14 @@ mod tests {
     fn settings_xml_follows_zen_filename_and_decodes_xml_without_expanding_external_entities() {
         let dir = Path::new(r"C:\ZenTimings");
         let parse = |fragment: &str, declaration: &str| {
-            configured_path(dir, format!("{declaration}<ExportSettings>{fragment}</ExportSettings>").as_bytes())
+            configured_export(dir, format!("{declaration}<ExportSettings>{fragment}</ExportSettings>").as_bytes())
         };
         let enabled = "<LiveSnapshotEnabled>true</LiveSnapshotEnabled>";
-        assert_eq!(parse(enabled, r#"<?xml version="1.0" encoding="utf-16"?>"#), Some(dir.join(format!("{BASE_NAME}.json"))));
+        assert_eq!(parse(enabled, r#"<?xml version="1.0" encoding="utf-16"?>"#), Some(Export::Json(dir.join(format!("{BASE_NAME}.json")))));
         let fields = format!(
             "{enabled}<LiveSnapshotFormat>Json</LiveSnapshotFormat><LiveSnapshotDirectory>C:\\logs &amp; data</LiveSnapshotDirectory><LiveSnapshotFileName>....ca&lt;p*t ure &amp; 天.TXT</LiveSnapshotFileName>"
         );
-        assert_eq!(parse(&fields, ""), Some(PathBuf::from(r"C:\logs & data\capt ure & 天.json")));
+        assert_eq!(parse(&fields, ""), Some(Export::Json(PathBuf::from(r"C:\logs & data\capt ure & 天.json"))));
         assert_eq!(clean_basename(" NUL.txt "), BASE_NAME);
         assert_eq!(clean_basename("LPT1.other"), BASE_NAME);
         assert_eq!(clean_basename(&"🟢".repeat(51)), "🟢".repeat(50));
@@ -232,7 +262,7 @@ mod tests {
         ] {
             assert!(parse(&format!("{enabled}{field}"), "").is_none(), "{field}");
         }
-        assert!(parse("<LiveSnapshotEnabled>false</LiveSnapshotEnabled>", "").is_none());
+        assert_eq!(parse("<LiveSnapshotEnabled>false</LiveSnapshotEnabled>", ""), Some(Export::Disabled));
         assert!(parse("", "").is_none());
     }
 
@@ -254,16 +284,46 @@ mod tests {
         assert!(!add_unique(&mut spellings, Path::new("c:/TÉLÉMÉTRIE/enregistrements")));
         let running = [a.clone(), b.clone()];
         let fallback = legacy.join(format!("{BASE_NAME}.json"));
-        assert_eq!(candidates(&running, [a.clone(), legacy.clone(), legacy.clone()].into_iter()).unwrap(), [
+        assert_eq!(candidates(&running, [a.clone(), legacy.clone(), legacy.clone()].into_iter()).unwrap().paths, [
             output.join("per system.json"),
             fallback.clone()
         ]);
         settings(&b, &xml.replace("per system", "another output"));
         assert!(candidates(&running, std::iter::empty()).unwrap_err().contains("choose the snapshot file"));
         settings(&b, "<ExportSettings><LiveSnapshotEnabled>false</LiveSnapshotEnabled></ExportSettings>");
-        assert_eq!(candidates(&running, std::iter::once(legacy.clone())).unwrap(), [output.join("per system.json"), fallback.clone()]);
+        let mixed = candidates(&running, std::iter::once(legacy.clone())).unwrap();
+        assert!(!mixed.export_disabled);
+        assert_eq!(mixed.paths, [output.join("per system.json"), fallback.clone()]);
         settings(&a, &"x".repeat(MAX_SETTINGS + 1));
-        assert_eq!(candidates(&running, std::iter::once(legacy)).unwrap(), [fallback]);
+        assert_eq!(candidates(&running, std::iter::once(legacy)).unwrap().paths, [fallback]);
+    }
+
+    #[test]
+    fn disabled_export_explains_missing_snapshots_and_a_working_fallback_still_wins() {
+        use super::super::{Integrations, ZenFile};
+
+        let temp = crate::results::TempDir::new("zen-export-disabled");
+        let running = PathBuf::from(temp.file("portable"));
+        let legacy = PathBuf::from(temp.file("legacy"));
+        settings(&running, "<ExportSettings><LiveSnapshotEnabled>false</LiveSnapshotEnabled></ExportSettings>");
+
+        let mut reader = ZenFile::new(&Integrations::default(), false);
+        reader.candidates = candidates(&[running], std::iter::once(legacy.clone())).unwrap();
+        assert_eq!(reader.poll(true).err().unwrap(), EXPORT_DISABLED);
+        let snapshot = legacy.join(format!("{BASE_NAME}.json"));
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(&snapshot, "{").unwrap();
+        assert!(reader.poll(true).err().unwrap().contains("invalid JSON"));
+        let doc = serde_json::json!({"schema":"zentimings.snapshot","schema_version":"1.0",
+            "readings":{"stale":false,"sampled_at":chrono::Utc::now(),"cpu_tdie_c":48.5}});
+        std::fs::write(&snapshot, doc.to_string()).unwrap();
+        assert!(reader.poll(true).unwrap().fresh);
+        std::fs::remove_file(&snapshot).unwrap();
+        assert!(!reader.poll(false).err().unwrap().contains(EXPORT_DISABLED));
+
+        let mut explicit = ZenFile::new(&Integrations { zen_file: Some(snapshot.clone()), ..Default::default() }, false);
+        let message = explicit.poll(true).err().unwrap();
+        assert!(message.contains(&*snapshot.to_string_lossy()) && !message.contains(EXPORT_DISABLED), "{message}");
     }
 
     #[test]
@@ -282,6 +342,6 @@ mod tests {
         assert!(found);
         let path = PathBuf::from(r"C:\my snapshots\chosen.json");
         let reader = super::super::ZenFile::new(&super::super::Integrations { zen_file: Some(path.clone()), ..Default::default() }, false);
-        assert_eq!(reader.paths, [path]);
+        assert_eq!(reader.candidates.paths, [path]);
     }
 }

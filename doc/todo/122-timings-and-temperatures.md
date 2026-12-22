@@ -1003,3 +1003,19 @@ update interval come from saved preferences. Its entry point accepts no command-
   Validate candidates against the same physical Intel desktop. The VM exposes no memory controller, and layouts vary by generation.
 - Earlier suggestions included asking the ZenTimings maintainer about an Intel contribution and using CPU-Z's `-txt=` report for
   primaries. Reading MCHBAR from TMR through PawnIO would reopen the owner's decision to keep driver access in the companions.
+
+## Portable startup diagnostics on 0.1.5–0.1.6 (2026-12-22)
+
+On the dedicated standard-user Windows desktop, portable 0.1.6 reproduced both messages from PR #1 in the GUI Log and CLI. Each strict
+feed check stopped before allocation. [Contributor’s report](https://github.com/jlpetz/Test-Memory-R/pull/1#issuecomment-7935053674)
+
+- With neither companion present, auto-start reported that TMR must be installed in Program Files. TMR now checks each requested
+  companion’s supported install locations before requesting elevation. It names each missing program and reuses running instances.
+  When an installed program needs elevation, the helper independently locates it and validates its installation before launch.
+- With a running ZenTimings stand-in and `LiveSnapshotEnabled=false` in its export settings, both ZT-T and ZT-S showed
+  `read snapshot folder metadata failed (Win32 2)`. Discovery discarded the disabled settings and returned the last fallback error.
+  File discovery now retains the export setting and suggests enabling Live Snapshot JSON if the candidate files are missing.
+  Selecting a custom file reports that path when it is missing. Disabled Zen feeds and pipe mode skip snapshot file discovery.
+
+These checks used a simulated provider with no hardware driver. Establishing why polls were missed under load or whether a particular
+DDR4 kit exposes a readable temperature sensor would require data from that system.

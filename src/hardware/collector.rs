@@ -331,7 +331,7 @@ impl Monitor {
                         let data = zen.poll_measured(discover, diagnostics);
                         if waiting && discover && !zen.explicit && !data.as_ref().is_ok_and(|data| data.fresh) {
                             // A newly launched portable provider can introduce a new location while the user is waiting before allocation.
-                            zen.paths.clear();
+                            zen.candidates.paths.clear();
                         }
                         data
                     })

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde_json::{Value, json};
 
 use super::*;
@@ -271,11 +273,11 @@ fn zen_diagnostics_time_decoding_and_report_the_source_selected_during_discovery
     doc["generated_at"] = json!(generated.to_rfc3339());
     doc["readings"]["stale"] = json!(true);
     std::fs::write(&path, doc.to_string()).unwrap();
-    file.paths.push(missing.clone());
+    file.candidates.paths.push(missing.clone());
     let mut fallback = poll::Diagnostics::default();
     let stale = file.poll_measured(true, &mut fallback).unwrap();
     assert!(!stale.fresh);
-    assert_eq!(file.paths.as_slice(), std::slice::from_ref(&path));
+    assert_eq!(file.candidates.paths.as_slice(), std::slice::from_ref(&path));
     assert_eq!((fallback.outcome, fallback.os_error), (poll::Outcome::Stale, None));
     assert_eq!(fallback.refresh_at_unix_ms, Some(now.timestamp_millis()));
     assert_eq!(fallback.refresh_source, Some(poll::RefreshSource::SampledAt));
@@ -285,11 +287,11 @@ fn zen_diagnostics_time_decoding_and_report_the_source_selected_during_discovery
     doc["generated_at"] = json!(now.to_rfc3339());
     doc["app"] = json!({"auto_refresh": true});
     std::fs::write(&fresh, doc.to_string()).unwrap();
-    file.paths = vec![path, missing, fresh.clone()];
+    file.candidates.paths = vec![path, missing, fresh.clone()];
     let mut measured = poll::Diagnostics { reader_wait_us: Some(65), ..Default::default() };
     let selected = file.poll_measured(true, &mut measured).unwrap();
     assert!(selected.fresh && selected.timings.is_some() && selected.readings.is_empty());
-    assert_eq!(file.paths, [fresh]);
+    assert_eq!(file.candidates.paths, [fresh]);
     assert_eq!(measured.refresh_source, Some(poll::RefreshSource::GeneratedAt));
     assert_eq!(measured.refresh_at_unix_ms, Some(now.timestamp_millis()));
     assert_eq!(measured.generated_at_unix_ms, measured.refresh_at_unix_ms);

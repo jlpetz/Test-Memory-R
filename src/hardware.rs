@@ -15,7 +15,6 @@ mod zen_discovery;
 mod zen_pipe;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::time::Instant;
 
 use chrono::Utc;
@@ -207,7 +206,7 @@ impl Cache {
 }
 
 struct ZenFile {
-    paths: Vec<PathBuf>,
+    candidates: zen_discovery::Candidates,
     timings: bool,
     sensors: bool,
     report: bool,
@@ -222,7 +221,7 @@ enum ZenCandidate {
 impl ZenFile {
     fn new(settings: &Integrations, report: bool) -> Self {
         Self {
-            paths: settings.zen_file.clone().into_iter().collect(),
+            candidates: zen_discovery::Candidates { paths: settings.zen_file.clone().into_iter().collect(), export_disabled: false },
             timings: settings.zen_timings,
             sensors: settings.zen_sensors,
             explicit: settings.zen_file.is_some(),
@@ -236,17 +235,18 @@ impl ZenFile {
     }
 
     fn poll_measured(&mut self, startup: bool, diagnostics: &mut poll::Diagnostics) -> Result<FeedData, PollError> {
-        if self.paths.is_empty() {
+        if self.candidates.paths.is_empty() {
             // Discovery may read local files or ask the OS for process paths; only this bounded reader does that work.
             let start = Instant::now();
             diagnostics.outcome = poll::Outcome::OpenFile;
             let paths = zen_discovery::paths();
             diagnostics.file_us = Some(poll::micros(start.elapsed()));
-            self.paths = paths?;
+            self.candidates = paths?;
         }
         let mut reason = PollError::Borrowed("file unavailable");
+        let mut missing_with_export_off = self.candidates.export_disabled;
         let mut stale = None;
-        for (index, path) in self.paths.iter().enumerate() {
+        for (index, path) in self.candidates.paths.iter().enumerate() {
             // Discovery may probe several locations. Keep phase totals for the entire poll, and provenance for the selected file.
             diagnostics.outcome = poll::Outcome::OpenFile;
             diagnostics.os_error = None;
@@ -260,10 +260,14 @@ impl ZenFile {
             let bytes = match bytes {
                 Ok(bytes) => bytes,
                 Err(e) => {
-                    reason = e;
+                    let missing = matches!(diagnostics.os_error, Some(2 | 3));
+                    missing_with_export_off &= missing;
+                    reason =
+                        if self.explicit && missing { format!("Selected snapshot file not found: {}", path.display()).into() } else { e };
                     continue;
                 }
             };
+            missing_with_export_off = false;
             let start = Instant::now();
             let candidate = self.parse_candidate(&bytes, startup, stale.is_none(), diagnostics);
             *diagnostics.parse_us.get_or_insert(0) += poll::micros(start.elapsed());
@@ -286,7 +290,10 @@ impl ZenFile {
                 Err(e) => reason = e,
             }
         }
-        if startup && self.report && self.explicit {
+        if missing_with_export_off {
+            reason = zen_discovery::EXPORT_DISABLED.into();
+        }
+        if startup && self.report && (self.explicit || missing_with_export_off) {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
         let (index, data, outcome, source, generated_at, refresh) = stale.ok_or(reason)?;
@@ -301,9 +308,10 @@ impl ZenFile {
     }
 
     fn select(&mut self, index: usize) {
-        if self.paths.len() > 1 {
-            let selected = self.paths.swap_remove(index);
-            self.paths = vec![selected];
+        self.candidates.export_disabled = false;
+        if self.candidates.paths.len() > 1 {
+            let selected = self.candidates.paths.swap_remove(index);
+            self.candidates.paths = vec![selected];
         }
     }
 
