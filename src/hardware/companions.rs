@@ -82,13 +82,16 @@ impl Selection {
         self.zen.is_some_and(|r| r.enabled) || self.libre.is_some_and(|r| r.enabled)
     }
 
-    fn missing(&mut self, report: &mut Vec<String>) {
+    fn select_for_elevation(
+        &mut self, report: &mut Vec<String>, program_files: Option<&std::path::Path>, running: impl Fn(Companion) -> Result<bool, String>,
+    ) {
         for (kind, request) in [(Companion::Zen, &mut self.zen), (Companion::Libre, &mut self.libre)] {
-            if !request.is_some_and(|r| r.enabled) {
-                continue;
-            }
-            match kind.running() {
-                Ok(false) => continue,
+            let Some(selected) = request.filter(|r| r.enabled) else { continue };
+            match running(kind) {
+                Ok(false) => match program_files.and_then(|root| owned::install_problem(root, kind, selected.pipe)) {
+                    Some(problem) => report.push(problem),
+                    None => continue,
+                },
                 Ok(true) => report.push(format!("Reusing existing {}. Its running instance must offer the selected feed.", kind.name())),
                 Err(e) => report.push(e),
             }
@@ -128,7 +131,7 @@ impl Session {
             if crate::home::elevation().map_err(|e| e.to_string())? {
                 return Ok(self.direct.prepare(selection, None));
             }
-            selection.missing(&mut report);
+            selection.select_for_elevation(&mut report, crate::home::program_files().ok().as_deref(), Companion::running);
             if !selection.has_enabled() {
                 self.declined = None;
                 return Ok(Vec::new());
@@ -195,4 +198,55 @@ pub fn helper_main(args: &[String]) -> Option<Result<(), String>> {
         return None;
     }
     Some(broker::serve(args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_autostart_checks_each_enabled_companion_before_requesting_elevation() {
+        let dir = crate::results::TempDir::new("portable-companions");
+        let program_files = std::path::PathBuf::from(dir.file("Program Files"));
+        std::fs::create_dir(&program_files).unwrap();
+        let settings = Integrations {
+            auto_detect: true,
+            zen_timings: true,
+            libre_sensors: true,
+            zen_start: true,
+            lhm_start: true,
+            ..Default::default()
+        };
+        let check = |settings: &Integrations, running: Option<Companion>| {
+            let mut selection = Selection::from_settings(settings, false);
+            let mut lines = Vec::new();
+            selection.select_for_elevation(&mut lines, Some(&program_files), |kind| Ok(Some(kind) == running));
+            (selection, lines)
+        };
+
+        let (selection, lines) = check(&settings, None);
+        assert!(!selection.has_enabled());
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("ZenTimings: not found."));
+        assert!(lines[1].starts_with("LibreHardwareMonitor: not found."));
+
+        let stock = program_files.join("LibreHardwareMonitor");
+        std::fs::create_dir(&stock).unwrap();
+        std::fs::write(stock.join("LibreHardwareMonitor.exe"), []).unwrap();
+        let (selection, lines) = check(&settings, None);
+        assert!(selection.zen.is_none());
+        assert!(selection.libre.unwrap().enabled);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("ZenTimings: not found."));
+
+        let settings = Integrations { lhm_transport: LhmTransport::NamedPipe, ..settings };
+        let (selection, lines) = check(&settings, Some(Companion::Zen));
+        assert!(!selection.has_enabled());
+        assert!(lines[0].starts_with("Reusing existing ZenTimings."));
+        assert!(lines[1].contains("named pipe requires the integration build"));
+
+        let (selection, lines) = check(&Integrations { auto_detect: false, ..settings }, None);
+        assert!(!selection.has_enabled());
+        assert!(lines.is_empty());
+    }
 }

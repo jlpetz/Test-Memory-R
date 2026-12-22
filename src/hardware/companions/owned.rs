@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs::OpenOptions;
+use std::io::{self, ErrorKind};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -98,7 +99,12 @@ struct Install {
 
 impl Install {
     fn find(kind: Companion, pipe: bool) -> Result<Self, String> {
-        let program_files = crate::home::program_files()?;
+        let install = Self::locate(&crate::home::program_files()?, kind, pipe).map_err(|e| e.to_string())?;
+        crate::home::check_companion_install(install.exe.parent().expect("companion is inside its install directory"))?;
+        Ok(install)
+    }
+
+    fn locate(program_files: &Path, kind: Companion, pipe: bool) -> io::Result<Self> {
         let lab = program_files.join("TMR Lab Companions").join(kind.name());
         let versions: &[&str] = match kind {
             Companion::Zen => &["f5d88461590f", "0b954559e475", "ba601523cfac"],
@@ -108,18 +114,29 @@ impl Install {
         for (dir, enhanced) in versions.iter().map(|v| (lab.join(v), true)).chain([(stock.clone(), false)]) {
             for name in kind.names() {
                 let exe = dir.join(name);
-                if !exe.try_exists().map_err(|e| format!("Cannot inspect {}: {e}", exe.display()))? {
+                if !exe.try_exists().map_err(|e| io::Error::new(e.kind(), format!("Cannot inspect {}: {e}", exe.display())))? {
                     continue;
                 }
                 if pipe && !enhanced {
-                    return Err(format!("{} named pipe requires the integration build under {}.", kind.name(), lab.display()));
+                    return Err(io::Error::new(
+                        ErrorKind::Unsupported,
+                        format!("named pipe requires the integration build under {}.", lab.display()),
+                    ));
                 }
-                crate::home::check_companion_install(&dir)?;
                 return Ok(Self { exe, enhanced });
             }
         }
-        Err(format!("Install {} in {} or its tested build in {}.", kind.name(), stock.display(), lab.join(versions[0]).display()))
+        Err(io::Error::new(
+            ErrorKind::NotFound,
+            format!("not found. Install it in {} or its tested build in {}.", stock.display(), lab.join(versions[0]).display()),
+        ))
     }
+}
+
+/// An ordinary user may lack access to inspect an installed companion. In that case the elevated launcher does its own lookup.
+pub(super) fn install_problem(program_files: &Path, kind: Companion, pipe: bool) -> Option<String> {
+    let error = Install::locate(program_files, kind, pipe).err()?;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unsupported).then(|| format!("{}: {error}", kind.name()))
 }
 
 fn arguments(kind: Companion, request: Request, enhanced: bool, reader_sid: Option<&str>) -> Vec<String> {
