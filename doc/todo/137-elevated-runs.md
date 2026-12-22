@@ -58,8 +58,8 @@ A tester's elevated start stopped because `C:\` gave Modify to another tool's sa
 - **Open:** refuse on a folder above only the grants that can move or replace what is in it (Delete subfolders and files, change
   permissions, take ownership, and Delete except on a drive root). Modify on `C:\` would then pass with no switch.
 - **Under Git Bash** the token's default owner is the account, not Administrators, and Backup and Restore are enabled (Astra's
-  side-by-side, 2026-12-23, same account and test binary as PowerShell). That failed `companion_launch_checks_nested_dependencies`,
-  which now sets its DLL's owner, and three in-place save tests (`atomic_file.rs`'s `temp_contended` probe), still open.
+  side-by-side, 2026-12-23, same account and test binary as PowerShell). Four elevated tests fail there and pass under PowerShell, as
+  local CI now runs. Three of them, the in-place saves, show a real gap under such a token (`atomic_file.rs`'s `temp_contended`).
 
 ## Commits
 
