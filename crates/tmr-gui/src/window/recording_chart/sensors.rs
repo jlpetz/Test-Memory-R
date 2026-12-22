@@ -337,18 +337,35 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
             if group.channels.is_empty() {
                 continue;
             }
-            let state = if group.visible { "Shown" } else { "Hidden" };
-            let action = if !group.visible {
-                "Show chart and edit channels"
-            } else if unit == c.browsing {
-                "Hide chart and keep channel choices"
-            } else {
-                "Edit channels"
+            let name = unit.title(r);
+            let editing = group.visible && unit == c.browsing;
+            let help = match (group.visible, editing) {
+                (false, _) => "Hidden. Show this chart and edit its channels.",
+                (true, true) => "Shown. Editing this group. Hide the chart and keep its channel choices.",
+                (true, false) => "Shown. Edit this chart's channels.",
             };
+            let mut group_button = button(name, SensorAction::SelectGroup(unit), editing, true);
+            if group.visible && !editing {
+                // Tint only the background. The label and native keyboard focus stay fully opaque, including in Windows contrast themes.
+                let tint = Border::new().background(ThemeBrush::Accent).corner_radius(3.).opacity(0.30).is_hit_test_visible(false);
+                let caption = p
+                    .label()
+                    .text(name)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .margin(Thickness::xy(7., 2.));
+                group_button = group_button
+                    .padding(0.)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .content(Grid::new().children((tint, caption)));
+            }
             header.push(
-                button(&format!("{} · {state}", unit.title(r)), SensorAction::SelectGroup(unit), unit == c.browsing, true)
+                group_button
                     .automation_id(format!("tmr-recording-group-{}", unit.key()))
-                    .tooltip(action),
+                    .automation_name(name)
+                    .automation_help_text(help)
+                    .tooltip(help),
             );
         }
         header.push(button("Defaults", SensorAction::Defaults, false, true).tooltip("Show the recorded CPU and DIMM representatives"));
@@ -405,21 +422,18 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
             paging.push(button("Next", SensorAction::Page(true), false, (c.page + 1) * PER_PAGE < entries.len()).into());
         }
         rows.push(StackPanel::new().orientation(Orientation::Horizontal).spacing(spacing).children(paging).into());
-        let choices: Vec<View> = entries
-            .iter()
-            .copied()
-            .skip(c.page * PER_PAGE)
-            .take(PER_PAGE)
-            .map(|i| {
-                let s = &r.series[i];
-                let mut label = labels::sensor(s, c.has_multiple_feeds());
-                if s.bounds.is_none() {
-                    label.push_str(" · no readings");
-                }
-                let name = format!("{} · {} · {}", s.source, s.label, s.id);
-                let change = callback.clone();
+        let choices = entries.iter().copied().skip(c.page * PER_PAGE).take(PER_PAGE).map(|i| {
+            let s = &r.series[i];
+            let mut label = labels::sensor(s, c.has_multiple_feeds());
+            if s.bounds.is_none() {
+                label.push_str(" · no readings");
+            }
+            let name = format!("{} · {} · {}", s.source, s.label, s.id);
+            let change = callback.clone();
+            keyed(
+                i,
                 CheckBox::new()
-                    .content(p.text().text(label).text_wrapping(TextWrapping::Wrap))
+                    .content(p.text().text(label).text_wrapping(TextWrapping::Wrap).text_trimming(TextTrimming::None))
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .min_height(24. * p.appearance.ui_size / 14.)
                     .is_checked(c.channels[i].selected)
@@ -428,15 +442,17 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
                     .automation_name(&name)
                     .margin(Thickness::new(0., 0., spacing, 0.))
                     .on_click(move || change.call(Action::Sensors(SensorAction::Toggle(i))))
-                    .tooltip(&name)
-            })
-            .collect();
+                    .tooltip(&name),
+            )
+        });
         rows.push(
             ScrollViewer::new()
-                .max_height(120. * p.appearance.ui_size / 14.)
+                .automation_id("tmr-recording-channel-list")
+                .automation_name("Sensor channels")
+                .max_height(192. * p.appearance.ui_size / 14.)
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(StackPanel::new().children(choices))
+                .content(StackPanel::new().orientation(Orientation::Vertical).keyed_children(choices))
                 .into(),
         );
     }

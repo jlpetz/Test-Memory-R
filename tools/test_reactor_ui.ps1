@@ -1486,11 +1486,32 @@ public static class TmrFixtureLayout {
             Assert-Toggle "ZenTimings${dot}CPU Tctl/Tdie${dot}cpu/tdie" $true $true
             Assert-Toggle "LibreHardwareMonitor${dot}CPU Tctl/Tdie${dot}cpu/tdie" $true $true
             $voltageGroup = 'tmr-recording-group-voltage'
+            $temperatureGroup = 'tmr-recording-group-temperature'
+            $null = Wait-For 'short unit labels with temperature selected and voltage hidden' {
+                $temp = Find $element::AutomationIdProperty $temperatureGroup
+                $volt = Find $element::AutomationIdProperty $voltageGroup
+                $temp.Current.Name -ceq 'Temperature' -and $volt.Current.Name -ceq 'Voltage' -and
+                    $temp.Current.HelpText.StartsWith('Shown. Editing') -and $volt.Current.HelpText.StartsWith('Hidden.')
+            }
             $rail = "LibreHardwareMonitor${dot}CPU Vcore${dot}/amdcpu/0/voltage/0"
             Click (Id $voltageGroup)
             $null = Id 'tmr-recording-voltage-selection'
             $null = Id 'tmr-recording-selection'
+            $null = Wait-For 'temperature shown in the background while editing voltage' {
+                $temp = Find $element::AutomationIdProperty $temperatureGroup
+                $volt = Find $element::AutomationIdProperty $voltageGroup
+                $temp.Current.HelpText.StartsWith('Shown. Edit this') -and $volt.Current.HelpText.StartsWith('Shown. Editing')
+            }
             Assert-Toggle $rail $true $true
+            $null = Wait-For 'alphabetical rail checkboxes on separate left-aligned rows' {
+                $ccd = Find $element::NameProperty "ZenTimings${dot}CLDO_VDDG_CCD${dot}power_table/cldo_vddg_ccd_v" $type::CheckBox
+                $iod = Find $element::NameProperty "ZenTimings${dot}CLDO_VDDG_IOD${dot}power_table/cldo_vddg_iod_v" $type::CheckBox
+                if (!$ccd -or !$iod -or $ccd.Current.IsOffscreen -or $iod.Current.IsOffscreen) { return }
+                $upper = $ccd.Current.BoundingRectangle
+                $lower = $iod.Current.BoundingRectangle
+                $upper.Height -gt 0 -and $lower.Height -gt 0 -and [Math]::Abs($upper.Left - $lower.Left) -le 1 -and
+                    $upper.Bottom -le $lower.Top + 1
+            }
             Toggle $rail
             Assert-Toggle $rail $false $true
             Click (Id $voltageGroup)
@@ -1518,7 +1539,7 @@ public static class TmrFixtureLayout {
             Assert-Toggle $rail $true $false
             Click (Id 'tmr-recording-sensors')
             $null = Wait-For 'only ZenTimings CPU and voltage labels, without prefixes, in the legend' {
-                (Find $element::NameProperty 'CPU Tctl/Tdie' $type::Text) -and (Find $element::NameProperty 'A1 VDD' $type::Text) -and
+                (Find $element::NameProperty 'CPU Tctl/Tdie' $type::Text) -and (Find $element::NameProperty 'CLDO_VDDG_CCD' $type::Text) -and
                     !(Find $element::NameProperty $ztCpu $type::Text) -and !(Find $element::NameProperty $lhmCpu $type::Text)
             }
             Click (Id 'tmr-recording-sensors')
