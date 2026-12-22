@@ -53,7 +53,7 @@ fn location(requested: Option<&Path>) -> Result<(PathBuf, Access), String> {
         Some(path) => path.to_owned(),
         None => known_folder(&FOLDERID_ProgramFiles)?.join("TMR Admin"),
     };
-    validate_location(&path)?;
+    validate_location(&path).map_err(|e| format!("Cannot use administrator storage \"{}\". {e}", path.display()))?;
     let root_access = if requested.is_some() { Access::CustomHome } else { Access::Private };
     Ok((path, root_access))
 }
@@ -94,26 +94,27 @@ fn validate_location(path: &Path) -> Result<(), String> {
             _ => false,
         })
     {
-        return Err("An elevated TMR_HOME must be an absolute folder on a fixed local drive, with no '..' components.".into());
+        return Err("Expected an absolute path on a fixed local drive, with no '..' components.".into());
     }
     let mut ancestors: Vec<_> = path.ancestors().skip(1).collect();
     ancestors.reverse();
     // SAFETY: the HSTRING holds the absolute drive root with its trailing separator for this call. DRIVE_FIXED is 3 in WinBase.h.
     if unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(ancestors[0].as_os_str())) } != 3 {
-        return Err("Administrator storage requires a fixed local volume".into());
+        return Err("Expected a fixed local drive.".into());
     }
-    for path in ancestors {
-        check(path, Access::Ancestor).map_err(|e| format!("{e}. Choose a home under an administrator-controlled directory."))?;
+    for parent in ancestors {
+        check(parent, Access::Ancestor)?;
     }
     Ok(())
 }
 
 /// Check every component from the fixed drive root. The immediate directory must also prevent planting a DLL next to an executable.
 pub(super) fn check_command(path: &Path) -> Result<(), String> {
-    validate_location(path)?;
+    let context = |e| format!("Cannot use administrator notification command \"{}\". {e}", path.display());
+    validate_location(path).map_err(context)?;
     let parent = path.parent().ok_or("The command requires an absolute path")?;
-    check(parent, Access::CustomHome)?;
-    open_setting(path).map(drop).map_err(|e| format!("Cannot use administrator notification command {}: {e}", path.display()))
+    check(parent, Access::CustomHome).map_err(context)?;
+    open_setting(path).map(drop).map_err(|e| context(e.to_string()))
 }
 
 pub(crate) fn program_files() -> Result<PathBuf, String> {
@@ -122,7 +123,7 @@ pub(crate) fn program_files() -> Result<PathBuf, String> {
 
 /// An elevated provider can load DLLs, plugins and configuration beside its executable. Check the entire installation before launch.
 pub(crate) fn check_companion_install(root: &Path) -> Result<(), String> {
-    check_install(root, false)
+    check_install(root, false).map_err(|e| format!("Cannot use companion installation \"{}\". {e}", root.display()))
 }
 
 /// The all-users installation gives desktop accounts write access to its four data directories. The helper uses none of them.
@@ -133,8 +134,9 @@ pub(crate) fn check_companion_helper(exe: &Path) -> Result<(), String> {
     {
         return Err("To authorize companion startup from a desktop, install TMR for all users in Program Files\\TMR.".into());
     }
-    check_install(&root, true)?;
-    check(&installed, Access::InstallFile)
+    check_install(&root, true)
+        .and_then(|()| check(&installed, Access::InstallFile))
+        .map_err(|e| format!("Cannot authorize the companion helper \"{}\". {e}", installed.display()))
 }
 
 pub(crate) fn companion_temp() -> Result<PathBuf, String> {
@@ -271,7 +273,7 @@ fn check(path: &Path, access: Access) -> Result<(), String> {
         permissions(&file, access)?;
         Ok(())
     };
-    check().map_err(|e| format!("Cannot use administrator storage at {}: {e}", path.display()))
+    check().map_err(|e| format!("Protection check failed for \"{}\": {e}", path.display()))
 }
 
 pub(super) fn open_setting(path: &Path) -> std::io::Result<std::fs::File> {
@@ -340,7 +342,7 @@ fn permissions(file: &std::fs::File, access: Access) -> Result<(), String> {
                 owner_limited |= principal == "S-1-3-4";
                 let safe = if access == Access::Ancestor { SAFE } else { SAFE & !6 };
                 if allow.Mask & !safe != 0 && !trusted_name(&principal) {
-                    return Err("a non-administrator can modify this location".into());
+                    return Err(rejected_grant(&principal, allow.Mask));
                 }
             }
             if access == Access::SettingsFile && !trusted_owner && !owner_limited {
@@ -354,6 +356,28 @@ fn permissions(file: &std::fs::File, access: Access) -> Result<(), String> {
 fn trusted_name(sid: &str) -> bool {
     matches!(sid, "S-1-5-18" | "S-1-5-32-544" | TRUSTED_INSTALLER)
 }
+
+/// Describe the rejected allow entry. Account lookup is best effort and happens only after refusing the entry.
+fn rejected_grant(sid: &str, mask: u32) -> String {
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, READ_CONTROL, SYNCHRONIZE,
+    };
+
+    const MODIFY: u32 = FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_GENERIC_EXECUTE.0 | DELETE.0;
+    const FULL: u32 = FILE_ALL_ACCESS.0;
+    const WRITE: u32 = FILE_GENERIC_WRITE.0;
+    const WRITE_DATA_AND_ATTRIBUTES: u32 = WRITE & !READ_CONTROL.0;
+    let rights = match mask | SYNCHRONIZE.0 {
+        MODIFY => "Modify access".into(),
+        FULL => "Full control".into(),
+        WRITE | WRITE_DATA_AND_ATTRIBUTES => "Write access".into(),
+        _ => format!("custom access (mask 0x{mask:08X})"),
+    };
+    let account = sid.parse().ok().and_then(|sid| crate::memory::lsa::account_name(&sid).ok());
+    let account = account.map_or_else(|| sid.to_owned(), |account| format!("{} ({sid})", account.name));
+    format!("Windows permission entry grants {rights} to {account}")
+}
+
 fn trusted(sid: PSID) -> Result<bool, String> {
     Ok(trusted_name(&sid_string(sid)?))
 }
@@ -371,6 +395,13 @@ fn sid_string(sid: PSID) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_grant_reports_the_permission_and_preserves_an_unresolved_sid() {
+        let sid = "S-1-5-32-4294967295";
+        assert_eq!(rejected_grant(sid, 0x0013_01bf), format!("Windows permission entry grants Modify access to {sid}"));
+        assert_eq!(rejected_grant(sid, 0x0000_0040), format!("Windows permission entry grants custom access (mask 0x00000040) to {sid}"));
+    }
 
     #[test]
     fn companion_launch_checks_nested_dependencies() {
@@ -392,8 +423,24 @@ mod tests {
     #[test]
     fn elevated_override_requires_an_absolute_local_folder() {
         for path in [r".", r"D:relative", r"D:\", r"D:\storage\..\tmr", r"\\server\share\data"] {
-            assert!(open(Some(Path::new(path))).unwrap_err().contains("absolute folder"), "{path}");
+            assert!(open(Some(Path::new(path))).unwrap_err().contains("absolute path"), "{path}");
         }
+    }
+
+    #[test]
+    fn writable_ancestor_reports_the_requested_home_and_rejected_grant() {
+        if !crate::memory::privileges::is_elevated() {
+            return;
+        }
+        let parent = crate::home::dir().join("parent-permission-report");
+        private_directory(&parent).unwrap();
+        crate::atomic_file::icacls(&parent, &["/grant", "*S-1-5-32-545:(M)"]);
+        let requested = parent.join("storage");
+        let message = open(Some(&requested)).unwrap_err();
+        assert!(message.contains(&format!("administrator storage \"{}\"", requested.display())), "{message}");
+        assert!(message.contains(&format!("Protection check failed for \"{}\"", parent.display())), "{message}");
+        assert!(message.contains("Modify access to ") && message.contains("S-1-5-32-545"), "{message}");
+        assert!(!requested.exists());
     }
 
     #[test]
@@ -425,7 +472,9 @@ mod tests {
             assert!(check_command(&link).is_err());
         }
         crate::atomic_file::icacls(&script, &["/grant", "*S-1-5-32-545:(W)"]);
-        assert!(check_command(&script).is_err(), "Users can write the command");
+        let message = check_command(&script).unwrap_err();
+        assert!(message.contains(&script.display().to_string()) && message.contains("Write access to "), "{message}");
+        assert!(message.contains("S-1-5-32-545"), "{message}");
         crate::atomic_file::icacls(&script, &["/remove:g", "*S-1-5-32-545"]);
         check_command(&script).unwrap();
         crate::atomic_file::icacls(&dir, &["/grant", "*S-1-5-32-545:(WD)"]);

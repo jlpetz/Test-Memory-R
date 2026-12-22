@@ -27,7 +27,8 @@ fn selected() -> Result<&'static Home, String> {
         if !elevation().map_err(|e| format!("Cannot determine process elevation: {e}"))? {
             return Ok(Home { path: ordinary_home(), admin_sid: None });
         }
-        let path = admin::open(from_var().as_deref())?;
+        let path = admin::open(from_var().as_deref())
+            .map_err(|e| format!("{e}\nYou can run TMR as a standard user and use already-running companions."))?;
         Ok(Home { path, admin_sid: Some(crate::memory::lsa::Token::read()?.user.to_string()) })
     })
     .as_ref()
