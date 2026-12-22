@@ -240,12 +240,14 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     cmd(out, "--debug-topology", "Runs multiple CPU Topology checks to debug if one works better")?;
     writeln!(out)?;
     writeln!(out, "COMMAND LINE PARAMETERS:")?;
-    entry(out, "memory=20%", "Reserve 20% of the memory available now (as 20%-from-available)")?;
-    entry(out, "memory=2GiB", "Reserve 2 GiB")?;
-    entry(out, "memory=2048MB", "TM5 shorthand: reserve 2048 MiB (2 GiB) from available memory")?;
-    entry(out, "memory=10%-from-available", "Reserve 10% from currently available memory")?;
-    entry(out, "memory=8GiB-from-total", "Reserve 8 GiB from total system memory")?;
-    entry(out, "memory=64GiB-target", "Target 64 GiB allocation (may fail if unavailable)")?;
+    writeln!(out, "  Memory amounts below are before per-worker rounding.")?;
+    entry(out, "memory=20%", "Keep 20% of currently available RAM free and test the other 80%")?;
+    entry(out, "memory=8GiB", "Shorthand for memory=8GiB-from-available")?;
+    entry(out, "memory=2048MB", "TM5 shorthand for memory=2GiB-from-available (2048 MiB)")?;
+    entry(out, "memory=10%-from-available", "Keep 10% of currently available RAM free and test the other 90%")?;
+    entry(out, "memory=8GiB-from-available", "Leave 8 GiB free in addition to RAM already in use")?;
+    entry(out, "memory=8GiB-from-total", "Leave 8 GiB of installed RAM outside the test, including RAM already in use")?;
+    entry(out, "memory=8GiB-target", "Test 8 GiB in total across all workers")?;
     entry(out, "cycles=5", "Run 5 complete test cycles")?;
     entry(out, "duration=600", "Maximum 10 minutes runtime")?;
     entry(out, "cpus=50%", "Use 50% of available CPUs, from the front of the core order:")?;
@@ -433,10 +435,12 @@ fn program_stem(program_name: &str) -> &str {
 fn usage(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     let cmd = |out: &mut dyn Write, args: &str, comment: &str| entry(out, format!("{program_name} {args}").trim_end(), comment);
     writeln!(out, "Quick Usage Examples:")?;
-    cmd(out, "memory=10%-from-available", "Standard: Reserve 10% from currently available memory")?;
-    cmd(out, "memory=2048MB", "TM5 shorthand for memory=2GiB-from-available")?;
-    cmd(out, "memory=8GiB-from-total", "Subtract an 8 GiB reserve from installed RAM")?;
-    cmd(out, "memory=64GiB-target", "Request 64 GiB before per-worker rounding")?;
+    writeln!(out, "  Example PC: 32 GiB installed, 8 GiB in use, 24 GiB available. Test sizes are before per-worker rounding.")?;
+    cmd(out, "memory=8GiB-from-available", "24 GiB available - 8 GiB = 16 GiB to test, leaving 8 GiB free")?;
+    cmd(out, "memory=8GiB-from-total", "32 GiB installed - 8 GiB = 24 GiB to test, using all 24 GiB available")?;
+    cmd(out, "memory=8GiB-target", "Test 8 GiB, leaving 16 GiB free")?;
+    cmd(out, "memory=10%-from-available", "Keep 2.4 GiB free (10% of 24 GiB) and test 21.6 GiB")?;
+    cmd(out, "memory=2048MB", "Keep 2 GiB free (2048 MiB) and test 22 GiB")?;
     cmd(out, "cycles=5 duration=600", "5 cycles OR 10 minutes max")?;
     cmd(out, "cpus=50% cputype=cores", "Use 50% of CPU cores (cores=avoid SMT)")?;
     cmd(out, "skip-cores=0", "Don't skip any core (default: leave out the weakest)")?;
