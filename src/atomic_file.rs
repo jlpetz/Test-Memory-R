@@ -344,8 +344,18 @@ fn write_by(path: &Path, bytes: &[u8], open: impl Fn(&Path, bool) -> io::Result<
     let removal = fs::remove_file(&usual).err();
     let (temp, mut made) = match open(&usual, true) {
         Ok(made) => (usual.clone(), made),
-        Err(e) if temp_contended(&usual, removal.as_ref(), &e) => private_temp(&usual, &open)
-            .map_err(|e| format!("Couldn't create a private temp beside the busy {temp_file} to save {file}: {e}"))?,
+        Err(e) if temp_contended(&usual, removal.as_ref(), &e) => match private_temp(&usual, &open) {
+            Ok(made) => made,
+            // `temp_contended` asks the folder through backup semantics, which Backup and Restore privileges satisfy when they are on (a
+            // TMR started from Git Bash). A fresh name refused too is the folder taking no new file, as below.
+            Err(private) if allow_in_place && is(&private, &[ERROR_ACCESS_DENIED]) => {
+                log::info!("Couldn't make {temp_file} or a private temp ({private}): writing {file} in place");
+                return in_place()
+                    .map(|()| Written::InPlace)
+                    .map_err(|in_place| format!("Couldn't make {temp_file} ({private}) or write {file} in place ({in_place})"));
+            }
+            Err(private) => return Err(format!("Couldn't create a private temp beside the busy {temp_file} to save {file}: {private}")),
+        },
         Err(e) if !allow_in_place => return Err(format!("Couldn't make {temp_file} to save {file}: {e}")),
         Err(e) => {
             log::info!("Couldn't make {temp_file} ({e}): writing {file} in place");
