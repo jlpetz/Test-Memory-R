@@ -22,6 +22,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -91,7 +92,14 @@ def main():
             continue
         print(f"\n=== {name}\n$ {command}", flush=True)
         start = time.monotonic()
-        code = subprocess.run(shlex.split(command), cwd=REPO, env=env).returncode
+        argv = shlex.split(command)
+        if "publish" in argv and "--dry-run" in argv:
+            # Cargo caches unpacked workspace dependencies by version and temporary registry path. An edited release
+            # candidate has the same version, so give its verification registry a fresh path on every local run.
+            with tempfile.TemporaryDirectory(prefix="tmr-package-") as package_build:
+                code = subprocess.run(argv, cwd=REPO, env={**env, "CARGO_BUILD_BUILD_DIR": package_build}).returncode
+        else:
+            code = subprocess.run(argv, cwd=REPO, env=env).returncode
         results.append((name, code, time.monotonic() - start))
         if code != 0 and not args.keep_going:
             break
