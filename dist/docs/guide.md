@@ -525,7 +525,7 @@ If the latest recording has already been replaced, you need that run’s dated c
 including when you're already viewing another run. You can also reach it from **Menu → Flight recorder**. **Open latest** reads a fresh snapshot.
 
 The analyser opens with CPU package or representative CPU temperatures and individual DIMM temperatures where recorded.
-Expand **Sensors** and choose a unit to show its chart. The alphabetical checklist has one sensor per row.
+Expand **Sensors** and choose a unit to show its chart. All of its sensors share one scrollable alphabetical checklist, with one sensor per row.
 The unit you're editing has a solid accent, other visible charts have a tinted button, and hidden charts have a plain button.
 Click a tinted unit to browse its sensors. Click the solid unit to hide its chart. Showing it again restores your checked channels.
 Opening a unit for the first time selects its available channels if it has no defaults. **Defaults** restores the CPU/DIMM view.

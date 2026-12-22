@@ -1558,7 +1558,27 @@ public static class TmrFixtureLayout {
             Open-FixtureFile $Compared -trigger (Id 'tmr-recording-open')
             $null = Text-Matching '^standalone\.live\.jsonl'
             $null = Id 'tmr-recording-latest'
-            $null = Id 'tmr-recording-selection'
+            Click (Id 'tmr-recording-sensors')
+            Click (Id 'tmr-recording-group-fan')
+            $list = Id 'tmr-recording-channel-list'
+            $scroll = $list.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+            $lastFan = "ZenTimings${dot}Fan #32${dot}fan/32"
+            $null = Wait-For 'the last sensor in the same scrolling checklist' {
+                $scroll.SetScrollPercent(-1, 100)
+                $row = Find $element::NameProperty $lastFan $type::CheckBox
+                $row -and !$row.Current.IsOffscreen -and $list.Current.BoundingRectangle.Contains($row.Current.BoundingRectangle)
+            }
+            (Named $lastFan $type::CheckBox).SetFocus()
+            Result-Key ' '
+            Assert-Toggle $lastFan $false $true
+            if ($scroll.Current.VerticalScrollPercent -lt 95) { throw 'Toggling a sensor moved the list away from the selected row' }
+            $scroll.SetScrollPercent(-1, 0)
+            $null = Wait-For 'the first sensor after scrolling back up' {
+                $row = Find $element::NameProperty "ZenTimings${dot}Fan #1${dot}fan/1" $type::CheckBox
+                $row -and !$row.Current.IsOffscreen
+            }
+            $scroll.SetScrollPercent(-1, 100)
+            Assert-Toggle $lastFan $false $true
             Click (Id 'tmr-panel-close')
             $null = Id 'tmr-history-heading'
             Close-FixtureWindow

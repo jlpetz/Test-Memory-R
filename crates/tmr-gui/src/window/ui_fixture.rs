@@ -505,7 +505,20 @@ fn desktop_flight_recorder() {
     text.push('\n');
     std::fs::write(path.with_extension("live.jsonl"), &text).unwrap();
     let standalone = path.with_file_name("standalone.live.jsonl");
-    std::fs::write(&standalone, text.replace(id, "independent-capture")).unwrap();
+    let sensors: Vec<_> = (1..=32)
+        .rev()
+        .map(|n| {
+            serde_json::json!({
+                "source":"ZenTimings", "id":format!("fan/{n}"), "unit":"RPM", "label":format!("Fan #{n}")
+            })
+        })
+        .collect();
+    let independent = "independent-capture";
+    let header = serde_json::json!({"format":"tmr.live","version":3,"run_id":independent,"sample_period_ms":2000,
+        "sources":["ZenTimings"],"sensors":sensors});
+    let sample = serde_json::json!({"kind":"sample","run_id":independent,"run_ms":0,"at_unix_ms":utc,"seq":1,
+        "feeds":[[0,utc,utc]],"values":vec![1200; 32],"ended":true});
+    std::fs::write(&standalone, format!("{header}\n{sample}\n")).unwrap();
     drive_window(test, &["-ProductionRoot", "-FlightRecorder", "-Baseline", &file.path, "-Compared", standalone.to_str().unwrap()]);
 }
 

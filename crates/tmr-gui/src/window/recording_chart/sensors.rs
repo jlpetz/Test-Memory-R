@@ -1,9 +1,10 @@
+use std::rc::Rc;
+use std::sync::Arc;
+
 use windows_reactor::*;
 
 use super::{Action, Style, labels};
 use crate::recording::{Recording, SensorUnit};
-
-const PER_PAGE: usize = 12;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SensorAction {
@@ -13,7 +14,6 @@ pub(crate) enum SensorAction {
     ToggleFeed(usize),
     ToggleAllChannels,
     Defaults,
-    Page(bool),
 }
 
 struct Feed {
@@ -46,7 +46,6 @@ pub(super) struct Channels {
     pub tick_width: usize,
     open: bool,
     browsing: SensorUnit,
-    page: usize,
 }
 
 impl Channels {
@@ -88,7 +87,6 @@ impl Channels {
             tick_width: 0,
             open: false,
             browsing: SensorUnit::Temperature,
-            page: 0,
         };
         channels.apply(SensorAction::Defaults, r);
         channels
@@ -179,7 +177,6 @@ impl Channels {
                 let group = &mut self.groups[unit.index()];
                 if group.visible && self.browsing != unit {
                     self.browsing = unit;
-                    self.page = 0;
                     return false;
                 }
                 if !group.selection_initialized {
@@ -189,15 +186,7 @@ impl Channels {
                     group.selection_initialized = true;
                 }
                 group.visible = !group.visible;
-                if self.browsing != unit {
-                    self.page = 0;
-                }
                 self.browsing = unit;
-            }
-            SensorAction::Page(forward) => {
-                let count = self.groups[self.browsing.index()].channels.len();
-                self.page = if forward { (self.page + 1).min(count.saturating_sub(1) / PER_PAGE) } else { self.page.saturating_sub(1) };
-                return false;
             }
             SensorAction::Defaults => {
                 for feed in &mut self.feeds {
@@ -212,7 +201,6 @@ impl Channels {
                     group.selection_initialized = group.visible;
                 }
                 self.browsing = r.series.first().map_or(SensorUnit::Temperature, |s| s.unit);
-                self.page = 0;
             }
             SensorAction::ToggleFeed(i) => {
                 let Some(feed) = self.feeds.get_mut(i).filter(|f| f.has_readings) else { return false };
@@ -316,7 +304,7 @@ fn sort_key(label: &str) -> Vec<(usize, Vec<u8>)> {
         .collect()
 }
 
-pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Callback<Action>) -> View {
+pub(super) fn controls(p: Style<'_>, r: &Arc<Recording>, c: &Channels, callback: &Callback<Action>) -> View {
     let spacing = p.appearance.item_spacing;
     let button = |label: &str, action: SensorAction, on: bool, enabled: bool| {
         let callback = callback.clone();
@@ -406,45 +394,48 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
         let eligible = entries.iter().copied().filter(|&i| r.series[i].bounds.is_some() && c.feed_enabled(i));
         let any = eligible.clone().next().is_some();
         let select = eligible.clone().any(|i| !c.channels[i].selected);
-        let mut paging: Vec<View> = vec![
+        rows.push(
             button(if select { "Select all" } else { "Clear all" }, SensorAction::ToggleAllChannels, false, any)
                 .automation_id("tmr-recording-select-all-channels")
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .into(),
-        ];
-        if entries.len() > PER_PAGE {
-            paging.push(button("Previous", SensorAction::Page(false), false, c.page > 0).into());
-            paging.push(
-                p.text()
-                    .text(format!("{} / {}", c.page + 1, entries.len().div_ceil(PER_PAGE)))
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .into(),
-            );
-            paging.push(button("Next", SensorAction::Page(true), false, (c.page + 1) * PER_PAGE < entries.len()).into());
-        }
-        rows.push(StackPanel::new().orientation(Orientation::Horizontal).spacing(spacing).children(paging).into());
-        let choices = entries.iter().copied().skip(c.page * PER_PAGE).take(PER_PAGE).map(|i| {
-            let s = &r.series[i];
-            let mut label = labels::sensor(s, c.has_multiple_feeds());
-            if s.bounds.is_none() {
-                label.push_str(" · no readings");
-            }
-            let name = format!("{} · {} · {}", s.source, s.label, s.id);
-            let change = callback.clone();
-            keyed(
-                i,
+        );
+        // Group order is fixed for an open recording. Stable keys keep native focus and scrolling when checked states change.
+        // Only visible rows and WinUI's scroll-ahead buffer create labels, tooltips and checkbox controls.
+        let states: Rc<[_]> =
+            entries.iter().map(|&i| (i, c.channels[i].selected, r.series[i].bounds.is_some() && c.feed_enabled(i))).collect();
+        let keys = Rc::clone(&states);
+        let recording = Arc::clone(r);
+        let include_source = c.has_multiple_feeds();
+        let change = callback.clone();
+        let min_height = 24. * p.appearance.ui_size / 14.;
+        let text = p.text().text_wrapping(TextWrapping::Wrap).text_trimming(TextTrimming::None);
+        let choices = VirtualSource::new(
+            c.browsing.index() as u64,
+            states.len(),
+            move |row| keys[row].0,
+            move |row| {
+                let (i, selected, enabled) = states[row];
+                let s = &recording.series[i];
+                let mut label = labels::sensor(s, include_source);
+                if s.bounds.is_none() {
+                    label.push_str(" · no readings");
+                }
+                let name = format!("{} · {} · {}", s.source, s.label, s.id);
+                let change = change.clone();
                 CheckBox::new()
-                    .content(p.text().text(label).text_wrapping(TextWrapping::Wrap).text_trimming(TextTrimming::None))
+                    .content(text.clone().text(label))
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .min_height(24. * p.appearance.ui_size / 14.)
-                    .is_checked(c.channels[i].selected)
-                    .is_enabled(s.bounds.is_some() && c.feed_enabled(i))
+                    .min_height(min_height)
+                    .is_checked(selected)
+                    .is_enabled(enabled)
                     .automation_id(format!("tmr-recording-sensor-{i}"))
                     .automation_name(&name)
                     .margin(Thickness::new(0., 0., spacing, 0.))
                     .on_click(move || change.call(Action::Sensors(SensorAction::Toggle(i))))
-                    .tooltip(&name),
-            )
-        });
+                    .tooltip(&name)
+            },
+        );
         rows.push(
             ScrollViewer::new()
                 .automation_id("tmr-recording-channel-list")
@@ -452,7 +443,7 @@ pub(super) fn controls(p: Style<'_>, r: &Recording, c: &Channels, callback: &Cal
                 .max_height(192. * p.appearance.ui_size / 14.)
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(StackPanel::new().orientation(Orientation::Vertical).keyed_children(choices))
+                .content(ItemsRepeater::new().virtual_source(choices))
                 .into(),
         );
     }
