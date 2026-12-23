@@ -8,7 +8,7 @@ use windows_reactor::*;
 use crate::palette::brush;
 
 // The WinUI ScrollView template has a 12 DIP expanded scrollbar with a 1 DIP margin on both sides.
-const GUTTER: f64 = 16.;
+pub(super) const GUTTER: f64 = 16.;
 const TEXT: usize = 0;
 const BARS: usize = 1;
 

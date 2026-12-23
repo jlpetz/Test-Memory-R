@@ -950,6 +950,21 @@ if ($ProductionRoot) {
         return
     }
     if ($ResultDisclosure) {
+        function Assert-StepGutter {
+            $null = Wait-For 'striped step button to end before the vertical scrollbar' {
+                $row = Find $element::AutomationIdProperty 'tmr-result-step-179'
+                $view = Scroll-Presenter $row
+                if (!$view -or $row.Current.IsOffscreen) { return }
+                $bounds = $row.Current.BoundingRectangle
+                $pane = $view.Current.BoundingRectangle
+                $scroll = $view.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).Current
+                $scroll.VerticallyScrollable -and !$scroll.HorizontallyScrollable -and $bounds.Width -gt 0 -and
+                    [Math]::Abs($bounds.Left - $pane.Left) -le 1 -and $pane.Right - $bounds.Right -ge 12
+            }
+        }
+        function Assert-ReportGutters($content, $description) {
+            $null = Wait-For "fixed gutters to the right and below $description" { Output-Tracks (Scroll-Presenter $content) }
+        }
         function Assert-StepPosition($state) {
             $null = Wait-For "column heading and step row to keep their vertical positions with the report $state" {
                 $column = Find $element::NameProperty 'C#' $type::Text
@@ -974,6 +989,12 @@ if ($ProductionRoot) {
             }
         }
         Click (Id 'fixture-results-append')
+        Assert-StepGutter
+        Click (Id 'tmr-result-step-179')
+        Assert-ReportGutters (Text-Matching '^Test: ') 'the dashboard step table'
+        Assert-StepGutter
+        Click (Id 'tmr-result-close')
+        $null = Wait-For 'dashboard to return to the full step list' { !(Find $element::AutomationIdProperty 'tmr-result-close') }
         Click (Id 'tmr-expand-results')
         $null = Id 'tmr-live-results-heading'
         $viewport = Scroll-Presenter (Id 'tmr-result-step-179')
@@ -999,6 +1020,7 @@ if ($ProductionRoot) {
         if ($full.Left -ge $beside.Left - $window.Current.BoundingRectangle.Width / 5) { throw 'Hiding steps did not widen the report' }
         Click (Id 'tmr-report-mode')
         if ((Text-Value (Id 'tmr-report-text')) -notmatch $stepTitle) { throw 'As text lost the selected step' }
+        Assert-ReportGutters (Id 'tmr-report-text') 'the full-width step text'
         Click (Id 'tmr-report-mode')
         Assert-StepsPane 'Show'
         Click (Id 'tmr-result-toggle-steps')
@@ -1014,6 +1036,7 @@ if ($ProductionRoot) {
         Click (Id 'tmr-result-step-179')
         Click (Id 'fixture-results-finish')
         Click (Id 'tmr-result-summary')
+        Assert-ReportGutters (Named 'Final Test Summary - Overview' $type::Text) 'the split Final summary table'
         Click (Id 'tmr-report-chart')
         Assert-StepsPane 'Show'
         Select-ComboItem (Id 'tmr-performance-metric') 'Turnaround'

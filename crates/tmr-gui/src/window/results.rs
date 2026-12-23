@@ -199,7 +199,7 @@ impl ResultScroll {
             .content_orientation(ScrollingContentOrientation::Vertical)
             .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
             .vertical_anchor_ratio(if follow { 1. } else { 0. })
-            .content(StackPanel::new().keyed_children(rows))
+            .content(StackPanel::new().margin(Thickness::new(0., 0., output_scroll::GUTTER, 0.)).keyed_children(rows))
             .into()
     }
 }
@@ -280,7 +280,10 @@ impl Window {
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(p.appearance.item_spacing / 3.)
-            .children((Border::new().grid_row(0).content(header), Border::new().grid_row(1).content(body)))
+            .children((
+                Border::new().margin(Thickness::new(0., 0., output_scroll::GUTTER, 0.)).content(header),
+                Border::new().grid_row(1).content(body),
+            ))
             .into()
     }
 

@@ -75,6 +75,10 @@ scrollbars behind its gutters. With the Windows auto-hide preference, each overf
 Hovering or focusing the gutters reveals the native draggable controls. With Windows set to always show scrollbars, the native controls
 remain visible. Appending output retains the Log's existing follow-at-end and reading-position behaviour.
 
+In Run → Results the step list only scrolls vertically. Its header and striped rows leave the same 16-DIP space
+at the right edge so the native thumb stays outside the row and its focus outline. Step reports and the Final summary
+can scroll in both directions and use the same fixed gutters as the Log, in both table and text modes.
+
 The upstream request asks for two independent choices on a single `ScrollView`: reserve space outside the text for each native
 track, and let application-driven scrolls move the position indicator quietly. WinUI binds the presenter's margin to the control's
 `Padding` and requests visible indicators when a loaded view changes. Reactor's `animate` argument controls the scroll motion.

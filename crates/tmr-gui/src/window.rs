@@ -2668,14 +2668,15 @@ impl Window {
                 p.text().text(changes).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).foreground(brush(p.text_primary)),
             ));
         }
-        // The turnaround canvas follows the report pane's measured width.
+        // The line-chart canvases follow the content width inside the vertical scrollbar gutter.
         let reference = self.performance_scroll.clone();
         let resized = context.callback(Message::PerformanceWidth);
         let width = std::cell::Cell::new(self.performance_width);
         context.use_effect_guard("performance-viewport", (), move || {
             reference.observe_view(move |view| {
-                if view.viewport_width > 0. && width.replace(view.viewport_width) != view.viewport_width {
-                    resized.call(view.viewport_width);
+                let content_width = (view.viewport_width - output_scroll::GUTTER).max(0.);
+                if view.viewport_width > 0. && width.replace(content_width) != content_width {
+                    resized.call(content_width);
                 }
             })
         });
@@ -2703,9 +2704,15 @@ impl Window {
         blocks.push(keyed(2u64, perf_chart::view(&series, baseline, metric, self.performance_width, p, options, operation_picker)));
         ScrollView::new()
             .element_ref(&self.performance_scroll)
+            .automation_id("tmr-performance-scroll")
             .content_orientation(ScrollingContentOrientation::Vertical)
             .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
-            .content(StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(blocks))
+            .content(
+                StackPanel::new()
+                    .margin(Thickness::new(0., 0., output_scroll::GUTTER, 0.))
+                    .spacing(p.appearance.item_spacing)
+                    .keyed_children(blocks),
+            )
             .into()
     }
 
@@ -3135,26 +3142,20 @@ impl Window {
             _ if self.history_load.error.is_some() => note(self.history_load.error.as_deref().unwrap_or_default(), p.error),
             _ if self.history_load.loading => note(self.tr(P::ReadingResults), p.text_secondary),
             Some(Ok(_)) if chart => self.performance_body(context),
-            Some(Ok(FileReport::One { report, .. })) => mode.body(|| formatted_report(report, p, p.text_primary)).into(),
-            Some(Ok(FileReport::Many { slots, comparisons, .. })) => mode
-                .body(|| {
-                    let mut sections: Vec<View> = Vec::new();
-                    for (slot, comparison) in slots.iter().skip(1).zip(comparisons) {
-                        if comparisons.len() > 1 {
-                            sections.push(card_title(format!("{} → {}", slots[0].letter(), slot.letter()), p).into());
-                        }
-                        sections.push(
-                            p.text()
-                                .text(comparison.text.trim_end())
-                                .is_text_selection_enabled(true)
-                                .foreground(brush(p.text_primary))
-                                .into(),
-                        );
-                        sections.push(report_table(&comparison.per_test, p));
+            Some(Ok(FileReport::One { report, .. })) => mode.body(|| formatted_report(report, p, p.text_primary)),
+            Some(Ok(FileReport::Many { slots, comparisons, .. })) => mode.body(|| {
+                let mut sections: Vec<View> = Vec::new();
+                for (slot, comparison) in slots.iter().skip(1).zip(comparisons) {
+                    if comparisons.len() > 1 {
+                        sections.push(card_title(format!("{} → {}", slots[0].letter(), slot.letter()), p).into());
                     }
-                    StackPanel::new().spacing(p.appearance.item_spacing).children(sections).into()
-                })
-                .into(),
+                    sections.push(
+                        p.text().text(comparison.text.trim_end()).is_text_selection_enabled(true).foreground(brush(p.text_primary)).into(),
+                    );
+                    sections.push(report_table(&comparison.per_test, p));
+                }
+                StackPanel::new().spacing(p.appearance.item_spacing).children(sections).into()
+            }),
             Some(Err(e)) => note(e, p.error),
             None if tab.is_comparing() => note(self.tr(P::ReadingResults), p.text_secondary),
             None => note(self.tr(P::CompareChartHint), p.text_secondary),
@@ -3293,12 +3294,8 @@ impl ReportMode<'_> {
         }
     }
 
-    fn body(&self, formatted: impl FnOnce() -> View) -> ScrollViewer {
-        let gap = self.style.appearance.item_spacing;
-        ScrollViewer::new()
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(Border::new().padding(Thickness::new(0.0, 0.0, gap, gap)).content(self.content(formatted)))
+    fn body(&self, formatted: impl FnOnce() -> View) -> View {
+        output_scroll::view("tmr-result-report-scroll", None, false, self.style.text_secondary, self.content(formatted))
     }
 }
 
