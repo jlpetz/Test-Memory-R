@@ -168,10 +168,11 @@ published channels, including fan speed, clocks and power when available. The re
 - **LibreHardwareMonitor** v0.9.5 or later supplies supported readings on AMD and Intel through its
   local HTTP feed. You can use it for live temperatures while ZenTimings captures timings once at startup.
 
-The default **Above normal** worker priority gives the sensor apps time to respond under load.
-The setup guide covers provider refresh intervals, waiting for fresh readings before a test and
-which optional features require a compatible companion build.
-[Connected apps](dist/docs/connected-apps.md) · [Measured collection cost](dist/docs/connected-apps.md#measured-collection-cost) · [Recording and recovery](dist/docs/guide.md#live-history)
+When TMR loads **every logical CPU**, running the sensor apps at a higher priority can reduce gaps in flight recordings.
+For companions started by TMR, **Settings → Integrations → Process priority** defaults to **TMR +1**.
+With the default **Above normal** workers this selects **High** for the companions. If readings still drop out, try
+**Normal** workers with **TMR +1 (Above normal)** and check each feed’s reliability in the run summary.
+[Sensor priority under CPU load](dist/docs/connected-apps.md#keeping-temperatures-current-under-cpu-load) · [Measured collection cost](dist/docs/connected-apps.md#measured-collection-cost) · [Recording and recovery](dist/docs/guide.md#live-history)
 
 ## Key changes from TM5
 

@@ -271,12 +271,21 @@ that small.
 
 ### Keeping temperatures current under CPU load
 
-Leave **Settings → General → Worker thread priority** at its default of **Above normal** when using live sensor
-feeds, especially when workers occupy every logical CPU. You can leave LibreHardwareMonitor at its ordinary Windows
-priority. For a run without live feeds, choose **High** to give the test more scheduling priority. To do this for
-just one run, enter `priority=high` in the **Run setup** command-line box or pass it on the CLI.
+When workers occupy every logical CPU, sensor apps compete with the test for CPU time. For companions started by
+TMR, use **TMR +1** in **Settings → Integrations → Process priority**. This gives **High** with the default
+**Above normal** workers. If the summary shows failed polls or long gaps, try **Normal** in **Settings → General →
+Worker thread priority** with both companions at **TMR +1 (Above normal)**. To try that pairing for one run, use
+`priority=normal zen-priority=tmr+1 lhm-priority=tmr+1`. If you started a companion yourself, its Windows process
+priority stays as you set it.
 
-On the same Ryzen 5 8600G, both feeds answered all 286 medium-load polls at the default two-second interval. To test
+On a Ryzen 7 5700X with 64 GiB of DDR4-3600, all 16 logical CPUs ran the same 26-step Performance plan. With
+**Normal** workers and both companions at **Above normal**, ZenTimings provided a fresh reading on all 160 polls.
+LHM supplied CPU and four DIMM temperatures on all 160 polls, with a hardware timestamp on 77. The preceding
+run used **Above normal** workers and the same companion settings. It saw 112 fresh Zen readings and 75 complete
+LHM readings across 158 polls. The two runs took 320 and 315 seconds respectively. Each pairing was measured once
+using Zen file export, LHM HTTP and two-second polling.
+
+On a Ryzen 5 8600G, both feeds answered all 286 medium-load polls at the default two-second interval. To test
 the shortest supported interval, we polled every second with 12 High-priority workers on all 12 logical CPUs and a
 12 GiB target. Each setting ran the same three stability steps twice. A complete sample held the CPU temperature and
 both DIMM temperatures in the same recorder row.
