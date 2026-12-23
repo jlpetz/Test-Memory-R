@@ -20,7 +20,7 @@ pub(super) fn view(
     let text = TemperatureText::new(source, zen, libre, scrolling);
     let next = source.next(!zen.is_empty(), !libre.is_empty());
     let pointer = pause.clone();
-    let viewport = component::<Banner>(format!("temperature-{source:?}"), Caption {
+    let viewport = component::<Banner>(format!("temperature-{:?}", text.source), Caption {
         text: text.caption.clone(),
         family: p.appearance.ui_family().into_owned(),
         size: p.appearance.ui_size,
@@ -38,11 +38,17 @@ pub(super) fn view(
         .automation_name(&text.caption)
         .automation_help_text(&text.tooltip)
         .on_click(move || select.call(next))
-        .content(Border::new().background(brush(Color::transparent())).content(viewport).on_pointer_pressed(move |p: PointerEventInfo| {
-            if p.is_right_button_pressed {
-                pointer.call(());
-            }
-        }))
+        // Key the native child too. A single Border content slot can retain the old feed's scrolled WinUI control.
+        .content(
+            Border::new()
+                .background(brush(Color::transparent()))
+                .content(Grid::new().keyed_children([viewport.keyed()]))
+                .on_pointer_pressed(move |p: PointerEventInfo| {
+                    if p.is_right_button_pressed {
+                        pointer.call(());
+                    }
+                }),
+        )
         .tooltip_with(chart::chart_tooltip(&text.tooltip));
     Border::new()
         .grid_row(row)
@@ -97,13 +103,10 @@ impl Motion {
         true
     }
 
-    fn resize(&mut self, lap: f64) {
+    fn resize(&mut self, lap: f64, visible_offset: f64) -> bool {
         self.lap = lap;
-        let offset = if lap > 0. { self.offset % lap } else { 0. };
-        if self.offset != offset {
-            self.offset = offset;
-            self.scroll();
-        }
+        self.offset = if lap > 0. { self.offset % lap } else { 0. };
+        self.offset != visible_offset
     }
 
     fn scroll(&self) {
@@ -170,7 +173,7 @@ impl Banner {
 
 impl Component for Banner {
     type Input = Caption;
-    type Message = f64;
+    type Message = (f64, f64);
 
     fn create(_: &Caption, _: &ComponentContext<Self>) -> Self {
         Self::default()
@@ -180,8 +183,13 @@ impl Component for Banner {
         self.sync(input.scrolling);
     }
 
-    fn update(&mut self, lap: f64, ctx: &ComponentContext<Self>) {
-        self.motion.borrow_mut().resize(lap);
+    fn update(&mut self, (lap, visible_offset): Self::Message, ctx: &ComponentContext<Self>) {
+        {
+            let mut motion = self.motion.borrow_mut();
+            if motion.resize(lap, visible_offset) {
+                motion.scroll();
+            }
+        }
         self.sync(ctx.input().scrolling);
     }
 
@@ -192,9 +200,13 @@ impl Component for Banner {
         ctx.use_effect_guard("temperature-caption-width", (), move || {
             let old = std::cell::Cell::new(0.);
             observation.observe_view(move |v| {
+                if v.viewport_width <= 0. {
+                    return;
+                }
                 let lap = lap_width(v.viewport_width, v.extent_width);
-                if old.replace(lap) != lap {
-                    measured.call(lap);
+                // WinUI may finish a pending scroll after a resize, even while the ticker is paused.
+                if old.replace(lap) != lap || (lap == 0. && v.horizontal_offset != 0.) {
+                    measured.call((lap, v.horizontal_offset));
                 }
             })
         });
@@ -239,7 +251,7 @@ mod tests {
         assert!(!motion.advance(start));
         assert!(motion.advance(start + Duration::from_secs(8)));
         assert_eq!(motion.offset, 240.);
-        motion.resize(150.);
+        assert!(motion.resize(150., 240.));
         assert_eq!(motion.offset, 90.);
         motion.previous = None;
         assert!(!motion.advance(start + Duration::from_secs(20)));
@@ -247,7 +259,10 @@ mod tests {
         motion.previous = Some(start + Duration::from_secs(21));
         assert!(motion.advance(start + Duration::from_secs(24)));
         assert_eq!(motion.offset, 30.);
-        motion.resize(0.);
+        assert!(motion.resize(0., 30.));
         assert_eq!(motion.offset, 0.);
+        // A late change to the native viewport must still return to the origin when the caption fits.
+        assert!(motion.resize(0., 30.));
+        assert!(!motion.resize(0., 0.));
     }
 }

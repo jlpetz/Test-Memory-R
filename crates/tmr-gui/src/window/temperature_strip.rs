@@ -7,9 +7,18 @@ pub(crate) enum TemperatureSource {
 }
 
 impl TemperatureSource {
+    fn visible(self, zen: bool, libre: bool) -> Self {
+        match (zen, libre) {
+            (true, false) => Self::Zen,
+            (false, true) => Self::Libre,
+            (false, false) => Self::Both,
+            (true, true) => self,
+        }
+    }
+
     pub(super) fn next(self, zen: bool, libre: bool) -> Self {
         if !(zen && libre) {
-            return Self::Both;
+            return self;
         }
         match self {
             Self::Both => Self::Zen,
@@ -20,6 +29,7 @@ impl TemperatureSource {
 }
 
 pub(super) struct TemperatureText {
+    pub(super) source: TemperatureSource,
     pub(super) caption: String,
     pub(super) tooltip: String,
 }
@@ -27,6 +37,7 @@ pub(super) struct TemperatureText {
 impl TemperatureText {
     pub(super) fn new(source: TemperatureSource, zen: &[String], libre: &[String], scroll_enabled: bool) -> Self {
         let dual = !zen.is_empty() && !libre.is_empty();
+        let source = source.visible(!zen.is_empty(), !libre.is_empty());
         let mut groups = Vec::new();
         let mut details = Vec::new();
         for (feed, tag, name, dimm_prefix, readings) in [
@@ -37,7 +48,7 @@ impl TemperatureText {
                 continue;
             }
             details.push(format!("{name}\n{}", readings.join("\n")));
-            if dual && source != TemperatureSource::Both && source != feed {
+            if source != TemperatureSource::Both && source != feed {
                 continue;
             }
             let labels: Vec<_> = readings
@@ -54,7 +65,7 @@ impl TemperatureText {
             groups.push(format!("{tag}  {}", labels.join("   ")));
         }
         if groups.is_empty() {
-            return Self { caption: "CPU —  ·  DIMMs —".into(), tooltip: "No current CPU or DIMM temperatures.".into() };
+            return Self { source, caption: "CPU —  ·  DIMMs —".into(), tooltip: "No current CPU or DIMM temperatures.".into() };
         }
         if dual {
             let shown = match source {
@@ -66,7 +77,7 @@ impl TemperatureText {
         }
         let gesture = if scroll_enabled { "turn scrolling off" } else { "turn scrolling on" };
         details.push(format!("Right-click to {gesture}."));
-        Self { caption: groups.join("     ·     "), tooltip: details.join("\n\n") }
+        Self { source, caption: groups.join("     ·     "), tooltip: details.join("\n\n") }
     }
 }
 
@@ -89,7 +100,10 @@ mod tests {
         assert!(l.tooltip.contains(&format!("ZenTimings\n{}", zen.join("\n"))));
         assert!(l.tooltip.contains("turn scrolling on"));
         assert_eq!([Both, Zen, Libre].map(|from| from.next(true, true)), [Zen, Libre, Both]);
-        assert_eq!(Zen.next(false, true), Both);
+        assert_eq!(Zen.next(false, true), Zen);
+        assert_eq!(Both.visible(true, false), Zen);
+        assert_eq!(Zen.visible(false, true), Libre);
+        assert_eq!(Libre.visible(true, true), Libre);
         assert_eq!(TemperatureText::new(Zen, &[], &libre, true).caption, l.caption);
         assert_eq!(TemperatureText::new(Libre, &zen, &[], true).caption, z.caption);
         assert_eq!(TemperatureText::new(Both, &[], &[], true).caption, "CPU —  ·  DIMMs —");

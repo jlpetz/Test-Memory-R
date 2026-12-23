@@ -287,15 +287,31 @@ public static class TmrBannerPixels {
                 ForEach-Object { $_.Current.Name })
             ($labels -join ' ') -match 'ZT DIMM B2 43\.0[\s\S]*LHM DIMM #2 41\.0'
         }
+        Leave-Banner
+        $width = Id 'test-temperature-width'
+        Click $width
+        $null = Wait-For 'wide viewport for the complete caption' { (Id $bannerId).Current.BoundingRectangle.Width -gt $narrow.Width * 1.7 }
+        # Both and Zen have the same first reading. Capture its leading pixels when the whole combined caption fits.
+        Start-Sleep -Milliseconds 400
+        $origin = Banner-Pixels
+        Click $width
+        $null = Wait-For 'narrow viewport for the scrolling caption' { (Id $bannerId).Current.BoundingRectangle.Width -eq $narrow.Width }
+        $first = Banner-Pixels
+        $null = Wait-For 'the combined caption to scroll away from its first reading before pausing' {
+            $pixels = Banner-Pixels
+            $pixels -ne $first -and $pixels -ne $origin
+        }
         Move-ToBanner $true
         Assert-Feeds 'Both feeds' $true $true 'on'
         Leave-Banner
         Start-Sleep -Milliseconds 400
-        $still = Banner-Pixels
+        $paused = Banner-Pixels
+        if ($paused -eq $origin) { throw 'Right-click rewound the overflowing caption' }
         Start-Sleep -Milliseconds 450
-        if ((Banner-Pixels) -ne $still) { throw 'Right-click left the banner moving' }
+        if ((Banner-Pixels) -ne $paused) { throw 'Right-click left the banner moving' }
         Click (Id $bannerId)
         Assert-Feeds 'ZenTimings' $true $false 'on'
+        $null = Wait-For 'the shorter Zen caption to show its first reading after switching feeds while paused' { (Banner-Pixels) -eq $origin }
         Click (Id $bannerId)
         Assert-Feeds 'LibreHardwareMonitor' $false $true 'on'
         Click (Id $bannerId)
@@ -310,13 +326,12 @@ public static class TmrBannerPixels {
             Click $update
             (Banner-Pixels) -ne $first
         }
-        Click (Id 'test-temperature-width')
+        Click $width
         $null = Wait-For 'wide temperature viewport' { (Id $bannerId).Current.BoundingRectangle.Width -gt $narrow.Width * 1.7 }
-        Start-Sleep -Milliseconds 400
-        $still = Banner-Pixels
+        $null = Wait-For 'the combined caption to return to its first reading when it fits' { (Banner-Pixels) -eq $origin }
         Click $update
         Start-Sleep -Milliseconds 1100
-        if ((Banner-Pixels) -ne $still) { throw 'A caption that fits the wide viewport moved' }
+        if ((Banner-Pixels) -ne $origin) { throw 'A caption that fits the wide viewport moved' }
         Click (Id 'test-quit')
     } finally { [void][TmrResultInput]::SetPhysicalCursorPos($original.X, $original.Y) }
     return
