@@ -703,7 +703,17 @@ pub(crate) fn run_with_errors() -> TestRunResult {
 /// nanosecond; over 63 s, so 30.48 MiB/s in all.
 pub fn final_summary_saved_and_loaded() -> (FinalTestSummaryReport, FinalTestSummaryReport) {
     use crate::reporting::converters::create_overall_stats_summary_report;
-    let result = clean_run();
+    let mut result = clean_run();
+    result.feed_reliability.insert("LibreHardwareMonitor".into(), Default::default());
+    result.feed_reliability.insert("ZenTimings".into(), crate::hardware::FeedReliability {
+        attempted: 20,
+        failed: 3,
+        failure_episodes: 2,
+        delayed_episodes: 1,
+        distinct_refreshes: Some(12),
+        repeated_refreshes: Some(5),
+        longest_refresh_gap_ms: Some(4521),
+    });
     let dir = TempDir::new("summary-saved");
     let path = dir.file("result.json");
     result.save_atomic(&path).unwrap_or_else(|e| panic!("{e}"));

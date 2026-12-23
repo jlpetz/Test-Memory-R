@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tmr_recorder::{Column, FeedTime, MAX_COLUMNS};
 
-use super::poll::{Diagnostics, Outcome, ProviderRefresh, Refresh, RefreshSource, micros};
+use super::poll::{Diagnostics, Outcome, ProviderClock, ProviderRefresh, Refresh, RefreshSource, micros};
 use super::{
     Companion, Coverage, FeedData, FeedStatus, HardwareView, Integrations, LIBRE, Poll, PollError, ZEN, ZenFile, ZenTransport, libre,
     remove_ambiguous, zen_pipe,
@@ -55,6 +55,7 @@ impl FrameDetails {
 }
 
 struct Reply {
+    observed: Instant,
     time: Stamp,
     place: Place,
     data: FeedData,
@@ -100,6 +101,7 @@ struct Feed {
     columns: BTreeMap<String, usize>,
     refresh: Option<i64>,
     accepted_refresh: Option<i64>,
+    opening_observed: Option<Instant>,
     // Clock comparison includes fresh backwards observations even though numeric de-duplication keeps its high-water mark.
     previous_zen_stamp: Option<(RefreshSource, i64)>,
     accepted_batch: Option<ProviderRefresh>,
@@ -109,10 +111,17 @@ struct Feed {
 }
 
 impl Feed {
-    fn unavailable(&self, progress: &ProgressTracker) {
-        let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
+    fn unavailable(&self, cache: &mut super::Cache, runtime: bool, stale: bool) {
+        let now = Instant::now();
+        let source = if self.name == ZEN { Companion::Zen } else { Companion::Libre };
+        if runtime {
+            cache.view.live_mut(source).check_time(now);
+        }
         cache.update(self.name, &[]);
-        cache.view.unavailable(if self.name == ZEN { Companion::Zen } else { Companion::Libre });
+        cache.view.unavailable(source);
+        if runtime {
+            cache.view.live_mut(source).record_poll(false, None, stale, now);
+        }
     }
 
     fn start(
@@ -130,8 +139,9 @@ impl Feed {
                     let mut diagnostics = Diagnostics { reader_wait_us: Some(micros(started - req.dispatched)), ..Default::default() };
                     let reply = poll(&req, &mut diagnostics)
                         .map(|data| {
+                            let observed = Instant::now();
                             let (time, place) = timeline.observation();
-                            Reply { time, place, data }
+                            Reply { observed, time, place, data }
                         })
                         .map_err(|reason| format!("{reason} after {:.2} ms", started.elapsed().as_secs_f64() * 1000.0).into());
                     if Instant::now() <= req.deadline {
@@ -157,6 +167,7 @@ impl Feed {
             columns: BTreeMap::new(),
             refresh: None,
             accepted_refresh: None,
+            opening_observed: None,
             previous_zen_stamp: None,
             accepted_batch: None,
             preflight: None,
@@ -181,11 +192,15 @@ impl Feed {
     }
 
     fn accept(
-        &mut self, index: usize, reply: Reply, phase: PollPhase, catalog: &mut Vec<Column>, frame: &mut Frame, progress: &ProgressTracker,
+        &mut self, index: usize, reply: Reply, phase: PollPhase, catalog: &mut Vec<Column>, frame: &mut Frame, cache: &mut super::Cache,
     ) {
-        let Reply { time, place, data } = reply;
+        let Reply { observed, time, place, data } = reply;
         let FeedData { mut readings, sampled_at_unix_ms, fresh, timings } = data;
         let startup = phase == PollPhase::Discovery;
+        let runtime = matches!(phase, PollPhase::Runtime(_));
+        if !runtime {
+            self.opening_observed = Some(observed);
+        }
         remove_ambiguous(&mut readings);
         if startup {
             let room = MAX_COLUMNS - catalog.len();
@@ -214,28 +229,33 @@ impl Feed {
         }
         self.refresh = sampled_at_unix_ms.or(self.refresh);
         frame.feeds[index] = FeedTime(time.run_ms, Some(time.at_unix_ms), self.refresh);
-        let mut repeated = sampled_at_unix_ms.zip(self.accepted_refresh).is_some_and(|(now, last)| now <= last);
+        let mut change =
+            sampled_at_unix_ms.zip(self.accepted_refresh).map_or(Refresh::First, |(now, last)| Refresh::from_counters(now, last));
+        let mut numeric = false;
         if fresh {
-            if self.name == ZEN
-                && let Some(diag) = &mut frame.details.zen_poll
-            {
+            if let Some(Some(diag)) = frame.details.poll_for(self.name) {
                 if let Some(batch) = &diag.provider_refresh {
-                    let change = batch.change_since(self.accepted_batch.as_ref());
-                    repeated = matches!(change, Refresh::Repeated | Refresh::Backwards);
-                    if change == Refresh::Advanced
-                        && let Some(last) = &self.accepted_batch
-                    {
-                        let skipped = batch.sequence - last.sequence - 1;
-                        diag.refresh_skipped = (skipped > 0).then_some(skipped);
+                    let update = batch.change_since(self.accepted_batch.as_ref());
+                    if self.name == ZEN {
+                        change = update;
+                        if change == Refresh::Advanced
+                            && let Some(last) = &self.accepted_batch
+                        {
+                            let skipped = batch.sequence - last.sequence - 1;
+                            diag.refresh_skipped = (skipped > 0).then_some(skipped);
+                        }
+                        self.previous_zen_stamp = None;
+                        diag.refresh = Some(change);
+                    } else if update == Refresh::Backwards {
+                        // LHM records usable values on every poll, including repeats. A regression within one instance is out of order.
+                        change = update;
                     }
-                    if !repeated {
+                    if update.advances() {
                         self.accepted_batch = Some(batch.clone());
                     }
-                    self.previous_zen_stamp = None;
-                    diag.refresh = Some(change);
-                } else {
+                } else if self.name == ZEN {
                     if self.accepted_batch.take().is_some() {
-                        repeated = false;
+                        change = Refresh::First;
                     }
                     diag.refresh = diag
                         .refresh_source
@@ -247,7 +267,7 @@ impl Feed {
                 if let Some(&col) = self.columns.get(&r.id)
                     && r.unit == catalog[col].unit
                 {
-                    if !repeated {
+                    if change.advances() {
                         r.label.clone_from(&catalog[col].label);
                         frame.values[col] = r.value;
                     }
@@ -256,20 +276,20 @@ impl Feed {
                     false
                 }
             });
+            numeric = readings.iter().any(|r| r.value.is_some());
             if self.name == ZEN
                 && let Some(diag) = &mut frame.details.zen_poll
             {
-                diag.numeric = Some(readings.iter().any(|r| r.value.is_some()));
+                diag.numeric = Some(numeric);
             }
         }
-        if fresh && !repeated {
+        if fresh && change.advances() {
             self.accepted_refresh = sampled_at_unix_ms;
         } else {
             readings.clear();
         }
         frame.details.feed_steps.push(FeedStep { feed: index, place: place.clone() });
         let poll = Poll { source: self.name, time, place, sampled_at_unix_ms, readings };
-        let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((text, doc)) = timings {
             cache.view.timing_line = text;
             cache.document = Some(doc);
@@ -277,24 +297,32 @@ impl Feed {
         } else if startup && self.name == ZEN && cache.view.timings == FeedStatus::Waiting {
             cache.view.timings = FeedStatus::Unavailable;
         }
-        if poll.readings.iter().any(|r| r.value.is_some()) {
+        if fresh && numeric && change.advances() {
             self.coverage.observe(&mut cache.sensors, &poll);
         }
-        if !fresh || !repeated {
+        if !fresh || change.advances() {
             cache.update(poll.source, &poll.readings);
         }
         let source = if self.name == ZEN { Companion::Zen } else { Companion::Libre };
         let live = cache.view.live_mut(source);
+        if runtime {
+            live.check_time(observed);
+        }
         if fresh {
             live.receive_batch(
                 source,
                 &poll.readings,
                 sampled_at_unix_ms,
                 time.at_unix_ms,
+                observed,
                 frame.details.zen_poll.as_ref().filter(|_| self.name == ZEN),
             );
         } else {
             live.missing(if startup { FeedStatus::Unavailable } else { FeedStatus::Delayed });
+        }
+        if runtime && let Some(Some(diag)) = frame.details.poll_for(self.name) {
+            let clock = ProviderClock::from_sample(self.name, sampled_at_unix_ms, diag);
+            live.record_poll(fresh && numeric && change != Refresh::Backwards, clock, !fresh && diag.outcome == Outcome::Stale, observed);
         }
     }
 }
@@ -375,7 +403,24 @@ impl Monitor {
     }
 
     pub(crate) fn sample_due(&mut self, progress: &ProgressTracker, due: Instant) -> Frame {
-        if let Some(first) = self.initial.take() {
+        if let Some(mut first) = self.initial.take() {
+            // A recorder startup recheck replaces its opening sample. Readiness probes and time spent in startup calibration are excluded.
+            let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            for feed in &self.feeds {
+                let source = match feed.name {
+                    ZEN => Companion::Zen,
+                    LIBRE => Companion::Libre,
+                    _ => continue,
+                };
+                let clock = first
+                    .details
+                    .poll_for(feed.name)
+                    .and_then(|slot| slot.as_ref())
+                    .and_then(|diag| ProviderClock::from_sample(feed.name, feed.accepted_refresh, diag));
+                let opening = feed.opening_observed.filter(|_| feed.requests.is_some());
+                cache.view.live_mut(source).begin_sampling(opening, clock, now);
+            }
             return first;
         }
         if progress.is_finished() || !self.has_live_readers() {
@@ -459,6 +504,11 @@ impl Monitor {
     fn capture(&mut self, progress: &ProgressTracker, phase: PollPhase) -> Frame {
         let startup = phase == PollPhase::Discovery;
         let ReadBatch { mut frame, replies, no_reply } = self.poll_readers(phase, None, |_| Some(true));
+        // Publish the completed round together so a suite finishing between two callbacks observes both sources at the same boundary.
+        let mut cache = progress.hardware.lock().unwrap_or_else(PoisonError::into_inner);
+        if !startup && progress.is_finished() {
+            return self.empty_frame();
+        }
         // Registration follows source order even if the HTTP response beats the file read.
         for (index, (feed, reply)) in self.feeds.iter_mut().zip(replies).enumerate() {
             if let Some(Ok(reply)) = reply {
@@ -466,7 +516,7 @@ impl Monitor {
                     log::info!(target: crate::logfile::FILE_ONLY_TARGET, "{} reader responded again", feed.name);
                     feed.consecutive_misses = 0;
                 }
-                feed.accept(index, reply, phase, &mut self.columns, &mut frame, progress);
+                feed.accept(index, reply, phase, &mut self.columns, &mut frame, &mut cache);
             } else if no_reply[index].is_some() || startup {
                 if startup && no_reply[index].is_some() && reply.is_none() {
                     feed.discovery = "timeout";
@@ -482,7 +532,9 @@ impl Monitor {
                     let reason = reply.and_then(Result::err).unwrap_or_else(|| no_reply[index].unwrap_or("reader unavailable").into());
                     log::log!(target: crate::logfile::FILE_ONLY_TARGET, level, "{} poll failed: {reason}, retry in {retry_ticks} collector tick(s)", feed.name);
                 }
-                feed.unavailable(progress);
+                let stale =
+                    frame.details.poll_for(feed.name).and_then(|slot| slot.as_ref()).is_some_and(|diag| diag.outcome == Outcome::Stale);
+                feed.unavailable(&mut cache, !startup, stale);
             }
             // Discovery can describe columns even for a stale or null-only feed. Only a numeric registered reading keeps its reader.
             if startup && feed.discovery != "registered" {
@@ -532,6 +584,39 @@ mod tests {
         let summary = &cache.sensors[ZEN]["cpu_tdie_c"];
         assert_eq!((summary.min.value, summary.max.value, summary.observations), (40., 44., 3));
         assert_eq!(cache.view.zen.status(Instant::now()), FeedStatus::Receiving);
+        let totals = cache.view.zen.reliability().unwrap();
+        assert_eq!((totals.successful(), totals.attempted, totals.failure_episodes), (4, 5, 1));
+        assert_eq!((totals.distinct_refreshes, totals.repeated_refreshes), (Some(3), Some(1)));
+    }
+
+    #[test]
+    fn stamped_lhm_keeps_repeats_rejects_regressions_and_measures_gaps_on_the_reader_clock() {
+        let progress = ProgressTracker::new();
+        let stamp = |sequence| ProviderRefresh { instance_id: "a".into(), sequence, completed_at_unix_ms: 100 };
+        let reader = Feed::start(LIBRE, progress.timeline.clone(), ThreadPriority::Normal, move |_, diag| {
+            diag.provider_refresh = Some(stamp(10));
+            Ok(data(None, &[("cpu", Some(40.0))]))
+        });
+        let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
+        let first = monitor.feeds[0].opening_observed.unwrap();
+        assert_eq!(monitor.sample_due(&progress, first).values, [Some(40.0)]);
+        let mut cache = progress.hardware.lock().unwrap();
+        for (ms, sequence, value, accepted) in
+            [(1000, 11, 41.0, Some(41.0)), (1200, 10, 99.0, None), (1400, 11, 41.0, Some(41.0)), (1700, 12, 42.0, Some(42.0))]
+        {
+            let observed = first + Duration::from_millis(ms);
+            let mut frame = monitor.empty_frame();
+            frame.details.lhm_poll = Some(Diagnostics { provider_refresh: Some(stamp(sequence)), ..Default::default() });
+            let (time, place) = progress.timeline.observation();
+            let reply = Reply { time, place, observed, data: data(None, &[("cpu", Some(value))]) };
+            monitor.feeds[0].accept(0, reply, PollPhase::Runtime(observed), &mut monitor.columns, &mut frame, &mut cache);
+            assert_eq!(frame.values, [accepted]);
+        }
+        assert_eq!(cache.sensors[LIBRE]["cpu"].max.value, 42.0);
+        let ended = cache.view.at_end(first + Duration::from_millis(3200));
+        let totals = ended.libre.reliability().unwrap();
+        assert_eq!((totals.successful(), totals.attempted, totals.failure_episodes), (4, 5, 1));
+        assert_eq!((totals.distinct_refreshes, totals.repeated_refreshes, totals.longest_refresh_gap_ms), (Some(3), Some(1), Some(1500)));
     }
 
     #[test]
@@ -579,7 +664,56 @@ mod tests {
         assert_eq!(status(), (FeedStatus::Receiving, 2, 1));
         // A config-only export has its own clock; equal or larger numbers cannot be compared across timestamp kinds.
         assert_eq!(record(Some(Refresh::First), Some(false)), [None]);
-        assert_eq!(p.hardware.lock().unwrap().sensors[ZEN]["a"].observations, 2);
+        let cache = p.hardware.lock().unwrap();
+        assert_eq!(cache.sensors[ZEN]["a"].observations, 2);
+        let totals = cache.view.zen.reliability().unwrap();
+        assert_eq!((totals.successful(), totals.attempted, totals.failed, totals.failure_episodes), (3, 7, 4, 2));
+    }
+
+    #[test]
+    fn reliability_counts_a_delayed_run_of_successful_repeats_and_freezes_it_in_the_result() {
+        use crate::results::TestRunResult;
+
+        crate::test_support::test_home();
+        let progress = ProgressTracker::new();
+        let base = chrono::Utc::now().timestamp_millis() - 14_000;
+        // The first stamp has a 30 s grace. The second establishes a 2 s cadence but is already 12 s old.
+        let mut stamps = [base, base + 2000, base + 2000, base + 4000, base + 4000, base + 14_000, base + 14_000].into_iter();
+        let reader = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, move |_, _| {
+            Ok(data(stamps.next(), &[("dimm", Some(42.0))]))
+        });
+        let mut monitor = Monitor::register(vec![reader], &progress, ThreadPriority::Normal, Integrations::default());
+        for _ in 0..5 {
+            monitor.sample_due(&progress, Instant::now());
+        }
+        let delayed = progress.hardware_view();
+        assert_eq!(delayed.zen.status(Instant::now()), FeedStatus::Delayed);
+        let totals = delayed.zen.reliability().unwrap();
+        assert_eq!((totals.successful(), totals.failed, totals.failure_episodes, totals.delayed_episodes), (5, 0, 0, 1));
+        assert_eq!((totals.distinct_refreshes, totals.repeated_refreshes), (Some(3), Some(2)));
+        monitor.sample_due(&progress, Instant::now());
+        let recovered = progress.hardware_view();
+        assert_eq!(recovered.zen.status(Instant::now()), FeedStatus::Receiving);
+        let later = Instant::now() + Duration::from_secs(35);
+        let ended = recovered.at_end(later);
+        let final_totals = ended.zen.reliability().unwrap();
+        assert_eq!(final_totals.delayed_episodes, 2);
+        assert!(final_totals.longest_refresh_gap_ms.unwrap() >= 35_000);
+        assert_eq!(ended.at_end(later + Duration::from_secs(60)).zen.reliability(), Some(final_totals));
+
+        progress.finish();
+        // Simulate a poll already in flight when the tracker froze the indicator.
+        let late = monitor.capture(&progress, PollPhase::Runtime(Instant::now()));
+        assert!(late.details.zen_poll.is_none() && late.values == [None]);
+        let mut result = TestRunResult::new(Default::default());
+        progress.save_observations(&mut result);
+        assert_eq!(result.feed_reliability[ZEN].attempted, 6);
+        let raw = serde_json::to_value(&result).unwrap();
+        assert_eq!(raw["feed_reliability"][ZEN]["delayed_episodes"], 1);
+        assert_eq!(serde_json::from_value::<TestRunResult>(raw.clone()).unwrap().feed_reliability, result.feed_reliability);
+        let mut older = raw;
+        older.as_object_mut().unwrap().remove("feed_reliability");
+        assert!(serde_json::from_value::<TestRunResult>(older).unwrap().feed_reliability.is_empty());
     }
 
     #[test]
@@ -841,6 +975,7 @@ mod tests {
         let progress = ProgressTracker::new();
         let polls = Arc::new(AtomicUsize::new(0));
         let worker_polls = Arc::clone(&polls);
+        let first_stamp = chrono::Utc::now().timestamp_millis() - 100;
         let mut responses = [Some(1.0), None, None, None, None, Some(2.0), None, Some(3.0)].into_iter();
         let feed = Feed::start(ZEN, progress.timeline.clone(), ThreadPriority::Normal, move |_, diagnostics| {
             let count = worker_polls.fetch_add(1, Ordering::Relaxed);
@@ -850,10 +985,11 @@ mod tests {
                 diagnostics.os_error = Some(32);
                 return Err("file was locked".into());
             };
+            let stamp = first_stamp + count as i64;
             diagnostics.refresh_source = Some(RefreshSource::SampledAt);
-            diagnostics.refresh_at_unix_ms = Some(count as i64);
+            diagnostics.refresh_at_unix_ms = Some(stamp);
             diagnostics.parse_us = Some(33);
-            Ok(data(Some(count as i64), &[("dimm", Some(value))]))
+            Ok(data(Some(stamp), &[("dimm", Some(value))]))
         });
         let mut monitor = Monitor::register(vec![feed], &progress, ThreadPriority::Normal, Integrations::default());
         let expected = [
@@ -891,6 +1027,9 @@ mod tests {
             }
             previous_polls = expected_polls;
         }
+        let view = progress.hardware_view();
+        let totals = view.zen.reliability().unwrap();
+        assert_eq!((totals.attempted, totals.failed, totals.failure_episodes, totals.delayed_episodes), (8, 5, 2, 0));
     }
 
     #[test]
@@ -916,6 +1055,7 @@ mod tests {
         assert!(next.details.zen_poll.is_none() && next.feeds[0].1.is_none());
         assert_eq!(next.values, [None]);
         assert!(Recorder::start(Record::Off, Some(false), None, &progress, None, monitor, (Instant::now(), |_| {})).unwrap().is_none());
+        assert_eq!(progress.hardware_view().zen.reliability(), Some(&super::super::FeedReliability::default()));
     }
 
     #[test]
@@ -1072,6 +1212,13 @@ mod tests {
             let sensor = &cache.sensors[LIBRE]["slot"];
             assert_eq!((sensor.min.value, sensor.max.value), (40.0, final_value));
             assert!(sensor.observations >= 2);
+            let totals = cache.view.libre.reliability().unwrap();
+            assert_eq!((totals.attempted, totals.failed), (sensor.observations, 0));
+            assert_eq!(
+                (totals.distinct_refreshes, totals.repeated_refreshes),
+                (stamped.then_some(1), stamped.then_some(totals.attempted - 1))
+            );
+            assert_eq!(totals.longest_refresh_gap_ms.is_some(), stamped);
             assert_eq!(path.is_file(), live);
             assert_eq!(cache.view.history, if live { super::super::HistoryStatus::Finished } else { super::super::HistoryStatus::Off });
             if live {

@@ -206,7 +206,13 @@ FeedSlowCadence = 读数可用。ZenTimings 快照的更新速度低于预期。
 FeedLastSlowCadence = 运行结束时读数可用，ZenTimings 快照的更新速度低于预期。
 ZenCadence = 目标间隔 { $target } · 观测到的时间戳间隔（中位数）{ $observed }
     最近两次轮询的间隔 { $poll } · 上次读取时的样本龄期 { $age }
-    新时间戳 { $new } · 重复时间戳 { $repeated }
+ZenTimestampCounts = 新时间戳 { $new } · 重复时间戳 { $repeated }
+FeedPollTotals = 成功轮询 { $ratio } · 失败轮询 { $failed }
+    中断次数 { $dropouts } · 延迟时段数 { $delays }
+FeedRefreshTotals = 观测到的不同更新 { $distinct } · 重复读取 { $repeated }
+FeedLongestGap = 观测到的最长未更新时长 { $ms } 毫秒
+FeedRefreshUnknown = 无法确定数据源的更新次数和间隔。
+FeedNotPolled = 本次运行期间未轮询传感器。
 IntegrationHelp = 这些设置同时适用于图形界面和命令行。TMR 可以启动已安装的配套应用，也可以连接到已在运行的应用。如果只用 ZenTimings 获取时序，采集后即可将其关闭。
 FeedPreview = 当前为测试前预览。启用历史记录后，将在测试开始时写入记录。
 FeedWaiting = 等待检测。

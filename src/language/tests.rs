@@ -71,6 +71,16 @@ fn all_translations_have_the_english_keys_variables_and_complete_labels() {
 }
 
 #[test]
+fn sensor_reliability_distinguishes_an_unstamped_provider_from_no_polling() {
+    let totals = crate::hardware::FeedReliability { attempted: 5, failed: 2, failure_episodes: 1, ..Default::default() };
+    for &(lang, ..) in LANGUAGES {
+        let details = lang.feed_reliability(&totals);
+        assert!(details.contains("3/5") && details.contains(lang.text(Phrase::FeedRefreshUnknown)), "{lang:?}: {details}");
+        assert_eq!(lang.feed_reliability(&Default::default()), lang.text(Phrase::FeedNotPolled));
+    }
+}
+
+#[test]
 fn plurals_and_variable_order_belong_to_the_translation() {
     let ru = Language::Russian;
     assert!(ru.reported_bits(1).ends_with(" бит"));

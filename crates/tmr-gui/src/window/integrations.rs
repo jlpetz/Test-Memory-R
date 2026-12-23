@@ -285,7 +285,12 @@ impl Window {
         } else {
             FeedPhase::Live
         };
-        let feed = |short, name, state, on, edit: fn(bool) -> Edit| {
+        let zen_cadence = if finished && view.zen.reliability().is_some() {
+            self.language.zen_refresh_spacing(&view.zen)
+        } else {
+            self.language.zen_cadence(&view.zen)
+        };
+        let feed = |short, name, state, totals, on, edit: fn(bool) -> Edit| {
             let (mark, color, detail) = feed_dot(state, phase, palette);
             let detail = if detail == P::FeedReady && name != P::ZenTimingsStart { P::FeedNumericReady } else { detail };
             let mut tip = format!("{}\n{}", self.tr(name), self.tr(detail));
@@ -294,10 +299,14 @@ impl Window {
                 tip.push_str(&view.timing_line);
             }
             if name == P::ZenSensors
-                && let Some(cadence) = self.language.zen_cadence(&view.zen)
+                && let Some(cadence) = &zen_cadence
             {
                 tip.push('\n');
-                tip.push_str(&cadence);
+                tip.push_str(cadence);
+            }
+            if finished && let Some(totals) = totals {
+                tip.push('\n');
+                tip.push_str(&self.language.feed_reliability(totals));
             }
             tip.push_str(&format!("\n{scope}"));
             if editable {
@@ -332,9 +341,9 @@ impl Window {
             editable.then(|| (record, context.callback(Message::LiveHistory))),
         );
         let feeds = StackPanel::new().orientation(Orientation::Horizontal).spacing(s.appearance.item_spacing / 3.).children((
-            feed("ZT-T", P::ZenTimingsStart, view.timings, settings.zen_timings, Edit::Timings),
-            feed("ZT-S", P::ZenSensors, view.zen.status(now), settings.zen_sensors, Edit::Zen),
-            feed("LHM", P::LibreSensors, view.libre.status(now), settings.libre_sensors, Edit::Libre),
+            feed("ZT-T", P::ZenTimingsStart, view.timings, None, settings.zen_timings, Edit::Timings),
+            feed("ZT-S", P::ZenSensors, view.zen.status(now), view.zen.reliability(), settings.zen_sensors, Edit::Zen),
+            feed("LHM", P::LibreSensors, view.libre.status(now), view.libre.reliability(), settings.libre_sensors, Edit::Libre),
         ));
         (rec, feeds.into())
     }

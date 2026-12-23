@@ -735,6 +735,7 @@ pub fn create_overall_stats_summary_report(result: &crate::results::TestRunResul
     let perf = super::perf::perf_summary(result);
     let chart = super::perf::charts::ChartRun::from_result(result, perf.as_ref());
     FinalTestSummaryReport {
+        feed_reliability: result.feed_reliability.clone(),
         total_runtime,
         cycles_completed: overall_stats.cycles_completed as usize,
         total_data_processed_gib: overall_stats.total_data_processed_gib,

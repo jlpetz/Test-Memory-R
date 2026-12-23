@@ -272,6 +272,10 @@ fn the_final_summary_from_the_results_file_is_the_consoles() {
     assert!(row("Overall Throughput").contains(" 30.5 MiB/s"), "{live}");
     assert!(row("Mem-StuckBit256_A").contains(" 101 MiB/s"), "{live}");
     assert!(row("Lat-L1-Read").contains(" 72.7 "), "{live}");
+    // The transcript keeps poll failures separate from a provider refreshing more slowly than TMR polls.
+    assert!(live.contains("ZenTimings · Successful polls 17/20 · Failed polls 3\nDropout episodes 2 · Delayed periods 1"));
+    assert!(live.contains("Distinct provider refreshes 12 · Repeated reads 5\nLongest observed refresh gap 4521 ms"));
+    assert!(live.contains("LibreHardwareMonitor · No live sensor polls during this run."));
 }
 
 /// Two threads' latencies and the consolidated row.

@@ -44,16 +44,24 @@ pub(super) enum Refresh {
 }
 
 impl Refresh {
+    pub(super) fn from_counters(now: i64, previous: i64) -> Self {
+        match now.cmp(&previous) {
+            Ordering::Equal => Self::Repeated,
+            Ordering::Less => Self::Backwards,
+            Ordering::Greater => Self::Advanced,
+        }
+    }
+
+    pub(super) fn advances(self) -> bool {
+        matches!(self, Self::First | Self::Advanced | Self::Restarted)
+    }
+
     pub(super) fn observe(previous: &mut Option<(RefreshSource, i64)>, source: RefreshSource, stamp: i64) -> Self {
         let Some((kind, last)) = previous.replace((source, stamp)) else { return Self::First };
         if kind != source {
             return Self::First;
         }
-        match stamp.cmp(&last) {
-            Ordering::Equal => Self::Repeated,
-            Ordering::Less => Self::Backwards,
-            Ordering::Greater => Self::Advanced,
-        }
+        Self::from_counters(stamp, last)
     }
 }
 
@@ -71,11 +79,7 @@ impl ProviderRefresh {
         if previous.instance_id != self.instance_id {
             return Refresh::Restarted;
         }
-        match self.sequence.cmp(&previous.sequence) {
-            Ordering::Equal => Refresh::Repeated,
-            Ordering::Less => Refresh::Backwards,
-            Ordering::Greater => Refresh::Advanced,
-        }
+        Refresh::from_counters(self.sequence, previous.sequence)
     }
 
     pub(super) fn checked(instance: &str, sequence: i64, completed_at_unix_ms: i64) -> Option<Self> {
@@ -88,6 +92,36 @@ impl ProviderRefresh {
             return None;
         }
         Some(Self { instance_id: instance.to_ascii_lowercase(), sequence, completed_at_unix_ms })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ProviderClock {
+    Batch(ProviderRefresh),
+    LegacyZen(i64),
+    StockLibre,
+}
+
+impl ProviderClock {
+    pub(super) fn from_sample(source: &str, sampled_at: Option<i64>, diag: &Diagnostics) -> Option<Self> {
+        if let Some(stamp) = &diag.provider_refresh {
+            Some(Self::Batch(stamp.clone()))
+        } else if source == super::ZEN {
+            sampled_at.map(Self::LegacyZen)
+        } else if !diag.refresh_advertised {
+            Some(Self::StockLibre)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn change_since(&self, last: &Self) -> Refresh {
+        match (self, last) {
+            (Self::Batch(now), Self::Batch(last)) => now.change_since(Some(last)),
+            (Self::LegacyZen(now), Self::LegacyZen(last)) => Refresh::from_counters(*now, *last),
+            (Self::StockLibre, Self::StockLibre) => Refresh::Repeated,
+            _ => Refresh::Restarted,
+        }
     }
 }
 

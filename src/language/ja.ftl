@@ -206,7 +206,13 @@ FeedSlowCadence = 読み取り値は使用できます。ZenTimings のスナッ
 FeedLastSlowCadence = 実行終了時、読み取り値は使用できましたが、ZenTimings のスナップショットの更新は想定より遅くなっていました。
 ZenCadence = 目標 { $target } · 観測したタイムスタンプの間隔（中央値）{ $observed }
     直近のポーリング間隔 { $poll } · 最終読み取り時のサンプル経過時間 { $age }
-    新しいタイムスタンプ { $new } · 同一タイムスタンプの再読 { $repeated }
+ZenTimestampCounts = 新しいタイムスタンプ { $new } · 同一タイムスタンプの再読 { $repeated }
+FeedPollTotals = ポーリング成功 { $ratio } · 失敗 { $failed }
+    途絶回数 { $dropouts } · 遅延期間の回数 { $delays }
+FeedRefreshTotals = 観測した更新数 { $distinct } · 同じ更新の再読回数 { $repeated }
+FeedLongestGap = 更新を観測できなかった最長時間 { $ms } ミリ秒
+FeedRefreshUnknown = データ提供元の更新回数と間隔は不明です。
+FeedNotPolled = この実行中にセンサーのポーリングは行われませんでした。
 IntegrationHelp = この設定は GUI と CLI に適用されます。TMR はインストール済みの連携アプリを起動し、すでに起動済みの場合はそのまま接続します。タイミングだけを取得する場合は、取得後に ZenTimings を終了できます。
 FeedPreview = 開始前のプレビューです。履歴が有効な場合、テスト開始時に記録を始めます。
 FeedWaiting = 検出待ちです。

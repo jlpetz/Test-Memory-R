@@ -600,7 +600,7 @@ impl Sampler {
             log::debug!("Live collector priority: {e}");
         }
         let mut stopping = false;
-        if self.seq == 0 {
+        if self.seq == 0 && self.samples.is_some() {
             let now = Instant::now();
             self.publish(hardware.sample_due(progress, due), progress, closed, false);
             due = now + hardware.settings.period();
@@ -724,6 +724,8 @@ impl Recorder {
         if writer.is_none() {
             progress.timeline.connect(None);
             if !hardware.has_live_readers() {
+                // Publish zero attempts for enabled feeds that discovery could not admit, even without a writer or sampler thread.
+                hardware.sample_due(progress, boundary);
                 return Ok(None);
             }
         }
@@ -731,12 +733,12 @@ impl Recorder {
         // Keep the monitor on this thread until the startup write finishes. An I/O stall must not launch a workload with old live values.
         let exit = samples.clone().map(|tx| SamplerExit(tx, Arc::clone(&abort)));
         let mut sampler = Sampler::new(crate::run_context::run_id(), samples);
-        let mut due = boundary;
+        // Publish the boundary counters before returning the sampler even if a very short suite will finish before its thread runs.
+        let frame = hardware.sample_due(progress, boundary);
+        sampler.publish(frame, progress, window_closed, false);
+        let mut due = boundary + hardware.settings.period();
         if let Some(writer) = &writer {
-            let frame = hardware.sample_due(progress, boundary);
-            sampler.publish(frame, progress, window_closed, false);
             writer.ready.wait(progress, &writer.path, budget, strict, &abort, window_closed)?;
-            due = boundary + hardware.settings.period();
             if hardware.has_live_readers() && Instant::now() >= due {
                 let checked = Instant::now();
                 if let Err(reason) = hardware.revalidate_live(progress, report) {

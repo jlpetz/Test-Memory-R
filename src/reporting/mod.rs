@@ -178,6 +178,14 @@ impl<R: Renderer> Reporter<R> {
             let table = self.formatter.prepare_failing_bits_table(report);
             self.renderer.render_table(&table)?;
         }
+        if !report.feed_reliability.is_empty() {
+            self.renderer.render_heading("Sensor feed reliability")?;
+            for (source, totals) in &report.feed_reliability {
+                // Diagnostic transcripts use plain English, without Fluent's bidirectional display isolates.
+                let details = crate::language::Language::English.feed_reliability(totals).replace(['\u{2068}', '\u{2069}'], "");
+                self.renderer.render_text(&format!("{source} · {details}"))?;
+            }
+        }
 
         Ok(())
     }

@@ -301,6 +301,7 @@ impl Replay {
                     run_config: Default::default(),
                     zen_timings: None,
                     sensors: Default::default(),
+                    feed_reliability: Default::default(),
                     failed_checks: vec![],
                     cycles: vec![],
                     overall_stats: Default::default(),

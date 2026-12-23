@@ -250,6 +250,8 @@ pub struct TestPerformanceEntry {
 /// Final test summary report
 #[derive(Debug, Clone)]
 pub struct FinalTestSummaryReport {
+    /// Run-wide live sensor counts, keyed by provider. Results saved before these counts were collected have no entries.
+    pub feed_reliability: std::collections::BTreeMap<String, crate::hardware::FeedReliability>,
     pub total_runtime: String, // Fixed format: "HH:MM:SS"
     pub cycles_completed: usize,
     pub total_data_processed_gib: f64,

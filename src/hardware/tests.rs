@@ -77,6 +77,7 @@ fn a_long_negotiated_zen_pipe_period_is_fresh_between_updates() {
         &zen::readings(&doc, integrations::SensorScope::Light),
         Some(sampled),
         now.timestamp_millis(),
+        std::time::Instant::now(),
         Some(&diag),
     );
     assert_eq!(live.status(std::time::Instant::now() + std::time::Duration::from_secs(10)), FeedStatus::Receiving);

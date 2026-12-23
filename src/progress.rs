@@ -351,6 +351,7 @@ impl ProgressTracker {
     pub fn hardware_view(&self) -> crate::frontend::HardwareView {
         let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut view = self.final_feeds.get().unwrap_or(&cache.view).clone();
+        view.check_time(Instant::now());
         // The writer may still finish syncing or report a failure after sensor sampling has ended.
         view.history = cache.view.history;
         view
@@ -366,7 +367,14 @@ impl ProgressTracker {
     }
 
     pub(crate) fn save_observations(&self, result: &mut crate::results::TestRunResult) {
-        self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save(result);
+        let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.save(result);
+        if let Some(finished) = self.final_feeds.get() {
+            finished.save_reliability(result);
+        } else {
+            cache.view.at_end(Instant::now()).save_reliability(result);
+        }
+        drop(cache);
         result.failed_checks = self.timeline.summaries();
     }
 
@@ -493,10 +501,8 @@ impl ProgressTracker {
     /// The suite is over: the monitor thread makes its frontend's last call (`ticks_done`) and exits. There is no final ticker line,
     /// because the final summary reports the same figures.
     pub(crate) fn finish(&self) {
-        self.final_feeds.get_or_init(|| {
-            let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.view.at_end(Instant::now())
-        });
+        let cache = self.hardware.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.final_feeds.get_or_init(|| cache.view.at_end(Instant::now()));
     }
 
     pub(crate) fn is_finished(&self) -> bool {

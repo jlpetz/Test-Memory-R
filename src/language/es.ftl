@@ -206,7 +206,13 @@ FeedSlowCadence = Las lecturas son válidas. Las capturas de ZenTimings llegan m
 FeedLastSlowCadence = Al finalizar la prueba, las lecturas eran válidas y las capturas de ZenTimings llegaban más despacio de lo esperado.
 ZenCadence = Objetivo { $target } · Intervalo observado entre marcas de tiempo (mediana) { $observed }
     Intervalo entre las dos últimas consultas { $poll } · Antigüedad de la muestra en la última lectura { $age }
-    Marcas nuevas { $new } · Marcas repetidas { $repeated }
+ZenTimestampCounts = Marcas nuevas { $new } · Marcas repetidas { $repeated }
+FeedPollTotals = Consultas correctas { $ratio } · Consultas fallidas { $failed }
+    Interrupciones { $dropouts } · Períodos con retraso { $delays }
+FeedRefreshTotals = Actualizaciones distintas del proveedor { $distinct } · Lecturas repetidas { $repeated }
+FeedLongestGap = Intervalo máximo observado sin actualización { $ms } ms
+FeedRefreshUnknown = No hay datos sobre el número de actualizaciones del proveedor ni sus intervalos.
+FeedNotPolled = No se realizaron consultas a los sensores durante esta prueba.
 IntegrationHelp = Estos ajustes se aplican a la interfaz gráfica y a la línea de comandos. TMR puede iniciar aplicaciones instaladas y reutilizar las que ya estén abiertas. Si solo usas ZenTimings para las latencias, puedes cerrarlo tras la captura.
 FeedPreview = Vista previa. Si el historial está activado, la grabación comienza al iniciar la prueba.
 FeedWaiting = Esperando la detección.

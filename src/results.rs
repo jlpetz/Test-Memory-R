@@ -113,6 +113,8 @@ pub struct TestRunResult {
     pub zen_timings: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sensors: crate::hardware::Sensors,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub feed_reliability: std::collections::BTreeMap<String, crate::hardware::FeedReliability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_checks: Vec<crate::timeline::FailureSummary>,
     pub cycles: Vec<CycleResult>,
@@ -693,6 +695,7 @@ impl TestRunResult {
             run_config,
             zen_timings: None,
             sensors: Default::default(),
+            feed_reliability: Default::default(),
             failed_checks: Vec::new(),
             cycles: Vec::new(),
             overall_stats: OverallStats {

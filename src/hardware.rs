@@ -6,7 +6,9 @@ mod libre;
 mod pipe;
 mod poll;
 mod process;
+mod reliability;
 mod temperatures;
+pub use reliability::FeedReliability;
 pub use temperatures::CpuTemperature;
 #[cfg(test)]
 mod tests;

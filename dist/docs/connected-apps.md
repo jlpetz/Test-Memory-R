@@ -161,6 +161,17 @@ A dotted feed circle means waiting for discovery. A red feed dot means readings 
 stays hollow. At Stop or completion, **ZT-S** and **LHM** keep their final status and tooltip, including an amber **ZT-S**.
 You can toggle **Rec** for the next run and still inspect both final feed indicators.
 
+The final **ZT-S** and **LHM** tooltips and the **Sensor feed reliability** section of the Log show how many polls returned a
+usable numeric reading out of the attempts. The totals include the accepted opening sample and polling rounds published before
+the run ended. Startup probes and skipped retry intervals are excluded. Consecutive failed polls count as one dropout.
+A repeated provider update can still supply a usable reading. An older update from the same provider instance counts as a failure.
+Delayed periods count episodes when the provider reported stale data or the last reading expired.
+
+When the companion identifies its refreshes, TMR shows distinct updates, repeated reads, and the longest observed time
+without a new update, including the interval from the last update to the end of the run. TMR measures these intervals when the
+reader receives a sample. An unstamped numeric reply interrupts the timing. With an unstamped provider, the successful and
+failed poll counts are still available.
+
 TMR checks the enabled feeds at the start of every run. A live feed needs a fresh reading from at least one supported
 numeric sensor. If the provider is absent, its export is stale or every sensor value is empty, TMR makes no further
 requests to that feed until the next run. This also applies after an optional startup wait expires and you choose to

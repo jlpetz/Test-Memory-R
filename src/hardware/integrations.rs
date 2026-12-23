@@ -6,8 +6,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::poll::{Diagnostics, Outcome, ProviderRefresh, Refresh};
-use super::{FeedData, Reading, ZenFile, libre, temperatures, zen_pipe};
+use super::poll::{Diagnostics, Outcome, ProviderClock, ProviderRefresh, Refresh};
+use super::reliability::RunFeed;
+use super::{FeedData, FeedReliability, Reading, ZenFile, libre, temperatures, zen_pipe};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -412,6 +413,7 @@ pub struct LiveFeed {
     last_refresh: Option<i64>,
     last_batch: Option<ProviderRefresh>,
     cadence: Option<ZenCadence>,
+    run: Option<RunFeed>,
     expires: Option<Instant>,
     temperatures: Vec<String>,
 }
@@ -460,6 +462,37 @@ impl LiveFeed {
         if matches!(self.status(now), FeedStatus::Receiving | FeedStatus::SlowCadence) { &self.temperatures } else { &[] }
     }
 
+    pub fn reliability(&self) -> Option<&FeedReliability> {
+        self.run.as_ref().map(|run| &run.totals)
+    }
+
+    pub(super) fn begin_sampling(&mut self, opening: Option<Instant>, clock: Option<ProviderClock>, now: Instant) {
+        if self.state == FeedStatus::Off {
+            return;
+        }
+        let mut run = RunFeed::default();
+        if let Some(observed) = opening {
+            run.record(true, clock, observed);
+            run.check_time(now, self.status(now));
+        }
+        self.run = Some(run);
+    }
+
+    pub(super) fn check_time(&mut self, now: Instant) {
+        let status = self.status(now);
+        if let Some(run) = &mut self.run {
+            run.check_time(now, status);
+        }
+    }
+
+    pub(super) fn record_poll(&mut self, usable: bool, clock: Option<ProviderClock>, stale: bool, now: Instant) {
+        let status = if stale { FeedStatus::Delayed } else { self.status(now) };
+        if let Some(run) = &mut self.run {
+            run.record(usable, clock, now);
+            run.check_time(now, status);
+        }
+    }
+
     pub(crate) fn cadence(&self) -> Option<&ZenCadence> {
         self.cadence.as_ref().filter(|cadence| cadence.new > 0)
     }
@@ -477,11 +510,12 @@ impl LiveFeed {
 
     #[cfg(test)]
     pub(super) fn receive(&mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64) {
-        self.receive_batch(source, readings, refresh, observed_ms, None)
+        self.receive_batch(source, readings, refresh, observed_ms, Instant::now(), None)
     }
 
     pub(super) fn receive_batch(
-        &mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64, diagnostics: Option<&Diagnostics>,
+        &mut self, source: Companion, readings: &[Reading], refresh: Option<i64>, observed_ms: i64, observed: Instant,
+        diagnostics: Option<&Diagnostics>,
     ) {
         if self.state == FeedStatus::Off {
             return;
@@ -539,7 +573,7 @@ impl LiveFeed {
             self.missing(FeedStatus::Unavailable);
             return;
         }
-        self.expires = Some(Instant::now() + self.grace.saturating_sub(Duration::from_millis(age_ms)));
+        self.expires = Some(observed + self.grace.saturating_sub(Duration::from_millis(age_ms)));
         self.state = if self.cadence.as_ref().is_some_and(ZenCadence::slow) { FeedStatus::SlowCadence } else { FeedStatus::Receiving };
         self.temperatures = temperatures::summary(source, readings);
     }
@@ -569,10 +603,26 @@ impl HardwareView {
     pub(crate) fn at_end(&self, now: Instant) -> Self {
         let mut view = self.clone();
         for feed in [&mut view.zen, &mut view.libre] {
+            feed.check_time(now);
+            if let Some(run) = &mut feed.run {
+                run.freeze();
+            }
             feed.state = feed.status(now);
             feed.expires = None;
         }
         view
+    }
+
+    pub(crate) fn save_reliability(&self, result: &mut crate::results::TestRunResult) {
+        result.feed_reliability = [(super::ZEN, &self.zen), (super::LIBRE, &self.libre)]
+            .into_iter()
+            .filter_map(|(source, feed)| Some((source.to_owned(), feed.reliability()?.clone())))
+            .collect();
+    }
+
+    pub(crate) fn check_time(&mut self, now: Instant) {
+        self.zen.check_time(now);
+        self.libre.check_time(now);
     }
 
     pub fn waiting(settings: &Integrations) -> Self {
@@ -700,7 +750,7 @@ impl Companion {
         match data {
             Some(FeedData { mut readings, sampled_at_unix_ms, fresh: true, .. }) => {
                 super::remove_ambiguous(&mut readings);
-                live.receive_batch(self, &readings, sampled_at_unix_ms, Utc::now().timestamp_millis(), Some(&diagnostics));
+                live.receive_batch(self, &readings, sampled_at_unix_ms, Utc::now().timestamp_millis(), Instant::now(), Some(&diagnostics));
             }
             Some(_) => live.missing(FeedStatus::Delayed),
             None => live.missing(FeedStatus::Unavailable),

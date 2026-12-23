@@ -206,7 +206,13 @@ FeedSlowCadence = Readings are usable. ZenTimings snapshots are arriving more sl
 FeedLastSlowCadence = Readings were usable when the run ended. ZenTimings snapshots were arriving more slowly than expected.
 ZenCadence = Target { $target } · Observed timestamp spacing (median) { $observed }
     Last poll spacing { $poll } · Sample age at last read { $age }
-    New timestamps { $new } · Repeated timestamps { $repeated }
+ZenTimestampCounts = New timestamps { $new } · Repeated timestamps { $repeated }
+FeedPollTotals = Successful polls { $ratio } · Failed polls { $failed }
+    Dropout episodes { $dropouts } · Delayed periods { $delays }
+FeedRefreshTotals = Distinct provider refreshes { $distinct } · Repeated reads { $repeated }
+FeedLongestGap = Longest observed refresh gap { $ms } ms
+FeedRefreshUnknown = Provider refresh counts and timing unavailable.
+FeedNotPolled = No live sensor polls during this run.
 IntegrationHelp = Settings apply to GUI and CLI runs. TMR can start installed companions and reuse ones already running. ZenTimings can close after capture when used for timings alone.
 FeedPreview = Preview before the run. Recording starts with the suite when live history is enabled.
 FeedWaiting = Waiting for discovery.

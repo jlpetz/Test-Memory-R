@@ -265,6 +265,8 @@ phrases! {
     FeedLastSlowCadence,
     FeedLastUnavailable,
     FeedLastDelayed,
+    FeedNotPolled,
+    FeedRefreshUnknown,
     HistoryOpening,
     RecorderAfterCalibration,
     HistoryWriting,
@@ -547,6 +549,17 @@ impl Language {
         self.message("AdminQuestion", args)
     }
     pub fn zen_cadence(self, feed: &crate::hardware::LiveFeed) -> Option<String> {
+        let mut details = self.zen_refresh_spacing(feed)?;
+        let cadence = feed.cadence()?;
+        let mut args = FluentArgs::new();
+        args.set("new", cadence.new.to_string());
+        args.set("repeated", cadence.repeated.to_string());
+        details.push('\n');
+        details.push_str(&self.message("ZenTimestampCounts", args));
+        Some(details)
+    }
+    /// Final tooltips get their run-wide refresh counts from the same summary as the transcript.
+    pub fn zen_refresh_spacing(self, feed: &crate::hardware::LiveFeed) -> Option<String> {
         let cadence = feed.cadence()?;
         let seconds = |duration: Option<std::time::Duration>| {
             duration.map_or_else(|| "—".to_owned(), |value| format!("{:.1} s", value.as_secs_f64()))
@@ -556,9 +569,34 @@ impl Language {
         args.set("observed", seconds(cadence.observed_spacing()));
         args.set("poll", seconds(cadence.poll_spacing));
         args.set("age", seconds(Some(cadence.last_age)));
-        args.set("new", cadence.new.to_string());
-        args.set("repeated", cadence.repeated.to_string());
         Some(self.message("ZenCadence", args))
+    }
+    pub fn feed_reliability(self, totals: &crate::hardware::FeedReliability) -> String {
+        if totals.attempted == 0 {
+            return self.text(Phrase::FeedNotPolled).to_owned();
+        }
+        let mut args = FluentArgs::new();
+        args.set("ratio", format!("{}/{}", totals.successful(), totals.attempted));
+        args.set("failed", totals.failed.to_string());
+        args.set("dropouts", totals.failure_episodes.to_string());
+        args.set("delays", totals.delayed_episodes.to_string());
+        let mut details = self.message("FeedPollTotals", args);
+        details.push('\n');
+        if let (Some(distinct), Some(repeated)) = (totals.distinct_refreshes, totals.repeated_refreshes) {
+            let mut args = FluentArgs::new();
+            args.set("distinct", distinct.to_string());
+            args.set("repeated", repeated.to_string());
+            details.push_str(&self.message("FeedRefreshTotals", args));
+        } else {
+            details.push_str(self.text(Phrase::FeedRefreshUnknown));
+        }
+        if let Some(gap) = totals.longest_refresh_gap_ms {
+            let mut args = FluentArgs::new();
+            args.set("ms", gap.to_string());
+            details.push('\n');
+            details.push_str(&self.message("FeedLongestGap", args));
+        }
+        details
     }
     pub fn memory_estimate(self, estimate: &MemoryEstimate) -> String {
         let gib = |bytes| {
