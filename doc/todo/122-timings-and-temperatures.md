@@ -766,12 +766,15 @@ Above normal with live feeds and High as an option for runs without sensors.
 [Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) ·
 [Worker and companion priority comparison](../../../baselines/2026-12-18-flight-recorder/petz007/tmr-worker-priority/priority-crossover/REPORT.md)
 
-On 23 December the owner ran the same 26-step Performance plan three times on the 5700X with 16 pinned Above normal workers.
-With both companions at Auto (Normal), Zen supplied 89 and 73 distinct refreshes, and LHM supplied CPU and all four DIMM temperatures
-on 152/157 and 155/158 ticks. Raising both companion process classes to Above normal gave 112 distinct Zen refreshes. LHM supplied
-temperatures on 75/158 ticks, with 63 HTTP header timeouts and 20 ticks without an LHM poll. Suite time was 315–316 seconds throughout.
-All three runs used two-second sampling, Zen file export on every completed refresh and LHM HTTP. Both provider priorities changed
-together. The effect of changing either provider alone remains open. [Captures and definitions](../../../baselines/2026-12-23-zen-launch-controls/f779b7805d15/DADDY-PETZ-PRIORITIES.md)
+On 23 December the owner ran the same 26-step Performance plan four times on the 5700X with all 16 logical CPUs pinned and 16 GiB.
+All used two-second sampling, Zen file export and LHM HTTP. With Above normal workers and both companions at Auto (Normal), Zen supplied
+89/157 and 73/158 fresh readings. LHM supplied CPU and all four DIMM temperatures on 152/157 and 155/158 ticks. Raising both companions
+to Above normal gave 112 fresh Zen readings from 152 successful polls and 75 complete LHM readings from 158 ticks, including 63 HTTP
+header timeouts and 20 ticks without an LHM poll. With both companions still Above normal and the workers set to Normal, all 160 ticks
+had a fresh Zen reading and complete LHM temperatures. All 160 HTTP polls succeeded, 77 with distinct hardware timestamps. The longest
+interval between consecutive Zen hardware completions fell from 9.408 s to 2.030 s. The last two runs took 315 and 320 s and averaged
+351,784 and 338,886 MiB/s across the suite. Each worker setting with raised companions was tested once. The earlier release shakedown
+used eight workers, one per physical core, and both named pipes. [Captures, definitions and earlier comparisons](../../../baselines/2026-12-23-zen-launch-controls/f779b7805d15/DADDY-PETZ-PRIORITIES.md)
 
 | How TMR starts | How to launch the selected companions |
 |---|---|
