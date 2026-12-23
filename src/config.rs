@@ -2892,7 +2892,7 @@ impl LegacyConfig {
     }
 }
 
-/// CPU and memory settings for Run setup. Reading a .cfg here does not convert or log its test plan.
+/// Worker and memory settings for Run setup. Reading a .cfg here does not convert or log its test plan.
 pub(crate) fn read_setup_settings(path: &str) -> Result<crate::frontend::preflight::SetupSettings, String> {
     use crate::frontend::preflight::SetupSettings;
     let found = crate::home::config_path(path).map_err(|looked| format!("Config file does not exist: {path} ({looked})"))?;
@@ -2905,6 +2905,7 @@ pub(crate) fn read_setup_settings(path: &str) -> Result<crate::frontend::preflig
                 return Ok(SetupSettings {
                     manifest_preview: Vec::new(),
                     cpu: config.system.cpu_settings(),
+                    plan_priorities: config.system.thread_priority.as_deref().map(str::parse).transpose()?.into_iter().collect(),
                     memory: config.to_memory_strategy(),
                     blocks: config.system.memory_allocation,
                 });
@@ -2918,6 +2919,7 @@ pub(crate) fn read_setup_settings(path: &str) -> Result<crate::frontend::preflig
     let (cpu, pinning) = legacy.cpu_settings();
     Ok(SetupSettings {
         manifest_preview: Vec::new(),
+        plan_priorities: Vec::new(),
         cpu: crate::cpu_selection::CpuSettings { cpus: cpu.cpus(), cpu_type: cpu.cpu_type, pinning },
         memory: EnhancedMemoryStrategy {
             allocation_mode: AllocationMode::ReserveFromAvailable {

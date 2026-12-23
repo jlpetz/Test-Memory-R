@@ -54,7 +54,10 @@ pub(super) fn image_from_handle(process: &OwnedHandle) -> io::Result<PathBuf> {
 
 pub(super) fn priority_name(process: &OwnedHandle) -> String {
     // SAFETY: the process handle has query access and stays live through the call. Windows returns zero if the query fails.
-    let class = unsafe { GetPriorityClass(HANDLE(process.as_raw_handle())) };
+    priority_class_name(unsafe { GetPriorityClass(HANDLE(process.as_raw_handle())) })
+}
+
+pub(super) fn priority_class_name(class: u32) -> String {
     match PROCESS_CREATION_FLAGS(class) {
         IDLE_PRIORITY_CLASS => "Idle",
         BELOW_NORMAL_PRIORITY_CLASS => "Below normal",

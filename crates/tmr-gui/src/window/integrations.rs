@@ -239,6 +239,7 @@ impl Window {
             self.style(),
             self.language,
             &self.settings.integrations,
+            self.cpu_setup.worker_priorities(),
             self.can_edit(),
             self.recorder_settings(context),
             context.callback(Message::Integration),
@@ -387,7 +388,8 @@ fn feed_dot(state: FeedStatus, phase: FeedPhase, palette: &Palette) -> (Dot, Col
 }
 
 fn settings_content(
-    s: Style<'_>, language: Language, settings: &Integrations, editable: bool, recorder: View, edit: Callback<Edit>,
+    s: Style<'_>, language: Language, settings: &Integrations, workers: Option<&[ThreadPriority]>, editable: bool, recorder: View,
+    edit: Callback<Edit>,
 ) -> View {
     let tr = |p| language.text(p);
     let toggle = |key, on, enabled, change: fn(bool) -> Edit| {
@@ -512,10 +514,10 @@ fn settings_content(
         zen.push(keyed("file", settings_row(s, file_label, buttons)));
         zen.push(keyed("expected", settings_row(s, label(P::ZenExpectedInterval), s.native_surface(expected))));
     }
-    zen.push(keyed("companion", companion::controls(s, language, Companion::Zen, settings, editable, &edit)));
+    zen.push(keyed("companion", companion::controls(s, language, Companion::Zen, settings, workers, editable, &edit)));
     let libre = rows().children((
         settings_row(s, label(P::LibreTransport), s.native_surface(transport)),
-        companion::controls(s, language, Companion::Libre, settings, editable, &edit),
+        companion::controls(s, language, Companion::Libre, settings, workers, editable, &edit),
     ));
     let controls = StackPanel::new().spacing(s.appearance.group_spacing).children((
         settings_section(s, tr(P::SensorFeeds), feeds),
@@ -536,8 +538,10 @@ fn settings_content(
 }
 
 #[cfg(test)]
-pub(super) fn fixture_controls(s: Style<'_>, settings: &Integrations, recorder: View, edit: Callback<Edit>) -> View {
-    settings_content(s, Language::English, settings, true, recorder, edit)
+pub(super) fn fixture_controls(
+    s: Style<'_>, settings: &Integrations, worker: ThreadPriority, recorder: View, edit: Callback<Edit>,
+) -> View {
+    settings_content(s, Language::English, settings, Some(&[worker]), true, recorder, edit)
 }
 
 #[cfg(test)]

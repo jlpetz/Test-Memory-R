@@ -38,6 +38,13 @@ fn compare_tracks_each_dct_and_handles_old_results_and_clock_jitter() {
 #[test]
 fn saved_provider_controls_preserve_legacy_pipe_periods_and_explicit_match() {
     let mut errors = Vec::new();
+    let migrated = Integrations::parse(&json!({"zen_priority":"auto", "lhm_priority":"normal"}), &mut errors);
+    assert_eq!(migrated.zen_priority, CompanionPriority::OneAbove);
+    assert_eq!(serde_json::to_value(&migrated).unwrap()["zen_priority"], "tmr+1");
+    assert_eq!(migrated.lhm_priority, CompanionPriority::Normal);
+    for choice in CompanionPriority::OPTIONS {
+        assert_eq!(CompanionPriority::parse(choice.as_str()), Some(choice));
+    }
     let mut value = json!({"zen_transport":"named-pipe", "zen_expected_seconds":3, "sample_seconds":2});
     let legacy = Integrations::parse(&value, &mut errors);
     assert_eq!(legacy.zen_expected_period().as_millis(), 3000);
@@ -57,7 +64,7 @@ fn saved_provider_controls_preserve_legacy_pipe_periods_and_explicit_match() {
     value["zen_interval_ms"] = json!(999);
     value["lhm_interval_ms"] = json!(3000);
     value["lhm_close_on_exit"] = json!(2);
-    value["lhm_priority"] = json!("high");
+    value["lhm_priority"] = json!("tmr+7");
     let rejected = Integrations::parse(&value, &mut errors);
     assert_eq!(errors.len(), 4);
     assert!(rejected.lhm_close_on_exit);

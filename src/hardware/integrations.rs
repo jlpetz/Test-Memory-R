@@ -74,28 +74,111 @@ impl ZenTransport {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompanionPriority {
-    #[default]
-    Auto,
     Normal,
     AboveNormal,
+    High,
+    Realtime,
+    #[serde(rename = "tmr-2")]
+    TwoBelow,
+    #[serde(rename = "tmr-1")]
+    OneBelow,
+    #[serde(rename = "tmr+0")]
+    Same,
+    #[default]
+    #[serde(rename = "tmr+1", alias = "auto")]
+    OneAbove,
+    #[serde(rename = "tmr+2")]
+    TwoAbove,
+}
+
+/// Windows process classes, in scheduling order. The GUI also displays the two lower classes when resolving a negative offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompanionClass {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+    Realtime,
+}
+
+impl CompanionClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::BelowNormal => "below-normal",
+            Self::Normal => "normal",
+            Self::AboveNormal => "above-normal",
+            Self::High => "high",
+            Self::Realtime => "realtime",
+        }
+    }
 }
 
 impl CompanionPriority {
+    pub const OPTIONS: [Self; 9] = [
+        Self::Normal,
+        Self::AboveNormal,
+        Self::High,
+        Self::Realtime,
+        Self::TwoBelow,
+        Self::OneBelow,
+        Self::Same,
+        Self::OneAbove,
+        Self::TwoAbove,
+    ];
+
     pub fn parse(value: &str) -> Option<Self> {
-        match value.to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "normal" => Some(Self::Normal),
-            "above-normal" => Some(Self::AboveNormal),
-            _ => None,
+        if value.eq_ignore_ascii_case("auto") {
+            return Some(Self::default());
         }
+        Self::OPTIONS.into_iter().find(|p| p.as_str().eq_ignore_ascii_case(value))
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Auto => "auto",
+            Self::TwoBelow => "tmr-2",
+            Self::OneBelow => "tmr-1",
+            Self::Same => "tmr+0",
+            Self::OneAbove => "tmr+1",
+            Self::TwoAbove => "tmr+2",
             Self::Normal => "normal",
             Self::AboveNormal => "above-normal",
+            Self::High => "high",
+            Self::Realtime => "realtime",
         }
+    }
+
+    pub fn is_relative(self) -> bool {
+        matches!(self, Self::TwoBelow | Self::OneBelow | Self::Same | Self::OneAbove | Self::TwoAbove)
+    }
+
+    /// An offset counts named levels. TMR's time-critical worker still runs in the Normal process class.
+    /// Only an explicit Realtime choice moves the whole companion into Windows' realtime scheduling range.
+    pub fn resolve(self, worker: crate::runner::ThreadPriority) -> CompanionClass {
+        use CompanionClass as Class;
+
+        use crate::runner::ThreadPriority;
+        let offset = match self {
+            Self::Normal => return Class::Normal,
+            Self::AboveNormal => return Class::AboveNormal,
+            Self::High => return Class::High,
+            Self::Realtime => return Class::Realtime,
+            Self::TwoBelow => -2,
+            Self::OneBelow => -1,
+            Self::Same => 0,
+            Self::OneAbove => 1,
+            Self::TwoAbove => 2,
+        };
+        let level = match worker {
+            ThreadPriority::Normal => 2,
+            ThreadPriority::AboveNormal => 3,
+            ThreadPriority::High => 4,
+            ThreadPriority::Realtime => 5,
+        };
+        const RELATIVE_CLASSES: [Class; 5] = [Class::Idle, Class::BelowNormal, Class::Normal, Class::AboveNormal, Class::High];
+        RELATIVE_CLASSES[(level + offset).clamp(0_i32, 4) as usize]
     }
 }
 
@@ -145,8 +228,8 @@ impl Default for Integrations {
             lhm_start: false,
             zen_close_on_exit: true,
             lhm_close_on_exit: true,
-            zen_priority: CompanionPriority::Auto,
-            lhm_priority: CompanionPriority::Auto,
+            zen_priority: CompanionPriority::default(),
+            lhm_priority: CompanionPriority::default(),
             zen_interval_ms: None,
             lhm_interval_ms: None,
         }
@@ -237,7 +320,7 @@ impl Integrations {
                 if let Some(selected) = value.as_str().and_then(CompanionPriority::parse) {
                     *priority = selected;
                 } else {
-                    problems.push(format!("integrations.{key} must be auto, normal or above-normal"));
+                    problems.push(format!("integrations.{key} must be normal, above-normal, high, realtime or tmr-2 through tmr+2"));
                 }
             }
         }

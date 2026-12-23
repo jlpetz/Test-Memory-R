@@ -1,4 +1,4 @@
-use tmr::frontend::CompanionPriority;
+use tmr::frontend::{CompanionClass, CompanionPriority};
 
 use super::*;
 
@@ -36,14 +36,35 @@ impl CompanionEdit {
     }
 }
 
+fn priority_label(lang: Language, choice: CompanionPriority, workers: Option<&[ThreadPriority]>) -> String {
+    let class_name = |class| {
+        lang.text(match class {
+            CompanionClass::Idle => P::IdleProcess,
+            CompanionClass::BelowNormal => P::BelowNormalProcess,
+            CompanionClass::Normal => P::PriorityNormal,
+            CompanionClass::AboveNormal => P::PriorityAboveNormal,
+            CompanionClass::High => P::PriorityHigh,
+            CompanionClass::Realtime => P::RealtimeProcess,
+        })
+    };
+    if !choice.is_relative() {
+        return class_name(choice.resolve(ThreadPriority::Normal)).to_owned();
+    }
+    let relative = format!("TMR {}", choice.as_str().trim_start_matches("tmr"));
+    let mut names = Vec::new();
+    for &worker in workers.unwrap_or_default() {
+        let name = class_name(choice.resolve(worker));
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() { relative } else { format!("{relative} ({})", names.join(", ")) }
+}
+
 pub(super) fn controls(
-    s: Style<'_>, lang: Language, source: Companion, settings: &Integrations, editable: bool, edit: &Callback<Edit>,
+    s: Style<'_>, lang: Language, source: Companion, settings: &Integrations, workers: Option<&[ThreadPriority]>, editable: bool,
+    edit: &Callback<Edit>,
 ) -> View {
-    const PRIORITIES: [(CompanionPriority, P); 3] = [
-        (CompanionPriority::Auto, P::AutomaticPriority),
-        (CompanionPriority::Normal, P::PriorityNormal),
-        (CompanionPriority::AboveNormal, P::PriorityAboveNormal),
-    ];
     let (id, start, close, priority) = match source {
         Companion::Zen => ("zen", settings.zen_start, settings.zen_close_on_exit, settings.zen_priority),
         Companion::Libre => ("lhm", settings.lhm_start, settings.lhm_close_on_exit, settings.lhm_priority),
@@ -70,14 +91,22 @@ pub(super) fn controls(
             .automation_id(format!("tmr-{id}-priority"))
             .automation_name(lang.text(P::CompanionPriority))
             .is_enabled(enabled)
-            .items_source(PRIORITIES.map(|(_, phrase)| lang.text(phrase)))
-            .selected_index(PRIORITIES.iter().position(|(value, _)| *value == priority).expect("listed priority"))
+            .items_source(CompanionPriority::OPTIONS.map(|choice| priority_label(lang, choice, workers)))
+            .selected_index(CompanionPriority::OPTIONS.iter().position(|&choice| choice == priority).expect("listed priority"))
             .on_selection_changed(move |i: Option<usize>| {
-                if let Some(&(priority, _)) = i.and_then(|index| PRIORITIES.get(index)) {
+                if let Some(&priority) = i.and_then(|index| CompanionPriority::OPTIONS.get(index)) {
                     edit.call(Edit::Companion(source, CompanionEdit::Priority(priority)));
                 }
             });
         rows.push(keyed("priority", settings_row(s, label(P::CompanionPriority), s.native_surface(combo))));
+        let help = match priority {
+            choice if choice.is_relative() => Some(P::RelativePriorityHelp),
+            CompanionPriority::Realtime => Some(P::RealtimeProcessHelp),
+            _ => None,
+        };
+        if let Some(help) = help {
+            rows.push(keyed("priority-help", label(help)));
+        }
     }
     match source {
         Companion::Zen if settings.zen_transport == ZenTransport::NamedPipe => {
@@ -156,6 +185,22 @@ pub(super) fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_priority_labels_follow_the_plan_and_preserve_the_choice_when_preview_expires() {
+        use ThreadPriority::{AboveNormal, High, Normal};
+        let mut settings = Integrations { lhm_start: true, ..Default::default() };
+        let chosen = CompanionPriority::OPTIONS.iter().position(|&v| v == CompanionPriority::TwoAbove).unwrap();
+        CompanionEdit::Priority(CompanionPriority::OPTIONS[chosen]).apply(Companion::Libre, &mut settings);
+        let labels = |workers| CompanionPriority::OPTIONS.map(|choice| priority_label(Language::English, choice, workers));
+        assert_eq!(labels(Some(&[Normal]))[chosen], "TMR +2 (High)");
+        assert_eq!(labels(Some(&[Normal, High]))[chosen], "TMR +2 (High)");
+        let choice = CompanionPriority::OneAbove;
+        assert_eq!(priority_label(Language::English, choice, Some(&[Normal, AboveNormal, High])), "TMR +1 (Above normal, High)");
+        assert_eq!(labels(None)[chosen], "TMR +2");
+        assert_eq!(settings.lhm_priority, CompanionPriority::TwoAbove);
+        assert_eq!(priority_label(Language::English, CompanionPriority::Realtime, None), "Realtime");
+    }
 
     #[test]
     fn only_an_active_launch_or_pipe_session_accepts_its_refresh_controls() {

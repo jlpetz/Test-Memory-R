@@ -777,7 +777,7 @@ mod tests {
              \"integrations\": {{\n    \"auto_detect\": true,\n    \"zen_timings\": true,\n    \"zen_sensors\": true,\n    \
              \"libre_sensors\": true,\n    \"sensor_scope\": \"light\",\n    \"zen_transport\": \"file\",\n    \"lhm_transport\": \"http\",\n    \"zen_file\": null,\n    \"sample_seconds\": 2,\n    \"zen_expected_seconds\": null,\n    \
              \"zen_start\": false,\n    \"lhm_start\": false,\n    \"zen_close_on_exit\": true,\n    \"lhm_close_on_exit\": true,\n    \
-             \"zen_priority\": \"auto\",\n    \"lhm_priority\": \"auto\",\n    \"zen_interval_ms\": null,\n    \"lhm_interval_ms\": null,\n    \
+             \"zen_priority\": \"tmr+1\",\n    \"lhm_priority\": \"tmr+1\",\n    \"zen_interval_ms\": null,\n    \"lhm_interval_ms\": null,\n    \
              \"wait_for_feeds\": false,\n    \"wait_seconds\": 30,\n    \"fail_on_timeout\": false\n  }},\n  \
              \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"scroll_temperatures\": true,\n  \
              \"theme\": \"system\",\n  \

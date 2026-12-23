@@ -374,8 +374,8 @@ The Memory report's 4 KB column says which kind a run took.
   **Use run default** removes that override. A `skip-cores=2-4` range or `skip-cores=25%` in the
   command-line box also updates the preview.
 - **Set thread priorities in Settings → General.** **Worker thread priority** defaults to **Above normal** for both
-  GUI and CLI runs. Keep it there for live sensor readings, or choose **High** to give a test without sensors more
-  scheduling priority. In TMR’s ordinary Normal process class, Above normal workers have Windows base priority 9
+  GUI and CLI runs. If live readings drop out when every logical CPU is busy, try **Normal** workers with
+  **Above normal** companions in Settings → Integrations. In TMR’s ordinary Normal process class, Above normal workers have Windows base priority 9
   and High workers have base 10. **Realtime (time-critical)** reaches base 15 in the same process class.
   The run monitor and companion readers follow the workers. **Window thread priority during a run** defaults to
   **Follow workers**. The idle window runs at Normal.

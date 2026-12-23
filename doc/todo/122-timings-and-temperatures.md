@@ -730,17 +730,15 @@ With the option off, leave it running. Reused apps, including manually opened or
 Stopping a recording never closes its companions. Abrupt termination of TMR cannot guarantee delivery of the close request.
 If startup used the elevated helper, arrange an authorised close operation for that same instance at launch.
 
-**Process priority** appears alongside **Start with TMR**, shared by GUI and CLI. It defaults to **Automatic**,
-with **Normal** and **Above normal** as explicit overrides.
-For an LHM instance TMR starts, Automatic selects Above normal during a run that requests live LHM readings and
-pins High workers on every available logical CPU. At one-second polling with the 800 ms runtime HTTP budget this gave
+The first **Process priority** control alongside **Start with TMR** defaulted to **Automatic**. For an LHM instance TMR
+started, it selected Above normal during a run that requested live LHM readings and pinned High workers on every
+available logical CPU. At one-second polling with the 800 ms runtime HTTP budget this gave
 180/180 complete temperature samples, against 178/182 with LHM at Normal. Successful HTTP p95 fell from 542 ms to 42 ms.
-Use the ordinary launch priority otherwise. Start ZenTimings at its ordinary
-priority until a matched run shows a benefit for that provider. Apply the choice to the owned process handle,
-including when the elevated launcher creates it. Recompute at run boundaries for an instance kept across runs
-and restore its original class after the run. Reuse user-opened companions at their existing priority. Show the
-effective process class, worker priority and any failure to apply the selection in the run log so a user can
-reproduce the run without Task Manager.
+The December 23 controls replace that rule. Both companions default to **TMR +1**. The GUI and CLI offer four
+fixed process classes and five offsets from the worker priority. The window previews the named class for the selected
+plan. Each run applies its effective worker priority to owned companions, including at per-plan pool changes.
+Relative choices stay between Idle and High. Realtime is a fixed choice. An old `auto` is read as `tmr+1`.
+TMR restores the original class after the run. A user-opened companion keeps its existing process priority.
 
 TMR now accepts **`priority=above-normal`** for its workers and the collector threads that follow them. The process
 runs in the Normal class. Across the five completed 8600G runs, Windows reported base 9 (`THREAD_PRIORITY_ABOVE_NORMAL`)
@@ -761,8 +759,8 @@ statistics above exclude this partial run.
 
 On 19 December 2026 we made Above normal the default worker priority for GUI and CLI runs. Both worker priority
 and window priority during a run are saved in **Settings → General**. The window follows the effective worker setting
-by default. CLI arguments and native plans can still override a saved worker choice. The Integrations page recommends
-Above normal with live feeds and High as an option for runs without sensors.
+by default. CLI arguments and native plans can still override a saved worker choice. The Integrations page suggests trying
+Normal workers if readings drop out when all logical CPUs are busy.
 [Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) ·
 [Worker and companion priority comparison](../../../baselines/2026-12-18-flight-recorder/petz007/tmr-worker-priority/priority-crossover/REPORT.md)
 

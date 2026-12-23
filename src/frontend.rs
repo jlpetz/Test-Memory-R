@@ -34,8 +34,8 @@ pub use crate::cpu_selection::{SkipSpec, core_list};
 pub use crate::failing_bits::FailingBits;
 pub use crate::hardware::zen::recorded_zen_dimm_label;
 pub use crate::hardware::{
-    Companion, CompanionPriority, CpuTemperature, FeedReliability, FeedStatus, HardwareView, HistoryStatus, Integrations, LhmTransport,
-    SensorScope, ZenTransport,
+    Companion, CompanionClass, CompanionPriority, CpuTemperature, FeedReliability, FeedStatus, HardwareView, HistoryStatus, Integrations,
+    LhmTransport, SensorScope, ZenTransport,
 };
 // `Selection`'s skip, and the words for its cores, which both frontends' skip lines use
 pub use crate::run_context::{CalibrationSnapshot, run_id};

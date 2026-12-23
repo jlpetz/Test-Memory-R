@@ -84,6 +84,7 @@ pub(super) struct Setup {
     file_read: bool,
     requested_args: Vec<String>,
     settings: Option<CpuSettings>,
+    worker_priorities: Option<Vec<ThreadPriority>>,
     memory: Option<Result<MemoryRequest, String>>,
     selected: Option<CpuPreview>,
     max_workers: Option<usize>,
@@ -127,6 +128,10 @@ impl Setup {
         (!lines.is_empty()).then_some(lines)
     }
 
+    pub(super) fn worker_priorities(&self) -> Option<&[ThreadPriority]> {
+        self.worker_priorities.as_deref()
+    }
+
     pub(super) fn memory_estimate(&self, load: tmr::system_load::SystemLoad) -> Option<Result<MemoryEstimate, &str>> {
         match self.memory.as_ref()? {
             Ok(request) => request.estimate(self.selected.as_ref()?.workers, self.installed_bytes?, load).map(Ok),
@@ -142,14 +147,18 @@ impl Setup {
         self.source.as_ref().and_then(|s| s.topology.as_ref().ok()?.as_deref()).or(self.host.as_ref())
     }
 
-    fn update(&mut self, args: &[String]) {
+    fn update(&mut self, args: &[String], saved_worker: ThreadPriority) {
         self.settings = None;
+        self.worker_priorities = None;
         self.memory = None;
         self.selected = None;
         self.max_workers = None;
         self.problem = None;
         let Some(source) = self.source.as_ref().filter(|_| !self.file_read) else { return };
         let file = source.settings.as_ref().and_then(|settings| source.topology.as_ref().map(|_| settings));
+        if !self.refreshing {
+            self.worker_priorities = file.ok().and_then(|s| s.worker_priorities(args, saved_worker).ok());
+        }
         self.memory = file.ok().map(|s| s.memory_request(args));
         let settings = match file.map_err(Clone::clone).and_then(|s| s.cpu.with_args(args)) {
             Ok(settings) => settings,
@@ -188,7 +197,7 @@ impl Window {
         let args_key = if input.file.is_some() || applied.is_some() { SetupFile::manifest_args(&args) } else { Vec::new() };
         let read_source = draft_changed
             || input != setup.input
-            || (reopen && editable && input.file.is_some())
+            || (reopen && editable && (input.file.is_some() || applied.is_some()))
             || (setup.source.is_none() && !setup.refreshing);
         let new_args = setup.needs_manifest_preview(&args_key);
         if read_source || new_args {
@@ -212,7 +221,7 @@ impl Window {
         if !setup.refreshing && setup.source.is_none() {
             setup.receive(Source::default());
         }
-        setup.update(&args);
+        setup.update(&args, self.settings.priorities.worker);
     }
 
     pub(super) fn read_cpu_source(&self, id: u64, context: &ComponentContext<Self>) {
@@ -389,6 +398,7 @@ mod tests {
         let args = args_of("cycles=3");
         let mut first = Manifest::new("First window".into());
         first.add_preset("quick").unwrap();
+        first.run.settings.insert("priority".into(), "high".into());
         let first = Arc::new(first);
         let preview = Input::of(&args).read(&args, Some(Arc::clone(&first)));
         assert!(preview.manifest.is_none());
@@ -398,6 +408,14 @@ mod tests {
         assert!(std::ptr::eq(setup.manifest_for(None).unwrap(), first.as_ref()));
         assert!(setup.manifest_for(Some("other.json")).is_none());
         assert!(setup.manifest_preview().unwrap()[0].contains("First window · 3 outer cycle(s)"));
+        setup.update(&args, ThreadPriority::Normal);
+        assert_eq!(setup.worker_priorities(), Some([ThreadPriority::High].as_slice()));
+        setup.refreshing = true;
+        setup.update(&args, ThreadPriority::Normal);
+        assert_eq!(setup.worker_priorities(), None);
+        setup.receive(Source { settings: Err("Unreadable config".into()), ..Default::default() });
+        setup.update(&args_of("priority=normal"), ThreadPriority::Normal);
+        assert_eq!(setup.worker_priorities(), None);
     }
 
     #[test]
@@ -417,7 +435,7 @@ mod tests {
             ..Default::default()
         };
         setup.receive(preview(&[]));
-        setup.update(&[]);
+        setup.update(&[], ThreadPriority::default());
         assert!(setup.problem.as_deref().unwrap().contains("cpus"));
         for (raw, headline) in [
             ("cpus=2 cycles=3 duration=42", Some("3 outer cycle(s) · 42 s run limit")),
@@ -428,7 +446,7 @@ mod tests {
             let args = args_of(raw);
             assert!(setup.needs_manifest_preview(&SetupFile::manifest_args(&args)));
             setup.receive(preview(&args));
-            setup.update(&args);
+            setup.update(&args, ThreadPriority::default());
             if let Some(expected) = headline {
                 assert!(setup.problem.is_none());
                 assert!(setup.manifest_preview().unwrap()[0].contains(expected));
@@ -449,7 +467,7 @@ mod tests {
         let mut setup = Setup { source: Some(source), ..Default::default() };
         let typed = r#""config=C:\My plans\TM5.cfg" skip-cores=2-4 cycles=5"#;
         let mut text = typed.to_owned();
-        setup.update(&args_of(&text));
+        setup.update(&args_of(&text), ThreadPriority::default());
         assert_eq!(setup.preset_value("cpus", SHARE).as_deref(), Some("51%"));
         setup.move_slider(&mut text, SliderKind::Share, 51);
         assert_eq!(text, typed);

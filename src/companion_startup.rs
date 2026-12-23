@@ -3,7 +3,8 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::hardware::companions::Session;
 pub use crate::hardware::companions::helper_main;
-use crate::hardware::{Companion, Integrations};
+use crate::hardware::{Companion, CompanionClass, CompanionPriority, Integrations};
+use crate::runner::ThreadPriority;
 
 #[derive(Default)]
 struct Owner {
@@ -16,10 +17,19 @@ static OWNER: Mutex<Owner> = Mutex::new(Owner { session: None, ran: false, close
 static CLOSE_EDITS: Mutex<(Option<bool>, Option<bool>)> = Mutex::new((None, None));
 
 pub fn enabled(settings: &Integrations) -> bool {
-    settings.zen_start && Companion::Zen.enabled(settings) || settings.lhm_start && Companion::Libre.enabled(settings)
+    [Companion::Zen, Companion::Libre].into_iter().any(|kind| kind.start_priority(settings).is_some())
 }
 
-fn prepare(settings: &Integrations, high_all_threads: bool, idle: bool) -> Vec<String> {
+fn priority_request(kind: Companion, policy: CompanionPriority, worker: ThreadPriority) -> String {
+    format!(
+        "{} priority for a TMR-owned process: {} (TMR workers {worker}, requested class {}).",
+        kind.name(),
+        policy.as_str(),
+        policy.resolve(worker).as_str()
+    )
+}
+
+fn prepare(settings: &Integrations, worker: ThreadPriority, idle: bool) -> Vec<String> {
     let mut owner = OWNER.lock().unwrap_or_else(PoisonError::into_inner);
     if owner.closed || (idle && owner.ran) {
         return Vec::new();
@@ -32,12 +42,17 @@ fn prepare(settings: &Integrations, high_all_threads: bool, idle: bool) -> Vec<S
     if !enabled(settings) && owner.session.is_none() {
         return Vec::new();
     }
-    owner.session.get_or_insert_with(Session::default).ensure(settings, high_all_threads)
+    let mut report: Vec<_> = [Companion::Zen, Companion::Libre]
+        .into_iter()
+        .filter_map(|kind| kind.start_priority(settings).map(|policy| priority_request(kind, policy, worker)))
+        .collect();
+    report.extend(owner.session.get_or_insert_with(Session::default).ensure(settings, worker));
+    report
 }
 
 /// Called on a background thread so a desktop UAC prompt does not stall the window's message loop.
-pub fn open_window(settings: &Integrations) -> Vec<String> {
-    prepare(settings, false, true)
+pub fn open_window(settings: &Integrations, saved_worker: ThreadPriority) -> Vec<String> {
+    prepare(settings, saved_worker, true)
 }
 
 /// A saved change to an owned instance's exit policy also applies when the user closes the window before another run.
@@ -49,14 +64,44 @@ pub fn edited_close(source: Companion, close: bool) {
     }
 }
 
-pub(crate) struct Run;
+pub(crate) struct Run {
+    worker: ThreadPriority,
+    zen: Option<CompanionPriority>,
+    libre: Option<CompanionPriority>,
+}
 
 impl Run {
-    pub(crate) fn begin(settings: &Integrations, high_all_threads: bool, mut report: impl FnMut(&str)) -> Self {
-        for message in prepare(settings, high_all_threads, false) {
+    pub(crate) fn begin(settings: &Integrations, worker: ThreadPriority, mut report: impl FnMut(&str)) -> Self {
+        for message in prepare(settings, worker, false) {
             report(&message);
         }
-        Self
+        Self { worker, zen: Companion::Zen.start_priority(settings), libre: Companion::Libre.start_priority(settings) }
+    }
+
+    /// Only the worker pool changes at a per-plan boundary. Keep providers, transports and their subscriptions in place.
+    pub(crate) fn change_worker(&mut self, worker: ThreadPriority) {
+        let previous = std::mem::replace(&mut self.worker, worker);
+        if previous == worker {
+            return;
+        }
+        let changed = |kind, policy: Option<CompanionPriority>| -> Option<CompanionClass> {
+            let policy = policy?;
+            let target = policy.resolve(worker);
+            if target == policy.resolve(previous) {
+                return None;
+            }
+            log::info!(target: crate::logfile::SHOWN_TARGET, "{}", priority_request(kind, policy, worker));
+            Some(target)
+        };
+        let zen = changed(Companion::Zen, self.zen);
+        let libre = changed(Companion::Libre, self.libre);
+        if (zen.is_some() || libre.is_some())
+            && let Some(session) = &mut OWNER.lock().unwrap_or_else(PoisonError::into_inner).session
+        {
+            for message in session.set_priorities(zen, libre) {
+                log::info!(target: crate::logfile::SHOWN_TARGET, "{message}");
+            }
+        }
     }
 }
 

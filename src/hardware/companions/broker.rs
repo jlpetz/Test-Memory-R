@@ -343,6 +343,7 @@ pub(super) fn serve(args: &[String], ask: &dyn Fn(&str) -> bool) -> Result<(), R
                 selection.validate()?;
                 manager.prepare(selection, Some(&sid))
             }
+            Operation::SetPriorities { zen, libre } => manager.set_priorities(zen, libre),
             Operation::RestorePriority => manager.restore(),
             Operation::ClosePreference { zen, libre } => {
                 manager.close_preference(zen, libre);
@@ -375,7 +376,7 @@ mod tests {
         assert!(verify_peer(3, 3, 1, 1).is_ok());
         assert!(verify_peer(3, 4, 1, 1).is_err());
         assert!(verify_peer(3, 3, 1, 2).is_err());
-        let malformed = r#"{"Prepare":{"zen":{"enabled":true,"pipe":true,"close":true,"priority":"auto","interval_ms":0,"exe":"other.exe"},"libre":null}}"#;
+        let malformed = r#"{"Prepare":{"zen":{"enabled":true,"pipe":true,"close":true,"priority":"normal","interval_ms":0,"exe":"other.exe"},"libre":null}}"#;
         assert!(serde_json::from_str::<Operation>(malformed).is_err());
     }
 

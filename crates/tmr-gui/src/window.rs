@@ -486,10 +486,11 @@ impl Window {
     fn start_desktop_companions(&mut self, context: &ComponentContext<Self>) {
         if !cfg!(test) && tmr::companion_startup::enabled(&self.settings.integrations) {
             let integrations = self.settings.integrations.clone();
+            let worker = self.settings.priorities.worker;
             let launch = Arc::new(logger::DesktopLaunch::default());
             self.desktop_launch_report = Some(Arc::clone(&launch));
             context.spawn_background(move |_| {
-                let report = tmr::companion_startup::open_window(&integrations);
+                let report = tmr::companion_startup::open_window(&integrations, worker);
                 launch.completed(&report);
                 Message::CompanionLaunch(launch, report)
             });
@@ -1505,6 +1506,8 @@ impl Component for Window {
                         let result = self.settings.save();
                         if !self.record_settings_save(result) {
                             self.settings.priorities = saved;
+                        } else if saved.worker != self.settings.priorities.worker {
+                            self.refresh_cpus(context, true);
                         }
                     }
                 }

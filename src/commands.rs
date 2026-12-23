@@ -308,8 +308,12 @@ pub fn help(out: &mut dyn Write, program_name: &str) -> io::Result<()> {
     entry(out, "lhm-start=on", "Start LibreHardwareMonitor if needed before feed discovery (default off).")?;
     entry(out, "zen-close-on-exit=on", "Close ZenTimings on exit if TMR started it (default on).")?;
     entry(out, "lhm-close-on-exit=on", "Close LibreHardwareMonitor on exit if TMR started it (default on).")?;
-    entry(out, "zen-priority=auto", "Process priority for TMR-launched ZenTimings (auto, normal or above-normal).")?;
-    entry(out, "lhm-priority=auto", "Process priority for TMR-launched LibreHardwareMonitor (auto, normal or above-normal).")?;
+    entry(
+        out,
+        "zen-priority=tmr+1",
+        "ZenTimings process class: normal, above-normal, high, realtime or tmr-2 through tmr+2 (default tmr+1).",
+    )?;
+    entry(out, "lhm-priority=tmr+1", "LHM process class: normal, above-normal, high, realtime or tmr-2 through tmr+2 (default tmr+1).")?;
     entry(out, "zen-interval-ms=match", "ZenTimings pipe refresh: match recorder cadence (default), or 1000 to 60000 milliseconds.")?;
     entry(out, "lhm-interval-ms=match", "Enhanced LHM launch interval: match (default), or 250, 500, 1000, 2000, 5000 or 10000 ms.")?;
     entry(out, "feed-wait-seconds=30", "Shared deadline in seconds for enabled feeds. Start as soon as they are ready.")?;

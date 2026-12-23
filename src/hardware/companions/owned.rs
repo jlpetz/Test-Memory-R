@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    ABOVE_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetPriorityClass, NORMAL_PRIORITY_CLASS,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW, SetPriorityClass, WaitForSingleObject,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    GetPriorityClass, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    REALTIME_PRIORITY_CLASS, STARTF_USESHOWWINDOW, STARTUPINFOW, SetPriorityClass, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, PostMessageW, SW_HIDE, WM_CLOSE};
 use windows::core::{BOOL, HSTRING, PWSTR};
 
-use super::{Companion, CompanionPriority, Request, Selection};
+use super::{Companion, CompanionClass, Request, Selection};
 
 // Zen's shutdown helper has the same executable name as the GUI. Its own single-instance check uses this per-process marker.
 pub(super) fn zen_driver_cleanup(pid: u32) -> bool {
@@ -37,16 +38,25 @@ struct Owned {
 }
 
 impl Owned {
-    fn apply_priority(&self, kind: Companion, request: Request) -> Result<String, String> {
-        let class = match request.priority {
-            CompanionPriority::Auto if kind == Companion::Libre && request.raise_auto => ABOVE_NORMAL_PRIORITY_CLASS.0,
-            CompanionPriority::Auto => self.original_priority,
-            CompanionPriority::Normal => NORMAL_PRIORITY_CLASS.0,
-            CompanionPriority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS.0,
+    fn apply_priority(&self, priority: CompanionClass) -> String {
+        let class = match priority {
+            CompanionClass::Idle => IDLE_PRIORITY_CLASS.0,
+            CompanionClass::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS.0,
+            CompanionClass::Normal => NORMAL_PRIORITY_CLASS.0,
+            CompanionClass::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS.0,
+            CompanionClass::High => HIGH_PRIORITY_CLASS.0,
+            CompanionClass::Realtime => REALTIME_PRIORITY_CLASS.0,
         };
-        self.priority(class)?;
+        let applied = self.priority(class);
         let observed = crate::hardware::process::priority_name(&self.process);
-        Ok(if request.priority == CompanionPriority::Auto { format!("Auto ({observed})") } else { observed })
+        if let Err(error) = applied {
+            return format!("{observed} (requested {}: {error})", priority.as_str());
+        }
+        let expected = crate::hardware::process::priority_class_name(class);
+        if observed != expected {
+            return format!("{observed} (requested {expected})");
+        }
+        observed
     }
     fn handle(&self) -> HANDLE {
         HANDLE(self.process.as_raw_handle())
@@ -345,7 +355,7 @@ impl Manager {
         if let Some(owned) = slot {
             let restart = owned.request.pipe != request.pipe || (owned.launch_interval && owned.request.interval_ms != request.interval_ms);
             if !restart {
-                let priority = owned.apply_priority(kind, request)?;
+                let priority = owned.apply_priority(request.priority);
                 owned.request = request;
                 report.push(format!(
                     "Reusing owned {} PID {} with priority {priority}. Image: {}. Expected feed: {}. Close on exit: {}. {}",
@@ -392,7 +402,7 @@ impl Manager {
             launch_interval: install.switches.interval,
             original_priority: if original == 0 { NORMAL_PRIORITY_CLASS.0 } else { original },
         });
-        let priority = owned.apply_priority(kind, request)?;
+        let priority = owned.apply_priority(request.priority);
         report.push(format!(
             "Started {} PID {pid} with priority {priority} from {}. {}",
             kind.name(),
@@ -404,6 +414,20 @@ impl Manager {
 
     pub(super) fn restore(&self) -> Vec<String> {
         self.zen.iter().chain(&self.libre).filter(|p| !p.finished(0)).filter_map(|p| p.priority(p.original_priority).err()).collect()
+    }
+
+    pub(super) fn set_priorities(&mut self, zen: Option<CompanionClass>, libre: Option<CompanionClass>) -> Vec<String> {
+        let mut report = Vec::new();
+        for (kind, slot, priority) in [(Companion::Zen, &mut self.zen, zen), (Companion::Libre, &mut self.libre, libre)] {
+            if let (Some(owned), Some(priority)) = (slot.as_mut(), priority)
+                && !owned.finished(0)
+            {
+                let observed = owned.apply_priority(priority);
+                owned.request.priority = priority;
+                report.push(format!("{} PID {} now running with priority {observed}.", kind.name(), owned.pid));
+            }
+        }
+        report
     }
 
     pub(super) fn close_preference(&mut self, zen: Option<bool>, libre: Option<bool>) {
@@ -485,8 +509,7 @@ mod tests {
 
     #[test]
     fn owned_window_reuse_priority_graceful_shutdown_and_leave_open() {
-        let request =
-            Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::AboveNormal, raise_auto: false, interval_ms: 0 };
+        let request = Request { enabled: true, pipe: true, close: true, priority: CompanionClass::AboveNormal, interval_ms: 0 };
         let (zen, observer) = fixture(request);
         let pid = zen.pid;
         let original = zen.original_priority;
@@ -498,15 +521,20 @@ mod tests {
         assert!(report[0].contains("Launch switches: --ignored --exact hardware::companions::owned::tests::companion_fixture_window"));
         assert_eq!(manager.zen.as_ref().unwrap().pid, pid);
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
+        for priority in [CompanionClass::Idle, CompanionClass::BelowNormal, CompanionClass::High, CompanionClass::Realtime] {
+            let report = manager.set_priorities(Some(priority), None);
+            let actual = crate::hardware::process::priority_name(&observer);
+            assert!(report[0].contains(&format!("with priority {actual}")), "{}", report[0]);
+            if priority != CompanionClass::Realtime {
+                assert_eq!(actual.to_ascii_lowercase().replace(' ', "-"), priority.as_str());
+            } else if actual != "Realtime" {
+                assert!(report[0].to_ascii_lowercase().contains("requested realtime"), "{}", report[0]);
+            }
+        }
         manager.libre = manager.zen.take();
-        let auto = |raise_auto| Selection { libre: Some(Request { priority: CompanionPriority::Auto, raise_auto, ..request }), zen: None };
-        assert!(manager.prepare(auto(true), None)[0].contains("with priority Auto (Above normal)."));
+        assert!(manager.set_priorities(Some(CompanionClass::Normal), None).is_empty());
+        assert!(manager.set_priorities(None, Some(CompanionClass::AboveNormal))[0].contains("with priority Above normal."));
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
-        let report = manager.prepare(auto(false), None);
-        assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, original);
-        let original_name = crate::hardware::process::priority_name(&observer);
-        assert!(report[0].contains(&format!("with priority Auto ({original_name}).")));
-        assert!(manager.prepare(auto(true), None)[0].contains("Auto (Above normal)"));
         assert!(manager.restore().is_empty());
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, original);
         assert!(manager.shutdown().is_empty());
@@ -527,8 +555,7 @@ mod tests {
 
     #[test]
     fn zen_launch_uses_only_advertised_switches_and_exports_each_completed_file_refresh() {
-        let mut request =
-            Request { enabled: true, pipe: false, close: false, priority: CompanionPriority::Auto, raise_auto: false, interval_ms: 1000 };
+        let mut request = Request { enabled: true, pipe: false, close: false, priority: CompanionClass::Normal, interval_ms: 1000 };
         let file_only = LaunchSwitches::zen(false, "ZenTimings.SnapshotCadence/1");
         assert_eq!(arguments(Companion::Zen, request, file_only, None), [
             "--snapshot-file=on", "--refresh-interval-ms=1000", "--snapshot-interval-ms=0"
@@ -546,8 +573,7 @@ mod tests {
 
     #[test]
     fn temporary_switches_select_one_transport_without_changing_stock_startup() {
-        let request =
-            Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::Auto, raise_auto: false, interval_ms: 500 };
+        let request = Request { enabled: true, pipe: true, close: true, priority: CompanionClass::Normal, interval_ms: 500 };
         assert!(arguments(Companion::Zen, request, LaunchSwitches::default(), None).is_empty());
         assert_eq!(arguments(Companion::Zen, request, LaunchSwitches::zen(true, ""), Some("S-1-5-21-8")), [
             "--snapshot-pipe=on", "--snapshot-file=off", "--snapshot-pipe-reader=S-1-5-21-8"

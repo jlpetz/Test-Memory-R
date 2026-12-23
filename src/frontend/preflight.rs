@@ -6,6 +6,7 @@ use crate::cpu_selection::{self, Core};
 use crate::cpu_topology::{CorePriority, TopologyDetectionMethod, detect_for};
 pub use crate::memory::allocation_strategy::{AllocationMode, ReserveAmount, RoundDirection, ShareRounding};
 use crate::memory::allocation_strategy::{AllocationResult, EnhancedMemoryStrategy, SystemMemoryInfo};
+use crate::runner::ThreadPriority;
 use crate::session::{CACHE_DEFAULTS, MODE_FLAGS, QUICK_DEFAULTS, RAM_DEFAULTS};
 
 pub struct CpuInventory(Vec<Core>);
@@ -93,6 +94,8 @@ impl Host {
 pub struct SetupSettings {
     pub manifest_preview: Vec<String>,
     pub cpu: CpuSettings,
+    /// Active worker priorities in first-use order. An empty list inherits the account setting.
+    pub(crate) plan_priorities: Vec<ThreadPriority>,
     pub(crate) memory: EnhancedMemoryStrategy,
     pub(crate) blocks: MemoryAllocationConfig,
 }
@@ -118,14 +121,14 @@ impl SetupFile {
     }
 
     pub fn preview_manifest(recipe: &crate::manifest::Manifest, args: &[String]) -> Result<SetupSettings, String> {
-        crate::manifest::Resolved::from_recipe(recipe.clone(), args).map(|resolved| resolved.setup_preview())
+        crate::manifest::Resolved::from_recipe(recipe.clone(), args).and_then(|resolved| resolved.setup_preview(args))
     }
 
     pub fn read(path: &str, args: &[String]) -> Self {
         match crate::manifest::selected_manifest(path) {
             Ok(Some((source, recipe))) => {
-                let settings =
-                    crate::manifest::Resolved::from_validated_recipe(recipe.clone(), args).map(|resolved| resolved.setup_preview());
+                let settings = crate::manifest::Resolved::from_validated_recipe(recipe.clone(), args)
+                    .and_then(|resolved| resolved.setup_preview(args));
                 Self { manifest: Some((source, recipe)), settings }
             }
             Ok(None) => Self { manifest: None, settings: crate::config::read_setup_settings(path) },
@@ -135,6 +138,15 @@ impl SetupFile {
 }
 
 impl SetupSettings {
+    pub fn worker_priorities(&self, args: &[String], saved: ThreadPriority) -> Result<Vec<ThreadPriority>, String> {
+        if args.iter().any(|a| a.starts_with("priority=")) {
+            let values = preview_params(args, |key| key == "priority")?;
+            let (worker, _) = super::Priorities { worker: saved, window: None }.resolve(&values, None)?;
+            return Ok(vec![worker]);
+        }
+        if self.plan_priorities.is_empty() { Ok(vec![saved]) } else { Ok(self.plan_priorities.clone()) }
+    }
+
     pub fn from_file(path: &str) -> Result<Self, String> {
         Self::from_file_with_args(path, &[])
     }
@@ -417,6 +429,7 @@ mod tests {
         let native = dir.file("native.json");
         let mut plan = crate::config::ModernConfig::create_demo_config();
         plan.system.cpu_config.count = Some(2);
+        plan.system.thread_priority = Some("high".into());
         plan.system.cpu_pinning.skip_spec = "25%".into();
         plan.system.cpu_pinning.avoid_smt_doubling = true;
         std::fs::write(&native, serde_json::to_string(&plan).unwrap()).unwrap();
@@ -425,6 +438,11 @@ mod tests {
             assert!(source.manifest.is_none());
             let setup = source.settings.unwrap();
             let config = crate::config::load_config(&path).unwrap();
+            let saved = crate::frontend::Priorities { worker: ThreadPriority::Normal, window: None };
+            let effective = saved.resolve(&Default::default(), config.system.thread_priority.as_deref()).unwrap().0;
+            assert_eq!(setup.worker_priorities(&[], saved.worker).unwrap(), [effective]);
+            assert_eq!(setup.worker_priorities(&["priority=realtime".into()], saved.worker).unwrap(), [ThreadPriority::Realtime]);
+            assert!(setup.worker_priorities(&["priority=incomplete".into()], saved.worker).is_err());
             let request = setup.memory_request(&[]).unwrap();
             assert_eq!(request.mode.describe_spec(), config.to_memory_strategy().describe_spec());
             assert_eq!(request.rounding(), config.system.memory_allocation.share_rounding().unwrap());

@@ -41,6 +41,42 @@ pub struct Resolved {
     pub(crate) regular_pages: bool,
 }
 
+/// Check the selected cycle steps against the requested dispatch width and CPU requirements without changing the live SIMD dispatch.
+pub(super) fn runnable_blocks(
+    blocks: &[BlockPlan], recipe: &Manifest, args: &[String], filter: &str, supports: impl Fn(crate::simd::Need) -> bool,
+) -> Result<Vec<usize>, String> {
+    let matches = crate::runner::test_name_matcher(filter);
+    let width = args
+        .iter()
+        .rev()
+        .find_map(|a| a.strip_prefix("width="))
+        .or_else(|| recipe.run.settings.get("width").map(String::as_str))
+        .or(blocks[0].config.system.width.as_deref())
+        .map(crate::simd::Width::parse)
+        .transpose()?
+        .flatten()
+        .unwrap_or_else(crate::simd::Width::widest);
+    let mut active = Vec::new();
+    // Names can recur across sweep points, cycles and blocks. Resolve each once.
+    let mut names = BTreeMap::new();
+    for (ordinal, b) in blocks.iter().enumerate() {
+        let plan = b.config.plan()?;
+        if plan.steps.iter().any(|&i| {
+            let name = plan.tests[i].function;
+            *names.entry(name).or_insert_with(|| {
+                if let Some((actual, _)) = crate::runner::resolve_auto_dispatch_test_at(name, width) {
+                    matches(&format!("{actual}_A"), actual, Some(name)) && crate::runner::test_needs(actual, Some(width)).all(&supports)
+                } else {
+                    matches(name, name, None) && crate::runner::test_needs(name, crate::simd::Width::of_name(name)).all(&supports)
+                }
+            })
+        }) {
+            active.push(ordinal);
+        }
+    }
+    Ok(active)
+}
+
 impl Resolved {
     /// A duration-limited embedded plan can stop between any two cycles. Its total cannot be known before it runs.
     pub(crate) fn cycle_limit(&self, ranges: &[Option<std::ops::Range<usize>>], outer: Option<u32>) -> Option<u32> {
@@ -178,37 +214,7 @@ impl Resolved {
         }
         super::resources::check_shared(&blocks, recipe.run.allocation, &recipe.run.settings, args)?;
         let active = if let Some(filter) = crate::session::test_filter(args) {
-            let matches = crate::runner::test_name_matcher(filter);
-            let width = args
-                .iter()
-                .rev()
-                .find_map(|a| a.strip_prefix("width="))
-                .or_else(|| recipe.run.settings.get("width").map(String::as_str))
-                .or(blocks[0].config.system.width.as_deref())
-                .map(crate::simd::Width::parse)
-                .transpose()?
-                .flatten()
-                .unwrap_or_else(crate::simd::Width::widest);
-            let mut active = Vec::new();
-            // Names can recur at many sweep points and in repeated cycles. Resolve their dispatch once, without changing the live width.
-            let mut names = BTreeMap::new();
-            for (ordinal, b) in blocks.iter().enumerate() {
-                let plan = b.config.plan()?;
-                if plan.steps.iter().any(|&i| {
-                    let name = plan.tests[i].function;
-                    *names.entry(name).or_insert_with(|| {
-                        if let Some((actual, _)) = crate::runner::resolve_auto_dispatch_test_at(name, width) {
-                            matches(&format!("{actual}_A"), actual, Some(name))
-                                && crate::runner::test_needs(actual, Some(width)).all(|need| need.check().is_ok())
-                        } else {
-                            matches(name, name, None)
-                                && crate::runner::test_needs(name, crate::simd::Width::of_name(name)).all(|need| need.check().is_ok())
-                        }
-                    })
-                }) {
-                    active.push(ordinal);
-                }
-            }
+            let active = runnable_blocks(&blocks, &recipe, args, filter, |need| need.check().is_ok())?;
             if active.is_empty() {
                 return Err(format!("No runnable step in this experiment matches test={filter}"));
             }

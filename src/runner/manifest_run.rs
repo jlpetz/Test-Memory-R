@@ -284,6 +284,7 @@ pub(super) struct ManifestExecution<'a> {
     pub definitions: &'a mut [TestDefinition],
     pub ranges: &'a [Option<std::ops::Range<usize>>],
     pub initial: &'a RuntimeConfig,
+    pub companions: &'a mut crate::companion_startup::Run,
     pub result: &'a Arc<Mutex<TestRunResult>>,
     pub totals: &'a Arc<Mutex<ThreadTotals>>,
     pub start: Instant,
@@ -292,7 +293,7 @@ pub(super) struct ManifestExecution<'a> {
 pub(super) fn execute_manifest(
     manifest: &crate::manifest::Resolved, settings: &PoolSettings, pool: &mut Option<PreparedPool>, execution: ManifestExecution<'_>,
 ) -> RunOutcome {
-    let ManifestExecution { definitions, ranges, initial, result, totals, start } = execution;
+    let ManifestExecution { definitions, ranges, initial, companions, result, totals, start } = execution;
     let mut cycles_done = 0u32;
     let mut saves = SaveSchedule::new(start);
     let progress = settings.progress;
@@ -336,6 +337,7 @@ pub(super) fn execute_manifest(
                         if stop_requested().is_some() {
                             return Err("stopped during allocation setup".into());
                         }
+                        companions.change_worker(runtime.thread_priority);
                         settings.open(&layout, &runtime, steps, Some(n), |_| {})
                     });
                     let new = match new {

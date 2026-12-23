@@ -4,7 +4,8 @@ mod owned;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Companion, CompanionPriority, Integrations, LhmTransport, ZenTransport};
+use super::{Companion, CompanionClass, CompanionPriority, Integrations, LhmTransport, ZenTransport};
+use crate::runner::ThreadPriority;
 
 pub(super) const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -28,11 +29,19 @@ impl Companion {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Zen => "ZenTimings",
             Self::Libre => "LibreHardwareMonitor",
         }
+    }
+
+    pub(crate) fn start_priority(self, settings: &Integrations) -> Option<CompanionPriority> {
+        let (start, priority) = match self {
+            Self::Zen => (settings.zen_start, settings.zen_priority),
+            Self::Libre => (settings.lhm_start, settings.lhm_priority),
+        };
+        (start && self.enabled(settings)).then_some(priority)
     }
 
     /// A process-name match avoids a duplicate launch. Only the subsequent feed read can establish whether it is serving.
@@ -92,9 +101,7 @@ struct Request {
     enabled: bool,
     pipe: bool,
     close: bool,
-    priority: CompanionPriority,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    raise_auto: bool,
+    priority: CompanionClass,
     interval_ms: u32,
 }
 
@@ -106,21 +113,19 @@ struct Selection {
 }
 
 impl Selection {
-    fn from_settings(s: &Integrations, high_all: bool) -> Self {
+    fn from_settings(s: &Integrations, worker: ThreadPriority) -> Self {
         let zen = Request {
-            enabled: s.zen_start && Companion::Zen.enabled(s),
+            enabled: Companion::Zen.start_priority(s).is_some(),
             pipe: s.zen_transport == ZenTransport::NamedPipe,
             close: s.zen_close_on_exit,
-            priority: s.zen_priority,
-            raise_auto: false,
+            priority: s.zen_priority.resolve(worker),
             interval_ms: s.zen_expected_period().as_millis().try_into().unwrap_or(u32::MAX),
         };
         let libre = Request {
-            enabled: s.lhm_start && Companion::Libre.enabled(s),
+            enabled: Companion::Libre.start_priority(s).is_some(),
             pipe: s.lhm_transport == LhmTransport::NamedPipe,
             close: s.lhm_close_on_exit,
-            priority: s.lhm_priority,
-            raise_auto: high_all && s.lhm_priority == CompanionPriority::Auto,
+            priority: s.lhm_priority.resolve(worker),
             interval_ms: s.lhm_interval(),
         };
         Self { zen: Some(zen), libre: Some(libre) }
@@ -161,6 +166,7 @@ impl Selection {
 #[derive(Debug, Serialize, Deserialize)]
 enum Operation {
     Prepare(Selection),
+    SetPriorities { zen: Option<CompanionClass>, libre: Option<CompanionClass> },
     RestorePriority,
     ClosePreference { zen: Option<bool>, libre: Option<bool> },
     Shutdown,
@@ -170,12 +176,12 @@ enum Operation {
 pub struct Session {
     direct: owned::Manager,
     broker: Option<broker::Broker>,
-    declined: Option<Selection>,
+    declined: Option<(bool, bool)>,
 }
 
 impl Session {
-    pub fn ensure(&mut self, settings: &Integrations, high_all_threads: bool) -> Vec<String> {
-        let mut selection = Selection::from_settings(settings, high_all_threads);
+    pub fn ensure(&mut self, settings: &Integrations, worker: ThreadPriority) -> Vec<String> {
+        let mut selection = Selection::from_settings(settings, worker);
         if !selection.has_enabled() && self.broker.is_none() && self.direct.empty() {
             self.declined = None;
             return Vec::new();
@@ -194,7 +200,9 @@ impl Session {
                 self.declined = None;
                 return Ok(Vec::new());
             }
-            if self.declined == Some(selection) {
+            // Resolving a different worker priority at run start does not warrant a second prompt for the same providers.
+            let providers = (selection.zen.is_some_and(|r| r.enabled), selection.libre.is_some_and(|r| r.enabled));
+            if self.declined == Some(providers) {
                 return Ok(vec!["Companion elevation was declined. Restart TMR to request elevation again.".into()]);
             }
             if !broker::interactive()? {
@@ -203,11 +211,11 @@ impl Session {
             let broker = match broker::Broker::open() {
                 Ok(broker) => broker,
                 Err(broker::LaunchError::Cancelled) => {
-                    self.declined = Some(selection);
+                    self.declined = Some(providers);
                     return Err("Companion startup: Windows elevation was declined.".into());
                 }
                 Err(broker::LaunchError::Unprotected) => {
-                    self.declined = Some(selection);
+                    self.declined = Some(providers);
                     return Err(
                         "Companion startup: the administrator declined to use locations that other accounts can change. Answer Yes \
                                 when TMR asks, or turn on Settings \u{2192} Allow unprotected locations."
@@ -224,6 +232,14 @@ impl Session {
             Err(error) => report.push(error),
         }
         report
+    }
+
+    pub fn set_priorities(&mut self, zen: Option<CompanionClass>, libre: Option<CompanionClass>) -> Vec<String> {
+        if self.broker.is_some() {
+            self.exchange(&Operation::SetPriorities { zen, libre }).unwrap_or_else(|e| vec![e])
+        } else {
+            self.direct.set_priorities(zen, libre)
+        }
     }
 
     pub fn finish_run(&mut self) -> Vec<String> {
@@ -280,29 +296,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_priority_remains_distinct_from_an_explicit_lhm_boost_through_the_helper() {
-        for (setting, high_all, auto_boost) in [
-            (CompanionPriority::Auto, false, false),
-            (CompanionPriority::Auto, true, true),
-            (CompanionPriority::AboveNormal, true, false),
-            (CompanionPriority::Normal, true, false),
-        ] {
-            let settings = Integrations { lhm_priority: setting, ..Default::default() };
-            let selection = Selection::from_settings(&settings, high_all);
+    fn helper_receives_fixed_classes_for_relative_and_static_settings() {
+        let settings =
+            Integrations { zen_priority: CompanionPriority::Normal, lhm_priority: CompanionPriority::OneAbove, ..Default::default() };
+        for (worker, expected) in
+            [(ThreadPriority::Normal, CompanionClass::AboveNormal), (ThreadPriority::AboveNormal, CompanionClass::High)]
+        {
+            let selection = Selection::from_settings(&settings, worker);
             let frame = serde_json::to_string(&selection).unwrap();
             let decoded: Selection = serde_json::from_str(&frame).unwrap();
-            assert_eq!(decoded.libre.unwrap().priority, setting);
-            assert_eq!(decoded.libre.unwrap().raise_auto, auto_boost);
-            assert!(!decoded.zen.unwrap().raise_auto);
-            assert_eq!(frame.contains("raise_auto"), auto_boost);
+            assert_eq!(decoded.zen.unwrap().priority, CompanionClass::Normal);
+            assert_eq!(decoded.libre.unwrap().priority, expected);
+            let change = Operation::SetPriorities { zen: None, libre: Some(expected) };
+            let decoded = serde_json::from_str(&serde_json::to_string(&change).unwrap()).unwrap();
+            assert!(matches!(decoded, Operation::SetPriorities { zen: None, libre: Some(c) } if c == expected));
         }
+        assert!(serde_json::from_str::<Operation>(r#"{"SetPriorities":{"zen":"tmr+1","libre":null}}"#).is_err());
     }
 
     #[test]
     fn launch_and_reader_use_the_same_zen_interval_for_the_selected_transport() {
         let mut settings = Integrations { sample_seconds: 1, zen_start: true, ..Default::default() };
         let interval = |settings: &Integrations| {
-            let selection = Selection::from_settings(settings, false);
+            let selection = Selection::from_settings(settings, ThreadPriority::default());
             selection.validate().unwrap();
             selection.zen.unwrap().interval_ms
         };
@@ -314,7 +330,7 @@ mod tests {
         assert_eq!(interval(&settings), 1750);
         settings.zen_interval_ms = None;
         assert_eq!(interval(&settings), 1000);
-        let mut invalid = Selection::from_settings(&settings, false);
+        let mut invalid = Selection::from_settings(&settings, ThreadPriority::default());
         for value in [0, 999, 60_001] {
             invalid.zen.as_mut().unwrap().interval_ms = value;
             assert!(invalid.validate().is_err());
@@ -335,7 +351,7 @@ mod tests {
             ..Default::default()
         };
         let check = |settings: &Integrations, running: Option<Companion>| {
-            let mut selection = Selection::from_settings(settings, false);
+            let mut selection = Selection::from_settings(settings, ThreadPriority::default());
             let mut lines = Vec::new();
             selection.select_for_elevation(&mut lines, Some(&program_files), |kind| {
                 assert!(kind.enabled(settings));

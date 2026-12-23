@@ -155,6 +155,7 @@ impl Fixture {
                 integrations::fixture_controls(
                     s,
                     &self.feeds,
+                    self.settings.priorities.worker,
                     super::history_controls(s, lang, &self.settings, true, |_: bool| {}, |_: bool| {}),
                     ctx.callback(Msg::Edit),
                 ),

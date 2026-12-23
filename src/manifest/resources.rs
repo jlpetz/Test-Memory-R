@@ -157,7 +157,13 @@ pub(super) fn check_shared(
 }
 
 impl Resolved {
-    pub(crate) fn setup_preview(&self) -> crate::frontend::preflight::SetupSettings {
+    pub(crate) fn setup_preview(&self, args: &[String]) -> Result<crate::frontend::preflight::SetupSettings, String> {
+        self.setup_preview_with(args, |need| need.check().is_ok())
+    }
+
+    fn setup_preview_with(
+        &self, args: &[String], supports: impl Fn(crate::simd::Need) -> bool,
+    ) -> Result<crate::frontend::preflight::SetupSettings, String> {
         // Sliders apply the live argument string on top of this file's defaults, including after removing an override.
         let ordinal = self.first_block();
         let first = &self.blocks[ordinal];
@@ -170,12 +176,31 @@ impl Resolved {
         )
         .ok();
         let settings = intrinsic.as_ref().unwrap_or(&first.resources);
-        crate::frontend::preflight::SetupSettings {
+        // The unfiltered run resolves resource settings before ISA pruning. Show only the pools that can actually start on this CPU.
+        let available;
+        let active = if crate::session::test_filter(args).is_some() {
+            &self.active
+        } else {
+            available = super::resolve::runnable_blocks(&self.blocks, &self.recipe, args, "*", supports)?;
+            if available.is_empty() {
+                return Err("No runnable step in this experiment is supported on this CPU".into());
+            }
+            &available
+        };
+        let mut plan_priorities = Vec::new();
+        for &ordinal in active {
+            let priority = self.blocks[ordinal].resources.priority;
+            if !plan_priorities.contains(&priority) {
+                plan_priorities.push(priority);
+            }
+        }
+        Ok(crate::frontend::preflight::SetupSettings {
             cpu: settings.cpu.clone(),
+            plan_priorities,
             memory: settings.strategy.clone(),
             blocks: settings.allocator.clone(),
             manifest_preview: self.preview_lines(),
-        }
+        })
     }
 
     pub(crate) fn first_args(&self, invocation: &[String]) -> Vec<String> {
@@ -194,21 +219,8 @@ impl Resolved {
             .any(|&i| PageSizeLevel::from_config_str(&self.blocks[i].resources.allocator.max_page_size) > PageSizeLevel::Regular)
     }
 
-    /// Companion priority is chosen before discovery. A later active block can occupy every logical CPU even if the first is small.
-    pub(crate) fn high_on_all_cpus(&self, ranges: &[Option<std::ops::Range<usize>>]) -> bool {
-        let topology = crate::cpu_topology::get_cpu_topology();
-        let cores = crate::cpu_selection::cores(topology);
-        self.blocks.iter().zip(ranges).any(|(block, range)| {
-            let settings = &block.resources;
-            range.is_some()
-                && settings.priority == ThreadPriority::High
-                && settings.cpu.pinning.enable_pinning
-                && settings
-                    .cpu
-                    .request()
-                    .and_then(|request| crate::cpu_selection::choose(&cores, &request))
-                    .is_ok_and(|choice| choice.cpu_list.len() == topology.len())
-        })
+    pub(crate) fn worker_priority(&self, block: usize) -> ThreadPriority {
+        self.blocks[block].resources.priority
     }
 
     /// Invoke after dropping the last allocation and before constructing this visit's workers and cache-sized tests.
@@ -332,6 +344,7 @@ mod tests {
         let PlanDefinition::Config { config } = recipe.plans.get_mut(&second).unwrap() else { unreachable!() };
         config.system.thread_priority = Some("high".into());
         assert_eq!(worker_priorities(&resolve(&recipe, saved, &[]).unwrap()), [Normal, High]);
+        assert_eq!(resolve(&recipe, saved, &[]).unwrap().setup_preview(&[]).unwrap().plan_priorities, [Normal, High]);
         recipe.run.allocation = Allocation::Once;
         assert!(resolve(&recipe, saved, &[]).err().unwrap().contains("conflicting priority"));
         assert_eq!(worker_priorities(&resolve(&recipe, Priorities { worker: High, ..saved }, &[]).unwrap()), [High; 2]);
@@ -340,10 +353,34 @@ mod tests {
         for (args, expected) in [(vec![], AboveNormal), (vec!["priority=realtime".into()], Realtime)] {
             let plan = resolve(&recipe, saved, &args).unwrap();
             assert_eq!(worker_priorities(&plan), [expected; 2]);
+            assert_eq!(plan.setup_preview(&args).unwrap().plan_priorities, [expected]);
             let defaults = plan.first_args(&args);
             let parsed = params::parse_and_validate_args(&[args, defaults].concat()).unwrap();
             assert_eq!(plan.priorities.resolve(&parsed, plan.setup.system.thread_priority.as_deref()).unwrap(), (expected, Realtime));
         }
+    }
+
+    #[test]
+    fn unfiltered_worker_preview_skips_only_the_blocks_the_cpu_cannot_run() {
+        use ThreadPriority::{High, Normal};
+
+        use crate::simd::{Need, Width};
+
+        let mut recipe = Manifest::new("Different worker priorities".into());
+        recipe.run.allocation = Allocation::PerPlan;
+        for (name, priority) in [("Mem-StuckBit512", High), ("Mem-StuckBit256", Normal)] {
+            let mut config = ModernConfig::create_demo_config();
+            config.system.thread_priority = Some(priority.to_string());
+            config.cycle_order = None;
+            config.test_sequence = vec![crate::config::TestConfig { function: name.into(), enabled: true, ..Default::default() }];
+            recipe.add_plan(name.into(), PlanDefinition::Config { config: Box::new(config) });
+        }
+        let plan = Resolved::resolve_with_priorities(recipe, &[], Priorities::default()).unwrap();
+        let preview = |supports: fn(Need) -> bool| plan.setup_preview_with(&[], supports).map(|s| s.plan_priorities);
+        assert_eq!(preview(|_| true).unwrap(), [High, Normal]);
+        assert_eq!(preview(|need| need != Need::Width(Width::W512)).unwrap(), [Normal]);
+        assert!(preview(|_| false).is_err());
+        assert_eq!(plan.first_block(), 0, "the run's resource preflight still uses the configured first block");
     }
 
     #[test]
@@ -353,16 +390,18 @@ mod tests {
         let second = recipe.blocks[1].plan.clone();
         let PlanDefinition::Sweep(omitted) = recipe.plans.get_mut(&first).unwrap() else { unreachable!() };
         omitted.resources.insert("skip-cores".into(), "999".into());
+        omitted.resources.insert("priority".into(), "realtime".into());
         let PlanDefinition::Sweep(chosen) = recipe.plans.get_mut(&second).unwrap() else { unreachable!() };
         chosen.metrics = vec!["random-read".into()];
         chosen.resources.extend([("minpage".into(), "reg-page".into()), ("maxpage".into(), "reg-page".into())]);
         let args = vec!["test=Lat-*".into(), "test=Spd-Indexed-Rand-*".into()];
         recipe.run.allocation = Allocation::PerPlan;
-        let filtered = Resolved::from_recipe(recipe.clone(), &args).unwrap();
+        let filtered = Resolved::resolve_with_priorities(recipe.clone(), &args, Priorities::default()).unwrap();
         assert_eq!(filtered.first_block(), 1);
         assert_eq!(filtered.first_args(&args), ["cpus=2", "maxpage=reg-page", "memory=2GiB-target", "minpage=reg-page"]);
         assert!(!filtered.wants_large_pages());
-        let preview = filtered.setup_preview();
+        let preview = filtered.setup_preview(&args).unwrap();
+        assert_eq!(preview.plan_priorities, [ThreadPriority::AboveNormal]);
         assert_eq!(preview.cpu.cpus, "2");
         assert_eq!(preview.memory.describe_spec(), "2GiB-target");
         assert_eq!(filtered.setup.test_sequence[0].function, "Spd-Indexed-Rand-Read-256");

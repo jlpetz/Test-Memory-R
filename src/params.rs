@@ -275,9 +275,9 @@ impl ParamRegistry {
                 key,
                 can_override_config: true,
                 parser: |v| {
-                    CompanionPriority::parse(v)
-                        .map(ParamValue::CompanionPriority)
-                        .ok_or_else(|| format!("Invalid companion priority '{v}': use auto, normal or above-normal"))
+                    CompanionPriority::parse(v).map(ParamValue::CompanionPriority).ok_or_else(|| {
+                        format!("Invalid companion priority '{v}': use normal, above-normal, high, realtime or tmr-2 through tmr+2")
+                    })
                 },
             });
         }
@@ -721,18 +721,18 @@ mod tests {
         use crate::hardware::{CompanionPriority, ZenTransport};
         let args = [
             "auto-detect=on", "zen-timings=on", "zen-sensors=off", "lhm-sensors=on", "zen-start=on", "lhm-start=off",
-            "zen-close-on-exit=off", "lhm-close-on-exit=on", "zen-priority=normal", "lhm-priority=above-normal",
-            "zen-transport=named-pipe", "zen-interval-ms=1500", "lhm-interval-ms=250",
+            "zen-close-on-exit=off", "lhm-close-on-exit=on", "zen-priority=high", "lhm-priority=realtime", "zen-transport=named-pipe",
+            "zen-interval-ms=1500", "lhm-interval-ms=250",
         ]
         .map(str::to_owned);
         let settings = super::integration_settings(&super::parse_and_validate_args(&args).unwrap());
         assert!(settings.auto_detect && settings.zen_timings && !settings.zen_sensors && settings.libre_sensors);
         assert!(settings.zen_start && !settings.lhm_start && !settings.zen_close_on_exit && settings.lhm_close_on_exit);
-        assert_eq!((settings.zen_priority, settings.lhm_priority), (CompanionPriority::Normal, CompanionPriority::AboveNormal));
+        assert_eq!((settings.zen_priority, settings.lhm_priority), (CompanionPriority::High, CompanionPriority::Realtime));
         assert_eq!(settings.zen_transport, ZenTransport::NamedPipe);
         assert_eq!(settings.zen_expected_period().as_millis(), 1500);
         assert_eq!(settings.lhm_interval(), 250);
-        for arg in ["zen-interval-ms=999", "zen-interval-ms=60001", "lhm-interval-ms=3000", "lhm-priority=high", "zen-start=yes"] {
+        for arg in ["zen-interval-ms=999", "zen-interval-ms=60001", "lhm-interval-ms=3000", "lhm-priority=maximum", "zen-start=yes"] {
             assert!(super::parse_and_validate_args(&[arg.into()]).is_err(), "{arg}");
         }
         let args = ["zen-interval-ms=match".into(), "lhm-interval-ms=match".into()];

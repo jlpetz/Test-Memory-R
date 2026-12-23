@@ -1225,21 +1225,16 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
 
     let progress = Arc::new(ProgressTracker::new());
     let monitor_priority = runtime_config.thread_priority;
+    let per_plan = manifest.is_some_and(|m| m.recipe.run.allocation == crate::manifest::Allocation::PerPlan);
+    let first_block = ranges.iter().position(Option::is_some).unwrap_or(0);
+    // CPU feature filtering can skip the manifest's first configured block. Match the first pool that will actually run.
+    let alternate_manifest = manifest.filter(|m| per_plan && first_block != m.first_block());
+    let first_priority = alternate_manifest.map_or(monitor_priority, |m| m.worker_priority(first_block));
     let window_closed = fe.window_close_signal();
     let show_readiness = |message: &str| {
         fe.event(Run::StartupReadiness { message: message.to_string(), feeds: Box::new(progress.hardware_view()) }.into());
     };
-    let high_all_threads = integrations.lhm_start
-        && crate::hardware::Companion::Libre.enabled(&integrations)
-        && match manifest.filter(|m| m.recipe.run.allocation == crate::manifest::Allocation::PerPlan) {
-            Some(m) => m.high_on_all_cpus(&ranges),
-            None => {
-                monitor_priority == ThreadPriority::High
-                    && runtime_config.pin_threads
-                    && runtime_config.cpu_list.as_ref().is_some_and(|cpus| cpus.len() == crate::cpu_topology::get_cpu_topology().len())
-            }
-        };
-    let _companions = crate::companion_startup::Run::begin(&integrations, high_all_threads, show_readiness);
+    let mut companions = crate::companion_startup::Run::begin(&integrations, first_priority, show_readiness);
     let ready_sensors = if integrations.wait_for_feeds {
         match crate::hardware::Monitor::wait_for_feeds(
             &progress,
@@ -1299,10 +1294,8 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         manifest,
         config,
     };
-    let per_plan = manifest.is_some_and(|m| m.recipe.run.allocation == crate::manifest::Allocation::PerPlan);
-    let first_block = ranges.iter().position(Option::is_some).unwrap_or(0);
     let first_range = if per_plan { ranges[first_block].clone().unwrap_or(0..0) } else { 0..test_definitions.len() };
-    let alternate = if let Some(m) = manifest.filter(|m| per_plan && first_block != m.first_block()) {
+    let alternate = if let Some(m) = alternate_manifest {
         match m.allocation(first_block, &runtime_config) {
             Ok(next) => Some(next),
             Err(e) => {
@@ -1443,6 +1436,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
             definitions: &mut test_definitions,
             ranges: &ranges,
             initial: &runtime_config,
+            companions: &mut companions,
             result: &test_run_result,
             totals: &thread_totals,
             start: suite_start,

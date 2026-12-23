@@ -25,9 +25,12 @@ starting them. An administrator normally launches apps from the desktop with a f
   launch diagnostic. The existing wait and fail-or-continue settings determine whether the run proceeds with the available feeds.
   [TMR administrator settings](guide.md#where-tmr-keeps-its-files)
 - **Close on TMR exit** is on by default for each companion TMR starts. An app you opened yourself stays open. Stopping a test
-  keeps the companions available for the next test in the window. **Automatic** priority gives an owned LHM process Above normal
-  during a run with High workers pinned across every logical CPU. Its launch log then reads `Auto (Above normal)`.
-  The ordinary process priority applies after the run. TMR requests
+  keeps the companions available for the next test in the window. The default **TMR +1** runs both companions one named
+  priority level above the workers. The default **Above normal** workers give **TMR +1 (High)**. With **Normal** workers
+  the same setting gives **TMR +1 (Above normal)**. An old `auto` setting loads as **TMR +1**. Explicit fixed settings keep their class.
+  The idle window uses the saved worker preference when starting companions. At run start TMR uses the effective plan and
+  command-line settings. It reapplies relative choices when a plan block changes worker priority, and restores the original
+  Windows class after each run. On exit it requests
   a graceful close and allows up to ten seconds per owned process. A companion still busy at that deadline can remain open.
 
 The first run or calibration log includes the companion messages from opening the TMR window, including startup failures.
@@ -61,7 +64,11 @@ For a single run use `zen-interval-ms=1500`, `lhm-interval-ms=500`, or `match` f
 In file mode, when the installed ZenTimings advertises launch cadence controls, TMR sets its hardware refresh to
 **Expected ZenTimings export interval** (initially the recorder interval) and requests a snapshot after each completed refresh.
 Older ZenTimings builds use their saved refresh and file write intervals. A manually opened LHM uses its own update interval. For custom slow feeds,
-allow enough startup time for two provider updates. `zen-priority` and `lhm-priority` accept `auto`, `normal` or `above-normal`.
+allow enough startup time for two provider updates. For `zen-priority` and `lhm-priority`, choose a fixed process class
+(`normal`, `above-normal`, `high`, `realtime`) or a position relative to the workers (`tmr-2`, `tmr-1`, `tmr+0`, `tmr+1`, `tmr+2`).
+Relative choices count named levels and stop at **Idle** or **High**. **Realtime** is an explicit choice for the whole companion
+process. It can delay keyboard, mouse and disk activity. Windows may grant High for a Realtime request. The run log records the
+requested and observed classes. A companion started outside TMR keeps its own priority.
 Use `zen-close-on-exit=off` or `lhm-close-on-exit=off` to keep an instance TMR started after TMR exits.
 
 ## Minimum versions

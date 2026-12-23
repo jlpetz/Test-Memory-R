@@ -672,7 +672,7 @@ impl Recorder {
         let keep = Retention::parse(&crate::params::get_string(&args, "live-keep", ""));
         let settings = crate::params::integration_settings(&args);
         let priority = crate::runner::ThreadPriority::Normal;
-        let companions = crate::companion_startup::Run::begin(&settings, false, &mut report);
+        let companions = crate::companion_startup::Run::begin(&settings, priority, &mut report);
         let boundary;
         let hardware = if settings.wait_for_feeds {
             let mut monitor =
