@@ -76,7 +76,7 @@ pub fn write_table_with_layout(out: &mut String, table: &TableData, layout: Tabl
     let mut builder = TableBuilder::new();
     for header in &table.headers {
         let alignment = match header.alignment {
-            ColumnAlignment::Left => Alignment::Left,
+            ColumnAlignment::Left | ColumnAlignment::FixedWidth => Alignment::Left,
             ColumnAlignment::Center => Alignment::Center,
             ColumnAlignment::Right => Alignment::Right,
         };

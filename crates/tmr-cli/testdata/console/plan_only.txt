@@ -1,22 +1,22 @@
 [1m📊 Memory Status & Allocation Plan[0m
 -------------------------------------------------------------------------------
-Memory Component           Amount    Relative  Relative Info                   
+Memory Component       Amount        Relative  Relative Info                   
 -------------------------------------------------------------------------------
-Total Installed RAM     32.00 GiB           -  Hardware capacity               
-Total Physical RAM      30.83 GiB           -  OS available                    
-Currently Available     27.29 GiB       88.5%  free                            
-Currently Used           3.54 GiB       12.0%  load                            
-Virtual Memory Total    36.88 GiB           -  Physical + Page file            
+Total Installed RAM    32.00  GiB           -  Hardware capacity               
+Total Physical RAM     30.83  GiB           -  OS available                    
+Currently Available    27.29  GiB       88.5%  free                            
+Currently Used          3.54  GiB       12.0%  load                            
+Virtual Memory Total   36.88  GiB           -  Physical + Page file            
                                                                                
-Target Requested        16.00 MiB        0.0%  of total installed              
-Threads                         4           -                                  
+Target Requested       16.00  MiB        0.0%  of total installed              
+Threads                 4                   -                                  
 Per Thread Raw          4.000 MiB           -                                  
-Per Thread Round To      4.00 MiB           -  up                              
+Per Thread Round To     4.00  MiB           -  up                              
 Per Thread Rounded      4.000 MiB           -                                  
-Testing Allocation      16.00 MiB        0.0%  of total installed              
-Est. available after    27.28 GiB       88.5%  of usable RAM                   
-RAM outside test        31.98 GiB      100.0%  of total installed              
-Reserve Rounding Diff     +0.00 B           -  Threads × per-thread rounding   
+Testing Allocation     16.00  MiB        0.0%  of total installed              
+Est. available after   27.28  GiB       88.5%  of usable RAM                   
+RAM outside test       31.98  GiB      100.0%  of total installed              
+Reserve Rounding Diff  +0     B             -  Threads × per-thread rounding   
 -------------------------------------------------------------------------------
 
 [32m[<stamp> INFO tmr::runner][0m Using the built-in suite, plan stability

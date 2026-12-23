@@ -302,6 +302,36 @@ pub(crate) fn blocks(report: impl FnOnce(&mut Reporter<Blocks>) -> Rendered) -> 
 mod tests {
     use super::*;
 
+    #[test]
+    fn memory_plan_aligns_decimal_points_thread_counts_and_units() {
+        let mut report = tmr::test_support::consolidated_memory_report();
+        report.thread_count = 128;
+        report.per_thread_raw_bytes = 1024 * 1024 * 1024 + 16 * 1024 * 1024;
+        report.rounding_step_bytes = 16 * 1024 * 1024;
+        for (reserve, signed_bytes) in [(4095, "-1"), (4096, "+0"), (4097, "+1")] {
+            report.requested_reserve_bytes = 4096;
+            report.reserve_bytes = reserve;
+            let blocks = blocks(|r| r.report_consolidated_memory(&report));
+            let Block::Table(table) = &blocks[0] else { panic!("expected memory table") };
+            assert!(matches!(table.headers[1].alignment, tmr::frontend::ColumnAlignment::FixedWidth));
+            for layout in [tmr_cli::TableLayout::Console, tmr_cli::TableLayout::Compact] {
+                let mut text = String::new();
+                tmr_cli::write_table_with_layout(&mut text, table, layout).unwrap();
+                let row = |label: &str| text.lines().find(|line| line.starts_with(label)).expect(label);
+                let raw = row("Per Thread Raw");
+                let decimal = raw.find("1.016").expect("per-thread precision") + 1;
+                let unit = raw.find("GiB").unwrap();
+                assert_eq!(row("Total Installed RAM").find('.'), Some(decimal));
+                assert_eq!(row("Threads").find("128").unwrap() + 3, decimal);
+                assert_eq!(row("Per Thread Round To").find("16.00").unwrap() + 2, decimal);
+                assert_eq!(row("Per Thread Round To").find("MiB"), Some(unit));
+                let diff = row("Reserve Rounding Diff");
+                assert_eq!(diff.find(signed_bytes).unwrap() + signed_bytes.len(), decimal);
+                assert_eq!(diff.find('B'), Some(unit));
+            }
+        }
+    }
+
     /// The tables' titles and headings, in order
     fn outline(report: &Report) -> Vec<String> {
         report

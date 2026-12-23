@@ -135,6 +135,21 @@ impl DefaultFormatter {
         Self { use_binary_units: true }
     }
 
+    /// The largest supported unit no bigger than the byte count (bytes for zero).
+    fn byte_amount(&self, bytes: u64) -> (f64, &'static str) {
+        let (base, units) = if self.use_binary_units { (1024_u64, ["B", "KiB", "MiB", "GiB"]) } else { (1000, ["B", "KB", "MB", "GB"]) };
+        let power = if bytes >= base.pow(3) {
+            3
+        } else if bytes >= base.pow(2) {
+            2
+        } else if bytes >= base {
+            1
+        } else {
+            0
+        };
+        (bytes as f64 / base.pow(power) as f64, units[power as usize])
+    }
+
     /// The `Pass` cell: the verdict for a row, and the only place in a table that uses an emoji.
     ///
     /// Error counts elsewhere are plain numbers. Putting the verdict in one dedicated column keeps the glyph meaning single: ✅/❌ is
@@ -393,65 +408,14 @@ impl ReportFormatter for DefaultFormatter {
     }
 
     fn format_bytes_precise(&self, bytes: u64, precision: usize) -> String {
-        let (value, unit) = if self.use_binary_units {
-            // Binary units (GiB, MiB, KiB)
-            if bytes >= 1024_u64.pow(3) {
-                (bytes as f64 / 1024_f64.powi(3), "GiB")
-            } else if bytes >= 1024_u64.pow(2) {
-                (bytes as f64 / 1024_f64.powi(2), "MiB")
-            } else if bytes >= 1024 {
-                (bytes as f64 / 1024_f64, "KiB")
-            } else {
-                (bytes as f64, "B")
-            }
-        } else {
-            // Decimal units (GB, MB, KB)
-            if bytes >= 1000_u64.pow(3) {
-                (bytes as f64 / 1000_f64.powi(3), "GB")
-            } else if bytes >= 1000_u64.pow(2) {
-                (bytes as f64 / 1000_f64.powi(2), "MB")
-            } else if bytes >= 1000 {
-                (bytes as f64 / 1000_f64, "KB")
-            } else {
-                (bytes as f64, "B")
-            }
-        };
-
-        format!("{:.precision$} {}", value, unit, precision = precision)
+        let (value, unit) = self.byte_amount(bytes);
+        format!("{value:.precision$} {unit}")
     }
 
     fn format_bytes_signed(&self, bytes: i64) -> String {
-        let sign = if bytes >= 0 { "+" } else { "" }; // Negative sign is automatic
-        let abs_bytes = bytes.unsigned_abs();
-        let (value, unit) = if self.use_binary_units {
-            // Binary units (GiB, MiB, KiB)
-            if abs_bytes >= 1024_u64.pow(3) {
-                (bytes as f64 / 1024_f64.powi(3), "GiB")
-            } else if abs_bytes >= 1024_u64.pow(2) {
-                (bytes as f64 / 1024_f64.powi(2), "MiB")
-            } else if abs_bytes >= 1024 {
-                (bytes as f64 / 1024_f64, "KiB")
-            } else {
-                (bytes as f64, "B")
-            }
-        } else {
-            // Decimal units (GB, MB, KB)
-            if abs_bytes >= 1000_u64.pow(3) {
-                (bytes as f64 / 1000_f64.powi(3), "GB")
-            } else if abs_bytes >= 1000_u64.pow(2) {
-                (bytes as f64 / 1000_f64.powi(2), "MB")
-            } else if abs_bytes >= 1000 {
-                (bytes as f64 / 1000_f64, "KB")
-            } else {
-                (bytes as f64, "B")
-            }
-        };
-
-        if bytes >= 0 {
-            format!("{}{:.2} {}", sign, value, unit)
-        } else {
-            format!("{:.2} {}", value, unit) // Negative sign already in value
-        }
+        let sign = if bytes < 0 { '-' } else { '+' };
+        let (value, unit) = self.byte_amount(bytes.unsigned_abs());
+        format!("{sign}{value:.2} {unit}")
     }
 
     fn format_duration(&self, duration: Duration) -> String {
@@ -966,39 +930,48 @@ impl ReportFormatter for DefaultFormatter {
         let mut table = TableData::new()
             .with_title("Memory Status & Allocation Plan")
             .add_header("Memory Component", ColumnAlignment::Left)
-            .add_header("Amount", ColumnAlignment::Right)
+            .add_header("Amount", ColumnAlignment::FixedWidth)
             .add_header("Relative", ColumnAlignment::Right)
             .add_header("Relative Info", ColumnAlignment::Left);
+
+        // Leave room for the decimal point and all three per-thread digits before the unit. Bytes and threads are exact integers.
+        let amount = |bytes, precision| {
+            let (value, unit) = self.byte_amount(bytes);
+            let precision = if unit == "B" { 0 } else { precision };
+            let decimal_width = if precision == 0 { 0 } else { 1 + precision };
+            let pad = 4 - decimal_width;
+            format!("{value:.precision$}{:pad$} {unit}", "")
+        };
 
         // System memory overview
         table = table
             .add_row(vec![
                 "Total Installed RAM".to_string(),
-                self.format_bytes(report.total_installed_bytes),
+                amount(report.total_installed_bytes, 2),
                 "-".to_string(),
                 "Hardware capacity".to_string(),
             ])
             .add_row(vec![
                 "Total Physical RAM".to_string(),
-                self.format_bytes(report.total_physical_bytes),
+                amount(report.total_physical_bytes, 2),
                 "-".to_string(),
                 "OS available".to_string(),
             ])
             .add_row(vec![
                 "Currently Available".to_string(),
-                self.format_bytes(report.available_physical_bytes),
+                amount(report.available_physical_bytes, 2),
                 format!("{:.1}%", (report.available_physical_bytes as f64 / report.total_physical_bytes as f64) * 100.0),
                 "free".to_string(),
             ])
             .add_row(vec![
                 "Currently Used".to_string(),
-                self.format_bytes(report.used_physical_bytes),
+                amount(report.used_physical_bytes, 2),
                 format!("{}.0%", report.memory_load_percent),
                 "load".to_string(),
             ])
             .add_row(vec![
                 "Virtual Memory Total".to_string(),
-                self.format_bytes(report.total_virtual_bytes),
+                amount(report.total_virtual_bytes, 2),
                 "-".to_string(),
                 "Physical + Page file".to_string(),
             ]);
@@ -1013,7 +986,8 @@ impl ReportFormatter for DefaultFormatter {
             Some(target) => ("Target Requested", target),
             None => ("Reserve Requested", report.requested_reserve_bytes),
         };
-        let rounding_diff = report.reserve_bytes as i64 - report.requested_reserve_bytes as i64;
+        let rounding_diff = report.reserve_bytes.abs_diff(report.requested_reserve_bytes);
+        let rounding_sign = if report.reserve_bytes < report.requested_reserve_bytes { '-' } else { '+' };
         // When the rounding asked for would pass the reference: what was asked, and that it did not fit
         let rounding_note = match &report.rounding_asked {
             None => report.rounding_direction.clone(),
@@ -1025,7 +999,7 @@ impl ReportFormatter for DefaultFormatter {
 
         table = table.add_row(vec![
             requested_label.to_string(),
-            self.format_bytes(requested_bytes),
+            amount(requested_bytes, 2),
             of_reference(requested_bytes),
             relative_info.clone(),
         ]);
@@ -1034,7 +1008,7 @@ impl ReportFormatter for DefaultFormatter {
         if report.target_bytes != Some(report.raw_allocation_bytes) {
             table = table.add_row(vec![
                 "Testing Raw".to_string(),
-                self.format_bytes(report.raw_allocation_bytes),
+                amount(report.raw_allocation_bytes, 2),
                 of_reference(report.raw_allocation_bytes),
                 relative_info.clone(),
             ]);
@@ -1042,22 +1016,12 @@ impl ReportFormatter for DefaultFormatter {
 
         table = table
             .add_row(vec!["Threads".to_string(), report.thread_count.to_string(), "-".to_string(), "".to_string()])
-            .add_row(vec![
-                "Per Thread Raw".to_string(),
-                self.format_bytes_precise(report.per_thread_raw_bytes, 3),
-                "-".to_string(),
-                "".to_string(),
-            ])
-            .add_row(vec!["Per Thread Round To".to_string(), self.format_bytes(report.rounding_step_bytes), "-".to_string(), rounding_note])
-            .add_row(vec![
-                "Per Thread Rounded".to_string(),
-                self.format_bytes_precise(report.per_thread_bytes, 3),
-                "-".to_string(),
-                "".to_string(),
-            ])
+            .add_row(vec!["Per Thread Raw".to_string(), amount(report.per_thread_raw_bytes, 3), "-".to_string(), "".to_string()])
+            .add_row(vec!["Per Thread Round To".to_string(), amount(report.rounding_step_bytes, 2), "-".to_string(), rounding_note])
+            .add_row(vec!["Per Thread Rounded".to_string(), amount(report.per_thread_bytes, 3), "-".to_string(), "".to_string()])
             .add_row(vec![
                 "Testing Allocation".to_string(),
-                self.format_bytes(report.allocation_bytes),
+                amount(report.allocation_bytes, 2),
                 of_reference(report.allocation_bytes),
                 relative_info.clone(),
             ]);
@@ -1070,22 +1034,33 @@ impl ReportFormatter for DefaultFormatter {
         } else {
             format!("{:.1}%", difference as f64 / report.total_physical_bytes as f64 * 100.0)
         };
-        table = table.add_row(vec![label.to_owned(), self.format_bytes(difference), of_usable, "of usable RAM".to_owned()]);
+        table = table.add_row(vec![label.to_owned(), amount(difference, 2), of_usable, "of usable RAM".to_owned()]);
         // An available-based reserve is already the estimate on the preceding row.
         if report.reference_bytes != available {
             table = table.add_row(vec![
                 "RAM outside test".to_string(),
-                self.format_bytes(report.reserve_bytes),
+                amount(report.reserve_bytes, 2),
                 of_reference(report.reserve_bytes),
                 relative_info,
             ]);
         }
-        table.add_row(vec![
+        table = table.add_row(vec![
             "Reserve Rounding Diff".to_string(),
-            self.format_bytes_signed(rounding_diff),
+            format!("{rounding_sign}{}", amount(rounding_diff, 2)),
             "-".to_string(),
             "Threads × per-thread rounding".to_string(),
-        ])
+        ]);
+        // Align the sign and integer together under the widest integral part, including a multi-digit thread count.
+        let integral_width = |value: &str| value.find(['.', ' ']).unwrap_or(value.len());
+        let widest = table.rows.iter().map(|row| integral_width(&row[1])).max().unwrap_or(0);
+        for row in &mut table.rows {
+            let value = &mut row[1];
+            if !value.is_empty() {
+                let pad = widest - integral_width(value);
+                *value = format!("{:pad$}{value}", "");
+            }
+        }
+        table
     }
 
     fn format_extent_mode_with_size(

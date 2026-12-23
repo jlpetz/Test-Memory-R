@@ -210,16 +210,17 @@ fn consolidated_memory_shows_available_after_rounding_and_shortfalls() {
     report.allocation_bytes = 2688 * MIB;
     report.reserve_bytes = report.reference_bytes - report.allocation_bytes;
     for (available, label, expected) in [
-        (4560 * MIB, "Est. available after", "1.83 GiB"),
-        (2688 * MIB, "Est. available after", "0.00 B"),
-        (2 * GIB, "Est. RAM shortfall", "640.00 MiB"),
+        (4560 * MIB, "Est. available after", ["1.83", "GiB"]),
+        (2688 * MIB, "Est. available after", ["0", "B"]),
+        (2 * GIB, "Est. RAM shortfall", ["640.00", "MiB"]),
     ] {
         report.available_physical_bytes = available;
         let (result, text) = rendered(|reporter| reporter.report_consolidated_memory(&report));
         result.unwrap();
-        let row = |name: &str| text.lines().find(|line| line.starts_with(name)).expect(name);
-        assert!(row(label).contains(expected), "{text}");
-        assert!(row("RAM outside test").contains("29.38 GiB"), "{text}");
+        let amount =
+            |name: &str| text.lines().find_map(|line| line.strip_prefix(name)).expect(name).split_whitespace().take(2).collect::<Vec<_>>();
+        assert_eq!(amount(label), expected, "{text}");
+        assert_eq!(amount("RAM outside test"), ["29.38", "GiB"], "{text}");
     }
 }
 

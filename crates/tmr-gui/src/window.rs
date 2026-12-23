@@ -3386,8 +3386,11 @@ fn report_table(table: &TableData, p: Style<'_>) -> View {
     let cell = |text: &str, row: usize, column: usize, heading: bool| -> KeyedView {
         let colour = if heading { p.text_secondary } else { p.text_primary };
         let strong = heading || (table.emphasis && column == 0);
-        let block = p
-            .text_at(size)
+        let mut block = p.text_at(size);
+        if !heading && matches!(table.headers.get(column).map(|h| h.alignment), Some(ColumnAlignment::FixedWidth)) {
+            block = block.font_family(p.appearance.mono_family());
+        }
+        let block = block
             .text(text)
             .font_weight(if strong { FontWeight::SEMI_BOLD } else { FontWeight::NORMAL })
             .foreground(brush(colour))

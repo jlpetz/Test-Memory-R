@@ -577,6 +577,8 @@ pub enum ColumnAlignment {
     Left,
     Center,
     Right,
+    /// Cells contain aligned fields. Draw them left-aligned in a fixed-width font to preserve their spacing.
+    FixedWidth,
 }
 
 impl TableHeader {
