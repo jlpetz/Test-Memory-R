@@ -15,7 +15,7 @@ mod zen_discovery;
 mod zen_pipe;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 pub(crate) use collector::{Frame, LHM_RUN_READER_BUDGET, Monitor, READER_BUDGET};
@@ -214,6 +214,7 @@ impl Cache {
 
 struct ZenFile {
     candidates: zen_discovery::Candidates,
+    rediscover_at: Option<Instant>,
     timings: bool,
     sensors: bool,
     scope: integrations::SensorScope,
@@ -227,9 +228,14 @@ enum ZenCandidate {
 }
 
 impl ZenFile {
+    const RETRY_DISCOVERY: Duration = Duration::from_secs(2);
+
     fn new(settings: &Integrations, report: bool) -> Self {
+        let mut candidates = zen_discovery::Candidates::default();
+        candidates.paths.extend(settings.zen_file.clone());
         Self {
-            candidates: zen_discovery::Candidates { paths: settings.zen_file.clone().into_iter().collect(), export_disabled: false },
+            candidates,
+            rediscover_at: None,
             timings: settings.zen_timings,
             sensors: settings.zen_sensors,
             scope: settings.sensor_scope,
@@ -244,13 +250,24 @@ impl ZenFile {
     }
 
     fn poll_measured(&mut self, startup: bool, diagnostics: &mut poll::Diagnostics) -> Result<FeedData, PollError> {
-        if self.candidates.paths.is_empty() {
+        self.poll_with_discovery(startup, diagnostics, zen_discovery::paths)
+    }
+
+    fn poll_with_discovery(
+        &mut self, startup: bool, diagnostics: &mut poll::Diagnostics,
+        discover: impl FnOnce() -> Result<zen_discovery::Candidates, PollError>,
+    ) -> Result<FeedData, PollError> {
+        let now = Instant::now();
+        if !self.explicit
+            && (self.rediscover_at.map_or(self.candidates.paths.is_empty(), |at| now >= at) || self.candidates.marker_closed())
+        {
             // Discovery may read local files or ask the OS for process paths; only this bounded reader does that work.
             let start = Instant::now();
             diagnostics.outcome = poll::Outcome::OpenFile;
-            let paths = zen_discovery::paths();
+            let paths = discover();
             diagnostics.file_us = Some(poll::micros(start.elapsed()));
             self.candidates = paths?;
+            self.rediscover_at = Some(start + Self::RETRY_DISCOVERY);
         }
         let mut reason = PollError::Borrowed("file unavailable");
         let mut missing_with_export_off = self.candidates.export_disabled;
@@ -282,7 +299,8 @@ impl ZenFile {
             *diagnostics.parse_us.get_or_insert(0) += poll::micros(start.elapsed());
             match candidate {
                 Ok(ZenCandidate::Fresh(data)) => {
-                    self.select(index);
+                    self.candidates.select(index);
+                    self.rediscover_at = None;
                     return Ok(data);
                 }
                 Ok(ZenCandidate::Stale(data, e)) => {
@@ -305,8 +323,13 @@ impl ZenFile {
         if startup && self.report && (self.explicit || missing_with_export_off) {
             log::warn!(target: crate::logfile::SHOWN_TARGET, "ZenTimings startup snapshot: {reason}");
         }
+        // Automatic candidates can change while an app is starting or after the user moves its export. Keep trying the same
+        // files between discoveries, without repeatedly enumerating processes during the 500-ms startup wait.
+        if !self.explicit {
+            self.rediscover_at.get_or_insert(now + Self::RETRY_DISCOVERY);
+        }
         let (index, data, outcome, source, generated_at, refresh) = stale.ok_or(reason)?;
-        self.select(index);
+        self.candidates.select(index);
         diagnostics.outcome = outcome;
         diagnostics.os_error = None;
         diagnostics.generated_at_unix_ms = generated_at;
@@ -314,14 +337,6 @@ impl ZenFile {
         diagnostics.refresh_source = source;
         diagnostics.provider_refresh = refresh;
         Ok(data)
-    }
-
-    fn select(&mut self, index: usize) {
-        self.candidates.export_disabled = false;
-        if self.candidates.paths.len() > 1 {
-            let selected = self.candidates.paths.swap_remove(index);
-            self.candidates.paths = vec![selected];
-        }
     }
 
     fn parse_candidate(

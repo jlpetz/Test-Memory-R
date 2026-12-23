@@ -6,7 +6,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::poll::{Diagnostics, ProviderRefresh, Refresh};
+use super::poll::{Diagnostics, Outcome, ProviderRefresh, Refresh};
 use super::{FeedData, Reading, ZenFile, libre, temperatures, zen_pipe};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +36,13 @@ pub enum LhmTransport {
 }
 
 impl LhmTransport {
+    pub(super) fn endpoint(self) -> &'static str {
+        match self {
+            Self::Http => "http://127.0.0.1:8085/data.json",
+            Self::NamedPipe => r"\\.\pipe\LibreHardwareMonitor.Snapshot.<PID>",
+        }
+    }
+
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "http" => Some(Self::Http),
@@ -398,6 +405,8 @@ impl ZenCadence {
 #[derive(Debug, Clone, Default)]
 pub struct LiveFeed {
     state: FeedStatus,
+    preview_outcome: Option<(Outcome, Option<i32>)>,
+    recheck_process_at: Option<Instant>,
     grace: Duration,
     poll_period: Duration,
     last_refresh: Option<i64>,
@@ -408,6 +417,37 @@ pub struct LiveFeed {
 }
 
 impl LiveFeed {
+    fn lhm_preview_message(
+        &mut self, transport: LhmTransport, diagnostics: &Diagnostics, reply: &Result<FeedData, super::PollError>, now: Instant,
+        processes: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Option<String> {
+        let outcome = (diagnostics.outcome, diagnostics.os_error);
+        let changed = self.preview_outcome.replace(outcome) != Some(outcome);
+        if !changed && self.recheck_process_at.is_none_or(|at| now < at) {
+            return None;
+        }
+        self.recheck_process_at = None;
+        let endpoint = transport.endpoint();
+        Some(match reply {
+            Ok(data) => format!("LibreHardwareMonitor preview received {} readings from {endpoint}.", data.readings.len()),
+            Err(error) => {
+                let processes = match processes() {
+                    Ok(Some(found)) => {
+                        // A previous owner can still be closing this PID. Check once after its graceful close window even if the
+                        // transport keeps returning the same error. An idle offline GUI then needs no further process scans.
+                        if changed {
+                            self.recheck_process_at = Some(now + super::companions::CLOSE_TIMEOUT);
+                        }
+                        found
+                    }
+                    Ok(None) => "no matching process".into(),
+                    Err(e) => e,
+                };
+                format!("LibreHardwareMonitor preview of {endpoint} failed: {error}. Process check: {processes}.")
+            }
+        })
+    }
+
     pub(super) fn demo(source: Companion, readings: &[Reading]) -> Self {
         Self { state: FeedStatus::Receiving, temperatures: temperatures::summary(source, readings), ..Self::default() }
     }
@@ -615,7 +655,21 @@ impl Companion {
                 zen_pipe::Reader::new(settings).poll(true, true, true, start + super::collector::READER_BUDGET, &mut diagnostics).ok()
             }
             Self::Zen => ZenFile::new(settings, false).poll_measured(true, &mut diagnostics).ok(),
-            Self::Libre => libre::feed(settings.lhm_transport, settings.sensor_scope),
+            Self::Libre => {
+                let reply = libre::Reader::new(settings.lhm_transport, settings.sensor_scope).poll(
+                    start + libre::DISCOVERY_HTTP_BUDGET,
+                    true,
+                    &mut diagnostics,
+                );
+                if settings.lhm_start
+                    && let Some(message) =
+                        view.libre
+                            .lhm_preview_message(settings.lhm_transport, &diagnostics, &reply, Instant::now(), || self.running_processes())
+                {
+                    log::info!(target: crate::logfile::SHOWN_TARGET, "{message}");
+                }
+                reply.ok()
+            }
         };
         if start.elapsed() > super::collector::READER_BUDGET {
             view.unavailable(self);
@@ -642,5 +696,29 @@ impl Companion {
             None => live.missing(FeedStatus::Unavailable),
         }
         view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_lhm_preview_reports_if_the_reused_process_exits_during_graceful_close() {
+        let mut live = LiveFeed::default();
+        let failed = Diagnostics { outcome: Outcome::Connect, os_error: Some(10061), ..Default::default() };
+        let reply = Err("connection refused".into());
+        let start = Instant::now();
+        let transport = LhmTransport::Http;
+        let no_scan = || panic!("unexpected process enumeration");
+        let first = live.lhm_preview_message(transport, &failed, &reply, start, || Ok(Some("PID 42".into()))).unwrap();
+        assert!(first.contains("PID 42") && first.contains("connection refused") && first.contains(transport.endpoint()));
+        assert_eq!(live.lhm_preview_message(transport, &failed, &reply, start + Duration::from_secs(1), no_scan), None);
+        let after_close = start + crate::hardware::companions::CLOSE_TIMEOUT;
+        let follow_up = live.lhm_preview_message(transport, &failed, &reply, after_close, || Ok(None)).unwrap();
+        assert!(follow_up.contains("no matching process"));
+        assert_eq!(live.lhm_preview_message(transport, &failed, &reply, after_close + Duration::from_secs(30), no_scan), None);
+        let reply = Ok(FeedData { readings: Vec::new(), sampled_at_unix_ms: None, fresh: true, timings: None });
+        assert!(live.lhm_preview_message(transport, &Diagnostics::default(), &reply, after_close, no_scan).unwrap().contains("received"));
     }
 }

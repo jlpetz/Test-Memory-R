@@ -4,6 +4,25 @@ Track the public discussion, implementation, review and first compatible upstrea
 file from released ZenTimings builds and supports the named pipe in the private lab build. Both AMD lab systems have
 recordings with per-channel applied timings and per-DIMM temperatures.
 
+## Petz007 launch and file cadence, 23 December 2026
+
+The running `f5d88461590f` executable matched the archived private build byte for byte (file version `143.810`).
+With a two-second hardware refresh and the default five-second file minimum, four consecutive files carried sequences
+297, 300, 303 and 306. Their completion timestamps were 6.043, 5.956 and 6.110 seconds apart. This was measured by
+reading the file independently of TMR. The launch file switch also disabled the menu and status-dot click in this build.
+
+Private build `194a4f131a36` exposes its supported launch switches in the executable's version information. TMR requests
+the configured hardware refresh and file export on each completed pass. The Live snapshot dialog controls both outputs;
+the user can change either after launch. A process-scoped marker lets automatic discovery find the active file when the
+saved checkbox is off. Missing or moved automatic exports are rediscovered. Explicit file selection keeps its chosen path.
+The package retains the previously validated core and drivers. [Lab package and hashes](../../../hw-pass/companions/ZenTimings/194a4f131a36/)
+· [Local validation](../../../baselines/2026-12-23-zen-launch-controls/)
+
+Petz007 also reported reusing LHM before its process and HTTP listener disappeared. The original log did not establish why
+it exited. The launcher now records the matched PID, session, executable, owner relationship and requested transport.
+The GUI reports feed failures and recovery from the existing preview read. If it sees an LHM process at failure, it checks again
+after the ten-second graceful-close window. Compare the PIDs and endpoint messages on the next reproduction.
+
 ## Contribution
 
 Opened upstream [Ideas discussion #122](https://github.com/irusanov/ZenTimings/discussions/122) after the 8600G

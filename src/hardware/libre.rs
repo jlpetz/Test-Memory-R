@@ -17,10 +17,6 @@ pub(crate) const RUN_HTTP_BUDGET: Duration = Duration::from_millis(800);
 const HEADERS: usize = 8192;
 const REQUEST: &[u8] = b"GET /data.json HTTP/1.0\r\nHost: 127.0.0.1:8085\r\nConnection: close\r\n\r\n";
 
-pub(super) fn feed(transport: LhmTransport, scope: SensorScope) -> Option<FeedData> {
-    Reader::new(transport, scope).poll(Instant::now() + DISCOVERY_HTTP_BUDGET, true, &mut Diagnostics::default()).ok()
-}
-
 pub(super) struct Reader {
     pipe: Option<Client<'static>>,
     sensors: Sensors,
@@ -83,6 +79,7 @@ fn poll_http(addr: SocketAddr, deadline: Instant, diagnostics: &mut Diagnostics,
     diagnostics.http_us = Some(micros(received - started));
     let (bytes, start) = response.map_err(|e| {
         diagnostics.timed_out = matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock);
+        diagnostics.os_error = e.raw_os_error();
         format!("HTTP {:?}: {e}", diagnostics.outcome)
     })?;
     decode(&bytes[start..], received, diagnostics, sensors)

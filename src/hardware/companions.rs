@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Companion, CompanionPriority, Integrations, LhmTransport, ZenTransport};
 
+pub(super) const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Companion {
     fn names(self) -> &'static [&'static str] {
         match self {
@@ -21,15 +23,54 @@ impl Companion {
         }
     }
 
-    fn running(self) -> Result<bool, String> {
-        let mut found = false;
-        // A name here is sufficient to avoid launching a duplicate. The readers independently validate the actual connection.
+    /// A process-name match avoids a duplicate launch. Only the subsequent feed read can establish whether it is serving.
+    pub(super) fn running_processes(self) -> Result<Option<String>, String> {
+        let mut pids = Vec::new();
         super::process::visit_named(self.names(), |pid| {
-            found |= self != Self::Zen || !owned::zen_driver_cleanup(pid);
+            if self != Self::Zen || !owned::zen_driver_cleanup(pid) {
+                pids.push(pid);
+            }
             Ok(())
         })
         .map_err(|e| format!("Cannot look for {}: {e}", self.name()))?;
-        Ok(found)
+        if pids.is_empty() {
+            return Ok(None);
+        }
+        // The reply also travels in the helper's bounded control frame. Keep the executable and build folder visible in long paths.
+        let mut details = Vec::new();
+        for &pid in pids.iter().take(2) {
+            let session = broker::session(pid).map_or_else(|_| "unknown".into(), |id| id.to_string());
+            let image = super::process::image_path(pid).map_or_else(
+                |e| format!("image unavailable ({e})"),
+                |path| {
+                    let path = path.to_string_lossy();
+                    let start = path.char_indices().rev().nth(159).map_or(0, |(offset, _)| offset);
+                    format!("{}{}", if start == 0 { "" } else { "…" }, &path[start..])
+                },
+            );
+            details.push(format!("PID {pid} (session {session}, {image})"));
+        }
+        if pids.len() > details.len() {
+            details.push(format!("{} more matches", pids.len() - details.len()));
+        }
+        Ok(Some(details.join(", ")))
+    }
+
+    fn expected_feed(self, pipe: bool) -> &'static str {
+        match (self, pipe) {
+            (Self::Zen, true) => "ZenTimings named pipe",
+            (Self::Zen, false) => "ZenTimings snapshot file",
+            (Self::Libre, true) => LhmTransport::NamedPipe.endpoint(),
+            (Self::Libre, false) => LhmTransport::Http.endpoint(),
+        }
+    }
+
+    fn reuse_report(self, processes: &str, pipe: bool) -> String {
+        format!(
+            "Reusing existing {}. Matched by executable name: {processes}. Expected feed: {}. This TMR leaves the process open.",
+            self.name(),
+            self.expected_feed(pipe),
+        )
     }
 }
 
@@ -57,7 +98,7 @@ impl Selection {
             pipe: s.zen_transport == ZenTransport::NamedPipe,
             close: s.zen_close_on_exit,
             priority: s.zen_priority,
-            interval_ms: 0,
+            interval_ms: s.zen_expected_period().as_millis().try_into().unwrap_or(u32::MAX),
         };
         let libre = Request {
             enabled: s.lhm_start && Companion::Libre.enabled(s),
@@ -70,7 +111,7 @@ impl Selection {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.zen.is_some_and(|r| r.interval_ms != 0)
+        if self.zen.is_some_and(|r| !Companion::Zen.valid_interval_ms(r.interval_ms))
             || self.libre.is_some_and(|r| !Integrations::LHM_INTERVALS_MS.contains(&r.interval_ms))
         {
             return Err("Invalid companion update interval".into());
@@ -83,16 +124,17 @@ impl Selection {
     }
 
     fn select_for_elevation(
-        &mut self, report: &mut Vec<String>, program_files: Option<&std::path::Path>, running: impl Fn(Companion) -> Result<bool, String>,
+        &mut self, report: &mut Vec<String>, program_files: Option<&std::path::Path>,
+        running: impl Fn(Companion) -> Result<Option<String>, String>,
     ) {
         for (kind, request) in [(Companion::Zen, &mut self.zen), (Companion::Libre, &mut self.libre)] {
             let Some(selected) = request.filter(|r| r.enabled) else { continue };
             match running(kind) {
-                Ok(false) => match program_files.and_then(|root| owned::install_problem(root, kind, selected.pipe)) {
+                Ok(None) => match program_files.and_then(|root| owned::install_problem(root, kind, selected.pipe)) {
                     Some(problem) => report.push(problem),
                     None => continue,
                 },
-                Ok(true) => report.push(format!("Reusing existing {}. Its running instance must offer the selected feed.", kind.name())),
+                Ok(Some(processes)) => report.push(kind.reuse_report(&processes, selected.pipe)),
                 Err(e) => report.push(e),
             }
             *request = None;
@@ -131,7 +173,7 @@ impl Session {
             if crate::home::elevation().map_err(|e| e.to_string())? {
                 return Ok(self.direct.prepare(selection, None));
             }
-            selection.select_for_elevation(&mut report, crate::home::program_files().ok().as_deref(), Companion::running);
+            selection.select_for_elevation(&mut report, crate::home::program_files().ok().as_deref(), Companion::running_processes);
             if !selection.has_enabled() {
                 self.declined = None;
                 return Ok(Vec::new());
@@ -222,6 +264,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_and_reader_use_the_same_zen_interval_for_the_selected_transport() {
+        let mut settings = Integrations { sample_seconds: 1, zen_start: true, ..Default::default() };
+        let interval = |settings: &Integrations| {
+            let selection = Selection::from_settings(settings, false);
+            selection.validate().unwrap();
+            selection.zen.unwrap().interval_ms
+        };
+        assert_eq!(interval(&settings), 1000);
+        settings.zen_expected_seconds = Some(4);
+        settings.zen_interval_ms = Some(1750);
+        assert_eq!(interval(&settings), 4000);
+        settings.zen_transport = ZenTransport::NamedPipe;
+        assert_eq!(interval(&settings), 1750);
+        settings.zen_interval_ms = None;
+        assert_eq!(interval(&settings), 1000);
+        let mut invalid = Selection::from_settings(&settings, false);
+        for value in [0, 999, 60_001] {
+            invalid.zen.as_mut().unwrap().interval_ms = value;
+            assert!(invalid.validate().is_err());
+        }
+    }
+
+    #[test]
     fn portable_autostart_checks_each_enabled_companion_before_requesting_elevation() {
         let dir = crate::results::TempDir::new("portable-companions");
         let program_files = std::path::PathBuf::from(dir.file("Program Files"));
@@ -237,7 +302,10 @@ mod tests {
         let check = |settings: &Integrations, running: Option<Companion>| {
             let mut selection = Selection::from_settings(settings, false);
             let mut lines = Vec::new();
-            selection.select_for_elevation(&mut lines, Some(&program_files), |kind| Ok(Some(kind) == running));
+            selection.select_for_elevation(&mut lines, Some(&program_files), |kind| {
+                assert!(kind.enabled(settings));
+                Ok((Some(kind) == running).then(|| "PID 42 (session 1, companion.exe)".into()))
+            });
             (selection, lines)
         };
 
@@ -261,6 +329,11 @@ mod tests {
         assert!(!selection.has_enabled());
         assert!(lines[0].starts_with("Reusing existing ZenTimings."));
         assert!(lines[1].contains("named pipe requires the integration build"));
+
+        let (_, lines) = check(&settings, Some(Companion::Libre));
+        assert!(lines[1].contains("PID 42 (session 1, companion.exe)"));
+        assert!(lines[1].contains(LhmTransport::NamedPipe.endpoint()));
+        assert!(lines[1].contains("leaves the process open"));
 
         let (selection, lines) = check(&Integrations { auto_detect: false, ..settings }, None);
         assert!(!selection.has_enabled());

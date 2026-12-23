@@ -28,8 +28,12 @@ starting them. An administrator normally launches apps from the desktop with a f
 
 For a stock installation, extract the complete provider under `%ProgramFiles%\ZenTimings` or `%ProgramFiles%\LibreHardwareMonitor`
 and configure its ordinary file or loopback export once. For the tested private builds, extract the complete ZenTimings package to
-`%ProgramFiles%\TMR Lab Companions\ZenTimings\f5d88461590f` and the LHM package to
+`%ProgramFiles%\TMR Lab Companions\ZenTimings\194a4f131a36` and the LHM package to
 `%ProgramFiles%\TMR Lab Companions\LibreHardwareMonitor\0b4714a0f44c`. Place the executable directly inside the indicated folder.
+Automatic startup searches the listed lab builds first, then the normal installation under `%ProgramFiles%`. A copy
+opened manually from the desktop can supply readings. The **Use standard locations** setting selects where to find
+the snapshot JSON and its export settings. Its search order is listed under **Set up ZenTimings on AMD** below.
+`TMR Lab Runs` is used only when a selected file or the provider's export settings point there.
 Use administrator-controlled folders and dependencies for elevated startup. Enable ZenTimings Advanced Mode for live pipe sensors.
 With the private LHM build, choosing HTTP opens `127.0.0.1:8085` without authentication for this launch. Other accounts on
 the same PC can read that feed. The named pipe restricts access to the provider account and its authorized reader.
@@ -44,7 +48,9 @@ tmr --cli --allow-admin test=Sleep cycles=1 memory=256MiB-target auto-detect=on 
 **Match TMR interval** requests the recorder cadence from the provider. The private Zen pipe accepts any whole interval from
 1,000 to 60,000 ms for a live subscription. The private LHM launch accepts 250, 500, 1,000, 2,000, 5,000 or 10,000 ms.
 For a single run use `zen-interval-ms=1500`, `lhm-interval-ms=500`, or `match` for either. The recorder keeps its own polling clock.
-Zen file mode uses the export settings in ZenTimings. A manually opened LHM uses its own update interval. For custom slow feeds,
+In file mode, when the installed ZenTimings advertises launch cadence controls, TMR sets its hardware refresh to
+**Expected ZenTimings export interval** (initially the recorder interval) and requests a snapshot after each completed refresh.
+Older ZenTimings builds use their saved refresh and file write intervals. A manually opened LHM uses its own update interval. For custom slow feeds,
 allow enough startup time for two provider updates. `zen-priority` and `lhm-priority` accept `auto`, `normal` or `above-normal`.
 Use `zen-close-on-exit=off` or `lhm-close-on-exit=off` to keep an instance TMR started after TMR exits.
 
@@ -168,8 +174,9 @@ LHM’s **Options → Update Interval** defaults to one second. The timing of br
 companion actually samples them. [ZenTimings export timing](https://github.com/irusanov/ZenTimings/blob/v143.791/WPF/Export/LiveSnapshot.cs#L122-L159) · [LHM interval](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.6/LibreHardwareMonitor/UI/MainForm.cs#L362-L397)
 
 **Expected ZenTimings export interval** tells TMR how often you want a new live snapshot. It defaults to the TMR interval.
-If you deliberately export every four seconds and record every two, select **4 seconds** here. This setting changes the
-status indicator only. ZenTimings controls its export rate. Occasional repeats are normal when the clocks drift.
+If you deliberately export every four seconds and record every two, select **4 seconds** here. TMR uses this target to judge
+the observed cadence and to configure a new ZenTimings process that supports launch cadence controls. For an existing instance
+or a build without those controls, set its refresh and export intervals in ZenTimings. Occasional repeats are normal when the clocks drift.
 An amber dot keeps showing temperatures. Compare the observed interval and target in its tooltip before adjusting ZenTimings.
 
 The GUI shows the current CPU core average, hottest core and DIMM temperatures where available. With only die, CCD or package

@@ -1,5 +1,6 @@
-//! Resolve ZenTimings' file export once when the reader starts. An explicit selection bypasses automatic discovery.
+//! Resolve ZenTimings' file export at startup and rediscover a missing or stale automatic route. An explicit file stays selected.
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Data::Xml::XmlLite::{
@@ -9,8 +10,9 @@ use windows::Win32::Data::Xml::XmlLite::{
 };
 use windows::Win32::Foundation::S_FALSE;
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::core::{Interface, PCWSTR};
+use windows::core::{HSTRING, Interface, PCWSTR};
 
 use super::poll::Diagnostics;
 use super::{PollError, process, zen};
@@ -25,6 +27,22 @@ pub(super) const EXPORT_DISABLED: &str = "Enable Live Snapshot JSON in ZenTiming
 pub(super) struct Candidates {
     pub(super) paths: Vec<PathBuf>,
     pub(super) export_disabled: bool,
+    marked_export: Option<(u32, PathBuf)>,
+}
+
+impl Candidates {
+    pub(super) fn marker_closed(&self) -> bool {
+        self.marked_export.as_ref().is_some_and(|(pid, _)| !file_export_active(*pid))
+    }
+
+    pub(super) fn select(&mut self, index: usize) {
+        self.export_disabled = false;
+        if self.paths.len() > 1 {
+            let selected = self.paths.swap_remove(index);
+            self.marked_export = self.marked_export.take().filter(|(_, path)| *path == selected);
+            self.paths = vec![selected];
+        }
+    }
 }
 
 pub(super) fn paths() -> Result<Candidates, PollError> {
@@ -34,12 +52,20 @@ pub(super) fn paths() -> Result<Candidates, PollError> {
             && image.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ZenTimings.exe"))
             && let Some(dir) = image.parent()
         {
-            add_unique(&mut running, dir);
+            running.push((dir.to_owned(), file_export_active(pid).then_some(pid)));
         }
         Ok(())
     });
     let dirs = ["ProgramFiles", "LOCALAPPDATA", "ProgramData"].into_iter().filter_map(std::env::var_os).map(PathBuf::from);
     candidates(&running, std::iter::once(crate::home::dir().to_owned()).chain(dirs).map(|p| p.join("ZenTimings")))
+}
+
+fn file_export_active(pid: u32) -> bool {
+    let name = HSTRING::from(format!(r"Global\ZenTimings.LiveSnapshot.File.{pid}"));
+    // This hint only overrides the saved enabled bit for this running installation. The path, file, schema and timestamps are
+    // checked as usual. No payload, waiting, or ownership. Unavailable markers leave older builds on their existing discovery path.
+    // SAFETY: only synchronization access is requested. The handle returned on success is owned and closed here.
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) }.map(|handle| unsafe { OwnedHandle::from_raw_handle(handle.0) }).is_ok()
 }
 
 fn add_unique(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
@@ -54,18 +80,21 @@ fn add_unique(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
     true
 }
 
-fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Result<Candidates, PollError> {
+fn candidates(running: &[(PathBuf, Option<u32>)], known: impl Iterator<Item = PathBuf>) -> Result<Candidates, PollError> {
     let mut visited = Vec::new();
     let mut paths = Vec::new();
     let mut disabled = false;
     let mut enabled = false;
-    for (dir, active) in running.iter().cloned().map(|d| (d, true)).chain(known.map(|d| (d, false))) {
+    let mut marked_export = None;
+    // A cleanup process can briefly share an installation with a GUI. Inspect the live exporter before any unmarked duplicates.
+    let running_dirs = running.iter().filter(|(_, pid)| pid.is_some()).chain(running.iter().filter(|(_, pid)| pid.is_none()));
+    for (dir, active, marker_pid) in running_dirs.map(|(d, pid)| (d.clone(), true, *pid)).chain(known.map(|d| (d, false, None))) {
         if !add_unique(&mut visited, &dir) {
             continue;
         }
         let mut diag = Diagnostics::default();
         let path = match zen::read_local(&dir.join(SETTINGS_NAME), "xml", MAX_SETTINGS, &mut diag) {
-            Ok(bytes) => match configured_export(&dir, &bytes) {
+            Ok(bytes) => match configured_export(&dir, &bytes, marker_pid.is_some()) {
                 Some(Export::Json(path)) => {
                     enabled |= active || running.is_empty();
                     Some(path)
@@ -81,6 +110,9 @@ fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Resu
             Err(_) => None,
         };
         if let Some(path) = path {
+            if let Some(pid) = marker_pid {
+                marked_export = Some((pid, path.clone()));
+            }
             add_unique(&mut paths, &path);
             if active && paths.len() > 1 {
                 return Err(
@@ -97,7 +129,7 @@ fn candidates(running: &[PathBuf], known: impl Iterator<Item = PathBuf>) -> Resu
                 .into(),
         );
     }
-    Ok(Candidates { paths, export_disabled })
+    Ok(Candidates { paths, export_disabled, marked_export })
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,7 +138,7 @@ enum Export {
     Json(PathBuf),
 }
 
-fn configured_export(dir: &Path, bytes: &[u8]) -> Option<Export> {
+fn configured_export(dir: &Path, bytes: &[u8], file_on: bool) -> Option<Export> {
     // Zen writes UTF-8 XML, including older versions whose StringWriter incorrectly declared UTF-16. Input is bounded before parsing.
     // SAFETY: SHCreateMemStream copies the supplied bytes into a new stream. The size is bounded by MAX_SETTINGS.
     let stream = unsafe { SHCreateMemStream(Some(bytes)) }?;
@@ -168,8 +200,8 @@ fn configured_export(dir: &Path, bytes: &[u8]) -> Option<Export> {
     }
     let [enabled, format, directory, name] = fields;
     match enabled.as_deref().map(str::trim) {
-        Some("false" | "0") => return Some(Export::Disabled),
-        Some("true" | "1") if format.as_deref().is_none_or(|s| s.trim() == "Json") => {}
+        Some("false" | "0") if !file_on => return Some(Export::Disabled),
+        Some("true" | "1" | "false" | "0") if format.as_deref().is_none_or(|s| s.trim() == "Json") => {}
         _ => return None,
     }
     let dir = directory.as_deref().filter(|d| !d.trim().is_empty()).map_or(dir, Path::new);
@@ -236,7 +268,7 @@ mod tests {
     fn settings_xml_follows_zen_filename_and_decodes_xml_without_expanding_external_entities() {
         let dir = Path::new(r"C:\ZenTimings");
         let parse = |fragment: &str, declaration: &str| {
-            configured_export(dir, format!("{declaration}<ExportSettings>{fragment}</ExportSettings>").as_bytes())
+            configured_export(dir, format!("{declaration}<ExportSettings>{fragment}</ExportSettings>").as_bytes(), false)
         };
         let enabled = "<LiveSnapshotEnabled>true</LiveSnapshotEnabled>";
         assert_eq!(parse(enabled, r#"<?xml version="1.0" encoding="utf-16"?>"#), Some(Export::Json(dir.join(format!("{BASE_NAME}.json")))));
@@ -282,7 +314,7 @@ mod tests {
         let mut spellings = Vec::new();
         assert!(add_unique(&mut spellings, Path::new(r"C:\Télémétrie\enregistrements")));
         assert!(!add_unique(&mut spellings, Path::new("c:/TÉLÉMÉTRIE/enregistrements")));
-        let running = [a.clone(), b.clone()];
+        let running = [(a.clone(), None), (b.clone(), None)];
         let fallback = legacy.join(format!("{BASE_NAME}.json"));
         assert_eq!(candidates(&running, [a.clone(), legacy.clone(), legacy.clone()].into_iter()).unwrap().paths, [
             output.join("per system.json"),
@@ -308,7 +340,7 @@ mod tests {
         settings(&running, "<ExportSettings><LiveSnapshotEnabled>false</LiveSnapshotEnabled></ExportSettings>");
 
         let mut reader = ZenFile::new(&Integrations::default(), false);
-        reader.candidates = candidates(&[running], std::iter::once(legacy.clone())).unwrap();
+        reader.candidates = candidates(&[(running, None)], std::iter::once(legacy.clone())).unwrap();
         assert_eq!(reader.poll(true).err().unwrap(), EXPORT_DISABLED);
         let snapshot = legacy.join(format!("{BASE_NAME}.json"));
         std::fs::create_dir(&legacy).unwrap();
@@ -324,6 +356,80 @@ mod tests {
         let mut explicit = ZenFile::new(&Integrations { zen_file: Some(snapshot.clone()), ..Default::default() }, false);
         let message = explicit.poll(true).err().unwrap();
         assert!(message.contains(&*snapshot.to_string_lossy()) && !message.contains(EXPORT_DISABLED), "{message}");
+    }
+
+    #[test]
+    fn live_marker_uses_the_active_json_export_while_the_saved_file_switch_is_off() {
+        use windows::Win32::System::Threading::CreateMutexW;
+
+        use super::super::{Integrations, ZenFile};
+
+        let temp = crate::results::TempDir::new("zen-active-file");
+        let dir = PathBuf::from(temp.file("zen"));
+        let output = PathBuf::from(temp.file("export"));
+        let xml = format!(
+            concat!(
+                "<ExportSettings><LiveSnapshotEnabled>false</LiveSnapshotEnabled><LiveSnapshotFormat>Json</LiveSnapshotFormat>",
+                "<LiveSnapshotDirectory>{}</LiveSnapshotDirectory><LiveSnapshotFileName>snapshot</LiveSnapshotFileName></ExportSettings>"
+            ),
+            output.display()
+        );
+        let pid = std::process::id();
+        let name = HSTRING::from(format!(r"Global\ZenTimings.LiveSnapshot.File.{pid}"));
+        let resolve = || candidates(&[(dir.clone(), None), (dir.clone(), file_export_active(pid).then_some(pid))], std::iter::empty());
+        settings(&dir, &xml);
+        assert!(resolve().unwrap().export_disabled);
+        // SAFETY: this test process's own marker is created without initial ownership and held only for the discovery check.
+        let marker = unsafe { OwnedHandle::from_raw_handle(CreateMutexW(None, false, &name).unwrap().0) };
+        assert_eq!(resolve().unwrap().paths, [output.join("snapshot.json")]);
+        let mut reader = ZenFile::new(&Integrations::default(), false);
+        std::fs::create_dir(&output).unwrap();
+        let json = serde_json::json!({"schema":"zentimings.snapshot","schema_version":"1.0",
+            "readings":{"stale":false,"sampled_at":chrono::Utc::now(),"cpu_tdie_c":48.5}});
+        let file = output.join("snapshot.json");
+        std::fs::write(&file, json.to_string()).unwrap();
+        assert!(reader.poll_with_discovery(false, &mut Diagnostics::default(), resolve).unwrap().fresh);
+        settings(&dir, &xml.replace(">Json<", ">Html<"));
+        assert!(resolve().is_err());
+        settings(&dir, &xml.replace(output.to_str().unwrap(), r"\\remote\share"));
+        assert!(resolve().is_err());
+        settings(&dir, &xml);
+        drop(marker);
+        let result = resolve().unwrap();
+        assert!(result.paths.is_empty() && result.export_disabled);
+        assert_eq!(reader.poll_with_discovery(false, &mut Diagnostics::default(), resolve).err().unwrap(), EXPORT_DISABLED);
+        assert!(file.exists(), "turning off a file export can leave its most recent snapshot on disk");
+    }
+
+    #[test]
+    fn missing_automatic_exports_are_rediscovered_and_an_explicit_file_stays_selected() {
+        use std::time::Instant;
+
+        use super::super::{Integrations, ZenFile};
+
+        let temp = crate::results::TempDir::new("zen-moved-export");
+        let missing = PathBuf::from(temp.file("before.json"));
+        let moved = PathBuf::from(temp.file("after.json"));
+        let mut reader = ZenFile::new(&Integrations::default(), false);
+        let routes = |path: &Path| Ok(Candidates { paths: vec![path.to_owned()], ..Default::default() });
+        let mut diag = Diagnostics::default();
+        assert!(reader.poll_with_discovery(true, &mut diag, || routes(&missing)).is_err());
+        let no_scan = || panic!("unexpected automatic discovery");
+        assert!(reader.poll_with_discovery(true, &mut diag, no_scan).is_err());
+
+        let json = serde_json::json!({"schema":"zentimings.snapshot","schema_version":"1.0",
+            "readings":{"stale":false,"sampled_at":chrono::Utc::now(),"cpu_tdie_c":48.5}});
+        std::fs::write(&moved, json.to_string()).unwrap();
+        reader.rediscover_at = Some(Instant::now());
+        assert!(reader.poll_with_discovery(true, &mut diag, || routes(&moved)).unwrap().fresh);
+        assert!(reader.poll_with_discovery(false, &mut diag, no_scan).unwrap().fresh);
+        std::fs::rename(&moved, &missing).unwrap();
+        assert!(reader.poll_with_discovery(false, &mut diag, no_scan).is_err());
+        reader.rediscover_at = Some(Instant::now());
+        assert!(reader.poll_with_discovery(false, &mut diag, || routes(&missing)).unwrap().fresh);
+        let mut explicit = ZenFile::new(&Integrations { zen_file: Some(moved), ..Default::default() }, false);
+        assert!(explicit.poll_with_discovery(false, &mut diag, no_scan).is_err());
+        assert!(explicit.rediscover_at.is_none());
     }
 
     #[test]

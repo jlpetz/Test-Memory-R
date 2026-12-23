@@ -31,7 +31,7 @@ struct Owned {
     process: OwnedHandle,
     pid: u32,
     request: Request,
-    enhanced: bool,
+    launch_interval: bool,
     original_priority: u32,
 }
 
@@ -77,7 +77,7 @@ impl Owned {
             }
             BOOL(1)
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + super::CLOSE_TIMEOUT;
         while !self.finished(0) {
             // SAFETY: synchronous enumeration with a static callback and a numeric PID. A newly launched GUI can create its window late.
             unsafe { EnumWindows(Some(close_window), LPARAM(self.pid as isize)) }.map_err(|e| e.to_string())?;
@@ -94,7 +94,22 @@ impl Owned {
 
 struct Install {
     exe: PathBuf,
-    enhanced: bool,
+    switches: LaunchSwitches,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LaunchSwitches {
+    pipe: bool,
+    file: bool,
+    interval: bool,
+}
+
+impl LaunchSwitches {
+    fn zen(lab: bool, comments: &str) -> Self {
+        let advertises = |feature| comments.split_ascii_whitespace().any(|word| word == feature);
+        let interval = advertises("ZenTimings.SnapshotCadence/1");
+        Self { pipe: lab || advertises("ZenTimings.SnapshotPipe/1"), file: lab || interval, interval }
+    }
 }
 
 /// The installation folder each companion would start from, as `Install::find` picks it, for the helper's question before it connects
@@ -117,23 +132,35 @@ impl Install {
     fn locate(program_files: &Path, kind: Companion, pipe: bool) -> io::Result<Self> {
         let lab = program_files.join("TMR Lab Companions").join(kind.name());
         let versions: &[&str] = match kind {
-            Companion::Zen => &["f5d88461590f", "0b954559e475", "ba601523cfac"],
+            Companion::Zen => &["194a4f131a36", "f5d88461590f", "0b954559e475", "ba601523cfac"],
             Companion::Libre => &["0b4714a0f44c"],
         };
         let stock = program_files.join(kind.name());
-        for (dir, enhanced) in versions.iter().map(|v| (lab.join(v), true)).chain([(stock.clone(), false)]) {
+        for (dir, known_lab) in versions.iter().map(|v| (lab.join(v), true)).chain([(stock.clone(), false)]) {
             for name in kind.names() {
                 let exe = dir.join(name);
                 if !exe.try_exists().map_err(|e| io::Error::new(e.kind(), format!("Cannot inspect {}: {e}", exe.display())))? {
                     continue;
                 }
-                if pipe && !enhanced {
-                    return Err(io::Error::new(
-                        ErrorKind::Unsupported,
-                        format!("named pipe requires the integration build under {}.", lab.display()),
-                    ));
+                let switches = match kind {
+                    Companion::Zen => {
+                        let comments = crate::runtime_versions::file_version_string(&exe, "Comments");
+                        LaunchSwitches::zen(known_lab, comments.as_deref().unwrap_or_default())
+                    }
+                    Companion::Libre => LaunchSwitches { pipe: known_lab, interval: known_lab, file: false },
+                };
+                if pipe && !switches.pipe {
+                    return Err(io::Error::new(ErrorKind::Unsupported, match kind {
+                        Companion::Zen => format!(
+                            "{} does not advertise named-pipe support. Install a pipe-capable ZenTimings build in {} or the tested build in {}.",
+                            exe.display(),
+                            stock.display(),
+                            lab.join(versions[0]).display()
+                        ),
+                        Companion::Libre => format!("named pipe requires the integration build under {}.", lab.display()),
+                    }));
                 }
-                return Ok(Self { exe, enhanced });
+                return Ok(Self { exe, switches });
             }
         }
         Err(io::Error::new(
@@ -149,24 +176,37 @@ pub(super) fn install_problem(program_files: &Path, kind: Companion, pipe: bool)
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Unsupported).then(|| format!("{}: {error}", kind.name()))
 }
 
-fn arguments(kind: Companion, request: Request, enhanced: bool, reader_sid: Option<&str>) -> Vec<String> {
-    if !enhanced {
-        return Vec::new();
-    }
-    let mut args: Vec<String> = match (kind, request.pipe) {
-        (Companion::Zen, true) => vec!["--snapshot-pipe=on".into(), "--snapshot-file=off".into()],
-        (Companion::Zen, false) => vec!["--snapshot-pipe=off".into(), "--snapshot-file=on".into()],
-        (Companion::Libre, pipe) => {
+fn arguments(kind: Companion, request: Request, switches: LaunchSwitches, reader_sid: Option<&str>) -> Vec<String> {
+    let mut args = match kind {
+        Companion::Zen => {
+            let mut args = Vec::new();
+            if switches.pipe {
+                args.push(if request.pipe { "--snapshot-pipe=on" } else { "--snapshot-pipe=off" }.into());
+            }
+            if switches.file {
+                args.push(if request.pipe { "--snapshot-file=off" } else { "--snapshot-file=on" }.into());
+            }
+            if switches.interval {
+                args.push(format!("--refresh-interval-ms={}", request.interval_ms));
+                if !request.pipe {
+                    args.push("--snapshot-interval-ms=0".into());
+                }
+            }
+            args
+        }
+        Companion::Libre if switches.interval => {
             let mut args = vec!["--enable-categories=cpu,memory".into(), format!("--update-interval={}", request.interval_ms)];
-            if pipe {
+            if request.pipe {
                 args.extend(["--named-pipe=on".into(), "--web-server=off".into()]);
             } else {
                 args.extend(["--web-server=on".into(), "--web-port=8085".into(), "--web-no-auth".into(), "--named-pipe=off".into()]);
             }
             args
         }
+        Companion::Libre => Vec::new(),
     };
-    if request.pipe
+    if switches.pipe
+        && request.pipe
         && let Some(sid) = reader_sid
     {
         let switch = if kind == Companion::Zen { "snapshot-pipe-reader" } else { "named-pipe-reader" };
@@ -295,15 +335,17 @@ impl Manager {
         }
         let mut replacement = None;
         if let Some(owned) = slot {
-            let restart = owned.request.pipe != request.pipe || (owned.enhanced && owned.request.interval_ms != request.interval_ms);
+            let restart = owned.request.pipe != request.pipe || (owned.launch_interval && owned.request.interval_ms != request.interval_ms);
             if !restart {
                 let class = owned.apply_priority(request.priority)?;
                 owned.request = request;
                 report.push(format!(
-                    "Reusing owned {} PID {} ({} priority, class {class:#x}).",
+                    "Reusing owned {} PID {} ({} priority, class {class:#x}). Expected feed: {}. Close on exit: {}.",
                     kind.name(),
                     owned.pid,
-                    request.priority.as_str()
+                    request.priority.as_str(),
+                    kind.expected_feed(request.pipe),
+                    request.close
                 ));
                 return Ok(());
             }
@@ -311,21 +353,21 @@ impl Manager {
             owned.close()?;
             *slot = None;
         }
-        if kind.running()? {
-            report.push(format!("Reusing existing {} with its configured feed and priority.", kind.name()));
+        if let Some(processes) = kind.running_processes()? {
+            report.push(kind.reuse_report(&processes, request.pipe));
             return Ok(());
         }
         let temp = crate::home::companion_temp()?;
         let _guard = lock_launch(&temp)?;
-        if kind.running()? {
-            report.push(format!("Reusing newly started {}.", kind.name()));
+        if let Some(processes) = kind.running_processes()? {
+            report.push(format!("{} Detected after acquiring the launch lock.", kind.reuse_report(&processes, request.pipe)));
             return Ok(());
         }
         let install = match replacement {
             Some(install) => install,
             None => Install::find(kind, request.pipe)?,
         };
-        let args = arguments(kind, request, install.enhanced, reader);
+        let args = arguments(kind, request, install.switches, reader);
         let (process, pid) = spawn(&install.exe, &args, &temp)?;
         // SAFETY: we own the process handle returned at creation.
         let original = unsafe { GetPriorityClass(HANDLE(process.as_raw_handle())) };
@@ -333,7 +375,7 @@ impl Manager {
             process,
             pid,
             request,
-            enhanced: install.enhanced,
+            launch_interval: install.switches.interval,
             original_priority: if original == 0 { NORMAL_PRIORITY_CLASS.0 } else { original },
         });
         let class = owned.apply_priority(request.priority)?;
@@ -342,7 +384,7 @@ impl Manager {
             kind.name(),
             request.priority.as_str(),
             install.exe.display(),
-            if install.enhanced { args.join(" ") } else { "Using the installed version’s saved feed and hardware interval.".into() }
+            if args.is_empty() { "Using the installed version’s saved feed and hardware interval.".into() } else { args.join(" ") }
         ));
         Ok(())
     }
@@ -421,7 +463,7 @@ mod tests {
         let observer = process.try_clone().unwrap();
         let original_priority = unsafe { GetPriorityClass(HANDLE(process.as_raw_handle())) };
         assert_ne!(original_priority, 0);
-        (Owned { process, pid, request, enhanced: true, original_priority }, observer)
+        (Owned { process, pid, request, launch_interval: true, original_priority }, observer)
     }
 
     #[test]
@@ -448,21 +490,40 @@ mod tests {
         manager.zen = Some(zen);
         manager.close_preference(Some(false), None);
         assert!(manager.shutdown().is_empty());
-        let cleanup = Owned { process: observer, pid, request, enhanced: true, original_priority };
+        let cleanup = Owned { process: observer, pid, request, launch_interval: true, original_priority };
         assert!(!cleanup.finished(0));
         cleanup.close().unwrap();
     }
 
     #[test]
+    fn zen_launch_uses_only_advertised_switches_and_exports_each_completed_file_refresh() {
+        let mut request = Request { enabled: true, pipe: false, close: false, priority: CompanionPriority::Auto, interval_ms: 1000 };
+        let file_only = LaunchSwitches::zen(false, "ZenTimings.SnapshotCadence/1");
+        assert_eq!(arguments(Companion::Zen, request, file_only, None), [
+            "--snapshot-file=on", "--refresh-interval-ms=1000", "--snapshot-interval-ms=0"
+        ]);
+        assert!(!file_only.pipe);
+        let combined = LaunchSwitches::zen(false, "ZenTimings.SnapshotPipe/1 ZenTimings.SnapshotCadence/1");
+        request.pipe = true;
+        request.interval_ms = 1750;
+        assert_eq!(arguments(Companion::Zen, request, combined, Some("S-1-5-21-8")), [
+            "--snapshot-pipe=on", "--snapshot-file=off", "--refresh-interval-ms=1750", "--snapshot-pipe-reader=S-1-5-21-8"
+        ]);
+        let older = LaunchSwitches::zen(false, "ZenTimings.SnapshotCadence/10");
+        assert!(arguments(Companion::Zen, request, older, None).is_empty());
+    }
+
+    #[test]
     fn temporary_switches_select_one_transport_without_changing_stock_startup() {
         let request = Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::Auto, interval_ms: 500 };
-        assert!(arguments(Companion::Zen, request, false, None).is_empty());
-        assert_eq!(arguments(Companion::Zen, request, true, Some("S-1-5-21-8")), [
+        assert!(arguments(Companion::Zen, request, LaunchSwitches::default(), None).is_empty());
+        assert_eq!(arguments(Companion::Zen, request, LaunchSwitches::zen(true, ""), Some("S-1-5-21-8")), [
             "--snapshot-pipe=on", "--snapshot-file=off", "--snapshot-pipe-reader=S-1-5-21-8"
         ]);
-        let pipe = arguments(Companion::Libre, request, true, None);
+        let libre = LaunchSwitches { pipe: true, interval: true, file: false };
+        let pipe = arguments(Companion::Libre, request, libre, None);
         assert_eq!(pipe, ["--enable-categories=cpu,memory", "--update-interval=500", "--named-pipe=on", "--web-server=off"]);
-        let http = arguments(Companion::Libre, Request { pipe: false, ..request }, true, None);
+        let http = arguments(Companion::Libre, Request { pipe: false, ..request }, libre, None);
         assert_eq!(http, [
             "--enable-categories=cpu,memory", "--update-interval=500", "--web-server=on", "--web-port=8085", "--web-no-auth",
             "--named-pipe=off"

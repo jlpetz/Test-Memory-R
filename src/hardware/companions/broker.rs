@@ -79,7 +79,7 @@ fn pipe_name(pid: u32, nonce: &str) -> Result<String, String> {
     Ok(format!(r"\\.\pipe\TMR.Companions.{pid}.{nonce}"))
 }
 
-fn session(pid: u32) -> Result<u32, String> {
+pub(super) fn session(pid: u32) -> Result<u32, String> {
     let mut session = 0;
     // SAFETY: session is writable and the PID is supplied by Windows or checked against a connected peer.
     unsafe { ProcessIdToSessionId(pid, &mut session) }.map_err(|e| e.to_string())?;
