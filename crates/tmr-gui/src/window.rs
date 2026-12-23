@@ -16,6 +16,7 @@ mod integrations;
 mod log_view;
 mod native_theme;
 mod notifications;
+mod output_scroll;
 mod plan_builder;
 pub(crate) use notifications::PendingMaster;
 mod recording_chart;
@@ -3281,16 +3282,20 @@ impl ReportMode<'_> {
         }
     }
 
-    fn body(&self, formatted: impl FnOnce() -> View) -> ScrollViewer {
+    fn content(&self, formatted: impl FnOnce() -> View) -> View {
         let p = self.style;
-        let content = match self.text {
+        match self.text {
             Some(text) => p.mono(text.clone(), p.appearance.mono_size).foreground(brush(p.text_primary)).into(),
             None => formatted(),
-        };
+        }
+    }
+
+    fn body(&self, formatted: impl FnOnce() -> View) -> ScrollViewer {
+        let gap = self.style.appearance.item_spacing;
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(Border::new().padding(Thickness::new(0.0, 0.0, p.appearance.item_spacing, p.appearance.item_spacing)).content(content))
+            .content(Border::new().padding(Thickness::new(0.0, 0.0, gap, gap)).content(self.content(formatted)))
     }
 }
 
@@ -3344,7 +3349,8 @@ fn section_card(row: i32, title: &str, blocks: &[Block], p: Style<'_>, mode: Rep
             p.text().text("At Start, once setup has detected them").foreground(brush(p.text_secondary)),
         );
     }
-    let body = mode.body(|| StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(block_views(blocks, 0, p)).into());
+    let content = mode.content(|| StackPanel::new().spacing(p.appearance.item_spacing).keyed_children(block_views(blocks, 0, p)).into());
+    let body = output_scroll::view("tmr-report-scroll", None, false, p.text_secondary, content);
     card(row, p, mode.heading(mode.title(title)), body)
 }
 

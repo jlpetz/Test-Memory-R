@@ -64,6 +64,22 @@ now prefer Cascadia Mono with Consolas as fallback. The narrower-window proposal
 
 On 2026-12-11 the owner confirmed that the Log tab auto-scrolls as new lines arrive on a connected desktop.
 
+### Scrollbars outside the output text (2026-12-23)
+
+The Log and startup report tabs (including System, Memory and Threads) reserve fixed 16-DIP gutters on the right and bottom.
+WinUI's native `ScrollView` template normally spans the text presenter across the scrollbar tracks. Padding the
+last row of scrollable content only protects that row at the end of the output.
+
+Reactor 0.101 exposes native scroll observations and requests. TMR uses these to link the selectable text viewport to the native
+scrollbars behind its gutters. With the Windows auto-hide preference, each overflowing axis shows a steady position indicator.
+Hovering or focusing the gutters reveals the native draggable controls. With Windows set to always show scrollbars, the native controls
+remain visible. Appending output retains the Log's existing follow-at-end and reading-position behaviour.
+
+At the next Reactor upgrade, check for fixed presenter padding or separately positioned native scroll controllers and an indicator
+policy for automatic scrolling. Together they can replace the paired views in `window/output_scroll.rs`.
+[WinUI ScrollView template](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/ScrollView/ScrollView.xaml) ·
+[Reactor scrolling API](https://github.com/microsoft/windows-rs/issues/5272)
+
 ## Window placement (2026-12-12)
 
 Reactor 0.101.0 now restores the window before showing it through `initial_placement` and reports subsequent moves, resizes and

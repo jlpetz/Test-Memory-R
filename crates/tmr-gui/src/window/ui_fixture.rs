@@ -104,7 +104,12 @@ impl Fixture {
 
     fn append(&mut self, count: usize) {
         for _ in 0..count {
-            self.lines.push(format!("Fixture row {:04}", self.lines.total()));
+            let mut line = format!("Fixture row {:04}", self.lines.total());
+            if self.lines.total() == 0 {
+                // Both native tracks overflow until rollover evicts this wide row.
+                line.push_str(&" wide column".repeat(40));
+            }
+            self.lines.push(line);
         }
     }
 
@@ -444,6 +449,61 @@ fn desktop_temperature_banner() {
         return;
     }
     drive_window("window::ui_fixture::desktop_temperature_banner", &["-TemperatureBanner"]);
+}
+
+struct OutputRanges {
+    step: usize,
+    settings: crate::settings::Settings,
+}
+
+impl Component for OutputRanges {
+    type Input = ();
+    type Message = ();
+
+    fn create(_: &(), _: &ComponentContext<Self>) -> Self {
+        Self { step: 0, settings: Default::default() }
+    }
+
+    fn update(&mut self, _: (), _: &ComponentContext<Self>) {
+        self.step += 1;
+    }
+
+    fn view(&self, _: &(), ctx: &mut ViewContext<Self>) -> View {
+        ctx.window_visuals(WindowVisuals::new().client_size(520., 360.));
+        let style = super::Style::new(self.settings.active_appearance(), false);
+        let mode = super::ReportMode {
+            style,
+            text: None,
+            language: Language::English,
+            copy: Callback::new(|()| {}),
+            toggle: Callback::new(|()| {}),
+            feedback: None,
+            chart: None,
+        };
+        let mut blocks = vec![super::Block::Text("First report row".into())];
+        if !matches!(self.step, 1 | 4) {
+            let columns = if self.step == 2 { 1 } else { 60 };
+            blocks.push(super::Block::Text("Column   ".repeat(columns)));
+            blocks.extend((2..60).map(|n| super::Block::Text(format!("Report row {n}"))));
+        }
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                Button::new().automation_id("test-output-change").content("Change report").on_click(ctx.callback(|()| ())),
+                super::section_card(1, "Fixture report", &blocks, style, mode),
+            ))
+            .into()
+    }
+}
+
+#[test]
+#[ignore = "requires the dedicated Windows test desktop"]
+fn desktop_output_scroll_ranges() {
+    if std::env::var_os(CHILD).is_some() {
+        App::run_component::<OutputRanges>(()).unwrap();
+        return;
+    }
+    drive_window("window::ui_fixture::desktop_output_scroll_ranges", &["-OutputScrollRanges"]);
 }
 
 #[test]

@@ -75,7 +75,13 @@ impl LogScroll {
                     }
                 })
             });
-            return self.scroll_view().content(style.mono(snapshot.block.clone(), size).foreground(brush(style.text_primary))).into();
+            return super::output_scroll::view(
+                "tmr-log-scroll",
+                Some(&self.reference),
+                false,
+                style.text_secondary,
+                style.mono(snapshot.block.clone(), size).foreground(brush(style.text_primary)),
+            );
         }
         let first = log.last(LOG_SHOWN).next().map_or(0, |(number, _)| number);
         let count = log.total() - first;
@@ -86,12 +92,14 @@ impl LogScroll {
             metrics.set(None);
             range.set((first, count));
             let scroll = reference.clone();
+            let opened_at_tail = Cell::new(false);
             reference.observe_view(move |view| {
-                if view.viewport_height > 0. && view.extent_height > 0. && metrics.replace(Some(view)).is_none() {
-                    // A newly opened Log tab starts at the latest entry. WinUI follows subsequent appends while at the bottom.
-                    let bottom = (view.extent_height - view.viewport_height).max(0.);
-                    if bottom > 0. {
-                        let _ = scroll.request_scroll_to(view.horizontal_offset, bottom, false, |_| {});
+                if view.viewport_height > 0. && view.extent_height > 0. {
+                    metrics.set(Some(view));
+                    // WinUI may report a fitting viewport before measuring all live rows. Open at the first actual tail.
+                    let bottom = view.extent_height - view.viewport_height;
+                    if bottom > 0. && !opened_at_tail.get() {
+                        opened_at_tail.set(scroll.request_scroll_to(view.horizontal_offset, bottom, false, |_| {}));
                     }
                 }
             })
@@ -125,16 +133,13 @@ impl LogScroll {
                 .foreground(brush(if alarm { style.error } else { style.text_primary }));
             keyed(number, line)
         });
-        self.scroll_view().vertical_anchor_ratio(1.).content(StackPanel::new().keyed_children(rows)).into()
-    }
-
-    fn scroll_view(&self) -> ScrollView {
-        ScrollView::new()
-            .element_ref(&self.reference)
-            .automation_id("tmr-log-scroll")
-            .content_orientation(ScrollingContentOrientation::Both)
-            .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
-            .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
+        super::output_scroll::view(
+            "tmr-log-scroll",
+            Some(&self.reference),
+            true,
+            style.text_secondary,
+            StackPanel::new().keyed_children(rows),
+        )
     }
 }
 

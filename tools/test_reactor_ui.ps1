@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure, [switch]$FlightRecorder,
     [string]$Baseline, [string]$Compared, [string]$Checkpoint, [string]$CompareFolder, [switch]$PlanBuilder, [switch]$ReadmeGallery,
-    [switch]$TemperatureBanner)
+    [switch]$TemperatureBanner, [switch]$OutputScrollRanges)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -27,6 +27,17 @@ function Wait-For($why, [scriptblock]$read, [int]$timeoutSeconds = 12) {
         Start-Sleep -Milliseconds 75
     } while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds)
     if ($window) {
+        if ($OutputScrollRanges) {
+            foreach ($presenter in $window.FindAll($scope, (Condition $element::AutomationIdProperty 'PART_ScrollPresenter'))) {
+                try {
+                    $role = if (Find $element::NameProperty 'First report row' $type::Text $presenter) { 'text' } else { 'bars' }
+                    $p = $presenter.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).Current
+                    Write-Host ("$role bounds=$($presenter.Current.BoundingRectangle) horizontal=$($p.HorizontallyScrollable) " +
+                        "position=$($p.HorizontalScrollPercent)% view=$($p.HorizontalViewSize)% vertical=$($p.VerticallyScrollable) " +
+                        "position=$($p.VerticalScrollPercent)% view=$($p.VerticalViewSize)%")
+                } catch [System.Windows.Automation.ElementNotAvailableException] { Write-Host 'Report presenter retired during timeout diagnostics' }
+            }
+        }
         $focus = $element::FocusedElement
         if ($focus) { Write-Host "Focus at timeout: PID $($focus.Current.ProcessId) [$($focus.Current.AutomationId)] $($focus.Current.Name)" }
         $window.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 55 | ForEach-Object {
@@ -207,8 +218,89 @@ function Scroll-Presenter($node) {
     }
 }
 
+function Output-Tracks($text) {
+    $inside = $text.Current.BoundingRectangle
+    foreach ($presenter in $window.FindAll($scope, (Condition $element::AutomationIdProperty 'PART_ScrollPresenter'))) {
+        if ([System.Windows.Automation.Automation]::Compare($presenter, $text)) { continue }
+        $outside = $presenter.Current.BoundingRectangle
+        $right = $outside.Right - $inside.Right
+        $bottom = $outside.Bottom - $inside.Bottom
+        if ([Math]::Abs($outside.Left - $inside.Left) -le 1 -and [Math]::Abs($outside.Top - $inside.Top) -le 1 -and
+            $right -ge 12 -and $bottom -ge 12) {
+            return $presenter
+        }
+    }
+}
+
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
+if ($OutputScrollRanges) {
+    $window = Wait-For 'the report range fixture' {
+        foreach ($frame in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+            if (Find $element::AutomationIdProperty 'test-output-change' $null $frame) { return $frame }
+        }
+    }
+    $change = Id 'test-output-change'
+    $firstRow = Named 'First report row' $type::Text
+    $text = Scroll-Presenter $firstRow
+    $scrollPattern = [System.Windows.Automation.ScrollPattern]::Pattern
+    function Matching-ReportRange($textPixels, $textViewPercent, $barsPixels, $barsViewPercent) {
+        if ($textPixels -le 0 -or $barsPixels -le 0 -or $textViewPercent -le 0 -or $barsViewPercent -le 0) { return $false }
+        # UIA gives the visible percentage of each extent. The larger controller viewport should allow the same pixel travel as the text.
+        $textRange = $textPixels * (100 / $textViewPercent - 1)
+        $barsRange = $barsPixels * (100 / $barsViewPercent - 1)
+        [Math]::Abs($textRange - $barsRange) -le 2
+    }
+    function Report-Ranges([bool]$horizontal, [bool]$vertical) {
+        Wait-For "report scrolling horizontal=$horizontal vertical=$vertical" {
+            $scroll = $text.GetCurrentPattern($scrollPattern).Current
+            if ($scroll.HorizontallyScrollable -ne $horizontal -or $scroll.VerticallyScrollable -ne $vertical) { return }
+            foreach ($other in $window.FindAll($scope, (Condition $element::AutomationIdProperty 'PART_ScrollPresenter'))) {
+                if ([System.Windows.Automation.Automation]::Compare($other, $text)) { continue }
+                $bars = $other.GetCurrentPattern($scrollPattern)
+                if ($bars.Current.HorizontallyScrollable -ne $horizontal -or $bars.Current.VerticallyScrollable -ne $vertical) { continue }
+                $inner = $text.Current.BoundingRectangle
+                $outer = $other.Current.BoundingRectangle
+                $right = $outer.Right - $inner.Right
+                $bottom = $outer.Bottom - $inner.Bottom
+                if ([Math]::Abs($inner.Left - $outer.Left) -le 1 -and [Math]::Abs($inner.Top - $outer.Top) -le 1 -and
+                    $right -ge 12 -and $bottom -ge 12 -and [Math]::Abs($right - $bottom) -le 2 -and
+                    (Matching-ReportRange $inner.Width $scroll.HorizontalViewSize $outer.Width $bars.Current.HorizontalViewSize) -and
+                    (Matching-ReportRange $inner.Height $scroll.VerticalViewSize $outer.Height $bars.Current.VerticalViewSize)) { return $bars }
+            }
+        }
+    }
+    function At-ReportPosition($pattern, $x, $y) {
+        $position = $pattern.Current
+        [Math]::Abs($position.HorizontalScrollPercent - $x) -lt 1 -and [Math]::Abs($position.VerticalScrollPercent - $y) -lt 1
+    }
+    $body = $text.GetCurrentPattern($scrollPattern)
+    $bars = Report-Ranges $true $true
+    $null = Wait-For 'the initial report to open at its first row' {
+        !$firstRow.Current.IsOffscreen -and (At-ReportPosition $body 0 0) -and (At-ReportPosition $bars 0 0)
+    }
+    $bars.SetScrollPercent(70, 80)
+    $null = Wait-For 'both report axes to follow the native scrollbars' { At-ReportPosition $body 70 80 }
+    Click $change
+    $null = Report-Ranges $false $false
+    Click $change
+    $bars = Report-Ranges $false $true
+    $bars.SetScrollPercent(-1, 40)
+    $null = Wait-For 'a narrow report to scroll vertically' { At-ReportPosition $body -1 40 }
+    Click $change
+    $bars = Report-Ranges $true $true
+    $body.SetScrollPercent(30, 60)
+    $null = Wait-For 'native scrollbars to follow both axes of the widened report' { At-ReportPosition $bars 30 60 }
+    Click $change
+    $null = Report-Ranges $false $false
+    Click $change
+    $bars = Report-Ranges $true $true
+    $null = Wait-For 'the same overflowing report to reopen at the head after its contents fit' {
+        !$firstRow.Current.IsOffscreen -and (At-ReportPosition $body 0 0) -and (At-ReportPosition $bars 0 0)
+    }
+    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    return
+}
 if ($TemperatureBanner) {
     $window = Wait-For 'the isolated temperature banner fixture' {
         foreach ($frame in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
@@ -2758,6 +2850,7 @@ public static class TmrFixtureCaption {
     Click (Id 'tmr-report-mode')
     Assert-OutputActions 'tmr-report-copy' 'tmr-report-mode' 'As table'
     $excerpt = Select-Lines (Id 'tmr-report-text') 'System' 'logical CPUs'
+    $null = Wait-For 'System text viewport to leave fixed gutters on the right and bottom' { Output-Tracks (Scroll-Presenter (Id 'tmr-report-text')) }
     Choose-MainMenu 'Settings'
     Close-MainDialog
     $report = (Id 'tmr-report-text').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
@@ -2949,28 +3042,44 @@ $cell.DocumentRange.Select()
 if ((Selected-Text $cell).TrimEnd() -cne 'idle') { throw 'Cannot select the idle cell in table view' }
 Close-Page
 
+function Log-Presenter {
+    # WinUI exposes a presenter for the text and another for the separate native scrollbars.
+    foreach ($presenter in $window.FindAll($scope, (Condition $element::AutomationIdProperty 'PART_ScrollPresenter'))) {
+        if ($presenter.FindFirst($scope, (Condition $element::ControlTypeProperty $type::Text))) { return $presenter }
+    }
+}
 function Log-Pattern {
-    # WinUI exposes ScrollView's templated ScrollPresenter through UIA; the outer declaration has no automation peer.
-    (Id 'PART_ScrollPresenter').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    (Log-Presenter).GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
 }
 function At-Bottom {
     (Log-Pattern).Current.VerticalScrollPercent -gt 99.9
 }
 function Visible-LogRow($name) {
-    $node = Find $element::NameProperty $name $type::Text (Id 'PART_ScrollPresenter')
+    $node = Find $element::NameProperty $name $type::Text (Log-Presenter)
     return $node -and !$node.Current.IsOffscreen -and $node.Current.BoundingRectangle.Height -gt 0
 }
 Open-Page Log
 $null = Wait-For 'Log tab to open at the latest entry' { (At-Bottom) -and (Visible-LogRow 'Fixture row 0959') }
 Click (Id 'test-append')
 $null = Wait-For 'log to follow an ordinary append' { (At-Bottom) -and (Visible-LogRow 'Fixture row 0979') }
+$tracks = Wait-For 'Log text viewport to leave fixed gutters on the right and bottom' { Output-Tracks (Log-Presenter) }
+$trackPattern = $tracks.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+$null = Wait-For 'native gutters to track the end of the Log' { $trackPattern.Current.VerticalScrollPercent -gt 99.9 }
+$trackPattern.SetScrollPercent(80, 25)
+$trackPattern.SetScrollPercent(10, 75)
+$trackPattern.SetScrollPercent(60, 50)
+$null = Wait-For 'the latest of three native scrollbar moves to scroll the text on both axes' {
+    $view = (Log-Pattern).Current
+    [Math]::Abs($view.HorizontalScrollPercent - 60) -lt 1 -and [Math]::Abs($view.VerticalScrollPercent - 50) -lt 1
+}
+$trackPattern.SetScrollPercent(0, 50)
 $null = Wait-For 'log to scroll to the middle' {
     $pattern = Log-Pattern
     if ([Math]::Abs($pattern.Current.VerticalScrollPercent - 50) -lt 0.5 -and (Visible-LogRow 'Fixture row 0490')) { return $true }
     $pattern.SetScrollPercent(-1, 50)
     return $false
 }
-$holder = Id 'PART_ScrollPresenter'
+$holder = Log-Presenter
 $rect = $holder.Current.BoundingRectangle
 # Pick a complete row near the vertical center so the test is independent of DPI and Windows' text scaling.
 $anchor = Wait-For 'a visible log line near the center' {
