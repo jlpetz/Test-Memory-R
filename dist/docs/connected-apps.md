@@ -32,7 +32,7 @@ starting them. An administrator normally launches apps from the desktop with a f
 
 For a stock installation, extract the complete provider under `%ProgramFiles%\ZenTimings` or `%ProgramFiles%\LibreHardwareMonitor`
 and configure its ordinary file or loopback export once. For the tested private builds, extract the complete ZenTimings package to
-`%ProgramFiles%\TMR Lab Companions\ZenTimings\f779b7805d15` and the LHM package to
+`%ProgramFiles%\TMR Lab Companions\ZenTimings\da3a8dc0641c` (`f779b7805d15` for TMR 0.1.8) and the LHM package to
 `%ProgramFiles%\TMR Lab Companions\LibreHardwareMonitor\0b4714a0f44c`. Place the executable directly inside the indicated folder.
 Automatic startup searches the listed lab builds first, then the normal installation under `%ProgramFiles%`. A copy
 opened manually from the desktop can supply readings. The **Use standard locations** setting selects where to find

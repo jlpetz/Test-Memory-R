@@ -134,7 +134,9 @@ impl Install {
     fn locate(program_files: &Path, kind: Companion, pipe: bool) -> io::Result<Self> {
         let lab = program_files.join("TMR Lab Companions").join(kind.name());
         let versions: &[&str] = match kind {
-            Companion::Zen => &["f779b7805d15", "164beaad1d79", "194a4f131a36", "f5d88461590f", "0b954559e475", "ba601523cfac"],
+            Companion::Zen => {
+                &["da3a8dc0641c", "f779b7805d15", "164beaad1d79", "194a4f131a36", "f5d88461590f", "0b954559e475", "ba601523cfac"]
+            }
             Companion::Libre => &["0b4714a0f44c"],
         };
         let stock = program_files.join(kind.name());
