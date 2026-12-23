@@ -766,6 +766,13 @@ Above normal with live feeds and High as an option for runs without sensors.
 [Windows scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities) ·
 [Worker and companion priority comparison](../../../baselines/2026-12-18-flight-recorder/petz007/tmr-worker-priority/priority-crossover/REPORT.md)
 
+On 23 December the owner ran the same 26-step Performance plan three times on the 5700X with 16 pinned Above normal workers.
+With both companions at Auto (Normal), Zen supplied 89 and 73 distinct refreshes, and LHM supplied CPU and all four DIMM temperatures
+on 152/157 and 155/158 ticks. Raising both companion process classes to Above normal gave 112 distinct Zen refreshes. LHM supplied
+temperatures on 75/158 ticks, with 63 HTTP header timeouts and 20 ticks without an LHM poll. Suite time was 315–316 seconds throughout.
+All three runs used two-second sampling, Zen file export on every completed refresh and LHM HTTP. Both provider priorities changed
+together. The effect of changing either provider alone remains open. [Captures and definitions](../../../baselines/2026-12-23-zen-launch-controls/f779b7805d15/DADDY-PETZ-PRIORITIES.md)
+
 | How TMR starts | How to launch the selected companions |
 |---|---|
 | Ordinary interactive desktop | The default all-users TMR installation requests UAC once for an elevated helper. It retains the owned process handles for priority changes and graceful close while the original TMR process keeps the desktop user's settings, arguments and privilege level. The helper exits when its TMR session ends. |
