@@ -22,8 +22,8 @@ pub(super) fn view(
     let pointer = pause.clone();
     let viewport = component::<Banner>(format!("temperature-{:?}", text.source), Caption {
         text: text.caption.clone(),
-        family: p.appearance.ui_family().into_owned(),
-        size: p.appearance.ui_size,
+        family: p.appearance.mono_family().into_owned(),
+        size: p.appearance.mono_size,
         colour: p.text_secondary,
         scrolling: scrolling && !crate::placement::minimized(),
     });

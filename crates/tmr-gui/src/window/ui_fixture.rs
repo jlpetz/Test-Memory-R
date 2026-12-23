@@ -69,7 +69,7 @@ impl Fixture {
     fn temperature_banner(&self, ctx: &ViewContext<Self>) -> View {
         let zen = ["CPU Tctl/Tdie 45.0 °C", "ZT DIMM A1 40.0 °C", "ZT DIMM A2 42.0 °C", "ZT DIMM B2 43.0 °C"].map(String::from);
         // Update only the trailing reading so a change in the leading pixels proves the text itself scrolled.
-        let libre = ["CPU Tctl/Tdie 46.0 °C".into(), "LHM DIMM #0 40.0 °C".into(), format!("LHM DIMM #2 41.{} °C", self.step % 10)];
+        let libre = ["CPU Tctl/Tdie 46.0 °C".into(), format!("LHM DIMM #2 41.{} °C", self.step % 10)];
         let style = super::Style::new(self.settings.active_appearance(), false);
         let banner = super::temperature_view::view(
             0,
