@@ -75,10 +75,19 @@ scrollbars behind its gutters. With the Windows auto-hide preference, each overf
 Hovering or focusing the gutters reveals the native draggable controls. With Windows set to always show scrollbars, the native controls
 remain visible. Appending output retains the Log's existing follow-at-end and reading-position behaviour.
 
-At the next Reactor upgrade, check for fixed presenter padding or separately positioned native scroll controllers and an indicator
-policy for automatic scrolling. Together they can replace the paired views in `window/output_scroll.rs`.
-[WinUI ScrollView template](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/ScrollView/ScrollView.xaml) ·
-[Reactor scrolling API](https://github.com/microsoft/windows-rs/issues/5272)
+The upstream request asks for two independent choices on a single `ScrollView`: reserve space outside the text for each native
+track, and let application-driven scrolls move the position indicator quietly. WinUI binds the presenter's margin to the control's
+`Padding` and requests visible indicators when a loaded view changes. Reactor's `animate` argument controls the scroll motion.
+[Upstream request #5645](https://github.com/microsoft/windows-rs/issues/5645) ·
+[WinUI template](https://github.com/microsoft/microsoft-ui-xaml/blob/336907e2055bdfe9a68766b99d2bcc0a6f4f8a68/controls/dev/ScrollView/ScrollView.xaml#L155-L169) ·
+[WinUI indicator handling](https://github.com/microsoft/microsoft-ui-xaml/blob/336907e2055bdfe9a68766b99d2bcc0a6f4f8a68/controls/dev/ScrollView/ScrollView.cpp#L1008-L1022)
+
+At the next Reactor upgrade, try both on one view. Remove the paired views, range synchronization and drawn indicators in
+`window/output_scroll.rs` once the last visible line and rightmost characters remain readable at every scroll position, including
+after resize. With Windows auto-hide enabled, verify that appends follow the tail quietly and scrolling back holds the reader's
+place through rollover. Check wheel and keyboard input over text, native dragging and track clicks in the gutters, keyboard focus
+and UI Automation scrolling. Repeat with always-visible bars. Keep the desktop coverage for reports opening at the top, both axes
+gaining and losing overflow, and the Log following at the bottom.
 
 ## Window placement (2026-12-12)
 
