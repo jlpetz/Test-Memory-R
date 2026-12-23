@@ -30,6 +30,10 @@ starting them. An administrator normally launches apps from the desktop with a f
   The ordinary process priority applies after the run. TMR requests
   a graceful close and allows up to ten seconds per owned process. A companion still busy at that deadline can remain open.
 
+The first run or calibration log includes the companion messages from opening the TMR window, including startup failures.
+If TMR reuses a companion it started, each run also records the PID, executable path, original launch switches and priority
+for that run. For an externally started companion, the entry identifies the running process and its expected feed.
+
 For a stock installation, extract the complete provider under `%ProgramFiles%\ZenTimings` or `%ProgramFiles%\LibreHardwareMonitor`
 and configure its ordinary file or loopback export once. For the tested private builds, extract the complete ZenTimings package to
 `%ProgramFiles%\TMR Lab Companions\ZenTimings\da3a8dc0641c` (`f779b7805d15` for TMR 0.1.8) and the LHM package to

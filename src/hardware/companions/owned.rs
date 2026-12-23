@@ -31,6 +31,7 @@ struct Owned {
     process: OwnedHandle,
     pid: u32,
     request: Request,
+    launch_summary: String,
     launch_interval: bool,
     original_priority: u32,
 }
@@ -347,12 +348,13 @@ impl Manager {
                 let priority = owned.apply_priority(kind, request)?;
                 owned.request = request;
                 report.push(format!(
-                    "Reusing owned {} PID {} with priority {priority}. Image: {}. Expected feed: {}. Close on exit: {}.",
+                    "Reusing owned {} PID {} with priority {priority}. Image: {}. Expected feed: {}. Close on exit: {}. {}",
                     kind.name(),
                     owned.pid,
                     super::process_image_for_log(&owned.process),
                     kind.expected_feed(request.pipe),
-                    request.close
+                    request.close,
+                    owned.launch_summary
                 ));
                 return Ok(());
             }
@@ -382,6 +384,11 @@ impl Manager {
             process,
             pid,
             request,
+            launch_summary: if args.is_empty() {
+                "Using the installed version’s saved feed and hardware interval.".into()
+            } else {
+                format!("Launch switches: {}", args.join(" "))
+            },
             launch_interval: install.switches.interval,
             original_priority: if original == 0 { NORMAL_PRIORITY_CLASS.0 } else { original },
         });
@@ -390,7 +397,7 @@ impl Manager {
             "Started {} PID {pid} with priority {priority} from {}. {}",
             kind.name(),
             install.exe.display(),
-            if args.is_empty() { "Using the installed version’s saved feed and hardware interval.".into() } else { args.join(" ") }
+            owned.launch_summary
         ));
         Ok(())
     }
@@ -467,11 +474,13 @@ mod tests {
         let test = "hardware::companions::owned::tests::companion_fixture_window";
         let temp = std::env::temp_dir().join("tmr-companion-fixture");
         std::fs::create_dir_all(&temp).unwrap();
-        let (process, pid) = spawn(&std::env::current_exe().unwrap(), &["--ignored".into(), "--exact".into(), test.into()], &temp).unwrap();
+        let args = ["--ignored".into(), "--exact".into(), test.into()];
+        let (process, pid) = spawn(&std::env::current_exe().unwrap(), &args, &temp).unwrap();
+        let launch_summary = format!("Launch switches: {}", args.join(" "));
         let observer = process.try_clone().unwrap();
         let original_priority = unsafe { GetPriorityClass(HANDLE(process.as_raw_handle())) };
         assert_ne!(original_priority, 0);
-        (Owned { process, pid, request, launch_interval: true, original_priority }, observer)
+        (Owned { process, pid, request, launch_summary, launch_interval: true, original_priority }, observer)
     }
 
     #[test]
@@ -486,6 +495,7 @@ mod tests {
         assert!(report[0].contains(&format!("Reusing owned ZenTimings PID {pid} with priority Above normal.")));
         let exe = std::env::current_exe().unwrap();
         assert!(report[0].contains(exe.file_name().unwrap().to_str().unwrap()));
+        assert!(report[0].contains("Launch switches: --ignored --exact hardware::companions::owned::tests::companion_fixture_window"));
         assert_eq!(manager.zen.as_ref().unwrap().pid, pid);
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
         manager.libre = manager.zen.take();
@@ -510,7 +520,7 @@ mod tests {
         manager.zen = Some(zen);
         manager.close_preference(Some(false), None);
         assert!(manager.shutdown().is_empty());
-        let cleanup = Owned { process: observer, pid, request, launch_interval: true, original_priority };
+        let cleanup = Owned { process: observer, pid, request, launch_summary: String::new(), launch_interval: true, original_priority };
         assert!(!cleanup.finished(0));
         cleanup.close().unwrap();
     }

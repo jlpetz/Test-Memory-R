@@ -79,7 +79,7 @@ impl Companion {
 
     fn reuse_report(self, processes: &str, pipe: bool) -> String {
         format!(
-            "Reusing existing {}. Matched by executable name: {processes}. Expected feed: {}. This TMR leaves the process open.",
+            "Reusing existing {}. Matched by executable name: {processes}. Expected feed: {}. Started externally; launch switches unknown. This TMR leaves the process open.",
             self.name(),
             self.expected_feed(pipe),
         )

@@ -31,7 +31,7 @@ pub fn is_shown_target(target: &str) -> bool {
 /// The run's log file, once `open` has created it, until `close` (TODO 109: a file a run, so a session after another has its own)
 #[derive(Debug)]
 pub(crate) struct OpenLog {
-    file: Mutex<std::fs::File>,
+    file: Mutex<Option<std::fs::File>>,
     path: std::path::PathBuf,
 }
 
@@ -42,6 +42,7 @@ impl OpenLog {
 
     fn write(&self, text: &str) {
         let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(file) = file.as_mut() else { return };
         let _ = file.write_all(text.as_bytes());
         if !text.ends_with('\n') {
             let _ = file.write_all(b"\n");
@@ -66,9 +67,9 @@ pub fn close() {
 /// none. Nothing when none is open.
 pub fn discard() {
     if let Some(log) = file().take() {
-        let path = log.path.clone();
-        drop(log);
-        let _ = std::fs::remove_file(path);
+        // A pending desktop launch or notification can still hold this run's sink. A discarded log closes for all of them.
+        log.file.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let _ = std::fs::remove_file(&log.path);
     }
 }
 
@@ -215,7 +216,7 @@ pub fn open(path: &std::path::Path) -> std::io::Result<()> {
         crate::BUILD.describe(),
         crate::run_context::run_id(),
     );
-    *file() = Some(Arc::new(OpenLog { file: Mutex::new(log_file), path: path.to_owned() }));
+    *file() = Some(Arc::new(OpenLog { file: Mutex::new(Some(log_file)), path: path.to_owned() }));
     Ok(())
 }
 
@@ -256,6 +257,11 @@ pub fn write_text(text: &str) {
     if let Some(log) = opened() {
         log.write(&without_colours(text));
     }
+}
+
+/// Bind one pending transcript entry to the run that opened the file. A later run cannot receive it, and discard disables the sink.
+pub fn capture_text_writer() -> Option<impl FnOnce(&str) + Send + 'static> {
+    opened().map(|log| move |text: &str| log.write(&without_colours(text)))
 }
 
 /// `text` without its ANSI colour sequences (`ESC [` … a letter), which the console's renderer puts in its headings

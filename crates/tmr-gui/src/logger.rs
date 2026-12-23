@@ -5,14 +5,74 @@
 //! never waits for the window: in an error storm the channel fills, the lines it can't take are counted, and the window says how many it
 //! dropped. The file has every line.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 /// The lines the channel holds: the window drains it every 500 ms
 const QUEUED: usize = 4096;
+
+type PendingWrite = Box<dyn FnOnce(&str) + Send>;
+
+/// A desktop launch starts before a run exists. Its first run and its UAC result may arrive in either order.
+#[derive(Default)]
+pub(crate) struct DesktopLaunch(Mutex<LaunchLog>);
+
+#[derive(Default)]
+struct LaunchLog {
+    run_id: Option<String>,
+    lines: Option<String>,
+    writer: Option<PendingWrite>,
+    ended: bool,
+}
+
+impl DesktopLaunch {
+    pub(crate) fn start_run(&self, keep: bool) {
+        let writer = keep.then(tmr::logfile::capture_text_writer).flatten().map(|write| Box::new(write) as PendingWrite);
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        log.run_id = Some(tmr::frontend::run_id());
+        if let Some(lines) = log.lines.take() {
+            if let Some(write) = writer
+                && !lines.is_empty()
+            {
+                write(&lines);
+            }
+        } else {
+            log.writer = writer;
+        }
+    }
+
+    pub(crate) fn completed(&self, report: &[String]) {
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut text = report.join("\n");
+        if log.run_id.is_none() {
+            log.lines = Some(text);
+        } else if let Some(write) = log.writer.take()
+            && !text.is_empty()
+        {
+            // Recovery scans the last 16 KiB. A late UAC report, even one with long paths, must preserve the end marker there.
+            if log.ended {
+                text.push('\n');
+                text.push_str(crate::recovery::ENDED);
+            }
+            write(&text);
+        }
+    }
+
+    pub(crate) fn visible(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).run_id.as_ref().is_none_or(|id| id == &tmr::frontend::run_id())
+    }
+
+    /// Mark the same run that received the desktop launch. The worker may finish before the elevation prompt returns.
+    pub(crate) fn end_run(launch: Option<&Self>) {
+        if let Some(launch) = launch {
+            launch.0.lock().unwrap_or_else(PoisonError::into_inner).ended = true;
+        }
+        tmr::logfile::write_text(crate::recovery::ENDED);
+    }
+}
 
 /// A line logged, as the log file has it: `[12:00:00 WARN tmr::tests] bad word at 0x1000`
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +255,51 @@ pub(crate) fn open_log_file(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_launch_messages_follow_the_first_run_across_log_open_close_and_discard() {
+        use tmr::logfile;
+
+        let home = tmr::test_support::test_home();
+        let start = |name: &str| {
+            let path = home.join(name);
+            logfile::open(&path).unwrap();
+            path
+        };
+        let lines = ["Starting provider with saved switches".into(), "Startup failed before the workload".into()];
+        let before = DesktopLaunch::default();
+        before.completed(&lines);
+        let first = start("desktop-before.log");
+        before.start_run(true);
+        DesktopLaunch::end_run(Some(&before));
+        logfile::close();
+        let text = std::fs::read_to_string(first).unwrap();
+        assert_eq!(text.matches(&lines.join("\n")).count(), 1);
+
+        let late = DesktopLaunch::default();
+        let second = start("desktop-after.log");
+        late.start_run(true);
+        DesktopLaunch::end_run(Some(&late));
+        logfile::close();
+        let other = start("desktop-unrelated.log");
+        late.completed(&lines);
+        let text = std::fs::read_to_string(second).unwrap();
+        assert_eq!(text.matches(&lines.join("\n")).count(), 1);
+        assert!(text.lines().last().is_some_and(|line| line == crate::recovery::ENDED));
+
+        let muted = DesktopLaunch::default();
+        muted.start_run(false);
+        muted.completed(&lines);
+        logfile::close();
+        assert!(!std::fs::read_to_string(other).unwrap().contains(&lines[0]));
+
+        let discarded = DesktopLaunch::default();
+        let path = start("desktop-discarded.log");
+        discarded.start_run(true);
+        logfile::discard();
+        discarded.completed(&lines);
+        assert!(!path.exists(), "record=off from a config also disables the pending transcript writer");
+    }
 
     /// Every record the level lets through reaches the window, the warnings and errors as alarms but for the file's own, and a full channel
     /// counts what it drops instead of waiting (TODO 29 S6, TODO 109)

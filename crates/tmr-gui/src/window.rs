@@ -88,7 +88,7 @@ pub(crate) enum Message {
     Share(sharing::Action),
     PickerStarted,
     PickerFinished(Box<Message>),
-    CompanionLaunch(Vec<String>),
+    CompanionLaunch(Arc<logger::DesktopLaunch>, Vec<String>),
     Feed(Box<Batch>),
     DemoTick(u64),
     DemoSpeed(String),
@@ -269,6 +269,7 @@ pub(crate) struct Window {
     previous: Option<Box<recovery::Observation>>,
     start_after_recovery_check: bool,
     desktop_companion_launch: bool,
+    desktop_launch_report: Option<Arc<logger::DesktopLaunch>>,
     config_open: bool,
     rounding_open: bool,
     /// Selecting or saving the next plan can replace the recipe without changing its config= argument.
@@ -481,11 +482,23 @@ impl Window {
         }
     }
 
-    fn start_desktop_companions(&self, context: &ComponentContext<Self>) {
+    fn start_desktop_companions(&mut self, context: &ComponentContext<Self>) {
         if !cfg!(test) && tmr::companion_startup::enabled(&self.settings.integrations) {
             let integrations = self.settings.integrations.clone();
-            context.spawn_background(move |_| Message::CompanionLaunch(tmr::companion_startup::open_window(&integrations)));
+            let launch = Arc::new(logger::DesktopLaunch::default());
+            self.desktop_launch_report = Some(Arc::clone(&launch));
+            context.spawn_background(move |_| {
+                let report = tmr::companion_startup::open_window(&integrations);
+                launch.completed(&report);
+                Message::CompanionLaunch(launch, report)
+            });
         }
+    }
+
+    fn bind_desktop_launch(&mut self) -> Option<Arc<logger::DesktopLaunch>> {
+        let launch = self.desktop_launch_report.take()?;
+        launch.start_run(self.model.log_path.is_some());
+        Some(launch)
     }
 
     fn style(&self) -> Style<'_> {
@@ -528,6 +541,8 @@ impl Window {
             logger::open_log_file(&path);
             path
         });
+        let launch = self.bind_desktop_launch();
+        let worker_launch = launch.clone();
         let (tx, rx) = mpsc::channel();
         let fe = Arc::new(GuiFrontend { feed: tx.clone(), transcript: Some(log.transcript()) });
         // Serials kept in the Settings dialog: the run keeps them, as --serials does; off, the default, it leaves them out (TODO 105)
@@ -541,7 +556,7 @@ impl Window {
                 log::error!(target: tmr::logfile::FILE_ONLY_TARGET, "{e}");
                 e.to_string()
             });
-            tmr::logfile::write_text(recovery::ENDED);
+            logger::DesktopLaunch::end_run(worker_launch.as_deref());
             crate::session_ended(&result);
             // The window closed: the run is over all the same
             let _ = tx.send(Feed::Ended(result));
@@ -556,7 +571,7 @@ impl Window {
             Err(e) => {
                 self.notifications.run_ended();
                 self.log = Some(log);
-                tmr::logfile::write_text(recovery::ENDED);
+                logger::DesktopLaunch::end_run(launch.as_deref());
                 tmr::logfile::close();
                 self.model.ended(Err(format!("the engine's thread didn't start: {e}")));
             }
@@ -579,6 +594,8 @@ impl Window {
         let path = tmr::logfile::calibration_path();
         logger::open_log_file(&path);
         self.model.log_path = Some(path);
+        let launch = self.bind_desktop_launch();
+        let worker_launch = launch.clone();
         let (tx, rx) = mpsc::channel();
         let transcript = log.transcript();
         let exe = self.model.command().first().cloned().unwrap_or_else(|| "tmr.exe".to_string());
@@ -595,7 +612,7 @@ impl Window {
         let worker_progress = Arc::clone(&progress);
         let calibration = std::thread::Builder::new().name("tmr-calibrate".to_string()).spawn(move || {
             if let Err(e) = tmr::session::authorize_run(allow_admin, &frontend) {
-                tmr::logfile::write_text(recovery::ENDED);
+                logger::DesktopLaunch::end_run(worker_launch.as_deref());
                 let _ = tx.send(Feed::Calibrated(Err(e.to_string())));
                 return;
             }
@@ -609,7 +626,7 @@ impl Window {
             )
             .map_err(|e| e.to_string());
             out.finish();
-            tmr::logfile::write_text(recovery::ENDED);
+            logger::DesktopLaunch::end_run(worker_launch.as_deref());
             let _ = tx.send(Feed::Calibrated(result));
         });
         match calibration {
@@ -623,7 +640,7 @@ impl Window {
             Err(e) => {
                 self.notifications.run_ended();
                 self.log = Some(log);
-                tmr::logfile::write_text(recovery::ENDED);
+                logger::DesktopLaunch::end_run(launch.as_deref());
                 tmr::logfile::close();
                 self.model.calibration_ended(Err(format!("its thread didn't start: {e}")));
             }
@@ -924,6 +941,7 @@ impl Component for Window {
             previous: None,
             start_after_recovery_check: settings.start_on_open && !start && !demo,
             desktop_companion_launch: idle_launch && !start && !demo,
+            desktop_launch_report: None,
             config_open: false,
             rounding_open: false,
             next_plan_selected: false,
@@ -1012,7 +1030,12 @@ impl Component for Window {
             #[cfg(test)]
             Message::FixtureResults(action) => ui_fixture::apply_results(self, action),
             Message::PickerStarted | Message::PickerFinished(_) => {}
-            Message::CompanionLaunch(report) => self.model.log.extend(report),
+            Message::CompanionLaunch(launch, report) => {
+                if launch.visible() {
+                    let model = self.demo.as_mut().map_or(&mut self.model, |demo| &mut *demo.saved);
+                    model.log.extend(report);
+                }
+            }
             Message::Previous(note) => {
                 self.previous = note.filter(|n| Some(&n.id) != self.settings.dismissed_run.as_ref());
                 if std::mem::take(&mut self.start_after_recovery_check) && self.can_edit() {
