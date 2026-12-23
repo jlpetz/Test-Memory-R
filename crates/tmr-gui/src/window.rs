@@ -1697,19 +1697,22 @@ impl Component for Window {
 
         let style = self.style();
         self.native_theme.apply(&style.appearance.palettes, placement::high_contrast(), self.settings.vibrance);
-        // Closing an inline pane collapses its native controls without destroying the Log's scroll position or a selected report range.
+        // Keep the dashboard's native controls mounted across panel visits, including their scroll positions and text selections.
         // The stock pane has an opaque fill. Paint the same Mica and skin layers behind the dashboard as the surrounding window.
         let dashboard = Grid::new().children((
             SystemBackdropElement::new().system_backdrop(SystemBackdrop::Mica).is_hit_test_visible(false),
             Border::new().background(brush(style.window_background)).content(self.dashboard(context)),
         ));
-        let page = SplitView::new()
+        let dashboard = SplitView::new()
             .display_mode(SplitViewDisplayMode::Inline)
             .open_pane_length((self.width - 2. * style.appearance.outer_margin).max(0.))
             .is_pane_open(self.panel.is_none())
-            .pane(dashboard)
-            .content(self.panel.map_or_else(|| Border::new().into(), |panel| self.panel_view(panel, context)));
+            .pane(dashboard);
+        // A maximized SplitView can leave its content at zero width as the full-width pane closes. Give each panel the whole Grid cell.
+        let dashboard = if self.panel.is_some() { dashboard.width(0.).is_hit_test_visible(false) } else { dashboard };
+        let mut pages = vec![keyed("dashboard", dashboard)];
         if let Some(panel) = self.panel {
+            pages.push(keyed(panel as u64, self.panel_view(panel, context)));
             let opener = if panel == Panel::WordBits { &self.word_bits_focus } else { &self.menu_focus }.clone();
             let close = self.panel_close_focus.clone();
             context.use_effect("panel-focus", panel, move || {
@@ -1719,6 +1722,7 @@ impl Component for Window {
                 }))
             });
         }
+        let page = Grid::new().keyed_children(pages);
         // Keep native confirmation hosts mounted across page changes, including prompts arriving from a running test.
         let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
         let content = Grid::new().children((

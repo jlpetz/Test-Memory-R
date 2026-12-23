@@ -16,9 +16,13 @@ Run `desktop_settings_layout` on the dedicated desktop. The fixture opens Settin
 maximizes it, waits for a visible **Word bits** button, then invokes it. On commit `beb847e`, a client screenshot taken 10 seconds into
 the failing fixture still shows the dashboard. Keyboard focus has reached the report's **Close** button, but UI Automation gives the
 report, heading and button empty bounds. Another run of the same native executable shows the full report. Commit `b17a7c8` also had
-the same timeout. The cause remains open. The next investigation is the inline SplitView's pane state and layout after maximizing.
+the same timeout. Hosted CI reproduced the empty bounds in a 1024 by 697 client. [Run 51245948762](https://github.com/jlpetz/Test-Memory-R/actions/runs/51245948762)
 
-Keep the current acceptance check: the centered report must occupy at least 80% of the client width and 75% of its height, with
+The panel now occupies a full-size Grid cell of its own. Its layout is independent of the inline SplitView's remaining content width.
+The dashboard keeps its keyed native pane for scroll position, report selection and keyboard navigation. While a panel is open, the
+pane closes and its host takes zero width. The desktop fixture checks that **Close** has keyboard focus and the dashboard button is hidden.
+
+The centered report must occupy at least 80% of the client width and 75% of its height, with
 the heading and enabled **Close** visible inside the client. Closing must return focus to **Word bits**. The development workspace
 keeps the passing and failing client screenshots, fixture logs and receipts in `baselines/2026-12-23-word-bits-panel/{pass,fail}/`.
 

@@ -2538,6 +2538,12 @@ public static class TmrFixtureLayout {
         }
         Click $strip
         Assert-PanelBounds 'when reading the bit report' 'tmr-word-bits-layout'
+        $null = Wait-For 'keyboard focus on the bit report Close button with the dashboard hidden' {
+            $close = Find $element::AutomationIdProperty 'tmr-panel-close' $type::Button
+            $dashboardButton = Find $element::AutomationIdProperty 'tmr-word-bits' $type::Button
+            $close -and $close.Current.HasKeyboardFocus -and
+                (!$dashboardButton -or $dashboardButton.Current.IsOffscreen -or $dashboardButton.Current.BoundingRectangle.IsEmpty)
+        }
         $null = Text-Matching '^No word bits reported'
         Close-MainDialog
         $null = Wait-For 'focus back on the Word bits strip' { (Find $element::AutomationIdProperty 'tmr-word-bits').Current.HasKeyboardFocus }
