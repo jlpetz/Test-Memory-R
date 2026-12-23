@@ -75,10 +75,6 @@ scrollbars behind its gutters. With the Windows auto-hide preference, each overf
 Hovering or focusing the gutters reveals the native draggable controls. With Windows set to always show scrollbars, the native controls
 remain visible. Appending output retains the Log's existing follow-at-end and reading-position behaviour.
 
-In Run → Results the step list only scrolls vertically. Its header and striped rows leave the same 16-DIP space
-at the right edge so the native thumb stays outside the row and its focus outline. Step reports and the Final summary
-can scroll in both directions and use the same fixed gutters as the Log, in both table and text modes.
-
 The upstream request asks for two independent choices on a single `ScrollView`: reserve space outside the text for each native
 track, and let application-driven scrolls move the position indicator quietly. WinUI binds the presenter's margin to the control's
 `Padding` and requests visible indicators when a loaded view changes. Reactor's `animate` argument controls the scroll motion.
@@ -86,12 +82,24 @@ track, and let application-driven scrolls move the position indicator quietly. W
 [WinUI template](https://github.com/microsoft/microsoft-ui-xaml/blob/336907e2055bdfe9a68766b99d2bcc0a6f4f8a68/controls/dev/ScrollView/ScrollView.xaml#L155-L169) ·
 [WinUI indicator handling](https://github.com/microsoft/microsoft-ui-xaml/blob/336907e2055bdfe9a68766b99d2bcc0a6f4f8a68/controls/dev/ScrollView/ScrollView.cpp#L1008-L1022)
 
-At the next Reactor upgrade, try both on one view. Remove the paired views, range synchronization and drawn indicators in
-`window/output_scroll.rs` once the last visible line and rightmost characters remain readable at every scroll position, including
-after resize. With Windows auto-hide enabled, verify that appends follow the tail quietly and scrolling back holds the reader's
-place through rollover. Check wheel and keyboard input over text, native dragging and track clicks in the gutters, keyboard focus
-and UI Automation scrolling. Repeat with always-visible bars. Keep the desktop coverage for reports opening at the top, both axes
-gaining and losing overflow, and the Log following at the bottom.
+#### Scrollbar workaround removal checklist
+
+When the shipped Reactor dependency supports fixed scrollbar gutters and quiet programmatic scrolling, migrate these callers.
+The first two shipped in 0.1.8. The Results and Compare changes landed after the tag.
+[Initial implementation](https://github.com/jlpetz/Test-Memory-R/commit/30500b1) · [Results follow-up](https://github.com/jlpetz/Test-Memory-R/commit/a389da4)
+
+- [ ] **Log** — replace both paired views in `LogScroll::view`, for live rows and the frozen **As text** selection. Keep the existing scroll reference, follow-at-end and rollover handling. [log_view.rs](../../crates/tmr-gui/src/window/log_view.rs)
+- [ ] **Plan, System information, Threads and Memory** — replace the `tmr-report-scroll` pair in `section_card`, shared by the formatted and text views. [window.rs](../../crates/tmr-gui/src/window.rs)
+- [ ] **Run → Results step list** — remove the right margin from the striped rows in `ResultScroll::list` and align the header in `Window::result_list` to the new native content width. Keep the selected row, keyboard focus and live follow position across dashboard and expanded layouts. [results.rs](../../crates/tmr-gui/src/window/results.rs)
+- [ ] **Step reports, Final summary and Compare reports** — replace the `tmr-result-report-scroll` pair in `ReportMode::body`. Check the table and **As text** in the split and full-width Results pane, plus single-file and multi-file Compare reports. [window.rs](../../crates/tmr-gui/src/window.rs)
+- [ ] **Performance charts in Results and Compare** — remove both the right margin and the `GUTTER` subtraction in `Window::performance_body`. Size the canvases to the native content viewport so the last value stays visible as the pane resizes. [window.rs](../../crates/tmr-gui/src/window.rs)
+- [ ] **Shared implementation and tests** — once the callers have migrated, remove `mod output_scroll` and its paired presenters, offset synchronization, custom indicators, `UISettings::AutoHideScrollBars` query and `GUTTER` constant. Update UI Automation assertions that look for a second presenter to check the actual track and content bounds. [output_scroll.rs](../../crates/tmr-gui/src/window/output_scroll.rs) · [Desktop assertions](../../tools/test_reactor_ui.ps1)
+
+Run `desktop_output_scroll_ranges`, `desktop_controls`, `desktop_main_window`, `desktop_results_follow`, `desktop_result_disclosure`
+and `desktop_compare_charts`. Check both Windows scrollbar preferences, both axes gaining and losing overflow, and wheel, thumb and
+keyboard input. Reports should open at the top. In the Log, appends should follow the tail quietly and preserve a reader's position
+through rollover. In Results, check the striped row and focus outline clear the vertical thumb, and the last row and column of the
+report stay clear of the tracks when scrolling and resizing.
 
 ## Window placement (2026-12-12)
 
