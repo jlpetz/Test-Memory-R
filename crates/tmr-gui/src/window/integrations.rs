@@ -217,20 +217,19 @@ impl Window {
                 (Companion::Zen, current.zen_close_on_exit, next.zen_close_on_exit),
                 (Companion::Libre, current.lhm_close_on_exit, next.lhm_close_on_exit),
             ];
-            match self.settings.save_integrations(next) {
-                Ok(()) => {
-                    for (source, before, after) in close_edits {
-                        if before != after {
-                            tmr::companion_startup::edited_close(source, after);
-                        }
-                    }
-                    if changes_preview {
-                        self.integration_preview.reset(&self.settings.integrations);
-                        self.integration_preview.feeds_edited = self.model.session_over();
-                        self.check_integrations(context);
-                    }
+            let result = self.settings.save_integrations(next);
+            if !self.record_settings_save(result) {
+                return;
+            }
+            for (source, before, after) in close_edits {
+                if before != after {
+                    tmr::companion_startup::edited_close(source, after);
                 }
-                Err(error) => self.model.errors.push(error),
+            }
+            if changes_preview {
+                self.integration_preview.reset(&self.settings.integrations);
+                self.integration_preview.feeds_edited = self.model.session_over();
+                self.check_integrations(context);
             }
         }
     }

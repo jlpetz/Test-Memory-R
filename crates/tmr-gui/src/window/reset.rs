@@ -42,6 +42,7 @@ impl Window {
                     self.settings.allow_unprotected = tmr::home::unprotected_consent();
                     self.launch_allows_admin = context.input().0.iter().any(|arg| arg == "--allow-admin");
                     self.settings_pending = false;
+                    self.settings_save_error = None;
                     self.windows_language = system_language();
                     self.language = self.launch_language.unwrap_or(self.settings.language).resolve(self.windows_language);
                     self.model.errors.extend(problems);

@@ -89,6 +89,7 @@ Sanitize = 清理结果和日志…
 SanitizeSingle = 清理单个文件…
 Calibrate = 校准
 Settings = 设置
+SettingsSaveFailed = 无法保存设置
 Appearance = 外观
 Skin = 皮肤
 SkinHint = 选择一个自定义皮肤，即可编辑它或将主题加载到该位置。选中内置皮肤时，修改和加载的主题会保存到“自定义 1”。

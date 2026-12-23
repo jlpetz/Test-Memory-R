@@ -89,6 +89,7 @@ Sanitize = Anonimizar resultados y registro…
 SanitizeSingle = Anonimizar un archivo…
 Calibrate = Calibrar
 Settings = Ajustes
+SettingsSaveFailed = No se pudieron guardar los ajustes
 Appearance = Apariencia
 Skin = Estilo
 SkinHint = Elige un estilo personalizado para editarlo o cargar un tema en él. Si eliges un estilo predefinido, los cambios y los temas que cargues se guardan en Personalizado 1.

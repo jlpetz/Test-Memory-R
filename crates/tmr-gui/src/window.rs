@@ -294,6 +294,7 @@ pub(crate) struct Window {
     word_bits_focus: ElementRef<Button>,
     panel_close_focus: ElementRef<Button>,
     settings_page: P,
+    settings_save_error: Option<String>,
     appearance_page: appearance::Page,
     reset: reset::State,
     initial_client_size: (f64, f64),
@@ -720,9 +721,17 @@ impl Window {
             return;
         }
         self.settings_pending = false;
-        if let Err(e) = self.settings.save() {
-            self.model.errors.push(format!("window.json: {e}"));
+        let result = self.settings.save();
+        self.record_settings_save(result);
+    }
+
+    /// Keep the latest save failure visible in Settings, including while its page is scrolled.
+    fn record_settings_save(&mut self, result: Result<(), String>) -> bool {
+        self.settings_save_error = result.err();
+        if let Some(error) = &self.settings_save_error {
+            self.model.errors.push(format!("{} · {error}", self.tr(P::SettingsSaveFailed)));
         }
+        self.settings_save_error.is_none()
     }
 
     fn observe_placement(&mut self, placement: WindowPlacement) {
@@ -937,6 +946,7 @@ impl Component for Window {
             word_bits_focus: ElementRef::new(),
             panel_close_focus: ElementRef::new(),
             settings_page: P::GeneralSettings,
+            settings_save_error: None,
             appearance_page: Default::default(),
             reset: Default::default(),
             initial_client_size,
@@ -1079,13 +1089,10 @@ impl Component for Window {
                     _ => false,
                 };
                 if editable && on != self.settings.live_history {
-                    match self.settings.set_live_history(on) {
-                        Ok(()) if self.demo.is_none() => {
-                            self.integration_preview.last_calibration_history = None;
-                            self.integration_preview.recorder_edited = self.model.session_over();
-                        }
-                        Ok(()) => {}
-                        Err(error) => self.model.errors.push(format!("window.json: {error}")),
+                    let result = self.settings.set_live_history(on);
+                    if self.record_settings_save(result) && self.demo.is_none() {
+                        self.integration_preview.last_calibration_history = None;
+                        self.integration_preview.recorder_edited = self.model.session_over();
                     }
                 }
             }
@@ -1437,7 +1444,7 @@ impl Component for Window {
                         if self.settings_pending && self.settings_writable() {
                             self.save_settings();
                         } else if let Err(error) = self.settings.save_appearance() {
-                            self.model.errors.push(format!("window.json: {error}"));
+                            self.record_settings_save(Err(error));
                         }
                     }
                     Panel::About => self.about_copy_feedback = None,
@@ -1470,11 +1477,11 @@ impl Component for Window {
                 {
                     let saved = self.settings.priorities;
                     edit.apply(&mut self.settings.priorities);
-                    if saved != self.settings.priorities
-                        && let Err(error) = self.settings.save()
-                    {
-                        self.settings.priorities = saved;
-                        self.model.errors.push(format!("window.json: {error}"));
+                    if saved != self.settings.priorities {
+                        let result = self.settings.save();
+                        if !self.record_settings_save(result) {
+                            self.settings.priorities = saved;
+                        }
                     }
                 }
             }
@@ -2894,13 +2901,33 @@ impl Window {
             .automation_heading_level(AutomationHeadingLevel::Level1);
         let close = context.callback(move |()| Message::ClosePanel(panel));
         let button = Button::new().element_ref(&self.panel_close_focus);
-        let footer = style
+        let close_button = style
             .button(button, self.tr(P::Close), ButtonStyle::Default)
-            .grid_row(2)
             .horizontal_alignment(HorizontalAlignment::Right)
             .min_width(96.)
             .automation_id("tmr-panel-close")
             .on_click(close.clone());
+        let mut footer = vec![keyed("close", close_button.grid_column(1))];
+        if panel == Panel::Settings
+            && let Some(detail) = &self.settings_save_error
+        {
+            let message = format!("{} · {detail}", self.tr(P::SettingsSaveFailed));
+            footer.push(keyed(
+                "save-error",
+                style
+                    .text()
+                    .text(message)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .foreground(brush(style.error))
+                    .is_text_selection_enabled(true)
+                    .automation_id("tmr-settings-save-error"),
+            ));
+        }
+        let footer = Grid::new()
+            .grid_row(2)
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(style.appearance.item_spacing)
+            .keyed_children(footer);
         let surface = if panel == Panel::WordBits { Border::new().background(brush(style.card_background)) } else { Border::new() };
         surface
             .automation_id(id)

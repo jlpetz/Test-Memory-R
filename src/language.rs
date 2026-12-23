@@ -135,6 +135,7 @@ phrases! {
     SanitizeSingle,
     Calibrate,
     Settings,
+    SettingsSaveFailed,
     GeneralSettings,
     Startup,
     Display,

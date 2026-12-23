@@ -89,6 +89,7 @@ Sanitize = Sanitize results and log…
 SanitizeSingle = Sanitize one file…
 Calibrate = Calibrate
 Settings = Settings
+SettingsSaveFailed = Couldn’t save settings
 Appearance = Appearance
 Skin = Skin
 SkinHint = Choose a Custom slot to edit it or load a theme into it. With a built-in selected, edits and loads go to Custom 1.

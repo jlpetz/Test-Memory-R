@@ -2290,6 +2290,16 @@ public static class TmrFixtureLayout {
             $gauges = Find $element::NameProperty 'Gauges only' $type::RadioButton
             (On-SameRow $label $both) -and (On-SameRow $both $textOnly) -and (On-SameRow $textOnly $gauges)
         }
+        # The confirmation names this child process's disposable window settings file. Cancel without resetting it.
+        Click (Named "Restore defaults$([char]0x2026)" $type::Button)
+        $resetText = Text-Value (Text-Matching 'Restore the default appearance, language')
+        $fixtureHomes = '\\tmr-test-home-\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?\\settings\\'
+        $settingsFiles = @($resetText -split '\r?\n' | Where-Object { $_ -match ($fixtureHomes + 'window(?:-S-1-[\d-]+)?\.json$') })
+        if ($settingsFiles.Count -ne 1) { throw 'The fixture did not identify its disposable window settings file' }
+        $settingsFile = $settingsFiles[0]
+        Click (Named 'Cancel' $type::Button)
+        $null = Wait-For 'the cancelled confirmation to close Settings' { !(Find $element::AutomationIdProperty 'tmr-settings-layout') }
+        Choose-MainMenu 'Settings'
         Select-MainTab 'Integrations'
         Assert-SettingsOrder @('Sensor feeds', 'Auto-detect companions', "ZenTimings${dot}timings at run start", "ZenTimings${dot}live sensors",
             "LibreHardwareMonitor${dot}live sensors", 'Recording', 'Flight recorder', 'Keep a dated recording for each run', 'Sensor collection', 'Sensor and recorder interval',
@@ -2337,6 +2347,63 @@ public static class TmrFixtureLayout {
         Assert-ComboSelection $sensorScope 'Full'
         (Id $sensorScope).SetFocus()
         Select-ComboItem (Id $sensorScope) 'Light'
+        function Assert-SavedStartup([bool]$on) {
+            $null = Wait-For "wait_for_feeds, zen_start and lhm_start saved as $on" {
+                $saved = ([IO.File]::ReadAllText($settingsFile) | ConvertFrom-Json).integrations
+                foreach ($key in 'wait_for_feeds', 'zen_start', 'lhm_start') {
+                    if ($saved.$key -isnot [bool] -or $saved.$key -ne $on) { return $false }
+                }
+                return $true
+            }
+        }
+        function Toggle-CompanionStarts([bool]$on) {
+            foreach ($id in 'tmr-zen-start', 'tmr-lhm-start') {
+                $node = Id $id
+                $pattern = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                if (!$node.Current.IsEnabled -or ($pattern.Current.ToggleState -eq 'On') -eq $on) { throw "Unexpected starting state for $id" }
+                $pattern.Toggle()
+                $null = Wait-For "$id on=$on" {
+                    $switch = Find $element::AutomationIdProperty $id
+                    $switch -and ($switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On') -eq $on
+                }
+            }
+        }
+        $auto = 'Auto-detect companions'
+        $waitForFeeds = 'Wait for enabled feeds before starting'
+        Assert-Toggle $auto $false $true
+        Toggle $auto
+        Assert-Toggle $auto $true $true
+        $null = Wait-For 'saved auto-detection to enable the companion controls' { (Find $element::AutomationIdProperty 'tmr-zen-start').Current.IsEnabled }
+        Assert-Toggle $waitForFeeds $false $true
+        # A competing settings transaction leaves the JSON readable and refuses the update until we release the sidecar.
+        $held = [IO.File]::Open("$settingsFile.lock", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try {
+            Toggle $waitForFeeds
+            $null = Wait-For 'a visible save error identifying the settings file' {
+                $failure = Find $element::AutomationIdProperty 'tmr-settings-save-error'
+                $failure -and !$failure.Current.IsOffscreen -and $failure.Current.BoundingRectangle.Height -gt 0 -and
+                    (Client-Frame).Contains($failure.Current.BoundingRectangle) -and $failure.Current.Name.Contains([IO.Path]::GetFileName($settingsFile))
+            }
+            Assert-Toggle $waitForFeeds $false $true
+            Assert-SavedStartup $false
+        } finally {
+            $held.Dispose()
+        }
+        Toggle $waitForFeeds
+        Assert-Toggle $waitForFeeds $true $true
+        $null = Wait-For 'a successful retry to clear the settings error' { !(Find $element::AutomationIdProperty 'tmr-settings-save-error') }
+        Toggle-CompanionStarts $true
+        Assert-SavedStartup $true
+        Close-MainDialog
+        Choose-MainMenu 'Settings'
+        Select-MainTab 'Integrations'
+        Assert-Toggle $waitForFeeds $true $true
+        Toggle-CompanionStarts $false
+        Toggle $waitForFeeds
+        Assert-Toggle $waitForFeeds $false $true
+        Toggle $auto
+        Assert-Toggle $auto $false $true
+        Assert-SavedStartup $false
         Select-MainTab 'Run notifications'
         Assert-SettingsOrder @('When TMR starts', 'When a test plan starts', 'First error', 'End of run', 'Passed', 'Failed')
         $null = Wait-For 'sound selector, Choose and Play sharing one compact row at the minimum width' {

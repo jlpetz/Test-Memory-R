@@ -17,6 +17,9 @@ starting them. An administrator normally launches apps from the desktop with a f
   need to start, the all-users TMR installation in `%ProgramFiles%\TMR` can request one UAC prompt for its helper. The helper
   stays available to adjust priority and close the processes it started. Your TMR window keeps its original account and settings.
   You can also start a portable companion yourself and point TMR at its feed.
+- **As a standard user**, you can save both **Start with TMR** switches and **Wait for enabled feeds before starting** in Settings.
+  TMR applies the startup choices when you next open the window or start a run. With both startup switches off,
+  waiting for readings from companions you opened yourself requires no elevation.
 - **For a signed-out run**, use an elevated automation account and `--allow-admin`. TMR starts the companions with that account’s
   token. Install the provider and its driver before the unattended run. A noninteractive account requiring elevation gets a
   launch diagnostic. The existing wait and fail-or-continue settings determine whether the run proceeds with the available feeds.

@@ -89,6 +89,7 @@ Sanitize = 結果とログを匿名化…
 SanitizeSingle = ファイルを匿名化…
 Calibrate = 較正
 Settings = 設定
+SettingsSaveFailed = 設定を保存できませんでした
 Appearance = 外観
 Skin = スキン
 SkinHint = 編集したりテーマを読み込んだりするには、保存先のカスタムスキンを選びます。組み込みスキンの選択中は、編集内容や読み込んだテーマが「カスタム 1」に保存されます。

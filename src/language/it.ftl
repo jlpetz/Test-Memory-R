@@ -89,6 +89,7 @@ Sanitize = Oscura dati nei risultati e nel log…
 SanitizeSingle = Oscura dati in un file…
 Calibrate = Calibra
 Settings = Impostazioni
+SettingsSaveFailed = Impossibile salvare le impostazioni
 Appearance = Aspetto
 Skin = Stile
 SkinHint = Scegli uno stile personalizzato per modificarlo o caricarvi un tema. Se selezioni uno stile predefinito, le modifiche e i temi che carichi vengono salvati in Personalizzato 1.
