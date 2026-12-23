@@ -88,7 +88,7 @@ The private TMR branch `codex/zen-recorder-integration` supports `zen-transport=
 the timings once and use LHM alone for live temperatures, or subscribe to ZenTimings live sensors. Both preserve
 the provider's completed-batch metadata when available. [Connection settings](../../dist/docs/connected-apps.md#one-time-timings-and-optional-live-readings-over-a-pipe)
 
-## Upstream review and private work (21 December)
+## Upstream review and private work (23 December)
 
 Six PRs target ZenTimings master and are open for review. Each numbered topic in the original post now links
 to its implementation or gives its status. Ivan confirmed that Intel support is outside the project's scope and
@@ -97,16 +97,24 @@ suggested VainViewer. Its suitability for unattended timing exports is unverifie
 
 | Topic | Pull request | Verified behaviour at the submitted head |
 |---|---|---|
-| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `4181138` | `--snapshot-pipe` and `=on` enable the local listener. Omission or `=off` leaves it closed. `--snapshot-pipe-reader=<SID>` grants another local account access. Before subscribing, `PREVIEW` reads cached sensors and `TIMINGS` returns complete applied timings. A client can retry `incomplete_timings` on the same connection. |
-| §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `41fb466` | `--snapshot-file` and `=on` enable periodic files for one launch. `=off` suppresses writes and preserves any existing file. Omission follows the saved preference. Both switches together allow a pipe-only session. |
+| §1, §2 · local session | [#123](https://github.com/irusanov/ZenTimings/pull/123) · `84ebb04` | `--snapshot-pipe` and `=on` open the listener at startup. `=off` starts it closed. Omitting the switch follows the saved checkbox, which defaults to off. `--snapshot-pipe-reader=<SID>` grants another local account access. Before subscribing, `PREVIEW` reads cached sensors and `TIMINGS` returns complete applied timings. A client can retry `incomplete_timings` on the same connection. |
+| §1 · file override | [#126](https://github.com/irusanov/ZenTimings/pull/126) · `c635953` | `--snapshot-file` and `=on` start periodic writes. `=off` suppresses them at startup and preserves the existing file. Omission follows the saved preference. The dialog can change the exporter and cadence while running. A per-process marker advertises active file export across Windows sessions. |
 | §3, §9 · hardware refresh identity | [#125](https://github.com/irusanov/ZenTimings/pull/125) · `3da5850` | A finished hardware pass has an instance ID, sequence and UTC milliseconds since the Unix epoch. The file creation time is separate. The PR documents schema compatibility. A manual export attempted during a refresh can report busy. |
 | §5 · one-shot export | [#124](https://github.com/irusanov/ZenTimings/pull/124) · `2b56560` | `--export-timings <file>` and `--export-timings -` export shareable per-channel timings and exit. The CLI and pipe use the same check for a valid timing row with nonzero CAS latency on every enabled controller. An incomplete acquisition exits with code 1 and preserves an existing output file. |
-| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `1dc87cc` | `CAPABILITIES LIVE` supplies stable sensor IDs, units and labels on request. Manual and live files, pipe readings and directory entries use the verified firmware DIMM socket when available, with the SPD bus address as fallback. |
+| §4 · discover selected live channels | [#127](https://github.com/irusanov/ZenTimings/pull/127) · `f7bf6ad` | `CAPABILITIES LIVE` supplies stable sensor IDs, units and labels on request. Manual and live files, pipe readings and directory entries use the verified firmware DIMM socket when available, with the SPD bus address as fallback. |
 | §6 · decoded DDR4 controller settings | [#128](https://github.com/irusanov/ZenTimings/pull/128) · `cc0917c` | Preserves raw fields, exports eight impedance decodes and three setup decodes, and distinguishes the per-channel APOB values from the global WMI table. |
 
-Review #123 before #127. The [six-file comparison](https://github.com/jlpetz/ZenTimings/compare/4181138811932d7f03708e9e5d126d220eb01518...1dc87cc3abf4fc7e2a28692b9952c657d4e6d1fd)
-shows the discovery and DIMM changes. On 21 December the stacked head built in Release and passed five headless Windows fixtures.
-The four PRs #123, #124, #127 and #128 merged cleanly with upstream `9a1c90b` and its pinned core `66af5ae`.
+Review #123 before #127. The [six-file comparison](https://github.com/jlpetz/ZenTimings/compare/84ebb043863dc6d44c73a91ea5e79c508f8ac279...f7bf6ad69cbf1c1b0e97d40635ca86b890c16056)
+shows the discovery and DIMM changes. On 23 December the updated stack built in Release and passed all five headless Windows fixtures,
+including discovery after a pipe listener restart. Both file-export fixtures also passed on #126.
+
+The **Live Snapshot** dialog shows the effective settings. **OK** saves an explicit edit and applies it to the running exporter.
+Accepting a launch override unchanged preserves the previous ZenTimings preference. TMR supplies its configured feed and cadence
+again when it starts a new process. Both PRs defer automatic update and changelog prompts on an explicit provider-on launch.
+Each targets upstream master independently. Combining the current file and pipe PRs requires reconciling their shared WPF
+dialog, startup code and localization resources.
+
+On 21 December the four PRs #123, #124, #127 and #128 merged cleanly with upstream `9a1c90b` and its pinned core `66af5ae`.
 The combined Release build passed all seven fixtures and TMR's eight named-pipe consumer tests passed separately.
 
 ### Switching from the private build to an upstream release
