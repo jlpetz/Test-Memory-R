@@ -23,12 +23,13 @@ starting them. An administrator normally launches apps from the desktop with a f
   [TMR administrator settings](guide.md#where-tmr-keeps-its-files)
 - **Close on TMR exit** is on by default for each companion TMR starts. An app you opened yourself stays open. Stopping a test
   keeps the companions available for the next test in the window. **Automatic** priority gives an owned LHM process Above normal
-  during a run with High workers pinned across every logical CPU. The ordinary process priority applies after the run. TMR requests
+  during a run with High workers pinned across every logical CPU. Its launch log then reads `Auto (Above normal)`.
+  The ordinary process priority applies after the run. TMR requests
   a graceful close and allows up to ten seconds per owned process. A companion still busy at that deadline can remain open.
 
 For a stock installation, extract the complete provider under `%ProgramFiles%\ZenTimings` or `%ProgramFiles%\LibreHardwareMonitor`
 and configure its ordinary file or loopback export once. For the tested private builds, extract the complete ZenTimings package to
-`%ProgramFiles%\TMR Lab Companions\ZenTimings\194a4f131a36` and the LHM package to
+`%ProgramFiles%\TMR Lab Companions\ZenTimings\164beaad1d79` and the LHM package to
 `%ProgramFiles%\TMR Lab Companions\LibreHardwareMonitor\0b4714a0f44c`. Place the executable directly inside the indicated folder.
 Automatic startup searches the listed lab builds first, then the normal installation under `%ProgramFiles%`. A copy
 opened manually from the desktop can supply readings. The **Use standard locations** setting selects where to find

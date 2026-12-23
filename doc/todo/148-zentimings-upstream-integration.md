@@ -15,7 +15,9 @@ Private build `194a4f131a36` exposes its supported launch switches in the execut
 the configured hardware refresh and file export on each completed pass. The Live snapshot dialog controls both outputs;
 the user can change either after launch. A process-scoped marker lets automatic discovery find the active file when the
 saved checkbox is off. Missing or moved automatic exports are rediscovered. Explicit file selection keeps its chosen path.
-The package retains the previously validated core and drivers. [Lab package and hashes](../../../hw-pass/companions/ZenTimings/194a4f131a36/)
+Build `164beaad1d79` also reports the effective launch interval in manual and initial static exports. A completed hardware
+sample takes precedence when present. All 15 packaged switch cases and five fixture suites passed. The package retains
+the previously validated core and drivers. [Lab package and hashes](../../../hw-pass/companions/ZenTimings/164beaad1d79/)
 · [Local validation](../../../baselines/2026-12-23-zen-launch-controls/)
 
 Petz007 also reported reusing LHM before its process and HTTP listener disappeared. The original log did not establish why
