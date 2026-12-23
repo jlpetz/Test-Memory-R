@@ -6,6 +6,7 @@
 //! |-----------------|--------------------------------------------------------------------------------|-----------|
 //! | `chart`         | show the throughput chart below the progress bar; the rate in the bar toggles it | `true`    |
 //! | `meters`        | CPU usage and free RAM shown as `"both"`, `"text"` or `"gauges"`                 | `both`    |
+//! | `scroll_temperatures` | automatically scroll dashboard temperatures when the readings exceed the available width | `true` |
 //! | `theme`         | `"system"`, `"light"` or `"dark"`                                              | `system`  |
 //! | `vibrance`      | strength of the display adjustment for all skins, from 0 to 100                 | 0         |
 //! | `bar_labels_outside`, `bar_edge_highlight` | optional display overrides for each skin's chart layout | follow skin |
@@ -151,6 +152,7 @@ pub struct Settings {
     pub auto_update: bool,
     pub dismissed_run: Option<String>,
     pub meters: MeterDisplay,
+    pub scroll_temperatures: bool,
     pub theme: Theme,
     pub vibrance: u8,
     pub bar_labels_outside: Option<bool>,
@@ -196,6 +198,7 @@ impl Default for Settings {
             auto_update: true,
             dismissed_run: None,
             meters: MeterDisplay::Both,
+            scroll_temperatures: true,
             theme: Theme::System,
             vibrance: 0,
             bar_labels_outside: None,
@@ -348,6 +351,10 @@ impl Settings {
                     Some((mode, _, _)) => settings.meters = *mode,
                     None => problems.push(wrong("both, text or gauges")),
                 },
+                "scroll_temperatures" => match value.as_bool() {
+                    Some(scroll) => settings.scroll_temperatures = scroll,
+                    None => problems.push(wrong("true or false")),
+                },
                 "start_on_open" => match value.as_bool() {
                     Some(start) => settings.start_on_open = start,
                     None => problems.push(wrong("true or false")),
@@ -429,6 +436,7 @@ impl Settings {
         }
         file.insert("chart".to_string(), Value::Bool(self.chart));
         file.insert("meters".into(), Value::from(MeterDisplay::OPTIONS[self.meters.index()].1));
+        file.insert("scroll_temperatures".into(), Value::Bool(self.scroll_temperatures));
         file.insert("theme".to_string(), Value::String(self.theme.name().to_string()));
         file.insert("vibrance".into(), Value::from(self.vibrance));
         write_bar_preference(&mut file, "bar_labels_outside", self.bar_labels_outside);
@@ -749,6 +757,7 @@ mod tests {
              \"Copy this file into the settings folder in TMR's home (beside tmr.exe, or TMR_HOME) as window.json and edit it.\",\n    \
              \"It is read when the window opens. Keys starting with _ are notes.\",\n    \
              \"chart: the throughput chart shows. theme: system, light or dark.\",\n    \
+             \"scroll_temperatures: automatically scroll dashboard temperatures when the readings exceed the available width.\",\n    \
              \"vibrance: display adjustment from 0 to 100. Zero shows the skin's original colours.\",\n    \
              \"start_on_open: the run starts as the window opens, as --start does.\",\n    \
              \"keep_serials: the DIMMs' serials, the system's UUID and fingerprints in the run's output, log and results, as --serials \
@@ -770,7 +779,8 @@ mod tests {
              \"zen_start\": false,\n    \"lhm_start\": false,\n    \"zen_close_on_exit\": true,\n    \"lhm_close_on_exit\": true,\n    \
              \"zen_priority\": \"auto\",\n    \"lhm_priority\": \"auto\",\n    \"zen_interval_ms\": null,\n    \"lhm_interval_ms\": null,\n    \
              \"wait_for_feeds\": false,\n    \"wait_seconds\": 30,\n    \"fail_on_timeout\": false\n  }},\n  \
-             \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"theme\": \"system\",\n  \
+             \"check_updates_on_open\": true,\n  \"chart\": true,\n  \"meters\": \"both\",\n  \"scroll_temperatures\": true,\n  \
+             \"theme\": \"system\",\n  \
              \"vibrance\": 0,\n  \"bar_labels_outside\": null,\n  \"bar_edge_highlight\": null,\n  \"skin\": \"default\",\n  \"custom_slots\": {{}},\n  \
              \"start_on_open\": false,\n  \"keep_serials\": false,\n  \"sanitize_bundles\": true,\n  \
              \"parameters\": null,\n  \
@@ -814,6 +824,26 @@ mod tests {
         }
         assert_eq!(Appearance { palettes: Palettes::DEFAULT, ..settings.custom_slots[0].clone() }, Appearance::default());
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn dashboard_temperature_scrolling_survives_restart_and_other_window_saves() {
+        let path = tmr::test_support::test_home().join("temperature-scroll").join("window.json");
+        tmr::settings_file::save(&path, br#"{"chart":true}"#).unwrap();
+        let (mut first, problems) = Settings::load_from(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(first.scroll_temperatures, "older settings default to scrolling");
+        let mut other = first.clone();
+        first.scroll_temperatures = false;
+        first.save_to(&path).unwrap();
+        other.chart = false;
+        other.save_to(&path).unwrap();
+        let (mut reopened, problems) = Settings::load_from(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(!reopened.scroll_temperatures);
+        reopened.scroll_temperatures = true;
+        reopened.save_to(&path).unwrap();
+        assert!(Settings::load_from(&path).0.scroll_temperatures);
     }
 
     #[test]

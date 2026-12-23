@@ -657,8 +657,10 @@ four status indicators. After a run, changing an integration previews the choice
 The temperature line shows the current CPU core average, hottest core and DIMM temperatures when exposed. TMR uses
 LibreHardwareMonitor's reported core average and maximum, or calculates them from the cores present in that poll. On CPUs exposing
 only CCD, die, package or control temperatures, the line names the measurement. A DIMM temperature takes precedence over its SPD hub
-reading within ZenTimings. When both companions report a DIMM, the source labels keep their slot identities separate. A lost feed's
-temperatures disappear. **Full** retains the numeric sensor channels published by each enabled feed at discovery,
+reading within ZenTimings. The dashboard groups readings under **ZT** and **LHM**. When both feeds have temperatures, click the line
+to cycle through both feeds, ZenTimings alone and LHM alone. Long lines scroll automatically. Right-click to pause or enable scrolling.
+Hover for the full sensor names and values. These display choices leave collection and recording active for every enabled feed.
+A lost feed's temperatures disappear. **Full** retains the numeric sensor channels published by each enabled feed at discovery,
 including fan RPM, clocks, power and load where available. The viewer's sensor choices affect display only.
 
 TMR accepts startup timings from a fresh schema 1.0 snapshot with serial numbers and raw dumps omitted. **Compare** shows changes

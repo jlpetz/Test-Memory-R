@@ -15,9 +15,10 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::GetScaleFactorForMonitor;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetWindowPlacement, SPI_GETHIGHCONTRAST, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
-    SW_SHOWNORMAL, SetWindowLongPtrW, SystemParametersInfoW, WINDOWPLACEMENT, WM_CLOSE, WM_DESTROY, WM_DWMCOLORIZATIONCOLORCHANGED,
-    WM_NCDESTROY, WM_SETTINGCHANGE, WM_THEMECHANGED, WNDPROC, WPF_RESTORETOMAXIMIZED, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetWindowPlacement, IsIconic, SIZE_MINIMIZED, SPI_GETHIGHCONTRAST, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWNORMAL, SetWindowLongPtrW, SystemParametersInfoW, WINDOWPLACEMENT, WM_CLOSE, WM_DESTROY,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED, WNDPROC, WPF_RESTORETOMAXIMIZED,
+    WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::BOOL;
 use windows_reactor::{Color, WindowHandle, WindowPlacement};
@@ -180,6 +181,11 @@ thread_local! {
     static CLOSING_PLACEMENT: Cell<Option<WindowPlacement>> = const { Cell::new(None) };
     static HIGH_CONTRAST: Cell<Option<bool>> = const { Cell::new(None) };
     static THEME_REVISION: Cell<u64> = const { Cell::new(0) };
+    static MINIMIZED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn minimized() -> bool {
+    MINIMIZED.get()
 }
 
 pub(crate) fn take_closing_placement() -> Option<WindowPlacement> {
@@ -241,6 +247,8 @@ pub(crate) fn attach(window: &WindowHandle<'_>) -> bool {
     }
     // SAFETY: the previous GWLP_WNDPROC denotes a WNDPROC and must only be forwarded through CallWindowProcW.
     PREVIOUS.set(unsafe { std::mem::transmute::<isize, WNDPROC>(previous) });
+    // SAFETY: Reactor supplied this window's live borrowed HWND for this call.
+    MINIMIZED.set(unsafe { IsIconic(HWND(window.as_raw())) }.as_bool());
     true
 }
 
@@ -277,6 +285,7 @@ fn screens() -> Vec<Rect> {
 unsafe extern "system" fn follow(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let previous = PREVIOUS.get();
     match message {
+        WM_SIZE => MINIMIZED.set(wparam.0 == SIZE_MINIMIZED as usize),
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             HIGH_CONTRAST.set(None);
             THEME_REVISION.set(THEME_REVISION.get().wrapping_add(1));
@@ -291,6 +300,7 @@ unsafe extern "system" fn follow(window: HWND, message: u32, wparam: WPARAM, lpa
             crate::dialogs::owner_destroyed();
         }
         WM_NCDESTROY => {
+            MINIMIZED.set(false);
             PREVIOUS.set(None);
             HIGH_CONTRAST.set(None);
         }

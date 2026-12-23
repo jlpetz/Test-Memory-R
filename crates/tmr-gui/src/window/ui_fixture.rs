@@ -39,6 +39,9 @@ enum Msg {
     Demo,
     Edit(integrations::Edit),
     Priority(super::PriorityEdit),
+    TemperatureSource(super::temperature_strip::TemperatureSource),
+    ToggleTemperatureScroll,
+    ToggleTemperatureWidth,
     Copy(String),
     Grant(Option<usize>),
     Quit,
@@ -57,9 +60,48 @@ struct Fixture {
     scroll: super::log_view::LogScroll,
     report_text: Option<super::ReportSnapshot>,
     lines: Lines,
+    temperature_source: super::temperature_strip::TemperatureSource,
+    temperature_scroll: bool,
+    temperature_wide: bool,
 }
 
 impl Fixture {
+    fn temperature_banner(&self, ctx: &ViewContext<Self>) -> View {
+        let zen = ["CPU Tctl/Tdie 45.0 °C", "ZT DIMM A1 40.0 °C", "ZT DIMM A2 42.0 °C", "ZT DIMM B2 43.0 °C"].map(String::from);
+        // Update only the trailing reading so a change in the leading pixels proves the text itself scrolled.
+        let libre = ["CPU Tctl/Tdie 46.0 °C".into(), "LHM DIMM #0 40.0 °C".into(), format!("LHM DIMM #2 41.{} °C", self.step % 10)];
+        let style = super::Style::new(self.settings.active_appearance(), false);
+        let banner = super::temperature_view::view(
+            0,
+            (&zen, &libre),
+            style,
+            self.temperature_source,
+            self.temperature_scroll,
+            ctx.callback(Msg::TemperatureSource),
+            ctx.callback(|()| Msg::ToggleTemperatureScroll),
+        );
+        let controls = StackPanel::new().grid_row(1).orientation(Orientation::Horizontal).children((
+            Button::new().content("Update readings").automation_id("test-temperature-update").on_click(ctx.callback(|()| Msg::Next)),
+            Button::new()
+                .content("Change viewport")
+                .automation_id("test-temperature-width")
+                .on_click(ctx.callback(|()| Msg::ToggleTemperatureWidth)),
+            Button::new().content("Close").automation_id("test-quit").on_click(ctx.callback(|()| Msg::Quit)),
+        ));
+        // At TMR's minimum window width the system panel normally shares the header. Also exercise the space available when it does not.
+        Grid::new()
+            .vertical_alignment(VerticalAlignment::Top)
+            .rows([GridLength::Auto; 2])
+            .children((
+                Grid::new()
+                    .width(if self.temperature_wide { 700. } else { 395. })
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .children((banner,)),
+                controls,
+            ))
+            .into()
+    }
+
     fn append(&mut self, count: usize) {
         for _ in 0..count {
             self.lines.push(format!("Fixture row {:04}", self.lines.total()));
@@ -178,10 +220,10 @@ impl Fixture {
 }
 
 impl Component for Fixture {
-    type Input = ();
+    type Input = bool;
     type Message = Msg;
 
-    fn create(_: &(), _: &ComponentContext<Self>) -> Self {
+    fn create(_: &bool, _: &ComponentContext<Self>) -> Self {
         let mut fixture = Self {
             page: None,
             step: 0,
@@ -195,6 +237,9 @@ impl Component for Fixture {
             scroll: Default::default(),
             report_text: None,
             lines: Lines::new(super::LOG_SHOWN),
+            temperature_source: Default::default(),
+            temperature_scroll: true,
+            temperature_wide: false,
         };
         fixture.append(super::LOG_SHOWN - 40);
         fixture
@@ -267,13 +312,20 @@ impl Component for Fixture {
             Msg::Grant(i) => self.chosen = i,
             Msg::Copy(text) => self.copied = Some(text),
             Msg::Priority(edit) => edit.apply(&mut self.settings.priorities),
+            Msg::TemperatureSource(source) => self.temperature_source = source,
+            Msg::ToggleTemperatureScroll => self.temperature_scroll = !self.temperature_scroll,
+            Msg::ToggleTemperatureWidth => self.temperature_wide = !self.temperature_wide,
             Msg::Quit => {
                 assert!(ctx.close_window(), "the fixture window is still open");
             }
         }
     }
 
-    fn view(&self, _: &(), ctx: &mut ViewContext<Self>) -> View {
+    fn view(&self, temperature_only: &bool, ctx: &mut ViewContext<Self>) -> View {
+        if *temperature_only {
+            ctx.window_visuals(WindowVisuals::new().client_size(720., 380.));
+            return self.temperature_banner(ctx);
+        }
         let s = super::Style::new(self.settings.active_appearance(), false);
         ctx.window_visuals(WindowVisuals::new().client_size(820., 580.));
         let pages = [
@@ -378,10 +430,20 @@ impl Drop for Process {
 #[ignore = "requires an interactive x64 Windows desktop and Windows App Runtime 2.6.4 or later"]
 fn desktop_controls() {
     if std::env::var_os(CHILD).is_some() {
-        App::run_component::<Fixture>(()).unwrap();
+        App::run_component::<Fixture>(false).unwrap();
         return;
     }
     drive_window("window::ui_fixture::desktop_controls", &[]);
+}
+
+#[test]
+#[ignore = "requires the dedicated Windows test desktop"]
+fn desktop_temperature_banner() {
+    if std::env::var_os(CHILD).is_some() {
+        App::run_component::<Fixture>(true).unwrap();
+        return;
+    }
+    drive_window("window::ui_fixture::desktop_temperature_banner", &["-TemperatureBanner"]);
 }
 
 #[test]

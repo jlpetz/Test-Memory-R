@@ -27,6 +27,8 @@ mod resources;
 mod results;
 mod sharing;
 mod startup;
+mod temperature_strip;
+mod temperature_view;
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -99,6 +101,8 @@ pub(crate) enum Message {
     ToggleConfig,
     ToggleRounding,
     PlanBuilder(plan_builder::Edit),
+    TemperatureSource(temperature_strip::TemperatureSource),
+    ToggleTemperatureScrolling,
     Preset(&'static str, String),
     MemoryMode(Option<configuration::MemoryMode>),
     MemoryAmount(configuration::MemoryMode, Option<f64>),
@@ -271,6 +275,7 @@ pub(crate) struct Window {
     next_plan_selected: bool,
     plan_builder: plan_builder::Builder,
     compare_files_open: bool,
+    temperature_source: temperature_strip::TemperatureSource,
     live_results_layout: LiveResultsLayout,
     cpu_setup: cpus::Setup,
     /// The logger's window side, between runs (TODO 109): the logger is the process's, and a run's waiter holds this while it runs
@@ -915,6 +920,7 @@ impl Component for Window {
             next_plan_selected: false,
             plan_builder: Default::default(),
             compare_files_open: false,
+            temperature_source: Default::default(),
             live_results_layout: LiveResultsLayout::Dashboard,
             cpu_setup: Default::default(),
             log: None,
@@ -1141,6 +1147,11 @@ impl Component for Window {
             Message::Share(action) => self.share_action(action, context),
             Message::CalibrationCurve(action) => self.curve_action(action, context),
             Message::OpenWordBits => self.panel = Some(Panel::WordBits),
+            Message::TemperatureSource(source) => self.temperature_source = source,
+            Message::ToggleTemperatureScrolling => {
+                self.settings.scroll_temperatures = !self.settings.scroll_temperatures;
+                self.save_settings();
+            }
             Message::Meters(index) => {
                 if let Some(&(mode, _, _)) = index.and_then(|i| crate::settings::MeterDisplay::OPTIONS.get(i))
                     && self.settings.meters != mode
@@ -2029,20 +2040,22 @@ impl Window {
             ),
         ];
         if hardware.zen.status(now) != tmr::frontend::FeedStatus::Off || hardware.libre.status(now) != tmr::frontend::FeedStatus::Off {
-            let readings = if self.model.status.ended() && !self.previewing_integrations() {
-                Vec::new()
+            let (zen, libre) = if self.model.status.ended() && !self.previewing_integrations() {
+                (&[][..], &[][..])
             } else {
-                hardware.libre.temperatures(now).iter().chain(hardware.zen.temperatures(now)).cloned().collect::<Vec<_>>()
+                (hardware.zen.temperatures(now), hardware.libre.temperatures(now))
             };
-            let text = if readings.is_empty() { "CPU —  ·  DIMMs —".into() } else { readings.join(" · ") };
             rows.push(keyed(
                 4u64,
-                p.text()
-                    .text(&text)
-                    .grid_row(4)
-                    .foreground(brush(p.text_secondary))
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .tooltip(if readings.is_empty() { text } else { readings.join("\n") }),
+                temperature_view::view(
+                    4,
+                    (zen, libre),
+                    p,
+                    self.temperature_source,
+                    self.settings.scroll_temperatures,
+                    context.callback(Message::TemperatureSource),
+                    context.callback(|()| Message::ToggleTemperatureScrolling),
+                ),
             ));
         }
         let left = Grid::new()

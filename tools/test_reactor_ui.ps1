@@ -1,7 +1,8 @@
 # Drives isolated WinUI windows in the Rust test binary on an interactive Windows desktop.
 param([Parameter(Mandatory)][int]$FixturePid, [switch]$ProductionRoot, [switch]$ThemePicker, [switch]$SettingsLayout, [switch]$RunPriorities,
     [switch]$Placement, [switch]$CompareCharts, [switch]$CompareBars, [switch]$ResultsFollow, [switch]$ThroughputBar, [switch]$ResultDisclosure, [switch]$FlightRecorder,
-    [string]$Baseline, [string]$Compared, [string]$Checkpoint, [string]$CompareFolder, [switch]$PlanBuilder, [switch]$ReadmeGallery)
+    [string]$Baseline, [string]$Compared, [string]$Checkpoint, [string]$CompareFolder, [switch]$PlanBuilder, [switch]$ReadmeGallery,
+    [switch]$TemperatureBanner)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $element = [System.Windows.Automation.AutomationElement]
@@ -208,6 +209,118 @@ function Scroll-Presenter($node) {
 
 $desktop = $element::RootElement
 $pidCondition = Condition $element::ProcessIdProperty $FixturePid
+if ($TemperatureBanner) {
+    $window = Wait-For 'the isolated temperature banner fixture' {
+        foreach ($frame in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+            if (Find $element::AutomationIdProperty 'test-temperature-update' $null $frame) { return $frame }
+        }
+    }
+    Initialize-ResultInput
+    # Check the displayed text at the left edge regardless of how the presenter reports its layout bounds to UIA.
+    # The pointer stays outside the banner and the changing reading is at its far end.
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+public static class TmrBannerPixels {
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    public static uint Read(int x, int y, int width, int height) {
+        IntPtr prior = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            using (var image = new Bitmap(width, height)) {
+                using (var screen = Graphics.FromImage(image)) screen.CopyFromScreen(x, y, 0, 0, image.Size);
+                uint hash = 2166136261U;
+                for (int row = 0; row < height; ++row)
+                    for (int col = 0; col < width; ++col)
+                        hash = unchecked((hash ^ (uint)image.GetPixel(col, row).ToArgb()) * 16777619U);
+                return hash;
+            }
+        } finally { SetThreadDpiAwarenessContext(prior); }
+    }
+}
+'@
+    $bannerId = 'tmr-temperature-banner'
+    function Banner-Pixels {
+        Check-ResultWindow
+        $r = (Id $bannerId).Current.BoundingRectangle
+        [TmrBannerPixels]::Read([int]$r.Left + 8, [int]$r.Top + 3, 100, [int]$r.Height - 6)
+    }
+    function Assert-Feeds($state, [bool]$zen, [bool]$libre, $gesture) {
+        $null = Wait-For "temperature banner showing $state, right-click to turn scrolling $gesture" {
+            $current = (Find $element::AutomationIdProperty $bannerId).Current
+            $help = $current.HelpText
+            $current.Name.Contains('ZT  ') -eq $zen -and $current.Name.Contains('LHM  ') -eq $libre -and
+                $current.Name -notmatch '[\r\n]' -and $help.Contains("Showing $state.") -and
+                $help.Contains("Right-click to turn scrolling $gesture.") -and $help.Contains('ZT DIMM B2 43.0') -and
+                $help.Contains('LHM DIMM #2 41.') -and $help.Contains('ZenTimings') -and $help.Contains('LibreHardwareMonitor')
+        }
+    }
+    function Move-ToBanner([bool]$rightClick) {
+        $r = (Id $bannerId).Current.BoundingRectangle
+        $x = [int]($r.Left + $r.Width / 2)
+        $y = [int]($r.Top + $r.Height / 2)
+        Check-ResultWindow
+        if ($element::FromPoint([Windows.Point]::new($x, $y)).Current.ProcessId -ne $FixturePid) { throw 'Banner is obscured' }
+        [TmrResultInput]::MovePointer($x, $y)
+        if ($rightClick) {
+            [TmrResultInput]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero)
+            [TmrResultInput]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+        }
+    }
+    function Leave-Banner {
+        Check-ResultWindow
+        $r = $window.Current.BoundingRectangle
+        [TmrResultInput]::MovePointer([int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2))
+    }
+    $original = New-Object TmrResultInput+Point
+    if (![TmrResultInput]::GetPhysicalCursorPos([ref]$original)) { throw 'Could not save cursor position' }
+    try {
+        Assert-Feeds 'Both feeds' $true $true 'off'
+        $narrow = (Id $bannerId).Current.BoundingRectangle
+        $scale = $narrow.Width / 395.
+        if ($narrow.Height -lt 12 * $scale -or $narrow.Height -gt 31 * $scale) { throw "Expected one line at minimum width, got $narrow" }
+        Move-ToBanner $false
+        $null = Wait-For 'visible tooltip with the last readings of both feeds' {
+            $tip = Find $element::ControlTypeProperty $type::ToolTip
+            if (!$tip) { return }
+            $labels = @($tip.Current.Name) + @($tip.FindAll($scope, (Condition $element::ControlTypeProperty $type::Text)) |
+                ForEach-Object { $_.Current.Name })
+            ($labels -join ' ') -match 'ZT DIMM B2 43\.0[\s\S]*LHM DIMM #2 41\.0'
+        }
+        Move-ToBanner $true
+        Assert-Feeds 'Both feeds' $true $true 'on'
+        Leave-Banner
+        Start-Sleep -Milliseconds 400
+        $still = Banner-Pixels
+        Start-Sleep -Milliseconds 450
+        if ((Banner-Pixels) -ne $still) { throw 'Right-click left the banner moving' }
+        Click (Id $bannerId)
+        Assert-Feeds 'ZenTimings' $true $false 'on'
+        Click (Id $bannerId)
+        Assert-Feeds 'LibreHardwareMonitor' $false $true 'on'
+        Click (Id $bannerId)
+        Assert-Feeds 'Both feeds' $true $true 'on'
+        Move-ToBanner $true
+        Assert-Feeds 'Both feeds' $true $true 'off'
+        Leave-Banner
+        Start-Sleep -Milliseconds 340
+        $first = Banner-Pixels
+        $update = Id 'test-temperature-update'
+        $null = Wait-For 'visible scrolling while repeated new readings arrive' {
+            Click $update
+            (Banner-Pixels) -ne $first
+        }
+        Click (Id 'test-temperature-width')
+        $null = Wait-For 'wide temperature viewport' { (Id $bannerId).Current.BoundingRectangle.Width -gt $narrow.Width * 1.7 }
+        Start-Sleep -Milliseconds 400
+        $still = Banner-Pixels
+        Click $update
+        Start-Sleep -Milliseconds 1100
+        if ((Banner-Pixels) -ne $still) { throw 'A caption that fits the wide viewport moved' }
+        Click (Id 'test-quit')
+    } finally { [void][TmrResultInput]::SetPhysicalCursorPos($original.X, $original.Y) }
+    return
+}
 function Close-FixtureWindow {
     # The Rust harness waits for a clean exit. Target the original frame even while a WinUI flyout owns focus.
     if (![TmrFixtureDialog]::IsFixtureWindow($fixtureFrame, $FixturePid) -or
