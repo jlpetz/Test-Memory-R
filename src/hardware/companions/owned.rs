@@ -226,6 +226,8 @@ fn environment(temp: &Path) -> Result<Vec<u16>, String> {
     }
     let windows = OsString::from_wide(&buffer[..length]);
     let system32 = Path::new(&windows).join("System32");
+    // Windows expands this variable in known-folder paths such as %SystemDrive%\ProgramData even in a session without a desktop.
+    let system_drive = Path::new(&windows).components().next().ok_or("Missing Windows system drive")?;
     let program_files = crate::home::program_files()?;
     // Do not inherit user-controlled .NET profiling, startup hooks, PATH, or TEMP into the elevated provider.
     let mut env = Vec::new();
@@ -233,6 +235,7 @@ fn environment(temp: &Path) -> Result<Vec<u16>, String> {
         ("PATH=", system32.as_os_str()),
         ("ProgramFiles=", program_files.as_os_str()),
         ("ProgramW6432=", program_files.as_os_str()),
+        ("SystemDrive=", system_drive.as_os_str()),
         ("SystemRoot=", windows.as_os_str()),
         ("TEMP=", temp.as_os_str()),
         ("TMP=", temp.as_os_str()),
@@ -438,7 +441,9 @@ mod tests {
         {
             return;
         }
-        assert_eq!(PathBuf::from(std::env::var_os("PATH").unwrap()), Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32"));
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        assert_eq!(PathBuf::from(std::env::var_os("PATH").unwrap()), windows.join("System32"));
+        assert_eq!(std::env::var_os("SystemDrive").as_deref(), windows.components().next().map(|c| c.as_os_str()));
         assert!(std::env::var_os("USERPROFILE").is_none());
         // A stock STATIC control is a top-level but never shown window. Its default window procedure destroys it on WM_CLOSE.
         // No call sets foreground focus, takes input, or opens a hardware driver.
