@@ -10,7 +10,7 @@ default-members = [".", "crates/tmr-app", "crates/tmr-cli"]
 
 # The workspace crates are released together. Update the exact workspace dependency pins with the version (TODO 104).
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 authors = ["Jarrod Petz"]
 license = "MIT OR Apache-2.0"
@@ -22,10 +22,10 @@ repository = "https://github.com/jlpetz/Test-Memory-R"
 [workspace.dependencies]
 # TMR consumes Windows APIs. The optional COM-authoring macros are unused by every workspace member.
 windows = { version = "0.101", default-features = false, features = ["std"] }
-tmr = { package = "test-memory-r-engine", version = "=0.1.7", path = "." }
-tmr-cli = { package = "test-memory-r-cli", version = "=0.1.7", path = "crates/tmr-cli" }
-tmr-gui = { package = "test-memory-r-gui", version = "=0.1.7", path = "crates/tmr-gui" }
-tmr-recorder = { package = "test-memory-r-recorder", version = "=0.1.7", path = "crates/tmr-recorder" }
+tmr = { package = "test-memory-r-engine", version = "=0.1.8", path = "." }
+tmr-cli = { package = "test-memory-r-cli", version = "=0.1.8", path = "crates/tmr-cli" }
+tmr-gui = { package = "test-memory-r-gui", version = "=0.1.8", path = "crates/tmr-gui" }
+tmr-recorder = { package = "test-memory-r-recorder", version = "=0.1.8", path = "crates/tmr-recorder" }
 
 [package]
 name = "test-memory-r-engine"
