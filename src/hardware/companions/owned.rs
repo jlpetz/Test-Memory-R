@@ -345,9 +345,10 @@ impl Manager {
                 let priority = owned.apply_priority(kind, request)?;
                 owned.request = request;
                 report.push(format!(
-                    "Reusing owned {} PID {} with priority {priority}. Expected feed: {}. Close on exit: {}.",
+                    "Reusing owned {} PID {} with priority {priority}. Image: {}. Expected feed: {}. Close on exit: {}.",
                     kind.name(),
                     owned.pid,
+                    super::process_image_for_log(&owned.process),
                     kind.expected_feed(request.pipe),
                     request.close
                 ));
@@ -481,6 +482,8 @@ mod tests {
         let mut manager = Manager { zen: Some(zen), libre: None };
         let report = manager.prepare(Selection { zen: Some(request), ..Default::default() }, None);
         assert!(report[0].contains(&format!("Reusing owned ZenTimings PID {pid} with priority Above normal.")));
+        let exe = std::env::current_exe().unwrap();
+        assert!(report[0].contains(exe.file_name().unwrap().to_str().unwrap()));
         assert_eq!(manager.zen.as_ref().unwrap().pid, pid);
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
         manager.libre = manager.zen.take();

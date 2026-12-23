@@ -8,6 +8,18 @@ use super::{Companion, CompanionPriority, Integrations, LhmTransport, ZenTranspo
 
 pub(super) const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+fn process_image_for_log(handle: &std::os::windows::io::OwnedHandle) -> String {
+    match super::process::image_from_handle(handle) {
+        Ok(path) => {
+            // Keep the executable and build folder visible within the helper's bounded reply.
+            let path = path.to_string_lossy();
+            let start = path.char_indices().rev().nth(159).map_or(0, |(offset, _)| offset);
+            format!("{}{}", if start == 0 { "" } else { "…" }, &path[start..])
+        }
+        Err(e) => format!("image unavailable ({e})"),
+    }
+}
+
 impl Companion {
     fn names(self) -> &'static [&'static str] {
         match self {
@@ -43,14 +55,7 @@ impl Companion {
             let info = match super::process::open_for_query(pid) {
                 Ok(handle) => {
                     let priority = super::process::priority_name(&handle);
-                    let image = super::process::image_from_handle(&handle).map_or_else(
-                        |e| format!("image unavailable ({e})"),
-                        |path| {
-                            let path = path.to_string_lossy();
-                            let start = path.char_indices().rev().nth(159).map_or(0, |(offset, _)| offset);
-                            format!("{}{}", if start == 0 { "" } else { "…" }, &path[start..])
-                        },
-                    );
+                    let image = process_image_for_log(&handle);
                     format!("priority {priority}, {image}")
                 }
                 Err(e) => format!("priority and image unavailable ({e})"),
