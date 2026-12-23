@@ -40,15 +40,22 @@ impl Companion {
         let mut details = Vec::new();
         for &pid in pids.iter().take(2) {
             let session = broker::session(pid).map_or_else(|_| "unknown".into(), |id| id.to_string());
-            let image = super::process::image_path(pid).map_or_else(
-                |e| format!("image unavailable ({e})"),
-                |path| {
-                    let path = path.to_string_lossy();
-                    let start = path.char_indices().rev().nth(159).map_or(0, |(offset, _)| offset);
-                    format!("{}{}", if start == 0 { "" } else { "…" }, &path[start..])
-                },
-            );
-            details.push(format!("PID {pid} (session {session}, {image})"));
+            let info = match super::process::open_for_query(pid) {
+                Ok(handle) => {
+                    let priority = super::process::priority_name(&handle);
+                    let image = super::process::image_from_handle(&handle).map_or_else(
+                        |e| format!("image unavailable ({e})"),
+                        |path| {
+                            let path = path.to_string_lossy();
+                            let start = path.char_indices().rev().nth(159).map_or(0, |(offset, _)| offset);
+                            format!("{}{}", if start == 0 { "" } else { "…" }, &path[start..])
+                        },
+                    );
+                    format!("priority {priority}, {image}")
+                }
+                Err(e) => format!("priority and image unavailable ({e})"),
+            };
+            details.push(format!("PID {pid} (session {session}, {info})"));
         }
         if pids.len() > details.len() {
             details.push(format!("{} more matches", pids.len() - details.len()));
@@ -81,6 +88,8 @@ struct Request {
     pipe: bool,
     close: bool,
     priority: CompanionPriority,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    raise_auto: bool,
     interval_ms: u32,
 }
 
@@ -98,13 +107,15 @@ impl Selection {
             pipe: s.zen_transport == ZenTransport::NamedPipe,
             close: s.zen_close_on_exit,
             priority: s.zen_priority,
+            raise_auto: false,
             interval_ms: s.zen_expected_period().as_millis().try_into().unwrap_or(u32::MAX),
         };
         let libre = Request {
             enabled: s.lhm_start && Companion::Libre.enabled(s),
             pipe: s.lhm_transport == LhmTransport::NamedPipe,
             close: s.lhm_close_on_exit,
-            priority: if high_all && s.lhm_priority == CompanionPriority::Auto { CompanionPriority::AboveNormal } else { s.lhm_priority },
+            priority: s.lhm_priority,
+            raise_auto: high_all && s.lhm_priority == CompanionPriority::Auto,
             interval_ms: s.lhm_interval(),
         };
         Self { zen: Some(zen), libre: Some(libre) }
@@ -262,6 +273,25 @@ pub fn helper_main(args: &[String], ask: &dyn Fn(&str) -> bool) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_priority_remains_distinct_from_an_explicit_lhm_boost_through_the_helper() {
+        for (setting, high_all, auto_boost) in [
+            (CompanionPriority::Auto, false, false),
+            (CompanionPriority::Auto, true, true),
+            (CompanionPriority::AboveNormal, true, false),
+            (CompanionPriority::Normal, true, false),
+        ] {
+            let settings = Integrations { lhm_priority: setting, ..Default::default() };
+            let selection = Selection::from_settings(&settings, high_all);
+            let frame = serde_json::to_string(&selection).unwrap();
+            let decoded: Selection = serde_json::from_str(&frame).unwrap();
+            assert_eq!(decoded.libre.unwrap().priority, setting);
+            assert_eq!(decoded.libre.unwrap().raise_auto, auto_boost);
+            assert!(!decoded.zen.unwrap().raise_auto);
+            assert_eq!(frame.contains("raise_auto"), auto_boost);
+        }
+    }
 
     #[test]
     fn launch_and_reader_use_the_same_zen_interval_for_the_selected_transport() {

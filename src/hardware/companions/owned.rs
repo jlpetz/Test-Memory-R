@@ -36,14 +36,16 @@ struct Owned {
 }
 
 impl Owned {
-    fn apply_priority(&self, selected: CompanionPriority) -> Result<u32, String> {
-        let class = match selected {
+    fn apply_priority(&self, kind: Companion, request: Request) -> Result<String, String> {
+        let class = match request.priority {
+            CompanionPriority::Auto if kind == Companion::Libre && request.raise_auto => ABOVE_NORMAL_PRIORITY_CLASS.0,
             CompanionPriority::Auto => self.original_priority,
             CompanionPriority::Normal => NORMAL_PRIORITY_CLASS.0,
             CompanionPriority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS.0,
         };
         self.priority(class)?;
-        Ok(class)
+        let observed = crate::hardware::process::priority_name(&self.process);
+        Ok(if request.priority == CompanionPriority::Auto { format!("Auto ({observed})") } else { observed })
     }
     fn handle(&self) -> HANDLE {
         HANDLE(self.process.as_raw_handle())
@@ -337,13 +339,12 @@ impl Manager {
         if let Some(owned) = slot {
             let restart = owned.request.pipe != request.pipe || (owned.launch_interval && owned.request.interval_ms != request.interval_ms);
             if !restart {
-                let class = owned.apply_priority(request.priority)?;
+                let priority = owned.apply_priority(kind, request)?;
                 owned.request = request;
                 report.push(format!(
-                    "Reusing owned {} PID {} ({} priority, class {class:#x}). Expected feed: {}. Close on exit: {}.",
+                    "Reusing owned {} PID {} with priority {priority}. Expected feed: {}. Close on exit: {}.",
                     kind.name(),
                     owned.pid,
-                    request.priority.as_str(),
                     kind.expected_feed(request.pipe),
                     request.close
                 ));
@@ -378,11 +379,10 @@ impl Manager {
             launch_interval: install.switches.interval,
             original_priority: if original == 0 { NORMAL_PRIORITY_CLASS.0 } else { original },
         });
-        let class = owned.apply_priority(request.priority)?;
+        let priority = owned.apply_priority(kind, request)?;
         report.push(format!(
-            "Started {} PID {pid} ({} priority, class {class:#x}) from {}. {}",
+            "Started {} PID {pid} with priority {priority} from {}. {}",
             kind.name(),
-            request.priority.as_str(),
             install.exe.display(),
             if args.is_empty() { "Using the installed version’s saved feed and hardware interval.".into() } else { args.join(" ") }
         ));
@@ -468,15 +468,25 @@ mod tests {
 
     #[test]
     fn owned_window_reuse_priority_graceful_shutdown_and_leave_open() {
-        let request = Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::AboveNormal, interval_ms: 0 };
+        let request =
+            Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::AboveNormal, raise_auto: false, interval_ms: 0 };
         let (zen, observer) = fixture(request);
         let pid = zen.pid;
         let original = zen.original_priority;
         let mut manager = Manager { zen: Some(zen), libre: None };
-        let report = manager.prepare(Selection { zen: Some(request), libre: None }, None);
-        assert!(report[0].contains("Reusing owned"));
+        let report = manager.prepare(Selection { zen: Some(request), ..Default::default() }, None);
+        assert!(report[0].contains(&format!("Reusing owned ZenTimings PID {pid} with priority Above normal.")));
         assert_eq!(manager.zen.as_ref().unwrap().pid, pid);
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
+        manager.libre = manager.zen.take();
+        let auto = |raise_auto| Selection { libre: Some(Request { priority: CompanionPriority::Auto, raise_auto, ..request }), zen: None };
+        assert!(manager.prepare(auto(true), None)[0].contains("with priority Auto (Above normal)."));
+        assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, ABOVE_NORMAL_PRIORITY_CLASS.0);
+        let report = manager.prepare(auto(false), None);
+        assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, original);
+        let original_name = crate::hardware::process::priority_name(&observer);
+        assert!(report[0].contains(&format!("with priority Auto ({original_name}).")));
+        assert!(manager.prepare(auto(true), None)[0].contains("Auto (Above normal)"));
         assert!(manager.restore().is_empty());
         assert_eq!(unsafe { GetPriorityClass(HANDLE(observer.as_raw_handle())) }, original);
         assert!(manager.shutdown().is_empty());
@@ -497,7 +507,8 @@ mod tests {
 
     #[test]
     fn zen_launch_uses_only_advertised_switches_and_exports_each_completed_file_refresh() {
-        let mut request = Request { enabled: true, pipe: false, close: false, priority: CompanionPriority::Auto, interval_ms: 1000 };
+        let mut request =
+            Request { enabled: true, pipe: false, close: false, priority: CompanionPriority::Auto, raise_auto: false, interval_ms: 1000 };
         let file_only = LaunchSwitches::zen(false, "ZenTimings.SnapshotCadence/1");
         assert_eq!(arguments(Companion::Zen, request, file_only, None), [
             "--snapshot-file=on", "--refresh-interval-ms=1000", "--snapshot-interval-ms=0"
@@ -515,7 +526,8 @@ mod tests {
 
     #[test]
     fn temporary_switches_select_one_transport_without_changing_stock_startup() {
-        let request = Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::Auto, interval_ms: 500 };
+        let request =
+            Request { enabled: true, pipe: true, close: true, priority: CompanionPriority::Auto, raise_auto: false, interval_ms: 500 };
         assert!(arguments(Companion::Zen, request, LaunchSwitches::default(), None).is_empty());
         assert_eq!(arguments(Companion::Zen, request, LaunchSwitches::zen(true, ""), Some("S-1-5-21-8")), [
             "--snapshot-pipe=on", "--snapshot-file=off", "--snapshot-pipe-reader=S-1-5-21-8"

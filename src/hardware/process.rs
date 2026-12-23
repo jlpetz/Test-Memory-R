@@ -7,7 +7,11 @@ use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Threading::{
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, REALTIME_PRIORITY_CLASS,
+};
 use windows::core::PWSTR;
 
 pub(super) fn visit_named(names: &[&str], mut visit: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
@@ -31,12 +35,35 @@ pub(super) fn visit_named(names: &[&str], mut visit: impl FnMut(u32) -> io::Resu
     }
 }
 
-pub(super) fn image_path(pid: u32) -> io::Result<PathBuf> {
+pub(super) fn open_for_query(pid: u32) -> io::Result<OwnedHandle> {
     // SAFETY: OpenProcess returns an owned handle on success. OwnedHandle takes sole responsibility for closing it.
-    let process = unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?.0) };
+    Ok(unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?.0) })
+}
+
+pub(super) fn image_path(pid: u32) -> io::Result<PathBuf> {
+    image_from_handle(&open_for_query(pid)?)
+}
+
+pub(super) fn image_from_handle(process: &OwnedHandle) -> io::Result<PathBuf> {
     let mut image = vec![0u16; 32768];
     let mut len = image.len() as u32;
     // SAFETY: the process owns its handle, and the wide output buffer lives through this call.
     unsafe { QueryFullProcessImageNameW(HANDLE(process.as_raw_handle()), PROCESS_NAME_WIN32, PWSTR(image.as_mut_ptr()), &mut len)? };
     Ok(std::ffi::OsString::from_wide(&image[..len as usize]).into())
+}
+
+pub(super) fn priority_name(process: &OwnedHandle) -> String {
+    // SAFETY: the process handle has query access and stays live through the call. Windows returns zero if the query fails.
+    let class = unsafe { GetPriorityClass(HANDLE(process.as_raw_handle())) };
+    match PROCESS_CREATION_FLAGS(class) {
+        IDLE_PRIORITY_CLASS => "Idle",
+        BELOW_NORMAL_PRIORITY_CLASS => "Below normal",
+        NORMAL_PRIORITY_CLASS => "Normal",
+        ABOVE_NORMAL_PRIORITY_CLASS => "Above normal",
+        HIGH_PRIORITY_CLASS => "High",
+        REALTIME_PRIORITY_CLASS => "Realtime",
+        PROCESS_CREATION_FLAGS(0) => "unavailable",
+        _ => return format!("Unknown ({class:#x})"),
+    }
+    .into()
 }
