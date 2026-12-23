@@ -1314,9 +1314,23 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
         None
     };
     let (first_layout, first_runtime) = alternate.as_ref().map_or((&layout, &runtime_config), |(l, r)| (l, r));
-    let Ok(first_pool) =
-        prepare.open(first_layout, first_runtime, &mut test_definitions[first_range.clone()], per_plan.then_some(first_block))
-    else {
+    let live = crate::live_history::recording_override(record, live_override.or(config.and_then(|c| c.system.live)));
+    let calibration_started = |kind| {
+        let feeds = if ready_sensors.is_some() {
+            progress.hardware_view().before_calibration()
+        } else {
+            crate::frontend::HardwareView::waiting(&integrations)
+        };
+        let recording = live.unwrap_or_else(|| crate::live_history::saved_preferences().0);
+        fe.event(Run::StartupCalibration { kind, feeds: Box::new(feeds), recording }.into());
+    };
+    let Ok(first_pool) = prepare.open(
+        first_layout,
+        first_runtime,
+        &mut test_definitions[first_range.clone()],
+        per_plan.then_some(first_block),
+        calibration_started,
+    ) else {
         return finish_before_suite(&progress, fe.as_ref(), notifications, setup_started);
     };
     let mut main_snapshot = first_pool.snapshot.clone();
@@ -1367,7 +1381,7 @@ pub(crate) fn run_tests_with_layout_and_timing_filtered(
     let history = sensors.and_then(|sensors| {
         crate::live_history::Recorder::start(
             record,
-            live_override.or(config.and_then(|c| c.system.live)),
+            live,
             live_keep.or(config.and_then(|c| c.system.live_keep)),
             &progress,
             window_closed,

@@ -468,6 +468,25 @@ fn setup_carries_only_enabled_feed_faults_and_starts_with_empty_readings() {
 }
 
 #[test]
+fn startup_calibration_keeps_preflight_admission_without_aging_idle_readers() {
+    use std::time::{Duration, Instant};
+
+    let mut view = HardwareView::waiting(&Integrations::default());
+    view.timings = FeedStatus::Captured;
+    view.timing_line = "DDR5-6000".into();
+    let readings = zen::readings(&json!({"readings":{"dimm":[{"module_index":0,"dimm_temp_c":41}]}}), integrations::SensorScope::Light);
+    view.zen.receive(Companion::Zen, &readings, Some(1000), 1000);
+    view.libre.missing(FeedStatus::Unavailable);
+    let later = Instant::now() + Duration::from_secs(180);
+    assert_eq!(view.zen.status(later), FeedStatus::Delayed);
+    let view = view.before_calibration();
+    assert_eq!((view.timings, view.timing_line.as_str()), (FeedStatus::Captured, "DDR5-6000"));
+    assert_eq!(view.zen.status(later), FeedStatus::Ready);
+    assert!(view.zen.temperatures(later).is_empty());
+    assert_eq!(view.libre.status(later), FeedStatus::Unavailable);
+}
+
+#[test]
 fn a_live_zen_feed_expires_after_three_observed_intervals_or_the_snapshot_age_limit() {
     use std::time::{Duration, Instant};
 

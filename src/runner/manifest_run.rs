@@ -53,7 +53,8 @@ pub(super) struct PreparedPool {
 }
 impl PoolSettings<'_> {
     pub fn open(
-        &self, layout: &EnhancedMemoryLayout, runtime_config: &RuntimeConfig, test_definitions: &mut [TestDefinition], block: Option<usize>,
+        &self, layout: &EnhancedMemoryLayout, runtime_config: &RuntimeConfig, test_definitions: &mut [TestDefinition],
+        block: Option<usize>, calibration_started: impl FnOnce(CalibrateFirst),
     ) -> Result<PreparedPool, String> {
         let &Self {
             record,
@@ -122,6 +123,9 @@ impl PoolSettings<'_> {
         let mut report = crate::reporting::converters::create_allocation_report(spans, elapsed, numa_nodes);
         report.regular = regular;
         fe.event(Run::Allocated(Box::new(report)).into());
+        if let Some((kind, _, Some(_))) = calibration_on {
+            calibration_started(kind);
+        }
 
         // The cache calibration on the run's own memory, before anything sizes from it (TODO 22): the plan's extents, the steps'
         // A recheck first, when that is all it asks (TODO 116): a calibration that holds is the run's as it is
@@ -332,7 +336,7 @@ pub(super) fn execute_manifest(
                         if stop_requested().is_some() {
                             return Err("stopped during allocation setup".into());
                         }
-                        settings.open(&layout, &runtime, steps, Some(n))
+                        settings.open(&layout, &runtime, steps, Some(n), |_| {})
                     });
                     let new = match new {
                         Ok(new) => new,

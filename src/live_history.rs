@@ -47,6 +47,11 @@ pub fn saved_preferences() -> (bool, Retention) {
     (enabled, keep)
 }
 
+/// A run without its ordinary log and result only records when live history is explicitly requested.
+pub(crate) fn recording_override(record: crate::results::Record, live: Option<bool>) -> Option<bool> {
+    live.or((record == crate::results::Record::Off).then_some(false))
+}
+
 type Header = RecordingHeader<TmrMetadata>;
 
 #[derive(Serialize, Deserialize)]
@@ -796,7 +801,8 @@ impl Recorder {
     ) -> Result<Option<(mpsc::SyncSender<Event>, StartingWriter)>, String> {
         let Options { record, enabled, keep, calibration } = options;
         let standalone = record == crate::results::Record::Off;
-        if (standalone && enabled != Some(true)) || enabled == Some(false) {
+        let enabled = recording_override(record, enabled);
+        if enabled == Some(false) {
             return Ok(None);
         }
         let (saved_on, saved_keep) = saved_preferences();

@@ -61,7 +61,7 @@ pub use crate::reporting::models::{
 pub use crate::reporting::renderers::Renderer;
 // The reports as tables, for a frontend to render: the default formatting's, through its renderer
 pub use crate::reporting::{PerfTables, Reporter};
-pub use crate::runner::{RunStatus, ThreadPriority};
+pub use crate::runner::{CalibrateFirst, RunStatus, ThreadPriority};
 pub use crate::smbios::{BiosInfo, MemoryModule, SystemIdentity, memory_type_name, serials_hidden};
 pub use crate::tests::Stage;
 pub use crate::thread_pool::{SealOp, WorkerStart};
@@ -427,6 +427,8 @@ pub enum Run {
     AllocationStarting { min: PageSizeLevel, max: PageSizeLevel },
     /// What allocation got (TODO 81)
     Allocated(Box<AllocationReport>),
+    /// The first allocation is ready and its cache measurement is starting. Periodic sensor collection and recording start afterwards.
+    StartupCalibration { kind: CalibrateFirst, feeds: Box<HardwareView>, recording: bool },
     /// The cache calibration the run measured on its memory before its tests (`calibrate=`, TODO 22), or why it couldn't and what the
     /// tests size from instead
     Calibrated(Result<Box<CalibratedNow>, CalibrationFailed>),

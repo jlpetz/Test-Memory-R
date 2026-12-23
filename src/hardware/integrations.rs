@@ -555,6 +555,16 @@ pub struct HardwareView {
 }
 
 impl HardwareView {
+    /// The preflight proved these readers ready. No periodic samples are due during the suite's startup calibration.
+    pub(crate) fn before_calibration(mut self) -> Self {
+        for feed in [&mut self.zen, &mut self.libre] {
+            if matches!(feed.state, FeedStatus::Receiving | FeedStatus::SlowCadence) {
+                feed.missing(FeedStatus::Ready);
+            }
+        }
+        self
+    }
+
     /// Save the last published readings at suite end, including a feed that had already expired.
     pub(crate) fn at_end(&self, now: Instant) -> Self {
         let mut view = self.clone();

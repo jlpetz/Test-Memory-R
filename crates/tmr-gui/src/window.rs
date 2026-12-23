@@ -1699,9 +1699,11 @@ impl Component for Window {
         // Keep native confirmation hosts mounted across page changes, including prompts arriving from a running test.
         let dialog_host = |dialog| Grid::new().width(0.0).height(0.0).content_dialog(dialog);
         let content = Grid::new().children((
-            Grid::new()
-                .rows([GridLength::Auto, GridLength::STAR])
-                .children((self.power_banner(context), Border::new().grid_row(1).content(page))),
+            Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]).children((
+                self.power_banner(context),
+                self.calibration_banner(),
+                Border::new().grid_row(2).content(page),
+            )),
             dialog_host(self.large_page_dialog(context)),
             dialog_host(self.broad_dialog(context)),
             dialog_host(self.admin_dialog(context)),
@@ -1770,6 +1772,43 @@ impl Window {
                     .grid_column(1)
                     .on_click(context.callback(move |()| if cancel { Message::CancelPower } else { Message::DismissActionNotice })),
             ))
+            .into()
+    }
+
+    fn startup_calibration_message(&self) -> Option<&'static str> {
+        use tmr::frontend::CalibrateFirst;
+        if self.model.status == Status::Stopping || self.history.is_some() {
+            return None;
+        }
+        Some(self.tr(match self.model.startup_calibration()?.0 {
+            CalibrateFirst::Measure => P::StartupCacheMeasure,
+            CalibrateFirst::Recheck => P::StartupCacheRecheck,
+        }))
+    }
+
+    fn calibration_banner(&self) -> View {
+        let Some(message) = self.startup_calibration_message() else { return Border::new().into() };
+        let s = self.style();
+        Border::new()
+            .grid_row(1)
+            .margin(Thickness::new(0., 0., 0., s.appearance.item_spacing))
+            .padding(Thickness::xy(12., 8.))
+            .background(brush(s.card_background))
+            .border_brush(brush(s.accent))
+            .border_thickness(Thickness::new(4., 0., 0., 0.))
+            .content(
+                Grid::new().columns([GridLength::Auto, GridLength::STAR]).column_spacing(s.appearance.item_spacing).children((
+                    ProgressRing::new().width(20.).height(20.).is_active(true),
+                    s.text_at(16.)
+                        .grid_column(1)
+                        .automation_id("tmr-startup-calibration")
+                        .text(message)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .foreground(brush(s.text_primary))
+                        .vertical_alignment(VerticalAlignment::Center),
+                )),
+            )
             .into()
     }
 
@@ -1891,7 +1930,7 @@ impl Window {
         let model = self.display_model();
         let p = self.style();
         let fill = match model.status {
-            _ if model.calibrating() => p.accent,
+            _ if model.calibrating() && model.status != Status::Stopping => p.accent,
             Status::Passed => p.success,
             Status::Running if model.error_count.alarm => p.critical,
             Status::Running => p.accent,
@@ -1902,7 +1941,7 @@ impl Window {
         };
         let label = if self.history.is_none() && self.demo.is_some() {
             format!("{} · {}", self.tr(P::Demo), self.tr(model.status.phrase()))
-        } else if model.calibrating() {
+        } else if model.calibrating() && model.status != Status::Stopping {
             self.tr(P::Calibrating).into()
         } else {
             self.tr(model.status.phrase()).into()
@@ -1916,6 +1955,8 @@ impl Window {
             .content(
                 p.text_at(12.)
                     .automation_id("tmr-run-status")
+                    .automation_live_setting(AutomationLiveSetting::Polite)
+                    .automation_name(self.startup_calibration_message().unwrap_or(&label))
                     .text(label)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .foreground(brush(p.on_status)),

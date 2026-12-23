@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use tmr::commands::{ChartRun, ComparisonReport};
 use tmr::frontend::{
-    AllocationReport, BROAD_MARK, BROAD_RISK, ErrorCounts, Event, HardwareView, Integrations, LargePageAnswer, LargePageQuestion, NotRun,
-    ProgressSnapshot, ProgressTracker, Run, RunOutcome, RunStatus, SealOp, Setup, StepReport, TestConfigurationReport, TestSnapshot,
-    ThreadPriority,
+    AllocationReport, BROAD_MARK, BROAD_RISK, CalibrateFirst, ErrorCounts, Event, HardwareView, Integrations, LargePageAnswer,
+    LargePageQuestion, NotRun, ProgressSnapshot, ProgressTracker, Run, RunOutcome, RunStatus, SealOp, Setup, StepReport,
+    TestConfigurationReport, TestSnapshot, ThreadPriority,
 };
 use tmr::language::{Language, Phrase as P};
 use tmr::session::{SessionEnd, Stopped};
@@ -118,6 +118,12 @@ const QUIT_RUNS_NOTHING: &str = "Quit, or this dialog closed, runs nothing: TMR 
 /// The step reports kept, the newest steps': as many as the window draws rows (TODO 109), so every row drawn opens one. A report holds a
 /// line for each thread.
 pub const REPORTS_KEPT: usize = 200;
+
+#[derive(Clone, Copy)]
+enum Calibration {
+    Standalone,
+    Startup { kind: CalibrateFirst, recording: bool },
+}
 
 /// The status badge: where the session is, then how its run ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -580,10 +586,8 @@ pub struct Model {
     /// The priority the window's thread takes (`window-priority=`): the selection's from setup's selection until the session ends,
     /// normal before and after
     window_priority: ThreadPriority,
-    /// A calibration runs: the run's, once it has allocated, before its tests (`calibrate=`, TODO 22), or the window's own (TODO 110)
-    calibrating: bool,
-    /// The run's calibration is a recheck of the stored one (`calibrate=recheck`, TODO 116): about 15 s, not 2 minutes
-    rechecking: bool,
+    /// Active from the actual measurement boundary. A standalone calibration owns its own recorder.
+    calibration: Option<Calibration>,
     /// The cache calibration tmr-cfg.json holds, as the info line says it before a run (TODO 110); the window reads it as it opens, at Run
     /// again and after its own calibration
     pub stored_calibration: Option<String>,
@@ -636,8 +640,7 @@ impl Model {
             ended_at: None,
             session_over: false,
             window_priority: ThreadPriority::Normal,
-            calibrating: false,
-            rechecking: false,
+            calibration: None,
             stored_calibration: None,
             calibration_profile: None,
         }
@@ -837,16 +840,12 @@ impl Model {
             | Setup::CpuCount { .. }
             | Setup::LargePageDiagnostic { .. }
             | Setup::ConfigRestored(_)
+            | Setup::CacheCalibration(_)
             | Setup::SealCalibration(_)
             | Setup::CpuTopology { .. } => {}
             Setup::Selection(selection) => {
                 self.facts.allocation = Some(format!("{} thread{}", selection.threads, plural(selection.threads)));
                 self.window_priority = selection.window_priority;
-            }
-            Setup::CacheCalibration(state) => {
-                use tmr::frontend::CacheCalibrationState::{Measuring, Rechecking};
-                self.calibrating = matches!(state, Measuring(_) | Rechecking { .. });
-                self.rechecking = matches!(state, Rechecking { .. });
             }
             Setup::LargePageCheck => self.position = "Checking large pages".to_string(),
             // After the dialog's grant
@@ -1133,6 +1132,7 @@ impl Model {
         match run {
             Run::MemoryPlan(plan) => self.ram_bytes = Some(plan.total_physical_bytes),
             Run::NotRun(why) => {
+                self.calibration = None;
                 self.errors.push(not_run(&why));
                 if let NotRun::Telemetry { feeds, .. } = why {
                     self.setup_feeds = Some(*feeds);
@@ -1159,43 +1159,50 @@ impl Model {
             Run::AllocationStarting { .. } => self.position = "Allocating memory".to_string(),
             Run::Allocated(report) => {
                 self.facts.allocation = Some(allocation_fact(&report));
-                // The calibration comes next when the run measures one (TODO 22): about 2 minutes, its sweeps in the Log tab; a recheck
-                // (TODO 116) about 15 s
-                self.position = match (self.calibrating, self.rechecking) {
-                    (true, true) => "Rechecking the cache calibration, about 15 seconds (Log tab)",
-                    (true, false) => "Measuring the cache calibration, about 2 minutes (Log tab)",
-                    (false, _) => "Allocated",
+                self.position = "Allocated".into();
+            }
+            Run::StartupCalibration { kind, recording, feeds } => {
+                self.setup_feeds = Some(*feeds);
+                self.calibration = Some(Calibration::Startup { kind, recording });
+                self.position = match kind {
+                    CalibrateFirst::Recheck => "Rechecking the cache calibration, about 15 seconds (Log tab)",
+                    CalibrateFirst::Measure => "Measuring the cache calibration, about 2 minutes (Log tab)",
                 }
-                .to_string();
+                .into();
             }
             Run::Calibrated(Ok(now)) => {
                 self.calibration_profile = Some(tmr::frontend::CalibrationSnapshot::from_measurement(&now.results));
-                self.calibrating = false;
+                self.calibration = None;
                 self.position = "Calibrated".to_string();
             }
             // As the console says it; in the errors too, since the suite's start replaces the position line at once
             Run::Calibrated(Err(failed)) => {
-                self.calibrating = false;
+                self.calibration = None;
                 self.position = format!("The cache calibration failed ({}): the tests size from {}", failed.why, failed.sizes_from_text());
                 self.errors.push(self.position.clone());
             }
             // A recheck that held ends the calibration, as one none of whose probes fit does, the stored one kept unchecked; one that
             // didn't, or that failed, a measure follows (TODO 116)
             Run::Rechecked(Ok(recheck)) if recheck.probes.is_empty() => {
-                self.calibrating = false;
+                self.calibration = None;
                 self.position = "Calibration not rechecked: too little memory a thread, the stored one kept".to_string();
             }
             Run::Rechecked(Ok(recheck)) if recheck.held => {
-                self.calibrating = false;
+                self.calibration = None;
                 self.position = "Calibration rechecked: it holds".to_string();
             }
-            Run::Rechecked(Ok(_)) => self.position = "The calibration has drifted: measuring it again, about 2 minutes".to_string(),
-            Run::Rechecked(Err(e)) => {
-                self.position = format!("The calibration's recheck failed ({e}): measuring it again, about 2 minutes")
+            Run::Rechecked(result) => {
+                if let Some(Calibration::Startup { kind, .. }) = &mut self.calibration {
+                    *kind = CalibrateFirst::Measure;
+                }
+                self.position = match result {
+                    Ok(_) => "The calibration has drifted: measuring it again, about 2 minutes".into(),
+                    Err(e) => format!("The calibration's recheck failed ({e}): measuring it again, about 2 minutes"),
+                };
             }
             // Neither measured nor rechecked (TODO 22): it ends the calibration, and is in the errors too, as a failed one is
             Run::NoMemoryOnCalibrationNode { node, stored } => {
-                self.calibrating = false;
+                self.calibration = None;
                 self.position = tmr::frontend::no_memory_on_calibration_node(node, stored);
                 self.errors.push(self.position.clone());
             }
@@ -1340,18 +1347,25 @@ impl Model {
 
     /// A calibration runs, the window's or the run's: Start and the window's Calibrate wait for it (TODO 110)
     pub fn calibrating(&self) -> bool {
-        self.calibrating
+        self.calibration.is_some()
+    }
+
+    pub fn startup_calibration(&self) -> Option<(CalibrateFirst, bool)> {
+        match self.calibration {
+            Some(Calibration::Startup { kind, recording }) => Some((kind, recording)),
+            Some(Calibration::Standalone) | None => None,
+        }
     }
 
     /// The window's own calibration started (the ••• menu's, TODO 110)
     pub fn calibration_started(&mut self) {
-        self.calibrating = true;
+        self.calibration = Some(Calibration::Standalone);
         self.position = "Calibrating the caches, about 2 minutes: the Log tab shows it".to_string();
     }
 
     /// The window's own calibration ended: how it did
     pub fn calibration_ended(&mut self, result: Result<RunStatus, String>) {
-        self.calibrating = false;
+        self.calibration = None;
         let failed = !matches!(result, Ok(RunStatus::Passed | RunStatus::Interrupted));
         self.position = match result {
             Ok(RunStatus::Passed) => "Calibration complete. See Log for the values saved or kept.".to_string(),
@@ -1377,8 +1391,7 @@ impl Model {
     /// The session's thread ended: how the session did, or the error that stopped it
     pub fn ended(&mut self, result: Result<SessionEnd, String>) {
         self.session_over = true;
-        // A calibration the session announced ends with it: one stopped before allocating never ran
-        self.calibrating = false;
+        self.calibration = None;
         self.window_priority = ThreadPriority::Normal;
         let mut position = "Stopped before testing";
         match &result {
@@ -1972,6 +1985,7 @@ mod tests {
         );
         m.calibration_started();
         assert!(m.calibrating() && m.position.starts_with("Calibrating the caches"));
+        assert_eq!(m.startup_calibration(), None, "the standalone calibration owns a live sampler");
         m.calibration_ended(Ok(RunStatus::Passed));
         assert_eq!((m.calibrating(), m.position.as_str()), (false, "Calibration complete. See Log for the values saved or kept."));
         m.calibration_ended(Ok(RunStatus::Interrupted));
@@ -2000,7 +2014,7 @@ mod tests {
         let mut m = model();
         m.start();
         m.apply(Setup::CacheCalibration(Measuring(tmr::frontend::MeasureWhy::NoneStored)).into());
-        assert!(m.calibrating());
+        assert!(!m.calibrating(), "setup only announced a measurement");
         m.apply(Run::NotRun(NotRun::NoTestMatches { filter: "Mem-Nope".to_string(), plan: None }).into());
         m.ended(Ok(ran(RunStatus::NotRun)));
         assert!(!m.calibrating() && m.session_over() && m.takes_parameters());
@@ -2008,7 +2022,7 @@ mod tests {
         let mut m = model();
         m.start();
         m.apply(Setup::CacheCalibration(Rechecking { at: chrono::Utc::now() }).into());
-        assert!(m.calibrating());
+        assert!(!m.calibrating());
         m.ended(Err("bad value".to_string()));
         assert!(!m.calibrating() && m.session_over() && m.takes_parameters());
     }
@@ -2019,14 +2033,19 @@ mod tests {
     fn the_position_line_says_a_recheck_and_a_failed_calibration() {
         use tmr::frontend::CacheCalibrationState::{Measuring, Rechecking};
         let allocated = || Event::from(Run::Allocated(Box::new(tmr::test_support::allocation_report_one_node())));
+        let starting =
+            |kind| Run::StartupCalibration { kind, recording: true, feeds: Box::new(HardwareView::waiting(&Integrations::default())) };
         let mut m = model();
         m.start();
         m.apply(Setup::CacheCalibration(Rechecking { at: chrono::Utc::now() }).into());
         m.apply(allocated());
+        assert!(!m.calibrating(), "a suitable span is needed first");
+        m.apply(starting(CalibrateFirst::Recheck).into());
+        assert_eq!(m.startup_calibration(), Some((CalibrateFirst::Recheck, true)));
         assert_eq!(m.position, "Rechecking the cache calibration, about 15 seconds (Log tab)");
         m.apply(Run::Rechecked(Err("the run has no memory".to_string())).into());
         assert_eq!(m.position, "The calibration's recheck failed (the run has no memory): measuring it again, about 2 minutes");
-        assert!(m.calibrating());
+        assert_eq!(m.startup_calibration(), Some((CalibrateFirst::Measure, true)));
         let failed = |sizes_from| tmr::frontend::CalibrationFailed { why: "the run has no memory".to_string(), sizes_from };
         m.apply(Run::Calibrated(Err(failed(None))).into());
         assert_eq!(m.position, "The cache calibration failed (the run has no memory): the tests size from CPUID");
@@ -2045,6 +2064,7 @@ mod tests {
         m.start();
         m.apply(Setup::CacheCalibration(Rechecking { at: chrono::Utc::now() }).into());
         m.apply(allocated());
+        m.apply(starting(CalibrateFirst::Recheck).into());
         let unchecked = tmr::frontend::Recheck { probes: Vec::new(), l3_ns: 34.9, held: true, time_ms: 0 };
         m.apply(Run::Rechecked(Ok(Box::new(unchecked))).into());
         assert_eq!(m.position, "Calibration not rechecked: too little memory a thread, the stored one kept");
@@ -2054,7 +2074,12 @@ mod tests {
         m.start();
         m.apply(Setup::CacheCalibration(Measuring(tmr::frontend::MeasureWhy::NoneStored)).into());
         m.apply(allocated());
+        m.apply(starting(CalibrateFirst::Measure).into());
         assert_eq!(m.position, "Measuring the cache calibration, about 2 minutes (Log tab)");
+        m.stop();
+        m.ended(Ok(ran(RunStatus::Interrupted)));
+        assert_eq!(m.status, Status::Interrupted);
+        assert_eq!(m.startup_calibration(), None);
 
         // TODO 22: none of the run's memory on the calibration's node ends the calibration, says so and what the tests size from, in
         // the errors too
@@ -3064,7 +3089,7 @@ mod tests {
     }
 
     /// A tmr-cfg.json that isn't a config, with no last good copy: the System tab says so where it would say none is stored, with what
-    /// became of the file, and the window shows the run calibrating
+    /// became of the file, while the measurement waits for allocation
     #[test]
     fn an_unreadable_config_is_said_where_none_stored_would_be() {
         use tmr::frontend::CacheCalibrationState::Measuring;
@@ -3082,7 +3107,7 @@ mod tests {
             "Cache calibration: tmr-cfg.json was unreadable (expected value at line 1 column 1), so its calibrations are lost; it is \
              kept as tmr-cfg.json.unreadable, measured before the tests"
         ]);
-        assert!(m.calibrating());
+        assert!(!m.calibrating());
     }
 
     /// A tmr-cfg.json that isn't a config, its last good copy taken: the System tab says so before the calibrations, the copy's, which

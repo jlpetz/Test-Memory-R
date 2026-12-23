@@ -251,8 +251,19 @@ impl Window {
         let demo = self.demo.is_some();
         let idle = self.previewing_integrations();
         let finished = self.model.status.ended() && !idle && self.calibration_progress.is_none();
+        let startup = self.model.startup_calibration().map(|(_, recording)| recording);
         let history = self.integration_preview.recorder_status(view.history, demo);
+        let record = self.settings.live_history;
+        let editable = self.can_edit();
+        // A strict startup can fail before SuiteStarted supplies the progress handle. Keep the reported writer fault visible.
+        let setting_only = !demo
+            && startup.is_none()
+            && self.calibration_progress.is_none()
+            && (self.integration_preview.recorder_edited || self.model.progress().is_none() && history == HistoryStatus::Off);
+        let armed = !demo && record && (editable || setting_only || history == HistoryStatus::Finished);
+        let (rec_mark, rec_color) = recorder_dot(history, armed, startup, palette);
         let history_label = match history {
+            HistoryStatus::Off if startup == Some(true) => P::RecorderAfterCalibration,
             HistoryStatus::Off => P::NotifyOff,
             HistoryStatus::Opening => P::HistoryOpening,
             HistoryStatus::Writing => P::HistoryWriting,
@@ -266,11 +277,17 @@ impl Window {
         } else {
             format!("{} · {}", self.tr(P::LiveHistory), self.tr(history_label))
         };
-        let editable = self.can_edit();
         let settings = &self.settings.integrations;
+        let phase = if startup.is_some() {
+            FeedPhase::Calibration
+        } else if finished {
+            FeedPhase::Finished
+        } else {
+            FeedPhase::Live
+        };
         let feed = |short, name, state, on, edit: fn(bool) -> Edit| {
-            let (mark, color, detail) = feed_dot(state, finished, palette);
-            let detail = if state == FeedStatus::Ready && name != P::ZenTimingsStart { P::FeedNumericReady } else { detail };
+            let (mark, color, detail) = feed_dot(state, phase, palette);
+            let detail = if detail == P::FeedReady && name != P::ZenTimingsStart { P::FeedNumericReady } else { detail };
             let mut tip = format!("{}\n{}", self.tr(name), self.tr(detail));
             if name == P::ZenTimingsStart && matches!(state, FeedStatus::Ready | FeedStatus::Captured) && !view.timing_line.is_empty() {
                 tip.push('\n');
@@ -296,13 +313,6 @@ impl Window {
             let toggle = (editable && settings.auto_detect).then(|| (on, context.callback(move |value| Message::Integration(edit(value)))));
             resources::dot(s, short, mark, color, tip, toggle)
         };
-        let record = self.settings.live_history;
-        // A strict startup can fail before SuiteStarted supplies the progress handle. Keep the reported writer fault visible.
-        let setting_only = !demo
-            && self.calibration_progress.is_none()
-            && (self.integration_preview.recorder_edited || self.model.progress().is_none() && history == HistoryStatus::Off);
-        let armed = !demo && record && (editable || setting_only || history == HistoryStatus::Finished);
-        let (mark, color) = recorder_dot(history, armed, palette);
         let mut tip = if demo {
             format!("{}\n{}", self.tr(P::Simulated), self.tr(history_label))
         } else if setting_only || idle && history == HistoryStatus::Off {
@@ -316,8 +326,8 @@ impl Window {
         let rec = resources::dot(
             s,
             "Rec",
-            mark,
-            color,
+            rec_mark,
+            rec_color,
             format!("{}\n{tip}", self.tr(P::LiveHistory)),
             editable.then(|| (record, context.callback(Message::LiveHistory))),
         );
@@ -330,20 +340,33 @@ impl Window {
     }
 }
 
-fn recorder_dot(history: HistoryStatus, armed: bool, palette: &Palette) -> (Dot, Color) {
+fn recorder_dot(history: HistoryStatus, armed: bool, startup: Option<bool>, palette: &Palette) -> (Dot, Color) {
     match history {
         HistoryStatus::Writing => (Dot::Solid, palette.success),
         HistoryStatus::Failed => (Dot::Fault, palette.error),
         HistoryStatus::Opening => (Dot::Solid, palette.accent),
+        HistoryStatus::Off if startup == Some(true) => (Dot::Waiting, palette.text_secondary),
+        HistoryStatus::Off if startup == Some(false) => (Dot::Hollow, palette.text_secondary),
         HistoryStatus::Off | HistoryStatus::Finished if armed => (Dot::Solid, palette.accent),
         HistoryStatus::Off | HistoryStatus::Finished => (Dot::Hollow, palette.text_secondary),
     }
 }
 
-fn feed_dot(state: FeedStatus, finished: bool, palette: &Palette) -> (Dot, Color, P) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedPhase {
+    Live,
+    Calibration,
+    Finished,
+}
+
+fn feed_dot(state: FeedStatus, phase: FeedPhase, palette: &Palette) -> (Dot, Color, P) {
+    let finished = phase == FeedPhase::Finished;
     match state {
         FeedStatus::Off => (Dot::Hollow, palette.text_secondary, P::NotifyOff),
         FeedStatus::Waiting if finished => (Dot::Fault, palette.error, P::FeedLastUnavailable),
+        FeedStatus::Waiting if phase == FeedPhase::Calibration => (Dot::Waiting, palette.text_secondary, P::FeedAfterCalibration),
+        FeedStatus::Ready if phase == FeedPhase::Calibration => (Dot::Waiting, palette.text_secondary, P::FeedReadyAfterCalibration),
+        FeedStatus::Ready if finished => (Dot::Waiting, palette.text_secondary, P::FeedLastReady),
         FeedStatus::Waiting => (Dot::Waiting, palette.text_secondary, P::FeedWaiting),
         FeedStatus::Unavailable => (Dot::Fault, palette.error, if finished { P::FeedLastUnavailable } else { P::FeedUnavailable }),
         FeedStatus::Delayed => (Dot::Fault, palette.error, if finished { P::FeedLastDelayed } else { P::FeedDelayed }),
@@ -539,13 +562,13 @@ mod tests {
         assert_eq!(preview.recorder_status(HistoryStatus::Failed, false), HistoryStatus::Off);
         for p in [&Palette::LIGHT, &Palette::DARK] {
             for history in [HistoryStatus::Off, HistoryStatus::Finished] {
-                assert_eq!(recorder_dot(history, true, p), (Dot::Solid, p.accent));
-                assert_eq!(recorder_dot(history, false, p), (Dot::Hollow, p.text_secondary));
+                assert_eq!(recorder_dot(history, true, None, p), (Dot::Solid, p.accent));
+                assert_eq!(recorder_dot(history, false, None, p), (Dot::Hollow, p.text_secondary));
             }
             for armed in [false, true] {
-                assert_eq!(recorder_dot(HistoryStatus::Opening, armed, p), (Dot::Solid, p.accent));
-                assert_eq!(recorder_dot(HistoryStatus::Writing, armed, p), (Dot::Solid, p.success));
-                assert_eq!(recorder_dot(HistoryStatus::Failed, armed, p), (Dot::Fault, p.error));
+                assert_eq!(recorder_dot(HistoryStatus::Opening, armed, None, p), (Dot::Solid, p.accent));
+                assert_eq!(recorder_dot(HistoryStatus::Writing, armed, None, p), (Dot::Solid, p.success));
+                assert_eq!(recorder_dot(HistoryStatus::Failed, armed, None, p), (Dot::Fault, p.error));
             }
         }
     }
@@ -560,10 +583,26 @@ mod tests {
             (FeedStatus::Delayed, Dot::Fault, p.error, P::FeedDelayed, P::FeedLastDelayed),
             (FeedStatus::Off, Dot::Hollow, p.text_secondary, P::NotifyOff, P::NotifyOff),
         ] {
-            assert_eq!(feed_dot(state, false, p), (mark, color, live));
-            assert_eq!(feed_dot(state, true, p), (mark, color, ended));
+            assert_eq!(feed_dot(state, FeedPhase::Live, p), (mark, color, live));
+            assert_eq!(feed_dot(state, FeedPhase::Finished, p), (mark, color, ended));
         }
-        assert_eq!(feed_dot(FeedStatus::Waiting, false, p), (Dot::Waiting, p.text_secondary, P::FeedWaiting));
-        assert_eq!(feed_dot(FeedStatus::Waiting, true, p), (Dot::Fault, p.error, P::FeedLastUnavailable));
+        assert_eq!(feed_dot(FeedStatus::Waiting, FeedPhase::Live, p), (Dot::Waiting, p.text_secondary, P::FeedWaiting));
+        assert_eq!(feed_dot(FeedStatus::Waiting, FeedPhase::Finished, p), (Dot::Fault, p.error, P::FeedLastUnavailable));
+        assert_eq!(feed_dot(FeedStatus::Ready, FeedPhase::Finished, p), (Dot::Waiting, p.text_secondary, P::FeedLastReady));
+    }
+
+    #[test]
+    fn startup_calibration_distinguishes_pending_sampling_from_observed_feed_health() {
+        for p in [&Palette::LIGHT, &Palette::DARK] {
+            let dot = |state| feed_dot(state, FeedPhase::Calibration, p);
+            assert_eq!(dot(FeedStatus::Ready), (Dot::Waiting, p.text_secondary, P::FeedReadyAfterCalibration));
+            assert_eq!(dot(FeedStatus::Waiting), (Dot::Waiting, p.text_secondary, P::FeedAfterCalibration));
+            assert_eq!(dot(FeedStatus::Captured), (Dot::Solid, p.success, P::FeedCaptured));
+            assert_eq!(dot(FeedStatus::Unavailable), (Dot::Fault, p.error, P::FeedUnavailable));
+            assert_eq!(dot(FeedStatus::Off), (Dot::Hollow, p.text_secondary, P::NotifyOff));
+            assert_eq!(recorder_dot(HistoryStatus::Off, false, Some(true), p), (Dot::Waiting, p.text_secondary));
+            assert_eq!(recorder_dot(HistoryStatus::Off, true, Some(false), p), (Dot::Hollow, p.text_secondary));
+            assert_eq!(recorder_dot(HistoryStatus::Failed, true, Some(true), p), (Dot::Fault, p.error));
+        }
     }
 }

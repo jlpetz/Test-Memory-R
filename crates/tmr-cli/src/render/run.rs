@@ -83,6 +83,8 @@ pub(super) fn text(run: &Run) -> (String, Written) {
         Run::WheaMonitoring(Err(reason)) => (line(format!("🔎 WHEA hardware-error monitoring: unavailable ({})", reason)), Written::Plain),
         Run::AllocationStarting { min, max } => (allocation_starting(*min, *max), Written::Plain),
         Run::Allocated(report) => (report_text("the allocation report", |r| r.report_allocation(report)), Written::Plain),
+        // Setup and the calibration's own progress already describe the measurement in the transcript.
+        Run::StartupCalibration { .. } => (String::new(), Written::Plain),
         Run::Calibrated(Ok(now)) => (calibrated(now), Written::Plain),
         Run::Rechecked(Ok(recheck)) => (recheck.text(), Written::Plain),
         Run::Rechecked(Err(e)) => (line(format!("⚠️ The cache calibration's recheck failed ({e}): measured again")), Written::Plain),

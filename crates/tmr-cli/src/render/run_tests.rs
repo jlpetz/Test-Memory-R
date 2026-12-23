@@ -51,6 +51,7 @@ impl Frontend for Recording {
             Run::WheaMonitoring(_) => "WheaMonitoring".to_string(),
             Run::AllocationStarting { .. } => "AllocationStarting".to_string(),
             Run::Allocated(_) => "Allocated".to_string(),
+            Run::StartupCalibration { kind, .. } => format!("StartupCalibration {kind:?}"),
             Run::Calibrated(_) => "Calibrated".to_string(),
             Run::Rechecked(_) => "Rechecked".to_string(),
             Run::NoMemoryOnCalibrationNode { .. } => "NoMemoryOnCalibrationNode".to_string(),
