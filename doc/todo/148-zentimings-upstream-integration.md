@@ -20,6 +20,12 @@ sample takes precedence when present. All 15 packaged switch cases and five fixt
 the previously validated core and drivers. [Lab package and hashes](../../../hw-pass/companions/ZenTimings/164beaad1d79/)
 · [Local validation](../../../baselines/2026-12-23-zen-launch-controls/)
 
+Petz007 published eight consecutive file samples with CPU and two DIMM temperatures at both one and two seconds. A fresh
+143.814 install also exposed a launch difference. With stock preferences, the automatic update dialog appeared before the
+first export. Private build `f779b7805d15` defers automatic update and changelog prompts on an explicit provider-on launch.
+TMR now supplies the Windows system drive in the companion environment so Windows can expand known-folder paths.
+[Hardware measurements and cold-launch evidence](../../../baselines/2026-12-23-zen-launch-controls/PETZ007.md)
+
 Petz007 also reported reusing LHM before its process and HTTP listener disappeared. The original log did not establish why
 it exited. The launcher now records the matched PID, session, executable, owner relationship and requested transport.
 The GUI reports feed failures and recovery from the existing preview read. If it sees an LHM process at failure, it checks again
