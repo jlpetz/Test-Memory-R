@@ -54,6 +54,76 @@ CI follows the nightly channel. The tracked `Cargo.lock` supplies the dependency
   before it tests; `--allow-admin` skips the question (the user guide, "Where TMR keeps its files").
 - **Large pages:** `tmr.exe --setup-large-pages` from an elevated prompt once, then sign out and back in.
 
+## Updating a lab desktop installation
+
+1. **Choose the build and host.** Use the passing `..\builds\<commit>[-dirty]-<exe-hash>\` archive for a routine deployment.
+   Read `source.commit` and `source.status` in `tmr.build.json`. Check `Get-FileHash -Algorithm SHA256` on `tmr.exe` against
+   `artifacts.'tmr.exe'.sha256`. Deploy that EXE and manifest together and keep the matching PDB in the archive.
+   For a requested fast `cargo build --release` trial, record the build command, checkout revision and status, source EXE path and full
+   SHA-256 at build time. Cargo can leave an older `tmr.build.json` beside its output. Back up and remove any mismatched manifest from the
+   installation, and record the fast trial's hash and lack of a matching manifest in its deployment receipt.
+2. **Inventory and back up.** From Windows PowerShell 5.1 on the development host, dot-source `..\hw-pass\scripts\hosts.ps1`, use
+   `$s = Open-TestHost 'daddy-petz'` (or the assigned host), `Invoke-Command -Session $s` and `Copy-Item -ToSession $s`.
+   Close the session with `Remove-PSSession $s` in `finally`. Check the active desktop account, running TMR and companion image paths.
+   On an idle host, back up the installed EXE, its manifest, the shortcuts and any settings or provider packages to be changed in a dated,
+   administrator-controlled rollback directory outside the application and companion search paths. Record original paths, hashes and
+   `Get-AuthenticodeSignature` status. Keep the signed release rollback when replacing a lab build.
+3. **Install the application and check its launchers.** Use the all-users installation at `%ProgramFiles%\TMR\tmr.exe`.
+   The desktop elevation helper checks that exact location. Use the all-users installer on a fresh machine so the application has
+   protected binaries and writable `settings`, `configs`, `results` and `logs` directories. For an update, stage and hash the candidate
+   before replacing the application files. Check both the public and the intended user's Desktop and Start menu Programs folders,
+   including redirected Desktops. In the signed-in user's session, `[Environment]::GetFolderPath('DesktopDirectory')` resolves the
+   actual Desktop, including OneDrive. Use `Programs`, `CommonDesktopDirectory` and `CommonPrograms` for the other three folders.
+   From WinRM, read `Desktop` and `Programs` in that user's loaded `HKEY_USERS\<SID>\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`
+   and expand variables for that user. WinRM's own known folders belong to its automation account. Check `TMR.lnk`, `TMR Lab.lnk`
+   and the exact link the operator uses. On Daddy-Petz, the OneDrive Desktop's `TMR Lab.lnk` still opened a staging copy after both Start menu links were updated.
+
+   Inspect the existing shortcut at its resolved absolute path (`$linkPath`) on the target. Both the target and working directory
+   should refer to the all-users installation. The lab GUI shortcut uses `--gui`. The installer creates the stock TMR shortcut
+   with empty arguments. Preserve intentional arguments on other launchers. [Installer shortcuts](../dist/tmr.iss)
+
+   ```powershell
+   $app = Join-Path $env:ProgramFiles 'TMR'
+   $shell = New-Object -ComObject WScript.Shell
+   if (!(Test-Path -LiteralPath $linkPath -PathType Leaf)) { throw "Shortcut missing: $linkPath" }
+   $link = $shell.CreateShortcut($linkPath)
+   $link | Select-Object TargetPath, WorkingDirectory, Arguments
+   if ($link.TargetPath -ne (Join-Path $app 'tmr.exe') -or $link.WorkingDirectory -ne $app) {
+       throw "Shortcut still opens another installation: $linkPath"
+   }
+   ```
+
+   To repair a stale TMR Lab link, set its `TargetPath` to `Join-Path $app 'tmr.exe'`, `WorkingDirectory` to `$app` and
+   `Arguments` to `'--gui'`. Call `$link.Save()`, then reopen the link and verify all three fields and the target EXE's hash.
+
+4. **Select the requested companion setup.** For an app-only deployment, preserve the current provider installations, export configuration
+   and TMR settings. Record which providers would actually start. TMR reuses a running matching process. On a cold launch it searches
+   the version directories listed in `Install::locate` in order, then the stock installation. A private build can serve file or HTTP
+   feeds too. Check the startup log for the executable path on a fresh launch, or inspect the process path if TMR reports reuse.
+   [Companion lookup](../src/hardware/companions/owned.rs)
+
+   | Requested setup | Deployment and verification |
+   | --- | --- |
+   | Stock | Extract complete official packages directly under `%ProgramFiles%\ZenTimings` and `%ProgramFiles%\LibreHardwareMonitor`. For a stock cold-start check, park any recognized private directories in the rollback location and have the owner close any running private copies. Configure ZenTimings file export and LHM loopback HTTP. |
+   | Private | Verify the ZIPs against their recorded SHA-256, then extract the complete payloads directly into the version directories recognized by the target TMR build. For the December pair these were `%ProgramFiles%\TMR Lab Companions\ZenTimings\f779b7805d15` and `%ProgramFiles%\TMR Lab Companions\LibreHardwareMonitor\0b4714a0f44c`. Verify the extracted files against the package checksums. Record the source package identity as well as the installed path. |
+
+   **Use standard locations** in Integrations controls discovery of the ZenTimings snapshot file. A chosen `zen_file` or a provider's
+   `settings_export.xml` can point to an earlier run. Check that the selected file updates, or verify the selected named pipe.
+   [Feed discovery and stock provider setup](../dist/docs/connected-apps.md#starting-companions-with-windows-elevation)
+
+5. **Check preferences and record the handoff.** For an ordinary desktop launch, inspect `settings\window.json` under the effective
+   `TMR_HOME` or beside the installed EXE. Elevated runs default to `%ProgramFiles%\TMR Admin\settings\window-<SID>.json`.
+   When changing preferences, back up the active file and its `.bak`, then use **Settings → Integrations** in the intended account.
+   Check the enabled inputs, both **Start with TMR** switches, wait policy, transports and selected snapshot path against the requested setup.
+   Verify the installed EXE hash, settings, provider paths and resolved shortcut fields on the target. Save them with the timestamp, host,
+   source build and rollback location under `..\baselines\<campaign>\`. Restore the backed-up files to their recorded paths if verification fails.
+   [Settings and backups](../dist/docs/guide.md#where-tmr-keeps-its-files)
+
+For a desktop UAC check, have the owner close the selected companions and double-click their usual shortcut from their normal desktop.
+With the feeds and **Start with TMR** enabled, ask the owner to respond to the helper's Windows prompt. Verify the launched process image
+paths and enabled `ZT-T`, `ZT-S` and `LHM` readings. Record the owner's observation separately from the remote file checks.
+For a worked example on the development machine, see `..\baselines\2026-12-23-zen-launch-controls\f779b7805d15\daddy-petz-desktop-613d41c.json`.
+
 ## Testing the window
 
 The ordinary local nextest suite runs the window model headlessly. The opt-in desktop fixtures also exercise keyboard focus,
